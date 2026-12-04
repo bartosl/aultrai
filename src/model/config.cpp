@@ -5,6 +5,11 @@
 #include <cstring>
 
 namespace aul {
+// Inkling-2 M1 loop allocates one KV/conv slot per physical layer plus every
+// extra core visit: 24 + (3-1)*12 = 48 (design §4). 64 is the hard ceiling; a
+// file above it would need >1 GiB of KV at ctx 4096 and is not runnable here.
+static constexpr int kInklingMaxCacheSlots = 64;
+
 // One table describes what an architecture *is*: which extra tensors it has and
 // which engine paths it needs. Adding an architecture = adding one row here (plus,
 // for a new shape of layer, a hook in the graph builder).
@@ -20,29 +25,51 @@ struct ArchDesc {
     bool dense_lead;    // the first `leading_dense_block_count` layers use a dense FFN
     bool shexp_add;     // shared expert has no gate: its FFN output is added directly
     bool qwen4;         // qwen4exp: hyper-connections, PLE, fused qkv/gate layouts
+    // Inkling-2 loop (design §6.1). Trailing on purpose: every existing row sets
+    // the new flags false so their load path is byte-for-byte unchanged.
+    bool inkling;       // depth-mixed residual bank + repeated core + relative bias
+    bool loop;          // core layers visited loop_count times
+    bool rel_bias;      // learned relative-position bias (no RoPE)
+    bool no_rope;       // rope.dimension_count == 0 is valid
+    bool fused_gate_up; // experts store gate+up in one tensor
+    bool padded_vocab;  // embedding/head rows exceed the tokenizer vocab
+    bool f32_router;    // router lives in wf_ as F32
 };
 
 static const ArchDesc kArchs[] = {
-    {"qwen3", false, false, false, false, false, false, false, false, false},
-    {"qwen35", true, false, false, false, false, false, false, false, false},
-    {"qwen3moe", false, true, false, false, false, false, false, false, false},
-    {"qwen3next", true, true, true, true, true, false, false, false, false},
+    {"qwen3", false, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false},
+    {"qwen35", true, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false},
+    {"qwen3moe", false, true, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false},
+    {"qwen3next", true, true, true, true, true, false, false, false, false,
+     false, false, false, false, false, false, false, false},
     // Ornith-1.5 / Qwen3.5-MoE: same layer shapes as qwen3next (hybrid SSM +
     // attention + shared expert) but alpha/beta are separate tensors like qwen35
-    {"qwen35moe", true, true, true, false, false, false, false, false, false},
+    {"qwen35moe", true, true, true, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false},
     // LFM2.5 (LiquidAI): shortconv layers mixed with full attention, dense FFN in
     // the first `leading_dense_block_count` layers, sigmoid MoE routing with an
     // expert-selection bias, head_dim 64.
-    {"lfm2moe", false, true, false, false, false, true, true, true, false},
+    {"lfm2moe", false, true, false, false, false, true, true, true, false,
+     false, false, false, false, false, false, false, false},
     // Flint (Recursive): 2 dense + 47 MoE layers, 256 routed experts (top-6) plus
     // one ungated 1024-wide shared FFN. Sliding attention layers use RoPE with a
     // 513-token window; the full-attention layers have no positional encoding
     // (rope_pattern == 0) and use learned attention sinks.
-    {"flint", false, true, true, false, false, false, true, true, true, false},
+    {"flint", false, true, true, false, false, false, true, true, true,
+     false, false, false, false, false, false, false, false},
     // Qwen3.8-Flash-Next / Qwen4-Exp (`qwen4exp`): hybrid GDN + full attention,
     // hyper-connections (4 residual streams), PLE n-gram embeddings, fused
     // qkv+gate and beta+alpha tensors, sigmoid SSM output gate.
-    {"qwen4exp", true, true, true, false, false, false, false, false, false, true},
+    {"qwen4exp", true, true, true, false, false, false, false, false, false,
+     true, false, false, false, false, false, false, false},
+    // Inkling-2 Mini (`inkling2_loop`): 24 layers in 4 blocks of 6, a 12-layer
+    // core visited 3x with shared weights, fused gate+up experts, learned
+    // relative bias and no RoPE (design §0/§6).
+    {"inkling2_loop", false, true, false, false, false, false, true, false, false,
+     false, true, true, true, true, true, true, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -77,6 +104,13 @@ void Engine::load_config() {
     caps_.dense_lead = ad->dense_lead;
     caps_.shexp_add = ad->shexp_add;
     caps_.qwen4 = ad->qwen4;
+    caps_.inkling = ad->inkling;
+    caps_.loop = ad->loop;
+    caps_.rel_bias = ad->rel_bias;
+    caps_.no_rope = ad->no_rope;
+    caps_.fused_gate_up = ad->fused_gate_up;
+    caps_.f32_router = ad->f32_router;
+    caps_.padded_vocab = ad->padded_vocab;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name
@@ -91,7 +125,25 @@ void Engine::load_config() {
     cfg.n_ff = gi("feed_forward_length", 0);
     if (cfg.n_ff <= 0) cfg.n_ff = 1; // pure-MoE models omit it; 0 would alias GU/UP/Q
 
+    // attention.head_count may be a per-layer array (inkling2_loop: 24 x 24).
+    // Read it before deriving head_dim, which divides the attn_q rows by it.
+    auto read_head_array = [&](const char* suf, int& out) {
+        const GGUFValue* v = gguf.find_kv(arch_ + "." + suf);
+        if (!v || v->type != GGUF_ARRAY) return;
+        const auto& a = v->as_a();
+        if (a.empty()) fail("%s: %s is empty", arch_.c_str(), suf);
+        if (a.size() != (size_t)cfg.n_layers_all)
+            fail("%s: %s has %zu entries, expected %d", arch_.c_str(), suf, a.size(),
+                 cfg.n_layers_all);
+        const int h0 = (int)a[0].as_i();
+        for (const auto& e : a)
+            if ((int)e.as_i() != h0)
+                fail("%s: %s must be uniform (%d vs %d)", arch_.c_str(), suf, (int)e.as_i(), h0);
+        if (h0 <= 0) fail("%s: %s has a zero entry", arch_.c_str(), suf);
+        out = h0;
+    };
     cfg.n_heads = gi("attention.head_count", 0);
+    read_head_array("attention.head_count", cfg.n_heads);
     cfg.n_kv_heads = gi("attention.head_count_kv", 0);
     // LFM2 stores head_count_kv as a per-layer array (0 for conv layers, 8 for
     // attention layers). The engine uses one KV-head count for every attention
@@ -107,6 +159,12 @@ void Engine::load_config() {
                 fail("layer %d: mixed attention.head_count_kv (%d vs %d)", i, kv, cfg.n_kv_heads);
         }
     }
+    if (caps_.inkling) {
+        const GGUFValue* v = gguf.find_kv(arch_ + ".attention.head_count_kv");
+        if (!v || v->type != GGUF_ARRAY || v->as_a().size() != (size_t)cfg.n_layers_all)
+            fail("%s: attention.head_count_kv must have %d entries", arch_.c_str(),
+                 cfg.n_layers_all);
+    }
     cfg.head_dim = gi("attention.key_length", 0);
     if (!cfg.head_dim) {
         // LFM2 omits attention.key_length: derive it from the first attention layer
@@ -119,6 +177,8 @@ void Engine::load_config() {
     }
     // qwen35 rotates only `rope.dimension_count` dims (partial RoPE), qwen3 rotates all of them
     cfg.n_rot = gi("rope.dimension_count", cfg.head_dim);
+    // Inkling-2 has no RoPE at all: dimension_count == 0, learned relative bias instead.
+    if (caps_.no_rope) cfg.n_rot = 0;
     cfg.rms_eps = (float)gd("attention.layer_norm_rms_epsilon", 1e-6);
     cfg.rope_theta = (float)gd("rope.freq_base", 1000000.0);
     cfg.sliding_window = gi("attention.sliding_window", 0);
@@ -144,10 +204,11 @@ void Engine::load_config() {
         if (cfg.n_dense_lead < 0 || cfg.n_dense_lead > cfg.n_layers)
             fail("Bad leading_dense_block_count=%d (layers %d)", cfg.n_dense_lead, cfg.n_layers);
     }
-    if (cfg.sliding_window > 0) {
+    if (cfg.sliding_window > 0 || caps_.inkling) {
         // Flint stores the per-layer attention kind as a bool array. The graph
         // reads the same tensors directly; this only validates the metadata so a
         // truncated file fails at load time instead of producing silent garbage.
+        // Inkling uses the same array and must always have it.
         const GGUFValue* swp = gguf.find_kv(arch_ + ".attention.sliding_window_pattern");
         const GGUFValue* rpp = gguf.find_kv(arch_ + ".attention.rope_pattern");
         if (swp && swp->type == GGUF_ARRAY && swp->as_a().size() != (size_t)cfg.n_layers)
@@ -216,6 +277,75 @@ void Engine::load_config() {
              cfg.hc_count, cfg.hc_low_rank, cfg.ple_layer, cfg.ple_n_heads, cfg.ple_ngram);
         }
     }
+    int ink_swa = 0, ink_full = 0; // Inkling-2: attention-kind counts for the load log
+    if (caps_.inkling) {
+        auto need_kv = [&](const char* suf) -> const GGUFValue& {
+            const GGUFValue* v = gguf.find_kv(arch_ + "." + suf);
+            if (!v) fail("%s: required metadata '%s' is missing", arch_.c_str(), suf);
+            return *v;
+        };
+        const GGUFValue& swp = need_kv("attention.sliding_window_pattern");
+        if (swp.type != GGUF_ARRAY)
+            fail("%s: attention.sliding_window_pattern is not an array", arch_.c_str());
+        for (const auto& e : swp.as_a()) {
+            if (e.as_i()) ink_swa++;
+            else ink_full++;
+        }
+        if (!cfg.sliding_window) fail("%s: attention.sliding_window missing", arch_.c_str());
+
+        cfg.ink.n_rel = (int)need_kv("attention.relative_length").as_i();
+        cfg.ink.n_rel_extent = (int)need_kv("attention.relative_extent").as_i();
+        cfg.ink.rel_clip = (float)need_kv("attention.relative_clip").as_f();
+        cfg.ink.qk_clip = (float)need_kv("attention.qk_clip").as_f();
+        cfg.ink.log_scale_alpha = (float)need_kv("attention.log_scale_alpha").as_f();
+        cfg.ink.log_scale_floor = (int)need_kv("attention.log_scale_floor").as_i();
+        cfg.ink.attn_res_block = (int)need_kv("attn_res.block_size").as_i();
+        cfg.ink.loop_start = (int)need_kv("loop.start").as_i();
+        cfg.ink.loop_end = (int)need_kv("loop.end").as_i();
+        cfg.ink.loop_count = (int)need_kv("loop.count").as_i();
+        cfg.ink.loop_gate_rank = (int)need_kv("loop.gate_rank").as_i();
+        cfg.ink.loop_varying = need_kv("loop.varying").as_i() != 0;
+        cfg.ink.shortconv = (int)need_kv("shortconv.l_cache").as_i();
+        cfg.ink.situ_beta = (float)need_kv("activation.situ_beta").as_f();
+        cfg.ink.situ_linear_beta = (float)need_kv("activation.situ_linear_beta").as_f();
+        cfg.ink.final_logit_softcap = (float)need_kv("final_logit_softcapping").as_f();
+        cfg.ink.expert_weights_scale = (float)need_kv("expert_weights_scale").as_f();
+        cfg.ink.vocab_padded = (int)need_kv("vocab_size").as_i();
+        const int vocab_unpadded = (int)need_kv("vocab_size_unpadded").as_i();
+
+        if (cfg.ink.n_rel <= 0 || cfg.ink.n_rel_extent <= 0 || cfg.ink.rel_clip <= 0 ||
+            cfg.ink.qk_clip <= 0 || cfg.ink.log_scale_floor <= 0 ||
+            cfg.ink.log_scale_alpha < 0 || cfg.ink.attn_res_block <= 0 ||
+            cfg.ink.shortconv < 2 || cfg.ink.situ_beta <= 0 ||
+            cfg.ink.situ_linear_beta <= 0 || cfg.ink.final_logit_softcap <= 0 ||
+            cfg.ink.expert_weights_scale <= 0)
+            fail("%s: bad attention/activation metadata", arch_.c_str());
+        if (cfg.ink.loop_start < 0 || cfg.ink.loop_end <= cfg.ink.loop_start ||
+            cfg.ink.loop_count < 2 || cfg.ink.loop_gate_rank <= 0)
+            fail("%s: bad loop metadata (start=%d end=%d count=%d rank=%d)", arch_.c_str(),
+                 cfg.ink.loop_start, cfg.ink.loop_end, cfg.ink.loop_count,
+                 cfg.ink.loop_gate_rank);
+        if (cfg.ink.loop_varying)
+            fail("%s: loop.varying=true is not supported (M1 is fixed-pass; deferred to INK-031)",
+                 arch_.c_str());
+        if (cfg.ink.loop_end > cfg.n_layers || cfg.ink.loop_start % cfg.ink.attn_res_block ||
+            cfg.ink.loop_end % cfg.ink.attn_res_block)
+            fail("%s: loop/attn_res misaligned (start=%d end=%d block=%d)", arch_.c_str(),
+                 cfg.ink.loop_start, cfg.ink.loop_end, cfg.ink.attn_res_block);
+        if (cfg.ink.vocab_padded < vocab_unpadded || vocab_unpadded != tok.n_vocab)
+            fail("%s: bad vocab metadata (padded %d, unpadded %d, tokenizer %d)", arch_.c_str(),
+                 cfg.ink.vocab_padded, vocab_unpadded, tok.n_vocab);
+
+        // int64_t on purpose: a corrupt loop.count must never wrap the int slot count.
+        const int64_t core = (int64_t)cfg.ink.loop_end - cfg.ink.loop_start;
+        const int64_t visits = (int64_t)cfg.n_layers + (int64_t)(cfg.ink.loop_count - 1) * core;
+        if (visits > kInklingMaxCacheSlots)
+            fail("%s: loop needs %lld cache slots, limit is %d (M1 design: 48)", arch_.c_str(),
+                 (long long)visits, kInklingMaxCacheSlots);
+        cfg.ink.n_layer_visits = (int)visits;
+        cfg.ink.n_cache_slots = (int)visits;
+        cfg.ink.n_sconv_channels = 2 * cfg.n_kv_heads * cfg.head_dim + 2 * cfg.n_embd;
+    }
     if (caps_.qwen4 && cfg.ple_layer >= 0) {
         const GGUFTensor* pt = gguf.find("per_layer_token_embd.weight");
         if (!pt || pt->ne.size() < 2)
@@ -241,7 +371,7 @@ void Engine::load_config() {
     if (cfg.n_heads % cfg.n_kv_heads)
         fail("attention.head_count %d is not a multiple of head_count_kv %d", cfg.n_heads,
              cfg.n_kv_heads);
-    if (cfg.n_rot <= 0 || cfg.n_rot > cfg.head_dim || (cfg.n_rot & 1))
+    if (!caps_.no_rope && (cfg.n_rot <= 0 || cfg.n_rot > cfg.head_dim || (cfg.n_rot & 1)))
         fail("Bad rope.dimension_count=%d (head_dim %d)", cfg.n_rot, cfg.head_dim);
 
     // layer kinds come from the tensors themselves, not from a "every 4th" rule
@@ -261,11 +391,15 @@ void Engine::load_config() {
                            : has_conv ? LayerKind::CONV
                                       : LayerKind::SSM;
         (has_attn ? n_attn : has_conv ? n_conv : n_ssm)++;
-        moe_[(size_t)i] = gguf.find(p + "ffn_gate_exps.weight") != nullptr ? 1 : 0;
+        moe_[(size_t)i] = (gguf.find(p + "ffn_gate_exps.weight") != nullptr ||
+                           (caps_.fused_gate_up &&
+                            gguf.find(p + "ffn_gate_up_exps.weight") != nullptr))
+                              ? 1
+                              : 0;
         n_moe_eff += moe_[(size_t)i];
     }
     if (caps_.shortconv && !n_conv) fail("lfm2moe: no shortconv layers found");
-    if (caps_.moe && !n_moe_eff) fail("MoE arch but no ffn_gate_exps tensors");
+    if (caps_.moe && !n_moe_eff) fail("MoE arch but no ffn_gate_exps/ffn_gate_up_exps tensors");
     if (caps_.dense_lead && n_moe_eff != cfg.n_layers - cfg.n_dense_lead)
         fail("leading_dense_block_count=%d does not match the tensor layout (%d MoE layers)",
              cfg.n_dense_lead, n_moe_eff);
@@ -277,6 +411,13 @@ void Engine::load_config() {
          arch_.c_str(), cfg.n_layers, n_attn, n_ssm, n_conv, n_moe_eff,
          cfg.n_layers_all != cfg.n_layers ? " + MTP" : "", cfg.n_embd, cfg.n_ff, cfg.n_heads,
          cfg.n_kv_heads, cfg.head_dim, cfg.n_rot);
+    if (caps_.inkling)
+        logi("[model] inkling: loop %d..%d x%d rank %d%s | %d SWA / %d full | vocab %d "
+             "(padded %d) softcap %.1f | %d visits, %d cache slots",
+             cfg.ink.loop_start, cfg.ink.loop_end, cfg.ink.loop_count, cfg.ink.loop_gate_rank,
+             cfg.ink.loop_varying ? " varying" : "", ink_swa, ink_full, cfg.n_vocab,
+             cfg.ink.vocab_padded, cfg.ink.final_logit_softcap, cfg.ink.n_layer_visits,
+             cfg.ink.n_cache_slots);
     if (n_ssm && (n_attn == 0 || cfg.ssm_inner <= 0))
         fail("model has SSM layers but incomplete hybrid (SSM) metadata");
 }

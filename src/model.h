@@ -191,6 +191,23 @@ public:
         std::vector<uint32_t> ple_off, ple_vocab;
         int n_layers_all = 0; // block_count including MTP blocks
         float rms_eps = 1e-6f, rope_theta = 1e6f;
+        // Inkling-2 loop extras (design §6.2). `ones_off`/`emb_norm_off` are wf
+        // offsets filled by the loader (INK-002); UINT32_MAX = not loaded yet.
+        struct Inkling {
+            int n_cache_slots = 0;     // KV/conv slots: physical layers + loop passes
+            int n_layer_visits = 0;    // emit_layer() calls per token (= n_cache_slots)
+            int n_sconv_channels = 0;  // 2*K + 2*V + 2*E conv-state channels
+            int n_rel = 0, n_rel_extent = 0, attn_res_block = 0;
+            int log_scale_floor = 0;
+            int loop_start = 0, loop_end = 0, loop_count = 0, loop_gate_rank = 0;
+            bool loop_varying = false;
+            int shortconv = 0;         // shortconv.l_cache (kernel width)
+            float rel_clip = 0, qk_clip = 0, log_scale_alpha = 0;
+            float situ_beta = 0, situ_linear_beta = 0, final_logit_softcap = 0;
+            float expert_weights_scale = 0;
+            int vocab_padded = 0;      // 201024; cfg.n_vocab stays 200058
+            uint32_t ones_off = UINT32_MAX, emb_norm_off = UINT32_MAX;
+        } ink;
     } cfg;
 
     // Capabilities are derived once from the architecture descriptor (load_config)
@@ -207,6 +224,14 @@ public:
         bool dense_lead = false;    // first cfg.n_dense_lead layers have a dense FFN
         bool shexp_add = false;     // shared expert is an ungated FFN added to the MoE out
         bool qwen4 = false;         // qwen4exp: hyper-connections + PLE n-gram embeddings
+        // Inkling-2 loop: depth-mixed residual bank, repeated core, learned relative bias
+        bool inkling = false;       // uses cfg.ink + the graph_inkling emitters
+        bool loop = false;          // the core layers are visited loop_count times
+        bool rel_bias = false;      // learned relative-position bias instead of RoPE
+        bool no_rope = false;       // rope.dimension_count == 0 is valid, never dispatch RoPE
+        bool fused_gate_up = false; // experts store gate+up in one tensor
+        bool f32_router = false;    // router lives in wf_ as F32
+        bool padded_vocab = false;  // token_embd/output rows exceed cfg.n_vocab
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };
@@ -222,6 +247,8 @@ private:
     void create_pipelines();
     void build_graph(bool with_head);
     void build_prefill_graph(bool with_head, int mrows = 0);
+    // Inkling-2 loop graph (model/graph_inkling.cpp): mrows -1 = decode, -2 = prefill.
+    void build_inkling_graph(bool with_head, int mrows);
     struct Layer;  // declared below; needed by the block emitters' signatures
     // Batched MoE block, emitted through PreDispatch (model/graph_pre_moe.cpp)
     void emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M, const PreDispatch& pd);
@@ -372,6 +399,15 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // Decode GEMV arm: 2 rows per subgroup (AULTRAI_GEMV_R8=1).
     VkPipeline p_gemv_q4k_r8_ = VK_NULL_HANDLE;
     VkPipeline p_shortconv_ = VK_NULL_HANDLE;
+    // Inkling-2 kernels (created by INK-019 through make_pipeline_optional).
+    VkPipeline p_situ_ = VK_NULL_HANDLE, p_clip_l2_ = VK_NULL_HANDLE,
+               p_shortconv_dyn_ = VK_NULL_HANDLE, p_rel_bias_ = VK_NULL_HANDLE,
+               p_logscale_ = VK_NULL_HANDLE, p_mix_ = VK_NULL_HANDLE,
+               p_mix_batch_ = VK_NULL_HANDLE, p_loop_ctrl_ = VK_NULL_HANDLE,
+               p_softcap_ = VK_NULL_HANDLE, p_gemv_f32_ = VK_NULL_HANDLE,
+               p_gemm_f32_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq1s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_ = VK_NULL_HANDLE,
+               p_gemv_iq2s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xxs_moe_ = VK_NULL_HANDLE;
     VkPipeline p_hc_init_ = VK_NULL_HANDLE, p_hc_act_ = VK_NULL_HANDLE,
                p_hc_mix_ = VK_NULL_HANDLE, p_hc_combine_ = VK_NULL_HANDLE,
                p_hc_mean_ = VK_NULL_HANDLE, p_dbg_aq_ = VK_NULL_HANDLE,
@@ -439,6 +475,17 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint64_t eh_q = 0, eh_s = 0;    // nextn.eh_proj [2E -> E]
         uint8_t fmt_eh = 0;
         uint32_t mtp_enorm = 0, mtp_hnorm = 0, mtp_head_norm = 0; // wf offsets
+        // Inkling-2 (design §6.3; everything below is a wf float offset unless noted)
+        uint32_t attn_q_inp_norm = 0, attn_k_inp_norm = 0, attn_v_inp_norm = 0; // full-attn only
+        uint32_t attn_rel = 0, attn_rel_bias = 0, attn_rel_clip = 0, attn_q_clip = 0;
+        uint32_t attn_sink_proj = 0; // per-head sink projection (BF16 -> F32)
+        uint32_t attn_k_conv = 0, attn_v_conv = 0, attn_post_conv = 0, ffn_post_conv = 0;
+        uint32_t attn_k_conv_proj = 0, attn_v_conv_proj = 0; // full-attn dynamic taps
+        uint32_t attn_res_q = 0, ffn_res_q = 0;               // depth-mix queries
+        int n_queries = 1;                                   // attn_res_q rows (1 SWA, 3 full)
+        uint32_t rt_f32 = UINT32_MAX; // F32 router wf offset; UINT32_MAX = quantized rt_q
+        uint32_t msg_q = 0;                                  // loop_msg_query
+        uint32_t ctrl_down[4] = {}, ctrl_gain[4] = {}, ctrl_forget[4] = {}; // Q,K,V,FFN
     };
     std::vector<Layer> layers_;
     Layer mtp_;                 // blk.<n_layers> (nextn / MTP block)
@@ -465,6 +512,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t MTP_IN = 0, MTP_EMB = 0, MTP_LOGITS = 0; // MTP draft buffers
         uint32_t SPEC_LOGITS = 0;                          // 2 rows for the verify batch
         uint32_t MTP_H = 0, MTP_X = 0, MTP_HB = 0;        // pending h, MTP stream, chunk h rows
+        // Inkling-2 loop/mix arena (design §3.1). SC_STATE holds the per-slot conv state.
+        uint32_t KRAW = 0, VRAW = 0, KCONV = 0, VCONV = 0, REL = 0, SINK = 0, TAU = 0;
+        uint32_t NIN = 0, CTRL = 0, MIX = 0, MIX_CUR = 0, BNK = 0, MSGB = 0, MSGB_OUT = 0;
+        uint32_t MSG = 0, BIAS = 0, SAVE = 0, AOUT = 0, FOUT = 0;
         uint32_t TRACE = 0; // optional per-layer residual trace (AULTRAI_X_TRACE)
         uint32_t total = 0;
     } act_off_;
