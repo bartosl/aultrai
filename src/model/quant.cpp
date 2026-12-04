@@ -387,8 +387,25 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         }
         return;
     }
+    if (type == 42) { // Q2_0: 64 values / 18 B, signed 2-bit (q - 1) scaled by d
+        const int nb = n / 64;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 18;
+            float d = half_to_float(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            float* y = out + b * 64;
+            for (int j = 0; j < 16; j++) {
+                uint8_t q = qs[j];
+                y[4 * j + 0] = d * (float)((int)(q & 3) - 1);
+                y[4 * j + 1] = d * (float)((int)((q >> 2) & 3) - 1);
+                y[4 * j + 2] = d * (float)((int)((q >> 4) & 3) - 1);
+                y[4 * j + 3] = d * (float)((int)(q >> 6) - 1);
+            }
+        }
+        return;
+    }
     if (dll_dequant(type, src, n, out)) return;
-    fail("cannot dequantize %s weights (supported: Q8_0, Q4_0, Q4_K, Q5_K, IQ3_S, Q6_K, F16, BF16, F32)",
+    fail("cannot dequantize %s weights (supported: Q8_0, Q4_0, Q4_K, Q5_K, IQ3_S, Q2_0, Q6_K, F16, BF16, F32)",
          ggml_type_name(type));
 }
 

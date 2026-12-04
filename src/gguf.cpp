@@ -15,6 +15,7 @@ size_t ggml_type_block_elems(uint32_t type) {
         case 10: case 11: case 12: case 13: case 14: case 15:
             return 256;      // Q2_K .. Q8_K
         case 20: return 32;  // IQ4_NL
+        case 42: return 64;  // Q2_0
         case 16: case 17: case 18: case 19: case 21: case 22: case 23: case 29:
             return 256;      // IQ1/IQ2/IQ3/IQ4_XS families
         case 24: case 25: case 26: case 27: case 28:
@@ -45,6 +46,7 @@ size_t ggml_type_block_bytes(uint32_t type) {
         case 18: return 98;  // IQ3_XXS
         case 19: return 50;  // IQ1_S
         case 20: return 18;  // IQ4_NL
+        case 42: return 18;  // Q2_0
         case 21: return 110; // IQ3_S
         case 22: return 82;  // IQ2_S
         case 23: return 136; // IQ4_XS
