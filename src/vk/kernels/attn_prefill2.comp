@@ -67,6 +67,10 @@ void main() {
     const bool has_rel_bias = pc.rel_bias_off != 0xFFFFFFFFu && pc.rel_bias_off != 0u &&
                               pc.rel_extent != 0u;
     const bool has_sink = !has_rel_bias && pc.sink_off != 0xFFFFFFFFu;
+    // llama.cpp always passes a zero-logit sink tensor for Inkling: the learned
+    // sink is already subtracted from every real-key bias, and the extra
+    // exp(0) = 1 must stay in the softmax denominator (a zero-valued virtual key).
+    const bool zero_sink = has_rel_bias;
     for (uint j = 0u; j < GMAX; j++) {
         if (j >= group) break;
         const uint qb = pc.q_off + row * qstride + (kvh * group + j) * hd;
@@ -77,8 +81,8 @@ void main() {
         // Learned attention sink: a virtual first key whose value is zero. It only
         // contributes softmax mass, exactly like llama.cpp's attn_sinks.
         const float sink = has_sink ? wf[pc.sink_off + kvh * group + j] : 0.0;
-        m_[j] = has_sink ? sink : NEG_INF;
-        l_[j] = has_sink ? 1.0 : 0.0;
+        m_[j] = (has_sink || zero_sink) ? sink : NEG_INF;
+        l_[j] = (has_sink || zero_sink) ? 1.0 : 0.0;
         aA0[j] = 0.0; aA1[j] = 0.0; aB0[j] = 0.0; aB1[j] = 0.0;
     }
 

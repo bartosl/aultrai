@@ -43,7 +43,7 @@ bool c_rel_bias(H& h) {
     const int rbuckets = extent + 1;
     const uint32_t rel_off = A_X;   // act: per-token R [rows][nh][nrel]
     const uint32_t table_off = 1024; // wf: static table
-    const uint32_t sink_off = table_off + rbuckets * nrel; // wf: per-row sink
+    const uint32_t sink_off = A_TMP + (uint32_t)(rows * (int)nh * (extent + 1)); // act: per-row sink
     const uint32_t tau_off = A_G;   // act: per-row tau
     const uint32_t out_off = A_TMP; // act: bias output
 
@@ -57,7 +57,7 @@ bool c_rel_bias(H& h) {
     tau[1] = 2.5f;
     h.set_act(rel_off, rel.data(), rel.size());
     h.wr(h.wf, (size_t)table_off * 4, table.data(), table.size() * 4);
-    h.wr(h.wf, (size_t)sink_off * 4, sink.data(), sink.size() * 4);
+    h.set_act(sink_off, sink.data(), sink.size());
     h.set_act(tau_off, tau.data(), tau.size());
 
     PC pc{};
@@ -179,8 +179,10 @@ bool attn_bias_case(H& h, const char* name, int window, bool use_bias, bool lega
         }
         const int idx1 = std::min(pos0 - 1, extent);
         w1 = use_bias ? std::exp((double)bias[(size_t)head * rbuckets + idx1]) : 1.0;
-        // legacy sink = virtual zero-valued key, so it adds softmax mass only
-        const double wsink = legacy_sink ? std::exp((double)sinks[(size_t)head]) : 0.0;
+        // legacy sink = virtual zero-valued key; with relative bias the engine
+        // always keeps the reference's zero-logit sink in the denominator.
+        const double wsink = use_bias ? 1.0
+                                      : (legacy_sink ? std::exp((double)sinks[(size_t)head]) : 0.0);
         const double sum = w0 + w1 + wsink;
         for (int dim = 0; dim < hd; dim++) {
             const double acc = w0 * (double)halff(v0[(size_t)dim]) +
