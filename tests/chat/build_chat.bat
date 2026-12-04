@@ -17,7 +17,7 @@ cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /EHsc /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_W
   /I"%ROOT%\src" /I"%ROOT%\third_party" ^
   /Fo"%BUILD%\chat\\" ^
   "%ROOT%\tests\chat\chat_render_test.cpp" "%ROOT%\src\tokenizer.cpp" ^
-  "%ROOT%\src\gguf.cpp" "%ROOT%\src\server\json.cpp" ^
+  "%ROOT%\src\gguf.cpp" "%ROOT%\src\server\json.cpp" "%ROOT%\src\server\tools.cpp" ^
   /link /OUT:"%BUILD%\chat\chat_render_test.exe" >"%BUILD%\chat\build.log" 2>&1
 if errorlevel 1 (
   echo [chat] BUILD FAILED:

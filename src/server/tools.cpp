@@ -321,6 +321,29 @@ bool parse_tool_call(const std::string& body, ToolCallOut& out) {
     return parse_json_tool_call(t, out);
 }
 
+// Inkling: <|message_model|>{name}<|content_invoke_tool_json|>{"name":..,"args":{..}}.
+// The control markers are hidden by decode_stream(), so the visible tail can be
+// "get_weather{"name":"get_weather","args":{...}}"; accept the optional bare
+// function-name prefix. Arguments must be a JSON object; malformed input fails
+// instead of becoming an empty call.
+bool parse_inkling_tool_call(const std::string& body, ToolCallOut& out) {
+    const std::string t = trim_ws(body);
+    const size_t b = t.find('{');
+    if (b == std::string::npos) return false;
+    const std::string prefix = trim_ws(t.substr(0, b));
+    for (unsigned char c : prefix)
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.' || c == ':')) return false;
+    const size_t e = t.rfind('}');
+    if (e == std::string::npos || e < b) return false;
+    const std::string json = t.substr(b, e - b + 1);
+    if (!parse_json_tool_call(json, out)) return false;
+    if (out.name.empty()) return false;
+    if (!prefix.empty() && prefix != out.name) return false;
+    JV args;
+    if (!json_parse_full(out.arguments, args) || args.type != JV::OBJ) return false;
+    return true;
+}
+
 // The two tool syntaxes of the Qwen3 family (see the models' chat templates).
 std::string render_tools_xml(const std::vector<ToolSpec>& tools) {
     static const char* kInstr =

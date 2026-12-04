@@ -59,7 +59,15 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     // already stops. Keep a second guard for a GGUF that omits it: never decode
     // or emit it, and end generation with finish_reason=stop.
     const int32_t inkling_model_end = e.tok.token_id("<|content_model_end_sampling|>");
+    const bool inkling = e.tok.inkling;
+    const int32_t ink_model = inkling ? e.tok.token_id("<|message_model|>") : -1;
+    const int32_t ink_text = inkling ? e.tok.token_id("<|content_text|>") : -1;
+    const int32_t ink_think = inkling ? e.tok.token_id("<|content_thinking|>") : -1;
+    const int32_t ink_invoke = inkling ? e.tok.token_id("<|content_invoke_tool_json|>") : -1;
+    const int32_t ink_end = inkling ? e.tok.token_id("<|end_message|>") : -1;
     std::string buf; // decoded, not yet emitted/classified
+    std::string ink_name, ink_args;
+    bool ink_after_model = false, ink_tool = false;
     int n_calls = 0;
     size_t stop_hold = 0;
     for (const auto& st : stops) stop_hold = std::max(stop_hold, st.empty() ? 0 : st.size() - 1);
@@ -185,6 +193,54 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             return;
         }
         g.n_out++;
+        if (tools && inkling) {
+            // Tool calls are <|message_model|>{name}<|content_invoke_tool_json|>
+            // {json}<|end_message|>. Buffer the visible name and JSON, parse
+            // once at end_message, and never emit the control markers. A normal
+            // assistant turn reaches content_text/content_thinking first and
+            // flushes any (optional) assistant-name text to the normal stream.
+            if (t == ink_model) {
+                ink_after_model = true;
+                ink_name.clear();
+                return;
+            }
+            if (t == ink_invoke) {
+                ink_after_model = false;
+                ink_tool = true;
+                ink_args.clear();
+                return;
+            }
+            if (ink_after_model) {
+                if (t == ink_text || t == ink_think) {
+                    buf += ink_name;
+                    ink_name.clear();
+                    ink_after_model = false;
+                    // fall through: the marker decodes to an empty string
+                } else {
+                    ink_name += e.tok.decode_stream(t);
+                    return;
+                }
+            } else if (ink_tool) {
+                if (t == ink_end) {
+                    ToolCallOut tc;
+                    if (parse_inkling_tool_call(ink_name + ink_args, tc)) {
+                        tc.id = "call_" + std::to_string(++n_calls);
+                        g.calls.push_back(tc);
+                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                    } else {
+                        // Malformed call: keep the payload as text, never the
+                        // control markers (parse already stripped none here).
+                        buf += ink_name + ink_args;
+                    }
+                    ink_name.clear();
+                    ink_args.clear();
+                    ink_tool = false;
+                    return;
+                }
+                ink_args += e.tok.decode_stream(t);
+                return;
+            }
+        }
         if (tools && getenv("AULTRAI_DBG_TOKENS"))
             logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
         buf += e.tok.decode_stream(t); // raw bytes: may end mid-character
