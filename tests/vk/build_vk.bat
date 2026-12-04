@@ -17,12 +17,16 @@ where cl >nul 2>&1 || ( echo [vk] cl missing after vcvars & exit /b 1 )
 if not exist "%BUILD%\vk" mkdir "%BUILD%\vk"
 if not exist "%BUILD%\shaders_spv.h" ( echo [vk] shaders_spv.h missing - run build.bat first & exit /b 1 )
 
+rem Glob every kernel case file: a new tests\vk\vk_cases_*.cpp needs no edit
+rem here or in vk_main.cpp (it self-registers via VK_REGISTER_CASE).
+set "CASES="
+for /f "usebackq delims=" %%f in (`dir /b /s "%ROOT%\tests\vk\vk_cases_*.cpp"`) do set "CASES=!CASES! "%%f""
+if not defined CASES ( echo [vk] no tests\vk\vk_cases_*.cpp found & exit /b 1 )
+
 cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /EHsc /W3 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /utf-8 ^
   /I"%ROOT%\src" /I"%ROOT%\third_party" /I"%VSDK%\Include" /I"%BUILD%" ^
   /Fo"%BUILD%\vk\\" ^
-  "%ROOT%\tests\vk\vk_main.cpp" "%ROOT%\tests\vk\vk_harness.cpp" ^
-  "%ROOT%\tests\vk\vk_cases_elem.cpp" "%ROOT%\tests\vk\vk_cases_gemm.cpp" "%ROOT%\tests\vk\vk_cases_attn.cpp" ^
-  "%ROOT%\tests\vk\vk_cases_ssm.cpp" ^
+  "%ROOT%\tests\vk\vk_main.cpp" "%ROOT%\tests\vk\vk_harness.cpp" !CASES! ^
   "%ROOT%\src\vk\vk_ctx.cpp" "%ROOT%\src\model\quant.cpp" "%ROOT%\src\gguf.cpp" ^
   /link /LIBPATH:"%VSDK%\Lib" vulkan-1.lib psapi.lib /OUT:"%BUILD%\vk\vk_main.exe" >"%BUILD%\vk\build.log" 2>&1
 if errorlevel 1 (

@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
     h.run_all(cases_gemm(), filter);
     h.run_all(cases_attn(), filter);
     h.run_all(cases_ssm(), filter);
+    h.run_all(registered_cases(), filter);
 
     printf("{\"m\":\"vk.summary\",\"cases\":%zu,\"fails\":%zu}\n", h.ntotal, h.nfail);
     fflush(stdout);
