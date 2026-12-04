@@ -54,14 +54,19 @@ Three runs per prompt: full (all 24 visits, logits), `STOP_AFTER=1`, and
 
 ## The patch
 
-`llama-inkling-pass0.patch` (against the pinned commit) changes only
-`src/models/inkling2-loop.cpp`:
+`llama-inkling-pass0.patch` (against the pinned commit) changes:
 
-1. `LLAMA_INKLING_FORCE_PASSES=<n>` overrides `n_passes` after the metadata is
-   read and relaxes the "fixed loop needs ≥ 2 passes" check to ≥ 1.
-2. `LLAMA_INKLING_STOP_AFTER=<n>` builds only the first `n` layer visits and
-   then runs `build_output()` (output mix + `output_norm` + head). This is the
-   reference for `--cmp-acts --layers n`.
+* `src/models/inkling2-loop.cpp`: `LLAMA_INKLING_FORCE_PASSES=<n>` overrides
+  `n_passes` after the metadata is read and relaxes the "fixed loop needs ≥ 2
+  passes" check to ≥ 1; `LLAMA_INKLING_STOP_AFTER=<n>` builds only the first `n`
+  layer visits and then runs `build_output()`.
+* `src/models/inkling2.cpp`: extra `cb()` calls for layer-0 substages
+  (`l_inp`, `attn_in_q/k/v`, `attn_out_pre_conv`, `ffn_norm`,
+  `ffn_out_pre_conv`, `bank`).
+* `src/llama-context.{h,cpp}`: `LLAMA_INKLING_DUMP_DIR=<dir>` records the
+  layer-0 tensors the graph emits and writes the last-token f32 slice plus
+  `index.txt` after compute.
+* `examples/CMakeLists.txt`: adds the disposable `pass0-dump` example.
 
 No tensor, quantization or metadata byte is modified.
 
@@ -77,6 +82,9 @@ No tensor, quantization or metadata byte is modified.
 | `P*/ref_out_norm.f32` | output mix + `output_norm` of the full pass 0, last token |
 | `P*/ref_logits_pre.f32` | first-step logits **before** the final softcap (inverse of post) |
 | `P*/ref_logits_post.f32` | first-step logits after `30*tanh(x/30)`, `n_vocab = 200058` |
+| `P1/layer0/*.f32` | layer-0 substages, last prompt token (INK-059; see below) |
+| `P1/layer0/index.txt` | stage name, `nd`, shape `[n0,n1,n2]`, tokens, float count |
+| `compare_layer0.py` | sibling comparator for the layer-0 substages |
 | `tools/pass0_dump.cpp` | the dump tool (not upstream) |
 | `tools/CMakeLists.txt` | example target definition |
 
@@ -84,6 +92,52 @@ All `.f32` files are little-endian `float32`, **token-major** where a matrix is
 dumped (only the last-token row is committed). "Block starts" are
 `ref_layer_00/06/12/18.f32` (`attn_res.block_size = 6`); these are the states
 the depth-wise `mix()` receives as its residual bank.
+
+## Layer-0 substages (INK-059)
+
+`P1/layer0/` captures the inside of `blk.0` from the same pinned full pass-0
+run (`LLAMA_INKLING_DUMP_DIR`). Each `.f32` is the **last prompt token** slice,
+layout `[n0,n1,n2]` from `index.txt`, f32. The stage name keeps the layer index
+(`-0`).
+
+| Stage (`<name>-0.f32`) | What it is |
+|---|---|
+| `l_inp` | layer input (`inpSA`) = bank 0 before attention |
+| `attn_in_q/k/v` | attention Q/K/V inputs after the per-input RMSNorm (v0 for `blk.0`, no `attn_res_query`) |
+| `Qcur` / `Kcur` / `Vcur` | Q/K/V after the projections, dynamic conv, clip/QK-clip and V RMSNorm (`[head_dim, heads]`, `[head_dim, kv_heads]`) |
+| `Rcur` | relative-position projection before the bias matmul (`[n_relative, heads]`) |
+| `attn_out_pre_conv` | attention output × sigmoid gate, **before** `attn_post_conv` |
+| `attn_out` | after `attn_post_conv` (what the layer adds to the residual) |
+| `bank` | `inpSA` pushed into the depth-mix bank (equals `ref_layer_00.f32` for layer 0) |
+| `ffn_inp` | residual stream entering the FFN branch |
+| `ffn_norm` | FFN input after the depth mix + `ffn_norm` RMSNorm |
+| `ffn_moe_logits` / `ffn_moe_probs` / `ffn_moe_probs_biased` | router logits / sigmoid / +`exp_probs_b` |
+| `ffn_moe_weights` / `_norm` / `_scaled` | selected-expert weights (top-8), normalized, ×`expert_weights_scale=8` |
+| `ffn_moe_gate` / `ffn_moe_up` | selected-expert gate/up projections (`[n_ff_exp, 8]`) |
+| `ffn_moe_situ` | SITU(gate, up) (`[n_ff_exp, 8]`) |
+| `ffn_moe_down` | selected-expert down projection (`[n_embd, 8]`) |
+| `ffn_out_pre_conv` | MoE output **before** `ffn_post_conv` |
+| `ffn_out` | after `ffn_post_conv` (what the layer adds to the residual) |
+| `l_out` | layer output after the residual add (equals `ref_layer_01.f32`) |
+
+The `ffn_moe_*` tensors are per selected expert (dim 1 = `n_expert_used = 8`),
+not summed. This isolates router vs expert vs SITU vs down errors.
+
+### Comparator
+
+`compare_layer0.py` consumes the reference and an engine dump directory with
+the same file names:
+
+```powershell
+python tests\reference\inkling\pass0\compare_layer0.py `
+    tests\reference\inkling\pass0\P1\layer0 <engine-layer0-dir> [--tol=2e-3]
+```
+
+It prints `name n max_abs rel bad -> PASS/FAIL`, `LAYER0: PASS|DIVERGE`, and
+exits nonzero on any mismatch or missing stage. `--list` prints the stage
+shapes without comparing. To integrate with INK-030, dump the same last-token
+slices (the stage names above) and call this script; the INK-058 contract
+(`ref_x_l1/l2`, `ref_logits_pre`) is unchanged.
 
 ## Consuming it (INK-030)
 
