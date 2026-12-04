@@ -26,6 +26,7 @@ if (-not (Test-Path $exe)) { Write-Host 'vk BUILD FAIL'; exit 1 }
 
 # NOTE: needs the GPU quiet - kill the server first for meaningful ns values.
 $out = if ($Only) { & $exe $Only 2>&1 } else { & $exe 2>&1 }
+$exitCode = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
 $cur = @{}
 foreach ($l in $out) {
     $l = "$l".Trim()
@@ -42,6 +43,10 @@ foreach ($l in $out) {
 }
 $bl = "$root\tests\vk\baseline.json"
 if ($Update) {
+    if ($exitCode -ne 0) {
+        Write-Host "T-VK: refusing baseline update: vk_main.exe exited $exitCode (correctness failure)" -ForegroundColor Red
+        exit 1
+    }
     $cur | ConvertTo-Json -Depth 4 | Set-Content $bl
     Write-Host "T-VK: baseline updated ($($cur.Count) kernels)"
     exit 0
@@ -49,6 +54,10 @@ if ($Update) {
 if (-not (Test-Path $bl)) { Write-Host 'T-VK: NO BASELINE (run tests/run_vk.ps1 -Update)'; exit 1 }
 $base = Get-Content $bl -Raw | ConvertFrom-Json
 $fail = 0
+if ($exitCode -ne 0) {
+    Write-Host "  EXIT vk_main.exe=$exitCode (correctness failure)" -ForegroundColor Red
+    $fail = 1
+}
 foreach ($k in $base.PSObject.Properties.Name) {
     $b = $base.$k; $c = $cur[$k]
     if (-not $c) { Write-Host "  MISS $k"; $fail = 1; continue }
