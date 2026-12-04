@@ -16,11 +16,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: '1.4.363.0'
-          cache: true
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $ver = '1.4.363.0'
+          $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan_sdk.exe?Human=true"
+          $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
+          $sdk = Join-Path $env:RUNNER_TEMP 'VULKAN_SDK'
+          Write-Host "Downloading Vulkan SDK $ver"
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          Write-Host "Installing to $sdk"
+          Start-Process -FilePath $exe -Wait -NoNewWindow -ArgumentList @(
+            '--root', $sdk,
+            '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+          )
+          if (-not (Test-Path "$sdk\Include\vulkan\vulkan.h")) { throw 'Vulkan headers missing after install' }
+          if (-not (Test-Path "$sdk\Lib\vulkan-1.lib")) { throw 'vulkan-1.lib missing after install' }
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw 'glslc.exe missing after install' }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+          & "$sdk\Bin\glslc.exe" --version
 
       - name: Build
         shell: cmd
