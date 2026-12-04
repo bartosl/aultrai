@@ -51,6 +51,18 @@ int main(int argc, char** argv) {
     uint64_t wf = 0;
     for (int i = 0; i < e.cfg.n_layers; i++) wf += aul::inkling_layer_wf(e.gguf, e.cfg, i).total;
     const uint64_t globals = aul::inkling_global_wf(e.gguf, e.cfg);
+    // AULTRAI_X_TRACE budget: one row per layer visit (48 + 1 for Inkling), not
+    // one per physical layer. Keep in sync with alloc_buffers().
+    const uint32_t trace_rows = e.cfg.ink.n_layer_visits;
+    const uint64_t trace_floats = (uint64_t)(trace_rows + 1u) * (uint64_t)e.cfg.n_embd;
+    if (trace_rows < (uint32_t)e.cfg.n_layers) {
+        printf("FAIL: trace rows %u < layers %d\n", trace_rows, e.cfg.n_layers);
+        failures++;
+    }
+    if (e.cfg.n_layers == 24 && trace_rows != 48) {
+        printf("FAIL: expected 48 visit rows for the 24-layer loop, got %u\n", trace_rows);
+        failures++;
+    }
 
     int split_layers = 0;
     for (int i = 0; i < e.cfg.n_layers; i++) {
@@ -71,6 +83,8 @@ int main(int argc, char** argv) {
     printf("wf floats: %llu layers + %llu globals = %llu (%.1f MB)\n",
            (unsigned long long)wf, (unsigned long long)globals,
            (unsigned long long)(wf + globals), (double)(wf + globals) * 4.0 / 1048576.0);
+    printf("trace rows: %u (+1) x %d = %llu floats (%.2f MB)\n", trace_rows, e.cfg.n_embd,
+           (unsigned long long)trace_floats, (double)trace_floats * 4.0 / 1048576.0);
     printf("inkling: layers=%d heads=%d/%d kv_slots=%d experts=%d top=%d loop=%d..%d x%d\n",
            e.cfg.n_layers, e.cfg.n_heads, e.cfg.n_kv_heads, e.cfg.ink.n_cache_slots,
            e.cfg.n_expert, e.cfg.n_expert_used, e.cfg.ink.loop_start, e.cfg.ink.loop_end,
