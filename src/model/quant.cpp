@@ -11,7 +11,7 @@
 #include <vector>
 
 namespace aul {
-// IQ4_XS 4-bit codebook (ggml kvalues_iq4nl)
+// IQ4_NL / IQ4_XS 4-bit codebook (ggml kvalues_iq4nl)
 static const int8_t kIq4nl[16] = {-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113};
 
 float half_to_float(uint16_t h) {
@@ -106,6 +106,8 @@ struct GgmlTraitsLite {
 using GetTraitsFn = const GgmlTraitsLite* (*)(int);
 GetTraitsFn g_get_traits = nullptr;
 bool dll_dequant(int type, const uint8_t* src, int n, float* out) {
+    // Tests/CI can prove the engine is DLL-independent: never probe ggml-base.dll.
+    if (std::getenv("AULTRAI_NO_DLL_DEQUANT")) return false;
     static bool tried = false;
     if (!tried) {
         tried = true;
@@ -330,6 +332,20 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         }
         return;
     }
+    if (type == 20) { // IQ4_NL: 32 values / 18 B, f16 d + 16 packed 4-bit codebook indices
+        const int nb = n / 32;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 18;
+            const float d = half_to_float(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            float* y = out + b * 32;
+            for (int j = 0; j < 16; j++) {
+                y[j] = d * (float)kIq4nl[qs[j] & 0x0F];
+                y[j + 16] = d * (float)kIq4nl[qs[j] >> 4];
+            }
+        }
+        return;
+    }
     if (type == 23) { // IQ4_XS
         const int nb = n / 256;
         for (int b = 0; b < nb; b++) {
@@ -405,7 +421,8 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         return;
     }
     if (dll_dequant(type, src, n, out)) return;
-    fail("cannot dequantize %s weights (supported: Q8_0, Q4_0, Q4_K, Q5_K, IQ3_S, Q2_0, Q6_K, F16, BF16, F32)",
+    fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q2_0, Q3_K, "
+         "Q4_K, Q5_K, Q6_K, IQ3_S, IQ4_NL, IQ4_XS; IQ1_S/IQ2_*/IQ3_XXS are native-only)",
          ggml_type_name(type));
 }
 
