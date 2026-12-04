@@ -1,4 +1,5 @@
-// Byte-level BPE tokenizer (GPT-2 style, `qwen2` pre-tokenizer rules) + Qwen3 chat template.
+// Byte-level BPE tokenizer (GPT-2 style; `qwen2`, `lfm2`, `flint`, and
+// `inkling2`/GPT4O pre-tokenizer rules) + Qwen3 chat template.
 #pragma once
 #include "common.h"
 #include "gguf.h"
@@ -48,6 +49,13 @@ public:
     bool lfm2 = false;            // LiquidAI LFM2/LFM2.5: ChatML + <|tool_call_start|>
                                 // and the llama3 tokenizer pre-rules (\p{N}{1,3})
     bool flint = false;           // Recursive Flint: gpt2 BPE with the "flint" pre-rules
+    bool gpt4o = false;           // Inkling (`inkling2`): GPT4O pre-rules (case split,
+                                // \p{N}{1,3}) + the ignore_merges whole-word shortcut
+    bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab
+    bool add_bos = false;         // GGUF tokenizer.ggml.add_bos_token; encode() is BOS-free
+                                  // by contract, so no BOS is ever prepended here
+    bool clean_spaces = false;    // GGUF clean_up_tokenization_spaces; decode() does no
+                                  // clean-up, which is the clean_spaces=false behaviour
     std::vector<int32_t> eog_ids_; // every token that ends generation (llama.cpp eog list)
 
 private:
