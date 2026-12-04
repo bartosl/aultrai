@@ -7,13 +7,13 @@
 //   llama-pass0-dump -m model.gguf -p "prompt" -o outdir [--stop-after N]
 //
 // Writes little-endian f32 files:
-//   layer_<il>.f32      last prompt token, n_embd floats (layer input il)
-//   layer_<il>_all.f32  n_tokens * n_embd floats (token-major)
-//   out_norm.f32        t_layer_inp[n_layer] = output mix + output_norm (last token)
-//   out_norm_all.f32    n_tokens * n_embd
 //   logits_post.f32     full pass only, post-softcap logits (n_vocab)
 //   logits_pre.f32      full pass only, inverse-softcapped logits (n_vocab)
 //   dump.json           ids, shapes, stop_after, softcap
+//
+// Layer inputs / output norm and the layer-0 substages come from the
+// LLAMA_INKLING_DUMP_DIR eval-callback dump (true immediate snapshots), not
+// from this tool.
 #include "llama.h"
 
 #include <cmath>
@@ -98,10 +98,6 @@ int main(int argc, char ** argv) {
     }
 
     const int stop = (stop_after > 0 && stop_after < n_layer) ? stop_after : n_layer;
-    for (int il = 0; il < stop; ++il) {
-        llama_set_embeddings_layer_inp(ctx, (uint32_t) il, true);
-    }
-    llama_set_embeddings_layer_inp(ctx, (uint32_t) n_layer, true);
 
     llama_batch_ext * batch = llama_batch_ext_init(ctx);
     llama_batch_ext_clear(batch);
@@ -118,24 +114,6 @@ int main(int argc, char ** argv) {
     }
 
     bool ok = true;
-    for (int il = 0; il < stop; ++il) {
-        const float * p = llama_get_embeddings_layer_inp(ctx, (uint32_t) il);
-        if (!p) { fprintf(stderr, "pass0: layer %d null\n", il); ok = false; break; }
-        char name[64];
-        snprintf(name, sizeof(name), "/layer_%d.f32", il);
-        ok = ok && write_f32(outdir + name, p + (size_t)(n_tok - 1) * n_embd, (size_t) n_embd);
-        snprintf(name, sizeof(name), "/layer_%d_all.f32", il);
-        ok = ok && write_f32(outdir + name, p, (size_t) n_tok * n_embd);
-    }
-    {
-        const float * p = llama_get_embeddings_layer_inp(ctx, (uint32_t) n_layer);
-        if (!p) { fprintf(stderr, "pass0: output norm null\n"); ok = false; }
-        else {
-            ok = ok && write_f32(outdir + "/out_norm.f32",
-                                 p + (size_t)(n_tok - 1) * n_embd, (size_t) n_embd);
-            ok = ok && write_f32(outdir + "/out_norm_all.f32", p, (size_t) n_tok * n_embd);
-        }
-    }
 
     float cap = 0.0f;
     {

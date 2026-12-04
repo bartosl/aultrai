@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "kind": "inkling-layer0-aliases",
+  "note": "Stages that are byte-identical by graph construction, not by capture aliasing. Any other byte-identical pair is a bug.",
+  "expected_equal": [
+    ["l_inp-0", "bank-0"],
+    ["attn_out-0", "ffn_inp-0"]
+  ],
+  "rationale": {
+    "l_inp-0/bank-0": "bank 0 is the pre-attention layer input (inpSA) pushed into the depth-mix bank",
+    "attn_out-0/ffn_inp-0": "blk.0 is a block start, so the residual is not added before the FFN; ffn_inp equals the post-attention output"
+  },
+  "expected_distinct_note": "In particular l_out-0 must differ from attn_out-0/ffn_inp-0 (post-FFN residual); Qcur/Kcur/Vcur and attn_out_pre_conv/attn_out must differ."
+}

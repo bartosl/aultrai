@@ -35,8 +35,6 @@
       "layer0_stages": [
         "l_inp-0",
         "attn_in_q-0",
-        "attn_in_k-0",
-        "attn_in_v-0",
         "Qcur-0",
         "Kcur-0",
         "Vcur-0",
@@ -67,29 +65,19 @@
           "sha256": "5358eeb83404aeb50ce33f17d07b237e71e6be25c907f70016f48f52808001c6"
         },
         {
-          "path": "layer0/attn_in_k-0.f32",
-          "size_bytes": 9216,
-          "sha256": "11256b8bfcde4f0b2d6cea14c5cd780c935bd8212bdb3054d60284437aa01cd0"
-        },
-        {
           "path": "layer0/attn_in_q-0.f32",
           "size_bytes": 9216,
-          "sha256": "11256b8bfcde4f0b2d6cea14c5cd780c935bd8212bdb3054d60284437aa01cd0"
-        },
-        {
-          "path": "layer0/attn_in_v-0.f32",
-          "size_bytes": 9216,
-          "sha256": "11256b8bfcde4f0b2d6cea14c5cd780c935bd8212bdb3054d60284437aa01cd0"
+          "sha256": "f2299c37858ef6b724ea05fb67ec08241fda76ea6c6f103809e90d3813457a7c"
         },
         {
           "path": "layer0/attn_out_pre_conv-0.f32",
           "size_bytes": 9216,
-          "sha256": "11256b8bfcde4f0b2d6cea14c5cd780c935bd8212bdb3054d60284437aa01cd0"
+          "sha256": "e0223742ca66162890948fa157cd4f81daa0afb362a565a5aeb00b4845c6bc86"
         },
         {
           "path": "layer0/attn_out-0.f32",
           "size_bytes": 9216,
-          "sha256": "11256b8bfcde4f0b2d6cea14c5cd780c935bd8212bdb3054d60284437aa01cd0"
+          "sha256": "6fa5f5e04ce96123033ae1984a6107bfd7d3a6ce9c44f63eeb423fbd27a81943"
         },
         {
           "path": "layer0/bank-0.f32",
@@ -99,82 +87,82 @@
         {
           "path": "layer0/ffn_inp-0.f32",
           "size_bytes": 9216,
-          "sha256": "11256b8bfcde4f0b2d6cea14c5cd780c935bd8212bdb3054d60284437aa01cd0"
+          "sha256": "6fa5f5e04ce96123033ae1984a6107bfd7d3a6ce9c44f63eeb423fbd27a81943"
         },
         {
           "path": "layer0/ffn_moe_down-0.f32",
           "size_bytes": 73728,
-          "sha256": "90f63e857c1e6daaf17ff7f1db6a0ac65c3c5bf0e34e38aa9b7139c5b13f1d41"
+          "sha256": "14be42a7e20107a39269003ff70b375d58e40a2070b3812094df41bc3a31006f"
         },
         {
           "path": "layer0/ffn_moe_gate-0.f32",
           "size_bytes": 36864,
-          "sha256": "b26224d9c7955c9abb7236f613a734197b4c6f20a1c518b934c5685bfd00cc61"
+          "sha256": "840c14f5373c41654b516515a1f8639a1daf71a9e3cec98ec0503b8efc76e5a5"
         },
         {
           "path": "layer0/ffn_moe_logits-0.f32",
           "size_bytes": 512,
-          "sha256": "320d6e7a3a9e5df9f50138cf6387cea2903deff20a7d5f4eb32139094779f7be"
+          "sha256": "bc743e72867b00a0537dd4e2f913e05c56242f6072cdee5708512983fa7dc81f"
         },
         {
           "path": "layer0/ffn_moe_probs_biased-0.f32",
           "size_bytes": 512,
-          "sha256": "3b136c2a57725598eb3eb18da8f5229e4c3ebb34d91f6492068c2424f67c3b4f"
+          "sha256": "df2b09cee6e5e5b2ea45aaa32bcbbfc17916dd5d88e8ec232e9856dc120be472"
         },
         {
           "path": "layer0/ffn_moe_probs-0.f32",
           "size_bytes": 512,
-          "sha256": "320d6e7a3a9e5df9f50138cf6387cea2903deff20a7d5f4eb32139094779f7be"
+          "sha256": "6903f51fb4ff92d8a23a6a7f8be94ff51fe7be3329d79d2f402d2dcc260e2ae4"
         },
         {
           "path": "layer0/ffn_moe_situ-0.f32",
           "size_bytes": 36864,
-          "sha256": "cf4c1a58defa1c428e5fef1f75bc4eec472200e1943c3cfb95a7ae8946f34576"
+          "sha256": "188cca2561a944467b3beaae7c4561acc4ad28260cf05036bc0856788a8d4613"
         },
         {
           "path": "layer0/ffn_moe_up-0.f32",
           "size_bytes": 36864,
-          "sha256": "88eb38527b67db210d31591bb3e29124c378e03a8c9de076716b0f17a55f3638"
+          "sha256": "563faf1ac1bb3889a8909c2dbdfa2ec041d2a9cbf7c6b0fb935fa66837a24aff"
         },
         {
           "path": "layer0/ffn_moe_weights_norm-0.f32",
           "size_bytes": 32,
-          "sha256": "2fe9296ff25fd43b42430f42420ec5d2b9375bccee5873fce00ad5cb04f5c662"
+          "sha256": "e193ab781e5f0f4a94b2254014b708a65aceb674a2ead23dd9cb8cd9d9abaef6"
         },
         {
           "path": "layer0/ffn_moe_weights_scaled-0.f32",
           "size_bytes": 32,
-          "sha256": "3fbdfc71fcb5938371ce6a616a18104551657f7cb1054b5950e18c676dd30a32"
+          "sha256": "6668d9a3bcdb15223578870cfa04eed9c862e5cbf75ad50243165017f4aa7bef"
         },
         {
           "path": "layer0/ffn_moe_weights-0.f32",
           "size_bytes": 32,
-          "sha256": "ab8d4e5a51a297d0379b3cc43f927a35a3fd3648344b2995b7f139d1c2851ad1"
+          "sha256": "6938260a7ba106d6fdcaf21198381d11f95d01401b2d7cb8e925e24580c447c9"
         },
         {
           "path": "layer0/ffn_norm-0.f32",
           "size_bytes": 9216,
-          "sha256": "0a4e64605461918557e6a27252e1f3846d88956f7df9bb21d84e0e6dc4a8f2e5"
+          "sha256": "03d02816fb250ca7f776a7293c7c2d7a4bcd4c70b2ca41efc7f07097e7f2646f"
         },
         {
           "path": "layer0/ffn_out_pre_conv-0.f32",
           "size_bytes": 9216,
-          "sha256": "8de8536a032e5f68708dc1f688cf456c697fb0a4f4c6f9db5a1b665c1f326931"
+          "sha256": "3ec91ad7fd45c2c0bbaa6810fbbc7cff5b51560d8e682ab27d03adb49d6cb303"
         },
         {
           "path": "layer0/ffn_out-0.f32",
           "size_bytes": 9216,
-          "sha256": "8de8536a032e5f68708dc1f688cf456c697fb0a4f4c6f9db5a1b665c1f326931"
+          "sha256": "b4f05e9639fc5142763ccf557573df85d2ff758feee76504b0716369f7a27a49"
         },
         {
           "path": "layer0/index.txt",
-          "size_bytes": 789,
-          "sha256": "fc12105527c11998650c8915065c0af4f193c65da4f4fcb4b3f117b98106e028"
+          "size_bytes": 729,
+          "sha256": "e02f6cc539ed6ef8c7f3a678b0accf763450d20fb9e038ac89f37711fab4ff9c"
         },
         {
           "path": "layer0/Kcur-0.f32",
           "size_bytes": 4096,
-          "sha256": "a7b1f30634bb467a444b34615e52203e37e42ba85ffc8413719f67f6f979d0dd"
+          "sha256": "8dc192d8163b5f437f17860244088ff7ff3a7b1da7eab1c46435850f9816a417"
         },
         {
           "path": "layer0/l_inp-0.f32",
@@ -189,17 +177,17 @@
         {
           "path": "layer0/Qcur-0.f32",
           "size_bytes": 12288,
-          "sha256": "39099a114f340c743cc1dd6903d124c1212cc3b43944a600406519c5879b47be"
+          "sha256": "add5b9331127a753c39e1cea849779ae78cd7d11ee2df44aa11d9575654b41a1"
         },
         {
           "path": "layer0/Rcur-0.f32",
           "size_bytes": 1536,
-          "sha256": "4322d02b118275533c49838bcc82df3cec4fe93feb12e989bbb757b98a161cab"
+          "sha256": "4e7de9cc74c4733510dd776859351e1dd9e8e227eec4bd98b39e7cac77f54fd5"
         },
         {
           "path": "layer0/Vcur-0.f32",
           "size_bytes": 4096,
-          "sha256": "68aea2259b7cdccc01dbeb53a5a3f5c71c1899e813beec5057dc09bde6230a03"
+          "sha256": "12c2692e9a23807c50b6e8967724e74ac813759f14f7d5efa43b0b03aab87b0d"
         },
         {
           "path": "ref_layer_00.f32",

@@ -11,10 +11,10 @@ index 39f802d..f10ecc2 100644
      add_subdirectory(simple)
      add_subdirectory(simple-chat)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 54b30f8..b77fa82 100644
+index 54b30f8..2a8a4c8 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -17,6 +17,8 @@
+@@ -17,12 +17,16 @@
  #include <algorithm>
  #include <cinttypes>
  #include <cmath>
@@ -23,135 +23,190 @@ index 54b30f8..b77fa82 100644
  #include <cstring>
  #include <limits>
  #include <stdexcept>
-@@ -1840,6 +1842,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
-     } else {
-         gf_res_prev_active = nullptr;
-         res->reset();
-+        inkling_dump.clear();
+ #include <string>
+ #include <unordered_map>
  
++static void inkling_dump_flush(llm_graph_result * res, ggml_backend_sched_t sched, const char * dir);
++
+ //
+ // llama_context
+ //
+@@ -1844,6 +1848,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          ggml_backend_sched_reset(sched.get());
          ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
-@@ -1882,6 +1885,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+ 
++        res->inkling_dump_enable = getenv("LLAMA_INKLING_DUMP_DIR") != nullptr;
++
+         //const auto t_start_us = ggml_time_us();
+ 
+         gf = model.build_graph(gparams);
+@@ -1882,6 +1888,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
-+    // INK-059: env-gated layer-0 substage dump (synchronizes, then writes f32)
-+    if (getenv("LLAMA_INKLING_DUMP_DIR") != nullptr) {
-+        inkling_dump_flush();
++    // INK-059: write the materialized stage snapshots (distinct graph outputs).
++    if (const char * dump_dir = getenv("LLAMA_INKLING_DUMP_DIR")) {
++        inkling_dump_flush(res, sched.get(), dump_dir);
 +    }
 +
      ret = GGML_STATUS_SUCCESS;
  
      return res;
-@@ -3287,6 +3295,27 @@ llm_graph_cb llama_context::graph_get_cb() const {
+@@ -3287,6 +3298,7 @@ llm_graph_cb llama_context::graph_get_cb() const {
              ggml_set_name(cur, name);
          }
  
-+        // INK-059: record layer-0 substages for the pass-0 reference dump. Only
-+        // names the Inkling graph emits; the values are copied after compute.
-+        if (il == 0 && cur != nullptr && getenv("LLAMA_INKLING_DUMP_DIR") != nullptr) {
-+            static const char * wanted[] = {
-+                "l_inp", "attn_in_q", "attn_in_k", "attn_in_v",
-+                "Qcur", "Kcur", "Vcur", "Rcur",
-+                "attn_out_pre_conv", "attn_out",
-+                "ffn_inp", "ffn_norm",
-+                "ffn_moe_logits", "ffn_moe_probs", "ffn_moe_probs_biased",
-+                "ffn_moe_weights", "ffn_moe_weights_norm", "ffn_moe_weights_scaled",
-+                "ffn_moe_gate", "ffn_moe_up", "ffn_moe_situ", "ffn_moe_down",
-+                "ffn_out_pre_conv", "ffn_out", "l_out", "bank",
-+            };
-+            for (const char * w : wanted) {
-+                if (strcmp(name, w) == 0) {
-+                    inkling_dump.emplace_back(std::string(name) + "-" + std::to_string(il), cur);
-+                    break;
-+                }
-+            }
-+        }
 +
          // - norm may be automatically assigned to the backend of the previous layer, increasing data transfer between backends
          // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
          // FIXME: fix in ggml_backend_sched
-@@ -3306,6 +3335,65 @@ llm_graph_cb llama_context::graph_get_cb() const {
+@@ -3306,6 +3318,64 @@ llm_graph_cb llama_context::graph_get_cb() const {
      };
  }
  
-+// INK-059: after a synchronous compute, write the recorded layer-0 substage
-+// tensors (last token slice, f32) and an index of their shapes.
-+void llama_context::inkling_dump_flush() {
-+    const char * dir = getenv("LLAMA_INKLING_DUMP_DIR");
-+    if (!dir || inkling_dump.empty()) {
-+        return;
++// INK-059: immediate snapshot of one tensor (last-token slice, f32) plus an
++// index line. Called from the scheduler eval callback right after the node is
++// computed, before any later node can reuse its buffer.
++static bool inkling_dump_write_tensor(const char * dir, ggml_tensor * t, const char * out_name) {
++    if (t == nullptr || t->type != GGML_TYPE_F32) {
++        return false;
 +    }
-+    ggml_backend_sched_synchronize(sched.get());
-+    const std::string base(dir);
-+    FILE * idx = fopen((base + "/index.txt").c_str(), "wb");
-+    if (!idx) {
-+        LLAMA_LOG_ERROR("%s: cannot write %s/index.txt\n", __func__, dir);
-+        return;
++    const int nd = ggml_n_dims(t);
++    if (nd < 1) {
++        return false;
 +    }
-+    for (const auto & e : inkling_dump) {
-+        ggml_tensor * t = e.second;
-+        if (t == nullptr || t->type != GGML_TYPE_F32) {
-+            continue;
-+        }
-+        const int nd = ggml_n_dims(t);
-+        if (nd < 1) {
-+            continue;
-+        }
-+        ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched.get(), t);
-+        if (backend == nullptr) {
-+            continue;
-+        }
-+        (void) backend;
-+        // dstor/view tensors keep absolute strides; read through the tensor view
-+        const int64_t n0 = t->ne[0];
-+        const int64_t n1 = nd > 2 ? t->ne[1] : 1;
-+        const int64_t n2 = nd > 3 ? t->ne[2] : 1;
-+        const int64_t tok = t->ne[nd - 1]; // token dimension is always last for these tensors
-+        std::vector<float> buf((size_t)(n0 * n1 * n2));
-+        for (int64_t i2 = 0; i2 < n2; ++i2) {
-+            for (int64_t i1 = 0; i1 < n1; ++i1) {
-+                const size_t off = (size_t) i1 * t->nb[1] + (size_t) i2 * t->nb[2] +
-+                                   (size_t)(tok - 1) * t->nb[nd - 1];
-+                if (off + (size_t) n0 * sizeof(float) > ggml_nbytes(t)) {
-+                    continue;
-+                }
-+                ggml_backend_tensor_get(t, buf.data() + (size_t)(i2 * n1 + i1) * n0, off,
-+                                        (size_t) n0 * sizeof(float));
++    const int64_t n0 = t->ne[0];
++    const int64_t n1 = nd > 2 ? t->ne[1] : 1;
++    const int64_t n2 = nd > 3 ? t->ne[2] : 1;
++    const int64_t tok = nd > 1 ? t->ne[nd - 1] : 1; // token dimension (1-D = single row)
++    std::vector<float> buf((size_t)(n0 * n1 * n2));
++    for (int64_t i2 = 0; i2 < n2; ++i2) {
++        for (int64_t i1 = 0; i1 < n1; ++i1) {
++            const size_t off = (size_t) i1 * t->nb[1] + (size_t) i2 * t->nb[2] +
++                               (size_t)(tok - 1) * t->nb[nd - 1];
++            if (off + (size_t) n0 * sizeof(float) > ggml_nbytes(t)) {
++                return false;
 +            }
++            ggml_backend_tensor_get(t, buf.data() + (size_t)(i2 * n1 + i1) * n0, off,
++                                    (size_t) n0 * sizeof(float));
 +        }
-+        const std::string fn = base + "/" + e.first + ".f32";
-+        FILE * f = fopen(fn.c_str(), "wb");
-+        if (!f) {
-+            continue;
-+        }
-+        fwrite(buf.data(), sizeof(float), buf.size(), f);
-+        fclose(f);
-+        fprintf(idx, "%s %d %lld %lld %lld %lld %zu\n", e.first.c_str(), nd,
-+                (long long) n0, (long long) n1, (long long) n2, (long long) tok, buf.size());
 +    }
-+    fclose(idx);
-+    inkling_dump.clear();
++    const std::string base(dir);
++    const std::string fn = base + "/" + out_name + ".f32";
++    FILE * f = fopen(fn.c_str(), "wb");
++    if (!f) {
++        return false;
++    }
++    fwrite(buf.data(), sizeof(float), buf.size(), f);
++    fclose(f);
++    FILE * idx = fopen((base + "/index.txt").c_str(), "ab");
++    if (idx) {
++        fprintf(idx, "%s %d %lld %lld %lld %lld %zu\n", out_name, nd,
++                (long long) n0, (long long) n1, (long long) n2, (long long) tok, buf.size());
++        fclose(idx);
++    }
++    return true;
++}
++
++static void inkling_dump_flush(llm_graph_result * res, ggml_backend_sched_t sched, const char * dir) {
++    if (res == nullptr || dir == nullptr) {
++        return;
++    }
++    FILE * idx = fopen((std::string(dir) + "/index.txt").c_str(), "wb");
++    if (idx) {
++        fclose(idx);
++    }
++    ggml_backend_sched_synchronize(sched);
++    for (const auto & e : res->inkling_snaps) {
++        inkling_dump_write_tensor(dir, e.first, e.second.c_str());
++    }
 +}
 +
  //
  // state save/load
  //
-diff --git a/src/llama-context.h b/src/llama-context.h
-index e7ababe..dec2998 100644
---- a/src/llama-context.h
-+++ b/src/llama-context.h
-@@ -300,6 +300,10 @@ private:
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index e14fd2a..7702ab4 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -21,8 +21,10 @@
+ #include <cmath>
+ #include <algorithm>
+ #include <array>
++#include <cstdlib>
+ #include <cstring>
+ #include <numeric>
++#include <string>
+ #include <random>
+ #include <sstream>
+ #include <string>
+@@ -1630,6 +1632,9 @@ void llm_graph_result::reset() {
+     t_layer_inp.resize(LLAMA_MAX_LAYERS + 1);
+     std::fill(t_layer_inp.begin(), t_layer_inp.end(), nullptr);
  
-     llm_graph_cb graph_get_cb() const;
- 
-+    // INK-059: env-gated layer-0 substage dump (name -> tensor)
-+    mutable std::vector<std::pair<std::string, ggml_tensor *>> inkling_dump;
-+    void inkling_dump_flush();
++    inkling_snaps.clear();
++    inkling_dump_enable = false;
 +
-     // parameters defining the backend scheduler instance
-     struct sched_params {
-         size_t max_nodes  = 0;
+     t_sampled.clear();
+     t_sampled_probs.clear();
+     t_sampled_logits.clear();
+@@ -1815,6 +1820,41 @@ void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
+     if (cb_func) {
+         cb_func(ubatch, cur, name, il);
+     }
++
++    // INK-059: materialize a true copy of each pass-0 stage. The copy is a
++    // distinct graph output, so later buffer reuse cannot alias it; the host
++    // write happens after compute from these snapshots.
++    if (cur != nullptr && res != nullptr && res->inkling_dump_enable) {
++        std::string label;
++        if (strcmp(name, "result_norm") == 0) {
++            label = "out_norm";
++        } else if (il >= 0 && strncmp(name, "l_inp", 5) == 0) {
++            label = std::string(name) + "-" + std::to_string(il);
++        } else if (il == 0) {
++            static const char * const stages[] = {
++                "attn_in_q", "Qcur", "Kcur", "Vcur", "Rcur",
++                "attn_out_pre_conv", "attn_out", "bank",
++                "ffn_inp", "ffn_norm",
++                "ffn_moe_logits", "ffn_moe_probs", "ffn_moe_probs_biased",
++                "ffn_moe_weights", "ffn_moe_weights_norm", "ffn_moe_weights_scaled",
++                "ffn_moe_gate", "ffn_moe_up", "ffn_moe_situ", "ffn_moe_down",
++                "ffn_out_pre_conv", "ffn_out", "l_out",
++            };
++            for (const char * s : stages) {
++                if (strcmp(name, s) == 0) {
++                    label = std::string(name) + "-0";
++                    break;
++                }
++            }
++        }
++        if (!label.empty()) {
++            ggml_tensor * snap = ggml_dup(ctx0, cur);
++            ggml_set_name(snap, label.c_str());
++            ggml_set_output(snap);
++            ggml_build_forward_expand(gf, snap);
++            res->inkling_snaps.emplace_back(snap, label);
++        }
++    }
+ }
+ 
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 4406399..a4f68c6 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1065,6 +1065,10 @@ public:
+ 
+     std::vector<ggml_tensor *> t_layer_inp;
+ 
++    // INK-059: explicit graph snapshots (copy tensors) for the pass-0 dump.
++    bool inkling_dump_enable = false;
++    std::vector<std::pair<ggml_tensor *, std::string>> inkling_snaps;
++
+     std::vector<ggml_tensor *> t_sampled;
+     std::vector<ggml_tensor *> t_sampled_probs;
+     std::vector<ggml_tensor *> t_sampled_logits;
 diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
 index 6d6732f..2b3ef0a 100644
 --- a/src/models/inkling2-loop.cpp
