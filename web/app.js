@@ -294,7 +294,7 @@
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));

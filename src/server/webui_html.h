@@ -373,6 +373,17 @@ body.dark .tag{color:#6e7b8b}
 body.dark .made-by{background:linear-gradient(135deg,rgba(47,129,247,.12),rgba(8,145,178,.10));border-color:#21262d}
 body.dark .fc-txt b{color:#c7d2e0}
 
+.empty-brand{
+  display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
+  border:1px solid var(--line);border-radius:999px;text-decoration:none;
+  font-size:11px;font-weight:800;letter-spacing:.16em;color:var(--muted);
+  background:rgba(47,129,247,.07);transition:border-color .16s,color .16s,transform .16s;
+}
+.empty-brand:hover{border-color:rgba(47,129,247,.55);color:var(--ink-2);transform:translateY(-1px)}
+.empty-brand .fc-mark{width:20px;height:20px;flex:0 0 20px;border-radius:6px;font-size:11px;box-shadow:none}
+.empty-brand em{font-style:normal;font-weight:500;letter-spacing:0;text-transform:none;color:var(--muted)}
+body.dark .empty-brand{background:rgba(47,129,247,.12);border-color:#21262d}
+
 /* ---------------- scrollbars ---------------- */
 *{scrollbar-width:thin;scrollbar-color:#2a3644 transparent}
 *::-webkit-scrollbar{width:10px;height:10px}
@@ -550,7 +561,8 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
 
     <div class="models-dir-row">
-      <label class="field grow">
+)HTML"
+R"HTML(      <label class="field grow">
         <span data-i18n="modelsDir">Models folder</span>
         <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
       </label>
@@ -570,8 +582,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
 
     <div class="sheet-actions">
-)HTML"
-R"HTML(      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
+      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
       <button id="loadModel" data-i18n="load">Load model</button>
     </div>
 
@@ -791,7 +802,8 @@ R"HTML(      <button class="ghost" id="refreshModels" data-i18n="refresh">Refres
     const c = { id: uid(), msgs: [], updated: Date.now(), title: '' };
     chats.unshift(c);
     active = c.id;
-    chatQuery = '';
+)HTML"
+R"HTML(    chatQuery = '';
     const search = $('#chatSearch');
     if (search) search.value = '';
     saveChats(); renderList(); renderChat(); $('#input').focus();
@@ -811,8 +823,7 @@ R"HTML(      <button class="ghost" id="refreshModels" data-i18n="refresh">Refres
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
     });
-)HTML"
-R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
+    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
 
     if (!shown.length) {
       if (q) {
@@ -911,7 +922,7 @@ R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().inclu
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -1064,7 +1075,8 @@ R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().inclu
         }
       }
     } catch (e) {
-      setLoading(false);
+)HTML"
+R"HTML(      setLoading(false);
       toast(L().loadFailed + ' ' + e.message, true);
       await loadModels();
       return false;
@@ -1091,8 +1103,7 @@ R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().inclu
       models = [];
       renderModels(true);
       return null;
-)HTML"
-R"HTML(    }
+    }
   }
 
   function renderModels(err) {
@@ -1330,7 +1341,8 @@ R"HTML(    }
   function enabledTools() {
     const t = settings.tools || {};
     return [
-      t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
+)HTML"
+R"HTML(      t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
       t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
@@ -1342,8 +1354,7 @@ R"HTML(    }
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
     const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
     const withTimeout = () => (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
-)HTML"
-R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
+      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
       : sig;
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
@@ -1568,7 +1579,8 @@ R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortS
     const el = $('#chat').lastElementChild;
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     ctrl = new AbortController();
-    if (el) el.classList.add('streaming');
+)HTML"
+R"HTML(    if (el) el.classList.add('streaming');
 
     try {
       if (settings.raw) await streamOnce(c, assistant, el);
@@ -1597,8 +1609,7 @@ R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortS
     $('#toolFetch').checked = !!tl.fetch;
     $('#toolSearch').checked = !!tl.search;
     $('#toolTime').checked = !!tl.time;
-)HTML"
-R"HTML(    $('#anim').checked = settings.anim !== false;
+    $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
     document.body.classList.toggle('dark', settings.theme !== 'light');

@@ -359,6 +359,17 @@ body.dark .tag{color:#6e7b8b}
 body.dark .made-by{background:linear-gradient(135deg,rgba(47,129,247,.12),rgba(8,145,178,.10));border-color:#21262d}
 body.dark .fc-txt b{color:#c7d2e0}
 
+.empty-brand{
+  display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
+  border:1px solid var(--line);border-radius:999px;text-decoration:none;
+  font-size:11px;font-weight:800;letter-spacing:.16em;color:var(--muted);
+  background:rgba(47,129,247,.07);transition:border-color .16s,color .16s,transform .16s;
+}
+.empty-brand:hover{border-color:rgba(47,129,247,.55);color:var(--ink-2);transform:translateY(-1px)}
+.empty-brand .fc-mark{width:20px;height:20px;flex:0 0 20px;border-radius:6px;font-size:11px;box-shadow:none}
+.empty-brand em{font-style:normal;font-weight:500;letter-spacing:0;text-transform:none;color:var(--muted)}
+body.dark .empty-brand{background:rgba(47,129,247,.12);border-color:#21262d}
+
 /* ---------------- scrollbars ---------------- */
 *{scrollbar-width:thin;scrollbar-color:#2a3644 transparent}
 *::-webkit-scrollbar{width:10px;height:10px}
