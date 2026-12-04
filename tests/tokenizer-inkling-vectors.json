@@ -1,0 +1,291 @@
+{
+  "schema_version": 1,
+  "kind": "aultrai-tokenizer-unit-vectors",
+  "model": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+  "pre_tokenizer": "inkling2",
+  "add_bos": false,
+  "ignore_merges": true,
+  "clean_spaces": false,
+  "note": "Expected ids come from tests/reference/inkling fixtures (llama.cpp) or from gguf_fixtures.py, the independent reconstruction of the pinned inkling2/GPT4O tokenizer. Never edit ids by hand.",
+  "vectors": [
+    {
+      "id": "ascii-capital",
+      "text": "The capital of France is",
+      "purpose": "plain ASCII",
+      "ids": [
+        371,
+        151451,
+        149879,
+        151194,
+        149884
+      ],
+      "source": "llama.cpp fixture P1"
+    },
+    {
+      "id": "slovak-precomposed",
+      "text": "Pr\u00edli\u0161 \u017elt\u00fd k\u00f4\u0148 \u00fap\u011bl \u010f\u00e1belsk\u00e9 \u00f3dy.",
+      "purpose": "Slovak diacritics (precomposed)",
+      "ids": [
+        1925,
+        5219,
+        88154,
+        151270,
+        927,
+        5183,
+        149970,
+        5174,
+        5322,
+        220,
+        72375,
+        78461,
+        220,
+        5265,
+        5156,
+        1232,
+        77623,
+        152707,
+        1971,
+        13
+      ],
+      "source": "llama.cpp fixture P3"
+    },
+    {
+      "id": "emoji-family",
+      "text": "family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66 emoji",
+      "purpose": "emoji ZWJ sequence",
+      "ids": [
+        58276,
+        220,
+        75157,
+        70363,
+        74269,
+        70363,
+        87292,
+        70363,
+        87862,
+        220,
+        40688
+      ],
+      "source": "llama.cpp fixture P20"
+    },
+    {
+      "id": "code-indent",
+      "text": "def fib(n):\n    if n < 2: return n\n    return",
+      "purpose": "code indentation and newlines",
+      "ids": [
+        1719,
+        172281,
+        7,
+        77,
+        8,
+        25,
+        198,
+        149862,
+        150003,
+        149934,
+        196982,
+        220,
+        17,
+        25,
+        150583,
+        149934,
+        198,
+        149862,
+        150583
+      ],
+      "source": "llama.cpp fixture P2"
+    },
+    {
+      "id": "spaces-only",
+      "text": "    ",
+      "purpose": "repeated spaces only",
+      "ids": [
+        149860
+      ],
+      "source": "llama.cpp fixture P17"
+    },
+    {
+      "id": "numbers-1-5",
+      "text": "1 12 123 1234 12345",
+      "purpose": "digit groups 1..5",
+      "ids": [
+        16,
+        220,
+        68040,
+        220,
+        70904,
+        220,
+        70904,
+        19,
+        220,
+        70904,
+        68358
+      ],
+      "source": "llama.cpp fixture P15"
+    },
+    {
+      "id": "newlines-only",
+      "text": "\n\n\n",
+      "purpose": "newlines only",
+      "ids": [
+        68019
+      ],
+      "source": "llama.cpp fixture P16"
+    },
+    {
+      "id": "contractions",
+      "text": "It's John's book, isn't it?",
+      "purpose": "ASCII contractions",
+      "ids": [
+        1256,
+        6,
+        82,
+        151754,
+        6,
+        82,
+        151052,
+        11,
+        155674,
+        6,
+        83,
+        149921,
+        30
+      ],
+      "source": "llama.cpp fixture P6"
+    },
+    {
+      "id": "ascii-hello",
+      "text": "Hello, world!",
+      "purpose": "plain ASCII punctuation",
+      "ids": [
+        32269,
+        11,
+        150770,
+        0
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "slovak-decomposed",
+      "text": "Pri\u0301lis\u030c",
+      "purpose": "Slovak diacritics as base letter + combining mark",
+      "ids": [
+        3201,
+        69195,
+        33880,
+        137936
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "emoji-single",
+      "text": "\ud83d\ude42",
+      "purpose": "single emoji (multi-byte UTF-8)",
+      "ids": [
+        104523
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "spaces-inline",
+      "text": "a   b",
+      "purpose": "repeated spaces between words",
+      "ids": [
+        64,
+        149859,
+        149963
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "long-merge",
+      "text": "internationalization",
+      "purpose": "long BPE merge chain",
+      "ids": [
+        74841,
+        68665
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "ignore-merges-ascii",
+      "text": "Aleksandr",
+      "purpose": "whole-word vocab hit: BPE would split without ignore_merges",
+      "ids": [
+        49919
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "ignore-merges-diacritic",
+      "text": "Geb\u00e4ude",
+      "purpose": "whole-word vocab hit with a diacritic",
+      "ids": [
+        102057
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "ignore-merges-repeated",
+      "text": "chffff",
+      "purpose": "whole-word vocab hit with repeated merges",
+      "ids": [
+        37812
+      ],
+      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+    },
+    {
+      "id": "special-message",
+      "text": "<|message_user|>hi<|end_message|>",
+      "purpose": "control tokens adjacent to text (no spaces)",
+      "ids": [
+        200000,
+        1910,
+        200010
+      ],
+      "source": "GGUF token_type + metadata BPE"
+    },
+    {
+      "id": "special-inline",
+      "text": "a<|content_text|>b",
+      "purpose": "control token embedded in a word",
+      "ids": [
+        64,
+        200004,
+        65
+      ],
+      "source": "GGUF token_type + metadata BPE"
+    },
+    {
+      "id": "special-eot-spaced",
+      "text": "x <|endoftext|> y",
+      "purpose": "control token surrounded by spaces",
+      "ids": [
+        87,
+        220,
+        199999,
+        149889
+      ],
+      "source": "GGUF token_type + metadata BPE"
+    },
+    {
+      "id": "punct-combining-mark",
+      "text": "!\u0301",
+      "purpose": "punctuation followed by a combining mark (INK-010 architect follow-up)",
+      "ids": [
+        0,
+        69195
+      ],
+      "source": "llama.cpp /tokenize (pinned 017c3a7, 2026-12-04)"
+    },
+    {
+      "id": "standalone-combining-mark",
+      "text": "\u0301",
+      "purpose": "standalone combining mark with no base character",
+      "ids": [
+        69195
+      ],
+      "source": "llama.cpp /tokenize (pinned 017c3a7, 2026-12-04)"
+    }
+  ]
+}
