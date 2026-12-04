@@ -1,0 +1,25 @@
+#version 450
+// logscale - Inkling full-attention position scale (design §5.2).
+//
+//   tau(pos) = 1 + alpha * log(max(1, (pos + 1) / floor))
+//
+// One invocation per token row; pos = dyn[0] + row (decode M=1, prefill rows).
+// The graph multiplies Q and R by tau on full-attention layers only.
+layout(local_size_x = 64) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint out_off;     // act: one tau per row
+    uint alpha_bits;  // f32 bits of log_scale_alpha
+    uint floor_val;   // log_scale_floor (e.g. 8192)
+    uint rows;
+} pc;
+
+void main() {
+    const uint row = gl_GlobalInvocationID.x;
+    if (row >= pc.rows) return;
+    const uint pos = dyn[0] + row;
+    const float x = max(1.0, float(pos + 1u) / float(pc.floor_val));
+    act[pc.out_off + row] = 1.0 + uintBitsToFloat(pc.alpha_bits) * log(x);
+}
