@@ -149,6 +149,7 @@ public:
     void selftest_lfm_shortconv();
     void selftest_lfm_route();
     void selftest_lfm_moe();
+    void selftest_inkling();
     VkPipeline gemv_pipe(uint8_t fmt) const;
     VkPipeline moe_pipe_decode(uint8_t fmt) const;
     VkPipeline moe_pipe_batch(uint8_t fmt) const;
