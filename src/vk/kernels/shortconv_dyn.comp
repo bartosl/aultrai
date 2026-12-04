@@ -1,0 +1,71 @@
+#version 450
+// Inkling-2 dynamic 4-tap causal short convolution (llama.cpp graph::convolve +
+// ggml_ssm_conv). One thread per channel, one workgroup covers 256 channels.
+//
+//   hist = [x[t-(k-1) .. x[t-1]] from state] ++ x[t]
+//   y[t] = cur[t] + sum_{j=0..k-1} w[ch][j] * hist[j]      (j=0 oldest)
+//   if dyn: y[t] += sum_{lag=0..k-1} tap[token][head][lag] * hist[k-1-lag]
+//           (lag=0 is the current token, as llama.cpp's dynamic views)
+//   out[t] = y[t] * scale
+//
+// State is [k-1][state_stride] time-major, oldest first; state_off already
+// includes the slot base and the channel-group offset (K/V/attn/FFN).
+// k is 4 for Inkling; the local history supports k <= 8.
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;       // [ntok][nch] input rows (cur)
+    uint out_off;      // [ntok][nch] output rows
+    uint w_off;        // wf float offset of [nch][k] taps (tap 0 = oldest)
+    uint state_off;    // act float offset of [k-1][state_stride], oldest first
+    uint dyn_off;      // act float offset of [ntok][n_heads][k], or 0xFFFFFFFF
+    uint ntok;         // rows to process
+    uint nch;          // channels in this conv
+    uint k;            // kernel width (4 for Inkling)
+    uint n_heads;      // dynamic taps: heads (K/V: 8)
+    uint head_dim;     // channels per head (nch / n_heads)
+    uint scale_bits;   // float bits of 1/sqrt((dyn?2:1)*k + 1)
+    uint state_stride; // floats between history rows (6656 in production)
+} pc;
+
+void main() {
+    uint ch = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+    if (ch >= pc.nch) return;
+
+    const uint k = pc.k;
+    const bool has_dyn = pc.dyn_off != 0xFFFFFFFFu;
+    const float scale = uintBitsToFloat(pc.scale_bits);
+    const uint head = (pc.head_dim != 0u) ? (ch / pc.head_dim) : 0u;
+
+    float st[8];
+    for (uint j = 0u; j + 1u < k; ++j)
+        st[j] = act[pc.state_off + j * pc.state_stride + ch];
+
+    const uint wb = pc.w_off + ch * k;
+    for (uint t = 0u; t < pc.ntok; ++t) {
+        const float cur = act[pc.in_off + t * pc.nch + ch];
+        float y = cur;
+        for (uint j = 0u; j + 1u < k; ++j) y += wf[wb + j] * st[j];
+        y += wf[wb + k - 1u] * cur;
+
+        if (has_dyn) {
+            const uint db = pc.dyn_off + (t * pc.n_heads + head) * k;
+            for (uint lag = 0u; lag < k; ++lag) {
+                const uint idx = k - 1u - lag;
+                const float xv = (idx == k - 1u) ? cur : st[idx];
+                y += act[db + lag] * xv;
+            }
+        }
+
+        act[pc.out_off + t * pc.nch + ch] = y * scale;
+
+        for (uint j = 0u; j + 2u < k; ++j) st[j] = st[j + 1u];
+        st[k - 2u] = cur;
+    }
+
+    for (uint j = 0u; j + 1u < k; ++j)
+        act[pc.state_off + j * pc.state_stride + ch] = st[j];
+}
