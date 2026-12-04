@@ -16,6 +16,8 @@ struct ToolCallOut {
 bool parse_xml_tool_call(const std::string& body, ToolCallOut& out);
 bool parse_json_tool_call(const std::string& body, ToolCallOut& out);
 bool parse_tool_call(const std::string& body, ToolCallOut& out);
+// Inkling: optional visible name prefix + {"name":..,"args":{..}}; args must object.
+bool parse_inkling_tool_call(const std::string& body, ToolCallOut& out);
 std::string render_tools_xml(const std::vector<ToolSpec>& tools);
 std::string render_tools_json(const std::vector<ToolSpec>& tools);
 std::string system_block_with_tools(const std::string& sys, const std::vector<ToolSpec>& tools, bool xml);

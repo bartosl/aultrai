@@ -7,6 +7,7 @@
 // Run:   build\chat\chat_render_test.exe [model.gguf] [chat-cases.json]
 #include "gguf.h"
 #include "server/json.h"
+#include "server/tools.h"
 #include "tokenizer.h"
 
 #include <algorithm>
@@ -147,6 +148,15 @@ static bool throws(const Tokenizer& tok, const std::vector<ChatMsg>& msgs,
         return true;
     }
     return false;
+}
+
+static void parse_check(const std::string& name, const std::string& body, bool want_ok,
+                        const std::string& want_name = "", const std::string& want_args = "") {
+    ToolCallOut out;
+    const bool ok = parse_inkling_tool_call(body, out);
+    const bool good = ok == want_ok && (!ok || (out.name == want_name && out.arguments == want_args));
+    check(good, name, want_ok ? (want_name + " " + want_args) : "false",
+          ok ? (out.name + " " + out.arguments) : "false");
 }
 
 int main(int argc, char** argv) {
@@ -297,6 +307,51 @@ int main(int argc, char** argv) {
         check(render(tok, msgs) == "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|>"
                                    "<|message_user|><|content_text|><|end_message|>",
               "empty user content still renders a text block", "", "");
+    }
+
+    // ---- Inkling tool parser (INK-041) ------------------------------------
+    parse_check("tool json", R"({"name":"get_weather","args":{"city":"Bratislava"}})", true,
+                "get_weather", R"({"city":"Bratislava"})");
+    parse_check("tool json with visible name prefix",
+                R"(get_weather{"name":"get_weather","args":{"city":"Bratislava"}})", true,
+                "get_weather", R"({"city":"Bratislava"})");
+    parse_check("tool no args", R"({"name":"ping","args":{}})", true, "ping", "{}");
+    parse_check("tool numeric and string args", R"({"name":"f","args":{"n":3,"s":"a\"b"}})", true,
+                "f", R"({"n":3,"s":"a\"b"})");
+    parse_check("tool malformed json", R"({"name":"f","args":)", false);
+    parse_check("tool missing name", R"({"args":{}})", false);
+    parse_check("tool args must be object", R"({"name":"f","args":[1]})", false);
+    parse_check("tool prefix mismatch", R"(other{"name":"f","args":{}})", false);
+    parse_check("tool prose prefix", R"(I will call f{"name":"f","args":{}})", false);
+
+    {
+        ChatMsg u;
+        u.role = "user";
+        u.content = "What is the weather in Bratislava?";
+        std::vector<ChatMsg> msgs{u};
+        check(render(tok, msgs, {}).find("tool_declare") == std::string::npos,
+              "empty tools render no tool_declare");
+    }
+    {
+        ChatMsg u, a, t;
+        u.role = "user";
+        u.content = "q";
+        a.role = "assistant";
+        ChatToolCall c;
+        c.name = "get_weather";
+        c.args.push_back({"city", "\"Bratislava\""});
+        a.calls.push_back(c);
+        t.role = "tool";
+        t.name = "get_weather";
+        t.content = "{\"temperature_c\": 12}";
+        std::vector<ChatMsg> msgs{u, a, t};
+        const std::string got = render(tok, msgs);
+        const size_t call = got.find("<|content_invoke_tool_json|>");
+        const size_t end = got.find("<|content_model_end_sampling|>");
+        const size_t tool = got.find("<|message_tool|>get_weather");
+        check(call != std::string::npos && end != std::string::npos && tool != std::string::npos &&
+                  call < end && end < tool,
+              "tool result renders after the assistant call");
     }
 
     printf("\n%s: %d passed, %d failed\n", g_fail ? "CHAT TEST FAIL" : "CHAT TEST PASS", g_pass, g_fail);
