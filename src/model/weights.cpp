@@ -15,6 +15,15 @@
 
 namespace aul {
 
+// Inkling KV/conv slot -> physical layer (design §4): slots 0..n_layers-1 are
+// the physical layers; each extra pass owns one slot per core layer, so
+// slot 24..35 -> 6..17 (pass 1) and 36..47 -> 6..17 (pass 2).
+int inkling_slot_phys(const Engine::Cfg& cfg, int slot) {
+    if (slot < cfg.n_layers) return slot;
+    const int core = cfg.ink.loop_end - cfg.ink.loop_start;
+    return cfg.ink.loop_start + (slot - cfg.n_layers) % core;
+}
+
 struct WqCacheHdr {
     char magic[8];      // "AULTRAIB"
     uint32_t version;   // 2
@@ -339,6 +348,21 @@ void Engine::alloc_buffers() {
         if (kind_[(size_t)i] == LayerKind::SSM) n_ssm++;
         else if (kind_[(size_t)i] == LayerKind::CONV) n_conv++;
         else n_attn++;
+    }
+    // Inkling owns one KV slot per layer visit (48); every other arch keeps one
+    // per attention layer (+ the MTP block when enabled).
+    const uint64_t kv_slots = caps_.inkling ? (uint64_t)cfg.ink.n_cache_slots
+                                            : (uint64_t)(n_attn + (has_mtp_ ? 1 : 0));
+    if (caps_.inkling) {
+        if (cfg.ink.n_cache_slots < cfg.n_layers)
+            fail("inkling: n_cache_slots=%d < n_layers=%d", cfg.ink.n_cache_slots,
+                 cfg.n_layers);
+        for (int s = cfg.n_layers; s < cfg.ink.n_cache_slots; s++) {
+            const int phys = inkling_slot_phys(cfg, s);
+            if (phys < cfg.ink.loop_start || phys >= cfg.ink.loop_end)
+                fail("inkling: slot %d maps to physical layer %d outside the loop core (%d..%d)",
+                     s, phys, cfg.ink.loop_start, cfg.ink.loop_end - 1);
+        }
     }
 
     act_off_.X = 0;
@@ -719,7 +743,7 @@ void Engine::alloc_buffers() {
 
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
          (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
-         (double)n_attn * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2 / 1048576.0,
+         (double)kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2 / 1048576.0,
          (double)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 / 1048576.0,
          act_off_.total * 4.0 / 1048576.0);
 
@@ -741,8 +765,7 @@ void Engine::alloc_buffers() {
                 if (total && ram_budget_bytes_ > total - (1ull << 30))
                     ram_budget_bytes_ = total - (1ull << 30);
             }
-            const uint64_t kv_est = (uint64_t)(n_attn + (has_mtp_ ? 1 : 0)) * cfg.n_kv_heads *
-                                    cfg.ctx * HD * 2 * 2;
+            const uint64_t kv_est = kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2;
             const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
             const uint64_t state_est = (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state *
                                        cfg.ssm_state * 4 * hist;
@@ -829,9 +852,16 @@ void Engine::alloc_buffers() {
     iq3xxs_tbl_ = vk.alloc(sizeof(kIq3xxsTbl), "iq3x");
     memcpy(iq3xxs_tbl_.ptr, kIq3xxsTbl, sizeof(kIq3xxsTbl));
     vk.flush(iq3xxs_tbl_);
-    uint64_t kv_bytes = (uint64_t)(n_attn + (has_mtp_ ? 1 : 0)) * cfg.n_kv_heads * cfg.ctx * HD * 2;
+    uint64_t kv_bytes = kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2;
     kc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "kc");
     vc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "vc");
+    if (caps_.inkling)
+        logi("[mem] inkling: %d cache slots (%d physical + %d loop visits), KV %.1f MiB "
+             "(k+v, %.1f MiB per slot), conv state %.2f MB (%d channels x 3 taps)",
+             cfg.ink.n_cache_slots, cfg.n_layers, cfg.ink.n_cache_slots - cfg.n_layers,
+             2.0 * (double)kv_bytes / 1048576.0,
+             (double)((uint64_t)cfg.n_kv_heads * cfg.ctx * HD * 2) / 1048576.0,
+             (double)sc_state_floats * 4.0 / 1e6, cfg.ink.n_sconv_channels);
 
     // Recurrent state, slot 0 = the running state. On MTP builds the spec verify
     // pass also keeps one copy per verified row (history[k] = state after k rows),

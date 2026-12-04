@@ -64,6 +64,37 @@ int main(int argc, char** argv) {
         failures++;
     }
 
+    // INK-004: 48 KV/conv slots, weights shared. Slot table: 0..23 physical,
+    // 24..35 pass 1, 36..47 pass 2; phys(slot) = loop_start + (slot-24) % core.
+    const int slots = e.cfg.ink.n_cache_slots;
+    const int core = e.cfg.ink.loop_end - e.cfg.ink.loop_start;
+    const uint64_t slot_bytes = (uint64_t)e.cfg.n_kv_heads * (uint64_t)e.cfg.ctx *
+                                (uint64_t)e.cfg.head_dim * 2; // f16 K or V per slot
+    const uint64_t kv_total = 2ull * (uint64_t)slots * slot_bytes;
+    const uint64_t conv_bytes = (uint64_t)slots * 3ull *
+                                (uint64_t)e.cfg.ink.n_sconv_channels * 4ull;
+    if (slots != 48) { printf("FAIL: n_cache_slots=%d, expected 48\n", slots); failures++; }
+    for (int s = 0; s < slots; s++) {
+        const int phys = s < e.cfg.n_layers
+                             ? s
+                             : e.cfg.ink.loop_start + (s - e.cfg.n_layers) % core;
+        if (phys < 0 || phys >= e.cfg.n_layers ||
+            (s >= e.cfg.n_layers && (phys < e.cfg.ink.loop_start || phys >= e.cfg.ink.loop_end))) {
+            printf("FAIL: slot %d maps to physical layer %d\n", s, phys);
+            failures++;
+        }
+        if (s >= 24 && s < 48 && phys != 6 + (s - 24) % 12) {
+            printf("FAIL: reference slot mapping %d -> %d (expected %d)\n", s, phys,
+                   6 + (s - 24) % 12);
+            failures++;
+        }
+    }
+    printf("slots: %d (KV %.1f MiB, %.1f MiB/slot) | conv %llu B (%.2f MB) | "
+           "n_sconv_channels=%d\n",
+           slots, (double)kv_total / 1048576.0, (double)slot_bytes / 1048576.0,
+           (unsigned long long)conv_bytes, (double)conv_bytes / 1e6,
+           e.cfg.ink.n_sconv_channels);
+
     int split_layers = 0;
     for (int i = 0; i < e.cfg.n_layers; i++) {
         const std::string n = "blk." + std::to_string(i) + ".ffn_gate_up_exps.weight";
