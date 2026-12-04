@@ -25,6 +25,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
+                   ",\"reason\":" + jstr(m.reason) +
                    ",\"loaded\":" + (m.name == app.current_model() ? "true" : "false") + "}";
             have_current = have_current || m.name == app.current_model();
         };
@@ -33,10 +34,12 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
         for (auto& m : models)
             if (m.name != app.current_model()) emit(m);
         if (!have_current && !app.current_model().empty()) {
-            // started with --model outside models/ - still advertise it
+            // started with --model outside models/ - still advertise it, and
+            // inspect the loaded path so arch/quant/supported/reason stay real.
             ModelInfo cur;
+            if (!app.model_path.empty()) cur = inspect_model(app.model_path);
             cur.name = app.current_model();
-            cur.supported = true;
+            if (cur.arch.empty()) cur.supported = true;
             emit(cur);
         }
         out += "]}";
