@@ -1,0 +1,97 @@
+#version 450
+// Inkling-2 cross-pass loop control (llama.cpp graph::control):
+//   g   = rms_norm(concat(cur, msg), eps)          (one norm over 2E, no weight)
+//   d   = down @ g                                 [rank]
+//   gain   = tanh(gain_proj @ d)                   [E]
+//   forget = tanh(forget_proj @ d)                 [E]
+//   out = cur - forget*cur + gain*msg = (1-forget)*cur + gain*msg
+// The four controllers (Q/K/V/FFN) only differ by the weight offsets; the caller
+// invokes this kernel once per controller per row. One workgroup per row, 256
+// threads: the 2E norm, the rank-64 down projection, then E gain/forget/outputs.
+// Weights live in wf_: down [2E][rank] (dim0=2E), gain/forget [rank][E] (dim0=rank).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint cur_off;    // [M][E] current state
+    uint msg_off;    // [M][E] cross-pass message
+    uint down_off;   // wf float offset of [2E][rank]
+    uint gain_off;   // wf float offset of [rank][E]
+    uint forget_off; // wf float offset of [rank][E]
+    uint out_off;    // [M][E]
+    uint E;          // embedding width (<= 2304)
+    uint rank;       // gate rank (64)
+    uint M;          // rows
+    uint eps_bits;   // float bits of the RMS eps (1e-6)
+    uint _pad0;
+    uint _pad1;
+} pc;
+
+shared float gate[4608]; // [2E]
+shared float downv[64];  // rank values
+shared float part[8];    // subgroup partials for the norm
+
+void main() {
+    const uint E = pc.E;
+    const uint GE = 2u * E;
+    const uint rank = pc.rank;
+    if (GE > 4608u || rank == 0u || rank > 64u) return;
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.M) return;
+
+    const uint lane = gl_LocalInvocationID.x;
+    const uint slane = gl_SubgroupInvocationID;
+    const uint ssz = gl_SubgroupSize;
+    const uint sg = gl_SubgroupID;
+    const uint nsg = gl_NumSubgroups;
+    const uint cb = pc.cur_off + row * E;
+    const uint mb = pc.msg_off + row * E;
+
+    // one RMS norm over [cur; msg]
+    float ss = 0.0;
+    for (uint i = lane; i < GE; i += 256u) {
+        const float v = (i < E) ? act[cb + i] : act[mb + i - E];
+        ss += v * v;
+    }
+    const float sub = subgroupAdd(ss);
+    if (slane == 0u) part[sg] = sub;
+    barrier();
+    float total = 0.0;
+    for (uint j = 0u; j < nsg; ++j) total += part[j];
+    const float rstd = inversesqrt(total / float(GE) + uintBitsToFloat(pc.eps_bits));
+    for (uint i = lane; i < GE; i += 256u) {
+        const float v = (i < E) ? act[cb + i] : act[mb + i - E];
+        gate[i] = v * rstd;
+    }
+    barrier();
+
+    // down: [2E][rank], flat i + GE*r; one subgroup per r (strided by nsg)
+    for (uint r = sg; r < rank; r += nsg) {
+        const uint wrow = pc.down_off + r * GE;
+        float acc = 0.0;
+        for (uint i = slane; i < GE; i += ssz) acc += wf[wrow + i] * gate[i];
+        acc = subgroupAdd(acc);
+        if (slane == 0u) downv[r] = acc;
+    }
+    barrier();
+
+    // gain/forget: [rank][E], flat r + rank*e; output (1-forget)*cur + gain*msg
+    const uint ob = pc.out_off + row * E;
+    for (uint e = lane; e < E; e += 256u) {
+        float ge = 0.0, fe = 0.0;
+        const uint grow = pc.gain_off + e * rank;
+        const uint frow = pc.forget_off + e * rank;
+        for (uint r = 0u; r < rank; ++r) {
+            const float dv = downv[r];
+            ge += wf[grow + r] * dv;
+            fe += wf[frow + r] * dv;
+        }
+        ge = tanh(ge);
+        fe = tanh(fe);
+        act[ob + e] = act[cb + e] * (1.0 - fe) + act[mb + e] * ge;
+    }
+}
