@@ -15,7 +15,7 @@ layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(push_constant) uniform PC {
     uint rel_off;    // act: Rcur [rows][n_heads][n_rel] (head-major, 16 values)
     uint table_off;  // wf: padded table [(extent+1)][n_rel], last row zero
-    uint sink_off;   // wf: per-row sink [rows][n_heads]
+    uint sink_off;   // act: per-row sink [rows][n_heads] (projection output)
     uint out_off;    // act: bias [rows][n_heads][extent+1]
     uint rows;
     uint n_heads;
@@ -44,5 +44,5 @@ void main() {
     float d = 0.0;
     for (uint k = 0u; k < pc.n_rel; k++)
         d = fma(wf[pc.table_off + tbase + k], act[pc.rel_off + rbase + k] * tau, d);
-    act[pc.out_off + idx] = d - wf[pc.sink_off + row * pc.n_heads + head];
+    act[pc.out_off + idx] = d - act[pc.sink_off + row * pc.n_heads + head];
 }

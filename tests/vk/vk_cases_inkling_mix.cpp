@@ -11,7 +11,8 @@
 namespace aul {
 
 static const int kE = 2304; // production embedding width (kernel is generic)
-static const uint32_t kQueryOff = A_TMP + 65536;
+static const uint32_t kQueryOff = 600000;            // wf float offset (mix)
+static const uint32_t kQueryOffAct = A_TMP + 65536;  // act offset (mix_batch)
 
 // pre-normalize every source row with RMSNorm(ones, eps 1e-6) - llama.cpp's mix
 // normalizes each block and cur before mixing.
@@ -127,7 +128,9 @@ static void load_mix(H& h, const MixData& d) {
     const int states = (d.S - 1) * d.M * kE;
     if (states > 0) h.set_act(A_X, d.src.data(), (size_t)states);
     h.set_act(A_TMP, d.src.data() + (size_t)(d.S - 1) * d.M * kE, (size_t)d.M * kE);
-    h.set_act(kQueryOff, d.query.data(), (size_t)d.Q * kE);
+    // mix.comp reads the query from WF; mix_batch still reads it from ACT.
+    h.wr(h.wf, (size_t)kQueryOff * 4, d.query.data(), (size_t)d.Q * kE * 4);
+    h.set_act(kQueryOffAct, d.query.data(), (size_t)d.Q * kE);
 }
 
 static PC make_pc(const MixData& d) {
@@ -137,8 +140,9 @@ static PC make_pc(const MixData& d) {
 
 static std::vector<float> run_mix(H& h, const MixData& d, bool batch) {
     load_mix(h, d);
-    const PC pc = make_pc(d);
+    PC pc = make_pc(d);
     if (batch) {
+        pc.u[2] = kQueryOffAct;
         const uint32_t nrb = (uint32_t)((d.M + 3) / 4);
         dispatch48(h, h.pipe("mix_batch"), pc, (uint32_t)d.Q * nrb);
     } else {

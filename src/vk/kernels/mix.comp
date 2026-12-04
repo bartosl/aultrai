@@ -13,12 +13,13 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
 layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 
 layout(push_constant) uniform PC {
     uint states_off; // [S-1][M][E] block states (pre-normalized)
     uint cur_off;    // [M][E] current state (pre-normalized)
-    uint query_off;  // [Q][E] learned queries
+    uint query_off;  // wf: [Q][E] learned queries
     uint out_off;    // [Q][M][E]
     uint S;          // total sources (1..6), cur is source S-1
     uint Q;          // queries (1..4)
@@ -48,7 +49,7 @@ void main() {
         const uint base = (s + 1u == pc.S) ? (pc.cur_off + row * pc.E)
                                            : (pc.states_off + (s * pc.M + row) * pc.E);
         float a = 0.0;
-        for (uint e = lane; e < pc.E; e += 256u) a += act[base + e] * act[qb + e];
+        for (uint e = lane; e < pc.E; e += 256u) a += act[base + e] * wf[qb + e];
         const float sub = subgroupAdd(a);
         if (gl_SubgroupInvocationID == 0u) part[s][sg] = sub;
     }
