@@ -74,6 +74,9 @@ struct VkCtx {
     void bind_all(const std::vector<GpuBuffer*>& buffers); // update descriptor set (bindings in order)
 
     VkPipeline make_pipeline(const char* spv_name, uint32_t push_bytes);
+    // Same, but a missing embedded SPIR-V blob is a warning + VK_NULL_HANDLE
+    // instead of a fatal error (used for kernels that merge before their shader).
+    VkPipeline make_pipeline_optional(const char* spv_name, uint32_t push_bytes);
     VkShaderModule make_module(const char* spv_name);
 
     VkCommandBuffer begin(bool one_time = true);

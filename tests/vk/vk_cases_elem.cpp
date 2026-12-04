@@ -1094,6 +1094,17 @@ static bool c_cpuread(H& h) {
     return true;
 }
 
+// INK-019: optional pipeline creation must return VK_NULL_HANDLE (one warning)
+// for a blob that is not embedded yet, while an embedded blob still compiles.
+static bool c_optional_pipeline(H& h) {
+    VkPipeline missing = h.vk.make_pipeline_optional("inkling_missing_probe", 32);
+    VkPipeline present = h.vk.make_pipeline_optional("add", 32);
+    bool ok = missing == VK_NULL_HANDLE && present != VK_NULL_HANDLE;
+    if (present != VK_NULL_HANDLE) vkDestroyPipeline(h.vk.dev, present, nullptr);
+    h.report("optional_pipeline", ok, 1.0, 0.0);
+    return ok;
+}
+
 const std::vector<Case>& cases_elem() {
     static std::vector<Case> v = {
         {"rmsnorm", c_rmsnorm},          {"rmsnorm_last", c_rmsnorm_last},
@@ -1112,7 +1123,7 @@ const std::vector<Case>& cases_elem() {
         {"ssm_conv", c_ssm_conv},        {"ssm_norm", c_ssm_norm},
         {"ssm_prep", c_ssm_prep},        {"q8_to_f16", c_q8_to_f16},
         {"q6k_to_f16_rows", c_q6k_to_f16}, {"q8w_to_f16_rows", c_q8w_to_f16},
-        {"rms_q8", c_rms_q8},
+        {"rms_q8", c_rms_q8},           {"optional_pipeline", c_optional_pipeline},
     };
     return v;
 }
