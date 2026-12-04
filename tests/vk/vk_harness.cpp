@@ -4,6 +4,21 @@
 
 namespace aul {
 
+namespace {
+std::vector<Case>& case_registry() {
+    static std::vector<Case> registry;
+    return registry;
+}
+}  // namespace
+
+void register_case(const char* name, bool (*fn)(struct H&)) {
+    case_registry().push_back(Case{name, fn});
+}
+
+const std::vector<Case>& registered_cases() {
+    return case_registry();
+}
+
 static size_t rss_kb() {
     PROCESS_MEMORY_COUNTERS pmc{};
     GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));

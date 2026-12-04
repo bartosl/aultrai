@@ -49,6 +49,20 @@ struct Case {
     bool (*fn)(struct H&);
 };
 
+// Self-registration for kernel cases. A new tests/vk/vk_cases_*.cpp file only
+// needs a case function plus VK_REGISTER_CASE("name", fn); build_vk.bat globs
+// the file and vk_main.cpp runs registered_cases() after the legacy families.
+// The registry is a function-local static, so static-init order across
+// translation units is safe.
+void register_case(const char* name, bool (*fn)(struct H&));
+const std::vector<Case>& registered_cases();
+
+struct CaseRegistrar {
+    CaseRegistrar(const char* name, bool (*fn)(struct H&)) {
+        register_case(name, fn);
+    }
+};
+
 struct H {
     VkCtx vk;
     // binding mirrors: wq ws wf act aq asc dyn kc vc | 15x wq | asum sst scv
@@ -141,3 +155,10 @@ extern const std::vector<Case>& cases_ssm();
 void ref_matvec(const float* refw, int rows, int cols, const float* x, double* y);
 
 }  // namespace aul
+
+// Self-registration macro. Usage (inside namespace aul or with a qualified fn):
+//   VK_REGISTER_CASE("inkling_situ", c_inkling_situ);
+#define VK_CONCAT_(a, b) a##b
+#define VK_CONCAT(a, b) VK_CONCAT_(a, b)
+#define VK_REGISTER_CASE(case_name, case_fn) \
+    static ::aul::CaseRegistrar VK_CONCAT(vk_case_reg_, __COUNTER__)(case_name, case_fn)
