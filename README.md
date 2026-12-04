@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square">
-  <img alt="vulkan" src="https://img.shields.io/badge/Vulkan-1.3%2B-AC162C?style=flat-square">
+  <img alt="platform" src="https://img.shields.io/badge/platform-cross--platform-0078D4?style=flat-square">
+  <img alt="vulkan" src="https://img.shields.io/badge/Vulkan-1.4%2B-AC162C?style=flat-square">
   <img alt="c++" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square">
 </p>
@@ -17,6 +17,8 @@ A **Vulkan compute LLM runtime** built for the case where the model does not fit
 in RAM: weights can stay **on disk and stream through the GPU**, layers can be
 split between GPU and CPU, and the whole runtime is **one native executable**
 with no Python, no framework and no external inference library.
+
+**Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV/ANV).
 
 > **No model files are included.** Bring your own GGUF (see
 > [models/README.md](models/README.md)). The engine is a runtime, not a model
@@ -102,9 +104,10 @@ conversations locally in the browser.
 
 | Requirement | Notes |
 |---|---|
-| Windows 10/11 x64 | Primary target. Linux/macOS work is welcome. |
-| Visual Studio 2022 Build Tools | C++ workload, `cl.exe`, Windows SDK |
-| Vulkan SDK 1.3+ | `glslc.exe`, `vulkan-1.lib`, headers. Set `VULKAN_SDK`. |
+| Windows 10/11 x64 | Current build target. |
+| Linux / Xubuntu 24.04+ | Next milestone: platform layer + CMake, Vulkan 1.4 (RADV/ANV). |
+| Visual Studio 2022 Build Tools | Current Windows build: C++ workload, `cl.exe`, Windows SDK |
+| Vulkan SDK 1.4+ | `glslc`, `vulkan-1.lib` / `libvulkan.so`, headers. Set `VULKAN_SDK`. |
 | Python 3.10+ | Build time only: shader embedding + web UI bundling |
 
 ### Build
@@ -270,7 +273,7 @@ Vulkan context. See [docs/TESTING.md](docs/TESTING.md).
 
 | Symptom | Fix |
 |---|---|
-| `glslc not found` | Set `VULKAN_SDK` to a Vulkan SDK 1.3+ install and rebuild |
+| `glslc not found` | Set `VULKAN_SDK` to a Vulkan SDK 1.4+ install and rebuild |
 | `Cannot open model file` | Pass `--model` with a path to an existing `.gguf` |
 | `Missing tensor ...` | Architecture not supported yet; check `--info` output |
 | Out of memory | Use `--auto-memory --cache-gb N` (disk streaming) or `--layers N` |
@@ -293,10 +296,12 @@ docs/           kernel ABI, adding architectures, big models, testing
 
 ## Roadmap
 
-1. Cooperative-matrix flash-attention prefill.
-2. Faster cold start (repack + mapping).
-3. Linux and macOS (MoltenVK) builds.
+1. Native Inkling-2-Mini (`inkling2_loop`) support.
+2. **Linux / Xubuntu port** with Vulkan 1.4, Mesa RADV (AMD) and ANV (Intel).
+3. Cooperative-matrix flash-attention prefill; faster cold start.
 4. More architectures and quantization formats.
+5. macOS / MoltenVK builds.
+
 
 ## Disclaimer
 
