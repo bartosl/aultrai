@@ -1,0 +1,115 @@
+// Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
+#include "server/models.h"
+#include <map>
+#include "server/json.h"
+#include "server/web.h"
+#include "server/tools.h"
+#include "model.h"
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+
+namespace aul {
+namespace fs = std::filesystem;
+
+ModelInfo inspect_model(const std::string& path) {
+    ModelInfo mi;
+    mi.path = path;
+    mi.name = fs::path(path).filename().string();
+    std::error_code ec;
+    auto sz = fs::file_size(path, ec);
+    if (!ec) mi.gb = (double)sz / (1024.0 * 1024.0 * 1024.0);
+
+    GGUF g;
+    try {
+        g.open(path, true);
+    } catch (const std::exception& ex) {
+        mi.reason = ex.what();
+        return mi;
+    }
+    mi.arch = g.get<std::string>("general.architecture", "?");
+
+    // Dominant quant = the weight type that owns most *bytes*, not most tensors:
+    // mixed GGUFs (GSQ/RCO recipes, separate lm_head quant) carry many tiny
+    // BF16/F32 side tensors, and counting them showed the 27B file as "BF16".
+    std::map<uint32_t, double> hist;
+    double hist_total = 0;
+    for (auto& t : g.tensors) {
+        if (!ends_with(t.name, ".weight") || t.ne.size() < 2 || t.n_elements < 4096) continue;
+        size_t be = ggml_type_block_elems(t.type), bb = ggml_type_block_bytes(t.type);
+        if (!be) continue;
+        double bytes = (double)t.n_elements * (double)bb / (double)be;
+        // F32/BF16 are norms and router gates: tiny, and not the model's quant
+        if (t.type == 0 || t.type == 30) continue;
+        hist[t.type] += bytes;
+        hist_total += bytes;
+    }
+    if (hist.empty()) { // pure F16/BF16 checkpoint
+        for (auto& t : g.tensors)
+            if (ends_with(t.name, ".weight") && t.ne.size() >= 2 && t.n_elements >= 4096)
+                hist[t.type] += (double)t.n_elements;
+    }
+    std::vector<std::pair<double, uint32_t>> by_size;
+    for (auto& h : hist) by_size.push_back({h.second, h.first});
+    std::sort(by_size.begin(), by_size.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    if (!by_size.empty()) {
+        mi.quant = ggml_type_name(by_size[0].second);
+        mi.mixed = hist_total > 0 && by_size[0].first < 0.5 * hist_total;
+        for (size_t i = 0; i < by_size.size() && i < 3; i++) {
+            char part[64];
+            snprintf(part, sizeof(part), "%s%s %.0f%%", i ? " | " : "", ggml_type_name(by_size[i].second),
+                     hist_total > 0 ? 100.0 * by_size[i].first / hist_total : 0.0);
+            mi.mix += part;
+        }
+    }
+
+    // archs the engine can load: ask the engine, so the picker can never drift
+    if (!engine_supports_arch(mi.arch)) {
+        mi.reason = "arch '" + mi.arch + "' not supported (engine runs " + engine_arch_list() + ")";
+        return mi;
+    }
+    int hd = (int)g.get<int64_t>(mi.arch + ".attention.key_length", 0);
+    if (hd != 128 && hd != 256) {
+        mi.reason = "head_dim " + std::to_string(hd) + " (engine needs 128 or 256)";
+        return mi;
+    }
+    static const char* need[] = {"attn_q.weight",     "attn_k.weight",    "attn_v.weight",
+                                 "attn_qkv.weight",   "attn_gate.weight", "attn_output.weight",
+                                 "ssm_out.weight",    "ffn_gate.weight",  "ffn_up.weight",
+                                 "ffn_down.weight",   "output.weight"};
+    // types the loader can dequantize to Q8_0 at load time
+    // the loader can handle every type it knows the block layout of (native keep or
+    // dequantise to Q8_0), so mirror that instead of a hand-written list
+    auto type_ok = [](uint32_t ty) { return ggml_type_block_bytes(ty) != 0; };
+    for (auto& t : g.tensors) {
+        bool is_w = (t.name == "token_embd.weight");
+        for (auto* n : need)
+            if (ends_with(t.name, n)) is_w = true;
+        if (is_w && !type_ok(t.type)) {
+            mi.reason = std::string("weights are ") + ggml_type_name(t.type) +
+                        " (supported: Q8_0, Q4_K, Q5_K, Q6_K, Q4_0, F16, BF16, F32)";
+            return mi;
+        }
+    }
+    mi.supported = true;
+    return mi;
+}
+
+std::vector<ModelInfo> list_models(const std::string& dir) {
+    std::vector<ModelInfo> out;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return out;
+    for (auto& de : fs::directory_iterator(dir, ec)) {
+        if (!de.is_regular_file()) continue;
+        std::string p = de.path().string();
+        if (!ends_with(de.path().filename().string(), ".gguf")) continue;
+        out.push_back(inspect_model(p));
+    }
+    std::sort(out.begin(), out.end(), [](const ModelInfo& a, const ModelInfo& b) { return a.name < b.name; });
+    return out;
+}
+
+// --------------------------------------------------------------- the server
+// Set by POST /api/stop; every generation loop polls it, so Stop really stops
+// the GPU instead of only disconnecting the client.
+} // namespace aul

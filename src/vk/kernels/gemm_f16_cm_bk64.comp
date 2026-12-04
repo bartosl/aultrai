@@ -1,0 +1,80 @@
+#version 450
+// D3' dense tile arm: BM=64, BN=64, BK=64 (was BK=32).
+// Half the K-block barriers and load-loop setup per GEMM; 4 MMAs per staged
+// tile. LDS = 2 * 64 * 72 * 2B = 18 KB (< 32 KB). Same accumulation order.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;
+    uint w_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint ostride;
+    uint _a, _b;
+} pc;
+
+#define BM 64u
+#define BN 64u
+#define BK 64u
+#define KP 72u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = min(dyn[4], 512u);
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[4];
+    for (uint j = 0u; j < 4u; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        for (uint i = tid; i < BM * BK; i += 256u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint t = token0 + r;
+            sA[r * KP + k] = (t < ntok) ? af[pc.a_off + t * pc.cols + kb + k] : float16_t(0.0);
+        }
+        for (uint i = tid; i < BN * BK; i += 256u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint row = row0 + r;
+            sB[r * KP + k] = (row < pc.rows) ? wf[pc.w_off + row * pc.cols + kb + k]
+                                             : float16_t(0.0);
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            for (uint j = 0u; j < 4u; j++) {
+                coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                cm[j] = coopMatMulAdd(am, bm, cm[j]);
+            }
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < 4u; j++) {
+        coopMatStore(cm[j], act,
+                     pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                     pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

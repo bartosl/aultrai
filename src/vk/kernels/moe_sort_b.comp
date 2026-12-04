@@ -1,0 +1,114 @@
+#version 450
+// Builds the expert -> (token,slot) map used by the grouped MoE kernels.
+//
+// One workgroup, one thread per expert. Layout in dyn (u32 units), starting at
+// pc.map_off:
+//   [0]                    n_exp
+//   [1 .. n_exp]           start[e]   (exclusive prefix)
+//   [1+n_exp]              total
+//   [2+n_exp .. 1+2*n_exp] cursor[e]  (scratch, ends at start[e+1])
+//   [2+2*n_exp .. ]        list[j] = tok*nslot + slot
+//
+// Note: total and cursor[0] must NOT share a cell - when they did, expert 0's
+// cursor started at `total`, so its entries were written past the list and the
+// last expert read garbage (visible with >1 token on Ornith).
+layout(local_size_x = 512) in;
+layout(std430, binding = 6) buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint map_off;
+    uint n_exp;
+    uint nslot;
+    uint ntok;
+} pc;
+
+shared uint scnt[512];
+shared uint spre[512];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint n = min(pc.n_exp, 512u);
+    uint ntok = min(dyn[4], pc.ntok);
+    uint total = ntok * pc.nslot;
+    uint mb = pc.map_off;
+
+    if (tid == 0u) dyn[mb] = n;
+    if (tid < n) scnt[tid] = 0u;
+    barrier();
+
+    for (uint i = tid; i < total; i += 512u) {
+        uint e = dyn[16u + 2u * i];
+        if (e < n) atomicAdd(scnt[e], 1u);
+    }
+    barrier();
+    memoryBarrierBuffer();
+
+    // inclusive scan (Hillis-Steele) over the per-expert counts
+    if (tid < n) spre[tid] = scnt[tid];
+    barrier();
+    for (uint s = 1u; s < n; s <<= 1u) {
+        uint v = 0u;
+        if (tid < n && tid >= s) v = spre[tid - s];
+        barrier();
+        if (tid < n && tid >= s) spre[tid] += v;
+        barrier();
+    }
+
+    if (tid < n) {
+        uint st = spre[tid] - scnt[tid];
+        dyn[mb + 1u + tid] = st;             // start[e]
+        dyn[mb + 2u + n + tid] = st;         // cursor[e]
+    }
+    if (tid == 0u) dyn[mb + 1u + n] = (n > 0u) ? spre[n - 1u] : 0u; // total
+    barrier();
+    memoryBarrierBuffer();
+
+    // compact list of touched experts (dyn[dyn[5]] count, ids follow), so the
+    // grouped kernels grid only covers experts that actually have tokens.
+    const uint co = dyn[5u];
+    if (tid < n) spre[tid] = (scnt[tid] > 0u) ? 1u : 0u;
+    barrier();
+    for (uint s2 = 1u; s2 < n; s2 <<= 1u) {
+        uint v = 0u;
+        if (tid < n && tid >= s2) v = spre[tid - s2];
+        barrier();
+        if (tid < n && tid >= s2) spre[tid] += v;
+        barrier();
+    }
+    if (tid < n && scnt[tid] > 0u)
+        dyn[co + 1u + (spre[tid] - 1u)] = tid;
+    if (tid == 0u) dyn[co] = (n > 0u) ? spre[n - 1u] : 0u;
+    barrier();
+    memoryBarrierBuffer();
+
+    // ---- flat (expert, tile) worklist for the *_cmz kernels ----
+    // The old grid z=(M+15)/16 launched 32x more workgroups than useful ones:
+    // with production routing (~16 entries/expert at M=512) only z=0 does work
+    // and 245k empty wgs just early-exit (measured DN cost +19.6%, micro
+    // moe_dn_cmz_scale Z_COST 2026-11-01). One descriptor per active
+    // (expert, 16-entry tile): count at dyn[co+512], desc = e | (tile<<16)
+    // at dyn[co+513 .. +1024]; sum ceil(cnt/16) <= n_expert + total/16 = 512.
+    if (tid < n) spre[tid] = (scnt[tid] + 15u) / 16u;
+    barrier();
+    for (uint s3 = 1u; s3 < n; s3 <<= 1u) {
+        uint v = 0u;
+        if (tid < n && tid >= s3) v = spre[tid - s3];
+        barrier();
+        if (tid < n && tid >= s3) spre[tid] += v;
+        barrier();
+    }
+    if (tid == 0u) dyn[co + 512u] = (n > 0u) ? spre[n - 1u] : 0u;
+    if (tid < n) {
+        uint tiles = (scnt[tid] + 15u) / 16u;
+        uint t0 = spre[tid] - tiles;
+        for (uint j = 0u; j < tiles; j++) dyn[co + 513u + t0 + j] = tid | (j << 16u);
+    }
+
+    uint listb = mb + 2u + 2u * n;
+    for (uint i = tid; i < total; i += 512u) {
+        uint e = dyn[16u + 2u * i];
+        if (e >= n) continue;
+        uint pos = atomicAdd(dyn[mb + 2u + n + e], 1u);
+        dyn[listb + pos] = i;
+    }
+}

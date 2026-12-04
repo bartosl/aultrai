@@ -1,0 +1,732 @@
+// Batched prefill graph (M = kPrefillMax rows, dyn[4] runtime rows).
+#include "model.h"
+#include "model/internal.h"
+#include <cstdlib>
+#include <cstring>
+
+namespace aul {
+void Engine::build_prefill_graph(bool with_head, int mrows) {
+    const int E = cfg.n_embd, F = cfg.n_ff, HD = cfg.head_dim;
+    const int q_rows = cfg.n_heads * HD, k_rows = cfg.n_kv_heads * HD;
+    const bool q35 = caps_.hybrid;
+    const int qkv_rows = q35 ? (2 * q_rows + 2 * k_rows) : (q_rows + 2 * k_rows);
+    const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
+    // mrows: -1 = decode (M=1), -2 = normal prefill chunk (M=prefill_chunk_),
+    // >0 = spec verify pass with that many rows. 0 (legacy) = kPrefillMax.
+    const int M = mrows == -1 ? 1 : (mrows == -2 ? prefill_chunk_ : (mrows > 0 ? mrows : kPrefillMax));
+    const bool saved_narrow = narrow_gemm_;
+    narrow_gemm_ = (mrows == 2);
+    logi("[dbg] build_prefill_graph with_head=%d mrows=%d M=%d", (int)with_head, mrows, M);
+    // Debug bisection gates (timing only - the output is garbage while set). The
+    // prefill gap vs the baseline needs a cost split by subsystem before anyone
+    // touches a kernel. Pairs with the existing AULTRAI_SKIP_MOE.
+    const bool skip_ssm = getenv("AULTRAI_SKIP_SSM") != nullptr;
+    const bool skip_attn = getenv("AULTRAI_SKIP_ATTN") != nullptr;
+    const bool skip_quant = getenv("AULTRAI_SKIP_QUANT") != nullptr;
+    // finer timing gates (output garbage): SSMSCAN/SSM_AUX split the scan vs the
+    // prep/conv/norm; SSM_GEMM skips the 5 dense ssm gemms (standalone bench_gemv
+    // hits 64 GB/s on identical paths vs ~30 in-graph, measured 2026-10-31).
+    const bool skip_ssm_scan = getenv("AULTRAI_SKIP_SSMSCAN") != nullptr;
+    const bool skip_ssm_aux = getenv("AULTRAI_SKIP_SSM_AUX") != nullptr;
+    const bool skip_ssm_gemm = getenv("AULTRAI_SKIP_SSM_GEMM") != nullptr;
+
+    if (getenv("AULTRAI_CHECK_GRAPH")) graph_used_.clear();
+    VkCommandBuffer cb = vk.begin(false);
+    if (mrows > 0) cmd_verify_ = cb;
+    else if (mrows == -1) (with_head ? cmd_dec_ : cmd_dec_nohead_) = cb;
+    else if (with_head) cmd_pre_ = cb; else cmd_pre_nohead_ = cb;
+    prof_idx_ = 0;
+    prof_labels_.clear();
+    if (profile_) vkCmdResetQueryPool(cb, vk.qpool, 0, 8192);
+
+    bool prof_l0 = profile_;
+    int ndisp = 0;                                // capture-time dispatch counter
+    auto dispatch_l = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
+        ndisp++;
+        bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
+        if (rec)
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, vk.qpool, prof_idx_);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
+        vkCmdDispatch(cb, gx, 1, 1);
+        if (rec) {
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, vk.qpool, prof_idx_ + 1);
+            prof_labels_.push_back(label);
+            prof_idx_ += 2;
+        }
+        if (!nobarrier_) vk.barrier(cb);
+    };
+    auto dispatch = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
+        dispatch_l(p, gx, pc, label);
+    };
+    // 2-D grid variant (MoE kernels dispatch one workgroup per expert/token)
+    auto dispatch2 = [&](VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc, const char* label) {
+        ndisp++;
+        bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
+        if (rec)
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, vk.qpool, prof_idx_);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
+        vkCmdDispatch(cb, gx, gy, 1);
+        if (rec) {
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, vk.qpool, prof_idx_ + 1);
+            prof_labels_.push_back(label);
+            prof_idx_ += 2;
+        }
+        if (!nobarrier_) vk.barrier(cb);
+    };
+    // 3-D grid variant: MoE coopmat kernels split an expert's token list over z
+    // (one 16-token block per workgroup) so hot experts run in parallel - see
+    // moe_gemm_q4k_cm / moe_gemm_q6k_cm header comments.
+    auto dispatch3 = [&](VkPipeline p, uint32_t gx, uint32_t gy, uint32_t gz, const PC& pc,
+                         const char* label) {
+        ndisp++;
+        bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
+        if (rec)
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, vk.qpool, prof_idx_);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
+        vkCmdDispatch(cb, gx, gy, gz);
+        if (rec) {
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, vk.qpool, prof_idx_ + 1);
+            prof_labels_.push_back(label);
+            prof_idx_ += 2;
+        }
+        if (!nobarrier_) vk.barrier(cb);
+    };
+    auto rmsnorm = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n) {
+        PC pc{};
+        pc.u[0] = in_off;
+        pc.u[1] = out_off;
+        pc.u[2] = w_off;
+        pc.u[3] = n;
+        pc.u[4] = (uint32_t)M;
+        memcpy(&pc.u[5], &cfg.rms_eps, 4);
+        dispatch(p_rms_, (uint32_t)M, pc, "pre rmsnorm");
+    };
+    auto quantize = [&](uint32_t src_off, uint32_t n) {
+        if (skip_quant) return; // AULTRAI_SKIP_QUANT: timing gate (stale aq_)
+        PC pc{};
+        pc.u[0] = src_off;
+        pc.u[1] = 0;
+        pc.u[2] = 0;
+        pc.u[3] = n;
+        pc.u[4] = 0; // block sums always go to asum[0]
+        dispatch(p_quant_, n / 64, pc, "pre quantize");
+    };
+    auto cm_ok = [&](uint32_t n_rows, uint32_t cols) {
+        // The dequantized weights must fit the FP16 scratch and the row count must
+        // be a multiple of the coopmat tile (64).
+        return coopmat_ && !getenv("AULTRAI_NO_CM") && M >= 64 && (n_rows % 64) == 0 &&
+               (uint64_t)n_rows * (uint64_t)cols <= (64ull << 19);
+    };
+    auto cm_activations = [&](uint32_t cols) {
+        PC c{};
+        c.u[0] = 0; // dst f16 offset
+        c.u[1] = cols;
+        dispatch(p_cvt_q8_f16_, (uint32_t)(((uint64_t)M * cols + 63) / 64), c, "pre cvt f16");
+    };
+    auto cm_gemm = [&](uint32_t n_rows, uint32_t cols, uint32_t out_off, uint32_t ostride,
+                       const char* label) {
+        static const bool log_shapes = getenv("AULTRAI_LOG_CM_SHAPES") != nullptr;
+        char slabel[64];
+        if (log_shapes) {
+            snprintf(slabel, sizeof(slabel), "pre gemm cm %ux%u", n_rows, cols);
+            label = slabel;
+        }
+        PC g{};
+        g.u[0] = 0; // activations at f16 offset 0
+        g.u[1] = 0; // weights at f16 offset 0
+        g.u[2] = out_off;
+        g.u[3] = cols;
+        g.u[4] = n_rows;
+        g.u[5] = ostride;
+        // BM128 arm (AULTRAI_F16_BM128): same PC, half the weight re-passes.
+        // D3' tile arms take priority: BN=128 halves A re-reads and per-tile
+        // overhead; BK=64 halves the K barriers. Both keep BN=64/BM=64 numerics.
+        // D3' tile arms take priority: v16 = 16-byte contiguous staging loads
+        // (the big win: fewer load instructions + full coalescing), bn128v16 =
+        // same + BN=128 for the large shapes. Auto rule from the production
+        // shape matrix: BN=128 only when K>=1024 and N>=2048 (at N=512 or
+        // K=512 the extra accumulators/row tile lose occupancy).
+        static const char* dt = getenv("AULTRAI_DENSE_TILE");
+        static const bool tile_auto = !dt || !strcmp(dt, "auto");
+        // Auto rule (measured on the five production shapes): BN=128 only for
+        // N>=2048 and K>=1024; v16 staging only for K>=1024 (at K=512 the
+        // model regressed 15.1 -> 18.6 ms, so the plain tile wins there).
+        const bool use_bn128v16 = p_gemm_f16_cm_bn128v16_ != VK_NULL_HANDLE &&
+                                  (n_rows % 128) == 0 && (cols & 7u) == 0u &&
+                                  (!tile_auto || (n_rows >= 2048u && cols >= 1024u));
+        const bool use_v16 = p_gemm_f16_cm_v16_ != VK_NULL_HANDLE && (cols & 7u) == 0u &&
+                             (!tile_auto || cols >= 1024u);
+        if (use_bn128v16)
+            dispatch2(p_gemm_f16_cm_bn128v16_, (uint32_t)((M + 63) / 64), n_rows / 128, g, label);
+        else if (p_gemm_f16_cm_bn128_ != VK_NULL_HANDLE && (n_rows % 128) == 0)
+            dispatch2(p_gemm_f16_cm_bn128_, (uint32_t)((M + 63) / 64), n_rows / 128, g, label);
+        else if (use_v16)
+            dispatch2(p_gemm_f16_cm_v16_, (uint32_t)((M + 63) / 64), (n_rows + 63) / 64, g, label);
+        else if (p_gemm_f16_cm_bk64_ != VK_NULL_HANDLE)
+            dispatch2(p_gemm_f16_cm_bk64_, (uint32_t)((M + 63) / 64), (n_rows + 63) / 64, g, label);
+        else if (p_gemm_f16_cm128_ != VK_NULL_HANDLE)
+            dispatch2(p_gemm_f16_cm128_, (uint32_t)((M + 127) / 128), (n_rows + 63) / 64, g, label);
+        else
+            dispatch2(p_gemm_f16_cm_, (uint32_t)((M + 63) / 64), (n_rows + 63) / 64, g, label);
+    };
+    auto gemm = [&](uint64_t wq_off, uint64_t ws_off, uint32_t n_rows, uint32_t cols,
+                    uint32_t out_off, uint32_t ostride, const char* label, int fmt,
+                    bool force_i8 = false) {
+        // AULTRAI_DEC_GEMV (A/B, default off): the M=1 decode graph spends its
+        // weight-streaming in gemm_pipe kernels at ~29 GB/s (SSM block 23.5 ms of
+        // 44.6/token at 690 MB, measured dec_budget 2026-10-31), while the legacy
+        // seq graph's gemv_pipe path reached 43 GB/s (34.9 ms/tok). The MoE fix
+        // stays on the batch graph (T-071); this only swaps the DENSE gemms whose
+        // output is contiguous (ostride == n_rows), keeping batch numerics for
+        // router/attn/interleaved writes.
+        // DEC_GEMV default ON since 2026-11-02: decode A/B +8.4 % (4/4 rounds,
+        // base spread 0.3 %), same generated text at temp 0 and same logits
+        // band as the batch-graph dense path. AULTRAI_NO_DEC_GEMV=1 restores
+        // the old batch-graph dense GEMVs.
+        static const bool dec_gemv = !getenv("AULTRAI_NO_DEC_GEMV");
+        // Small-M verify (2..5 rows): one weight read serves every token row and
+        // we skip the 8-token LDS staging of gemm_q4k (which costs 2x the ideal
+        // bandwidth even at M=1). Q4_K only; the decode M=1 path keeps gemv_q4k.
+        if (dec_gemv && M > 1 && M <= 5 && !force_i8 && ostride == n_rows &&
+            !getenv("AULTRAI_NO_GEMV_M")) {
+            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE) {
+                PC gv{};
+                gv.u[0] = (uint32_t)(wq_off / 16);
+                gv.u[1] = out_off;
+                gv.u[2] = cols;
+                gv.u[3] = n_rows;
+                gv.u[4] = 0; // no accumulate
+                gv.u[5] = ostride;
+                dispatch(p_gemv_q4k_m_, (n_rows + 3) / 4, gv, label);
+                return;
+            }
+            if (fmt == 4 && p_gemv_q6k_m_ != VK_NULL_HANDLE) {
+                PC gv{};
+                gv.u[0] = (uint32_t)(wq_off / 16);
+                gv.u[1] = out_off;
+                gv.u[2] = cols;
+                gv.u[3] = n_rows;
+                gv.u[4] = 0;
+                gv.u[5] = (uint32_t)(ws_off / 2); // Q6_K block scales in ws_
+                gv.u[6] = ostride;
+                dispatch(p_gemv_q6k_m_, (n_rows + 3) / 4, gv, label);
+                return;
+            }
+        }
+        if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && ostride == n_rows) {
+            PC gv{};
+            gv.u[0] = (uint32_t)(wq_off / 16);
+            gv.u[1] = out_off;
+            gv.u[2] = cols;
+            gv.u[3] = n_rows;
+            gv.u[4] = 0; // no accumulate
+            if (fmt == 4) gv.u[5] = (uint32_t)(ws_off / 2);
+            if (fmt == 1 && p_gemv_q4k_r8_ != VK_NULL_HANDLE && (n_rows % 8u) == 0u) {
+                dispatch(p_gemv_q4k_r8_, (n_rows + 7) / 8, gv, label);
+            } else {
+                dispatch(gemv_pipe((uint8_t)fmt), (n_rows + 3) / 4, gv, label);
+            }
+            return;
+        }
+        PC pc{};
+        pc.u[0] = (uint32_t)(wq_off / 16);
+        // force_i8: the shared expert MUST take the int8 dp4a path - the decode gv
+        // for it is int8 too, and the f16-staged coopmat variant is NOT bit-compat:
+        // measured 2026-10-30 it flips the first ANSWER token (top1 220/271) and
+        // turns chat replies into "," garbage. int8 path is bit-identical (0.000).
+        if (fmt == 0 && !force_i8 && cm_ok(n_rows, cols)) { // Q8_0 -> FP16 weights + coopmat
+            cm_activations(cols);
+            PC d{};
+            d.u[0] = (uint32_t)(wq_off / 16);
+            d.u[1] = (uint32_t)(ws_off / 2);
+            d.u[2] = cols;
+            d.u[3] = n_rows;
+            d.u[4] = 0;
+            dispatch2(p_q8w_to_f16_, (cols / 32u + 63u) / 64u, n_rows, d, "pre q8w f16");
+            cm_gemm(n_rows, cols, out_off, ostride, "pre gemm f16 cm");
+            return;
+        }
+        if (fmt) {
+            if (fmt == 4) { // Q6_K: 208 B blocks + one f16 block scale in the SoA array
+                if (coopmat_ && !getenv("AULTRAI_NO_CM") && M >= 64 && (n_rows % 64) == 0 &&
+                    (uint64_t)n_rows * (uint64_t)cols <= (64ull << 19)) {
+                    PC c{};
+                    c.u[0] = 0; // dst f16 offset
+                    c.u[1] = cols;
+                    dispatch(p_cvt_q8_f16_, (uint32_t)(((uint64_t)M * cols + 63) / 64), c,
+                             "pre cvt f16");
+                    // dequantize the weight rows once into the FP16 scratch
+                    PC d{};
+                    d.u[0] = (uint32_t)(wq_off / 16);
+                    d.u[1] = (uint32_t)(ws_off / 2);
+                    d.u[2] = cols;
+                    d.u[3] = n_rows;
+                    d.u[4] = 0;
+                    dispatch2(p_q6k_to_f16_, ((cols / 256) + 3) / 4, n_rows, d, "pre q6k f16");
+                    // same PC + arm choice as the shared coopmat helper
+                    cm_gemm(n_rows, cols, out_off, ostride, "pre gemm f16 cm");
+                    return;
+                }
+                pc.u[1] = (uint32_t)(ws_off / 2);
+                pc.u[2] = out_off;
+                pc.u[3] = cols;
+                pc.u[4] = n_rows;
+                pc.u[5] = ostride;
+                dispatch(gemm_pipe(4), (n_rows + 3) / 4, pc, label);
+                return;
+            }
+            if (fmt == 1 && cm_ok(n_rows, cols)) { // Q4_K -> FP16 weights + coopmat
+                cm_activations(cols);
+                PC d{};
+                d.u[0] = (uint32_t)(wq_off / 16);
+                d.u[1] = 0; // Q4_K scales live in the superblock header
+                d.u[2] = cols;
+                d.u[3] = n_rows;
+                d.u[4] = 0;
+                dispatch2(p_q4k_to_f16_, (cols / 256u + 7u) / 8u, n_rows, d, "pre q4k f16");
+                cm_gemm(n_rows, cols, out_off, ostride, "pre gemm f16 cm");
+                return;
+            }
+            pc.u[1] = out_off;
+            pc.u[2] = cols;
+            pc.u[3] = n_rows;
+            pc.u[4] = ostride;
+            if (fmt == 1) {
+                // The int8 kernels unroll TMAX=32 tokens; larger chunks are split
+                // into 32-token passes (the weight block is re-read per pass, which
+                // only matters for the small odd-row matrices that land here).
+                for (uint32_t t0 = 0; t0 < (uint32_t)M; t0 += 32) {
+                    pc.u[5] = t0;
+                    dispatch(gemm_pipe(1), (n_rows + 7) / 8, pc, label);
+                }
+                return;
+            }
+            if (fmt == 5) {
+                // IQ4_XS GEMM is also a 32-token kernel (t_off in push constant 5)
+                for (uint32_t t0 = 0; t0 < (uint32_t)M; t0 += 32) {
+                    pc.u[5] = t0;
+                    dispatch(gemm_pipe(5), (n_rows + 7) / 8, pc, label);
+                }
+                return;
+            }
+            dispatch(gemm_pipe((uint8_t)fmt), (n_rows + 7) / 8, pc, label);
+            return;
+        }
+        pc.u[1] = (uint32_t)(ws_off / 2);
+        pc.u[2] = out_off;
+        pc.u[3] = 0; // first token of the pass (see gemm_q8_0)
+        pc.u[4] = 0; // activation scales offset (f16)
+        pc.u[5] = cols;
+        pc.u[6] = n_rows;
+        pc.u[7] = ostride;
+        for (uint32_t t0 = 0; t0 < (uint32_t)M; t0 += 32) {
+            pc.u[3] = t0;
+            dispatch(narrow_gemm_ ? (p_gemm_n2_[0] ? p_gemm_n2_[0] : p_gemm_) : p_gemm_,
+                     (n_rows + 7) / 8, pc, label);
+        }
+    };
+    auto residual = [&](uint32_t n) {
+        PC pc{};
+        pc.u[0] = act_off_.X;
+        pc.u[1] = act_off_.RES;
+        pc.u[2] = n;
+        pc.u[3] = n; // RES stride
+        pc.u[4] = n; // X stride
+        dispatch(p_add_b_, (uint32_t)M * ((n + 255) / 256), pc, "pre residual");
+    };
+    // Fused (residual +) rmsnorm + quantize, one dispatch. Bit-exact by
+    // construction (op-for-op copy of the separate kernels) but measured
+    // 2026-10-31 -0.7 ms/tok on decode: the 1-wg-per-row quant pass costs more
+    // than the ~2 dispatches it saves at M=1. Split stays default; AULTRAI_FUSE_RQ
+    // enables the fused path (prefill-neutral). res == UINT32_MAX skips the add.
+    auto rms_q8 = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n,
+                      uint32_t res) {
+        // measured 2026-10-31: bit-identical to the split trio (o2_verify.py,
+        // max|diff|=0) but ~0.7 ms/tok SLOWER on decode: the single-wg-per-row
+        // quant pass costs more than the ~2 dispatches+barriers it removes
+        // (dispatch tax at M=1 is <5 us, not the 40+ we assumed). Split stays
+        // default; AULTRAI_FUSE_RQ=1 enables the fused path (prefill-neutral).
+        static const bool fuse = getenv("AULTRAI_FUSE_RQ") != nullptr;
+        if (!fuse || skip_quant) {
+            if (res != UINT32_MAX) residual(n);
+            rmsnorm(in_off, out_off, w_off, n);
+            quantize(out_off, (uint32_t)M * n);
+            return;
+        }
+        PC pc{};
+        pc.u[0] = in_off;
+        pc.u[1] = out_off;
+        pc.u[2] = w_off;
+        pc.u[3] = n;
+        pc.u[4] = (uint32_t)M;
+        memcpy(&pc.u[5], &cfg.rms_eps, 4);
+        pc.u[6] = (res == UINT32_MAX) ? 0u : res;
+        pc.u[7] = (res == UINT32_MAX) ? 0u : 1u;
+        dispatch(p_rms_q8_, (uint32_t)M, pc, "pre rms+q8");
+    };
+    auto split_qg = [&](uint32_t src, uint32_t q, uint32_t g, uint32_t src_stride) {
+        PC pc{};
+        pc.u[0] = src;
+        pc.u[1] = q;
+        pc.u[2] = g;
+        pc.u[3] = (uint32_t)cfg.n_heads;
+        pc.u[4] = (uint32_t)HD;
+        pc.u[5] = src_stride;
+        pc.u[6] = (uint32_t)q_rows;
+        dispatch(p_split_, (uint32_t)M * cfg.n_heads, pc, "pre split qg");
+    };
+    auto apply_gate = [&](uint32_t out, uint32_t g, uint32_t n) {
+        PC pc{};
+        pc.u[0] = out;
+        pc.u[1] = g;
+        pc.u[2] = n;
+        dispatch(p_attn_gate_, (n + 255) / 256, pc, "pre attn gate");
+    };
+    auto ssm_prep = [&](const Layer& L) {
+        PC pc{};
+        pc.u[0] = act_off_.SAB;
+        pc.u[1] = L.ssm_a;
+        pc.u[2] = L.ssm_dt;
+        pc.u[3] = (uint32_t)cfg.ssm_dt_rank;
+        pc.u[4] = (uint32_t)M;
+        dispatch(p_ssm_prep_, ((uint32_t)M * cfg.ssm_dt_rank + 255) / 256, pc, "pre ssm prep");
+    };
+    auto ssm_conv = [&](uint32_t src, uint32_t dst, const Layer& L) {
+        PC pc{};
+        pc.u[0] = src;
+        pc.u[1] = dst;
+        pc.u[2] = L.ssm_conv;
+        pc.u[3] = L.cst;
+        pc.u[4] = (uint32_t)ssm_ch;
+        pc.u[5] = (uint32_t)M;
+        pc.u[6] = (uint32_t)cfg.ssm_conv;
+        // spec verify (mrows > 0): save the conv window after every row
+        pc.u[7] = (mrows > 0) ? conv_hist_stride_ : 0u;
+        dispatch(p_ssm_conv_, ((uint32_t)ssm_ch + 255) / 256, pc, "pre ssm conv");
+    };
+    auto ssm_scan = [&](uint32_t src, uint32_t dst, const Layer& L) {
+        PC pc{};
+        pc.u[0] = src;
+        pc.u[1] = dst;
+        pc.u[2] = act_off_.SAB;
+        pc.u[3] = L.sst;
+        // pc.ntok is unused by the scan (it reads dyn[4]); on the verify pass it
+        // carries the stride of one full state copy for the per-row history.
+        pc.u[4] = (mrows > 0) ? ssm_hist_stride_ : 0u;
+        pc.u[5] = (uint32_t)cfg.ssm_dt_rank;
+        pc.u[6] = (uint32_t)cfg.ssm_state;
+        // low 16 bits: n_k_heads, bit 16: q/k heads are repeated (not cycled).
+        // The decode path already had this; the prefill copy was missing the flag,
+        // which mapped the k-heads the qwen35 way for qwen3next (prefill != decode).
+        // bit 17 (2026-11-02): ssm_qknorm already folded the q/k L2 norms into the
+        // conv output, so the scan must not recompute them (32x redundant before).
+        uint32_t nkflag = (uint32_t)cfg.ssm_group | (caps_.ssm_qk_repeat ? 0x10000u : 0u);
+        // S2 (research/SSM.md): fold exp(gate) into the qknorm pre-pass so the
+        // scan reads it instead of recomputing exp for every 4-column group.
+        static const bool gateexp = getenv("AULTRAI_SSM_GATEEXP") != nullptr;
+        if (p_ssm_qknorm_ != VK_NULL_HANDLE) {
+            PC q{};
+            q.u[0] = src;
+            q.u[1] = (uint32_t)M;
+            q.u[2] = (uint32_t)cfg.ssm_dt_rank;
+            q.u[3] = (uint32_t)cfg.ssm_state;
+            q.u[4] = (uint32_t)cfg.ssm_group;
+            q.u[5] = gateexp ? (uint32_t)act_off_.SAB : 0u;
+            dispatch(p_ssm_qknorm_, (uint32_t)M * (uint32_t)cfg.ssm_group, q, "pre ssm qknorm");
+            nkflag |= 0x20000u;
+            if (gateexp) nkflag |= 0x40000u;
+        }
+        // bit 19: per-row state history for the spec verify pass
+        if (mrows > 0 && ssm_hist_stride_) nkflag |= 0x80000u;
+        pc.u[7] = nkflag;
+        // S1/S3/S4 arms: one workgroup owns 16 columns instead of 4 (fewer
+        // redundant q/k stages + exp) and/or a bigger token block.
+        VkPipeline pscan = p_ssm_scan_;
+        uint32_t gx = (uint32_t)cfg.ssm_dt_rank * (((uint32_t)cfg.ssm_state + 3) / 4);
+        if (p_ssm_scan16_ != VK_NULL_HANDLE) {
+            pscan = p_ssm_scan16_;
+            gx = (uint32_t)cfg.ssm_dt_rank * (((uint32_t)cfg.ssm_state + 15) / 16);
+        } else if (p_ssm_scan16t16_ != VK_NULL_HANDLE) {
+            pscan = p_ssm_scan16t16_;
+            gx = (uint32_t)cfg.ssm_dt_rank * (((uint32_t)cfg.ssm_state + 15) / 16);
+        } else if (p_ssm_scan4t16_ != VK_NULL_HANDLE) {
+            pscan = p_ssm_scan4t16_;
+        }
+        dispatch(pscan, gx, pc, "pre ssm scan");
+    };
+    auto ssm_norm = [&](uint32_t o, uint32_t z, const Layer& L) {
+        PC pc{};
+        pc.u[0] = o;
+        pc.u[1] = z;
+        pc.u[2] = L.ssm_norm;
+        pc.u[3] = (uint32_t)M;
+        pc.u[4] = (uint32_t)cfg.ssm_dt_rank;
+        pc.u[5] = (uint32_t)cfg.ssm_state;
+        memcpy(&pc.u[6], &cfg.rms_eps, 4);
+        dispatch(p_ssm_norm_, (uint32_t)M * cfg.ssm_dt_rank, pc, "pre ssm norm");
+    };
+    // LFM2 shortconv (conv layers): depthwise causal conv over the token axis
+    auto shortconv = [&](const Layer& L) {
+        PC pc{};
+        pc.u[0] = act_off_.SC_IN;
+        pc.u[1] = act_off_.SC_OUT;
+        pc.u[2] = L.sc_w;
+        pc.u[3] = act_off_.SC_STATE + L.cst;
+        pc.u[4] = (uint32_t)M;
+        pc.u[5] = (uint32_t)E;
+        pc.u[6] = (uint32_t)cfg.shortconv;
+        dispatch(p_shortconv_, ((uint32_t)E + 255u) / 256u, pc, "pre shortconv");
+    };
+
+    int n_layers = layers_loaded_;
+    if (const char* ml = getenv("AULTRAI_MAXL")) n_layers = std::min(n_layers, atoi(ml)); // debug
+    for (int i = 0; i < n_layers; i++) {
+        // record layer 0 AND the first attention layer: layer 0 of qwen35moe is SSM,
+        // and the MoE cost of attn layers (skewed token counts) was invisible to the
+        // old 1.8 s vs 1.06 s accounting gap
+        prof_l0 = profile_; // full per-dispatch table (pool holds ~4000)
+        const Layer& L = layers_[(size_t)i];
+        rms_q8(act_off_.X, act_off_.XB, L.attn_norm, (uint32_t)E, UINT32_MAX);
+        if (L.is_ssm) {
+            if (!skip_ssm) {
+            if (!skip_ssm_gemm) {
+            gemm(L.qkv_q, L.qkv_s, (uint32_t)ssm_ch, (uint32_t)E, act_off_.SQKV, (uint32_t)ssm_ch,
+                 "pre gemm qkv", L.fmt_qkv);
+            gemm(L.ag_q, L.ag_s, (uint32_t)cfg.ssm_inner, (uint32_t)E, act_off_.SGATE,
+                 (uint32_t)cfg.ssm_inner, "pre gemm gate", L.fmt_ag);
+            gemm(L.al_q, L.al_s, (uint32_t)cfg.ssm_dt_rank, (uint32_t)E, act_off_.SAB,
+                 (uint32_t)(2 * cfg.ssm_dt_rank), "pre gemm alpha", L.fmt_al);
+            gemm(L.be_q, L.be_s, (uint32_t)cfg.ssm_dt_rank, (uint32_t)E,
+                 act_off_.SAB + (uint32_t)cfg.ssm_dt_rank, (uint32_t)(2 * cfg.ssm_dt_rank),
+                 "pre gemm beta", L.fmt_be);
+            }
+            if (!skip_ssm_aux) ssm_prep(L);
+            if (!skip_ssm_aux) ssm_conv(act_off_.SQKV, act_off_.SCONV, L);
+            if (!skip_ssm_scan) ssm_scan(act_off_.SCONV, act_off_.SOUT, L);
+            if (!skip_ssm_aux) {
+                ssm_norm(act_off_.SOUT, act_off_.SGATE, L);
+                quantize(act_off_.SOUT, (uint32_t)M * cfg.ssm_inner);
+            }
+            if (!skip_ssm_gemm)
+                gemm(L.so_q, L.so_s, (uint32_t)E, (uint32_t)cfg.ssm_inner, act_off_.RES,
+                     (uint32_t)E, "pre gemm ssm out", L.fmt_so);
+            } // AULTRAI_SKIP_SSM
+        } else if (L.is_conv) {
+            // LFM2 shortconv layer: in_proj -> [b|c|x], depthwise conv, gate, out_proj
+            gemm(L.sc_q, L.sc_s, 3u * (uint32_t)E, (uint32_t)E, act_off_.SC_IN,
+                 3u * (uint32_t)E, "pre sc in", L.fmt_sc);
+            shortconv(L);
+            quantize(act_off_.SC_OUT, (uint32_t)M * (uint32_t)E);
+            gemm(L.so2_q, L.so2_s, (uint32_t)E, (uint32_t)E, act_off_.RES, (uint32_t)E,
+                 "pre sc out", L.fmt_so2);
+        } else if (skip_attn) { /* AULTRAI_SKIP_ATTN: timing gate, output is garbage */ }
+        else {
+            if (cfg.n_expert && !q35) {
+                // qwen3moe keeps q/k/v separate (own formats); one GEMM each.
+                // A hybrid arch with experts (qwen3next) must use the q|gate branch
+                // below instead: its attn_q has 2*q_rows rows.
+                gemm(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV,
+                     (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
+                gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)q_rows,
+                     (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
+                gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
+                     act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
+                     "pre gemm v", L.fmt_v);
+            } else if (q35) {
+                gemm(L.qkv_q, L.qkv_s, (uint32_t)(2 * q_rows), (uint32_t)E, act_off_.QKV,
+                     (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
+                gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)(2 * q_rows),
+                     (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
+                gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
+                     act_off_.QKV + (uint32_t)(2 * q_rows + k_rows), (uint32_t)qkv_rows,
+                     "pre gemm v", L.fmt_v);
+            } else {
+                gemm(L.qkv_q, L.qkv_s, (uint32_t)qkv_rows, (uint32_t)E, act_off_.QKV, (uint32_t)qkv_rows,
+                     "pre gemm qkv", L.fmt_qkv);
+            }
+            uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
+            uint32_t vsrc = ksrc + (uint32_t)k_rows;
+            uint32_t qstride = (uint32_t)qkv_rows;
+            if (q35) {
+                split_qg(act_off_.QKV, act_off_.Q, act_off_.GATE, (uint32_t)qkv_rows);
+                qsrc = act_off_.Q;
+                ksrc = act_off_.QKV + (uint32_t)(2 * q_rows);
+                vsrc = ksrc + (uint32_t)k_rows;
+                qstride = (uint32_t)q_rows;
+            }
+            {
+                PC pc{};
+                pc.u[0] = qsrc;
+                pc.u[1] = qsrc;
+                pc.u[2] = L.q_norm;
+                pc.u[3] = (uint32_t)HD;
+                pc.u[4] = (uint32_t)cfg.n_heads;
+                memcpy(&pc.u[5], &cfg.rms_eps, 4);
+                pc.u[6] = qstride;
+                pc.u[7] = 0;
+                dispatch(p_rms_heads_, (uint32_t)M * cfg.n_heads, pc, "pre q_norm");
+            }
+            {
+                PC pc{};
+                pc.u[0] = ksrc;
+                pc.u[1] = ksrc;
+                pc.u[2] = L.k_norm;
+                pc.u[3] = (uint32_t)HD;
+                pc.u[4] = (uint32_t)cfg.n_kv_heads;
+                memcpy(&pc.u[5], &cfg.rms_eps, 4);
+                pc.u[6] = (uint32_t)qkv_rows;
+                pc.u[7] = 0;
+                dispatch(p_rms_heads_, (uint32_t)M * cfg.n_kv_heads, pc, "pre k_norm");
+            }
+            if (L.has_rope) {
+            {
+                PC pc{};
+                pc.u[0] = qsrc;
+                pc.u[1] = 0;
+                pc.u[2] = (uint32_t)cfg.n_heads;
+                pc.u[3] = 0;
+                pc.u[4] = (uint32_t)HD;
+                pc.u[5] = invfreq_off_;
+                pc.u[6] = qstride;
+                pc.u[7] = (uint32_t)cfg.n_rot;
+                dispatch(p_rope_b_, (uint32_t)M * cfg.n_heads, pc, "pre rope q");
+            }
+            {
+                PC pc{};
+                pc.u[0] = 0;
+                pc.u[1] = ksrc;
+                pc.u[2] = 0;
+                pc.u[3] = (uint32_t)cfg.n_kv_heads;
+                pc.u[4] = (uint32_t)HD;
+                pc.u[5] = invfreq_off_;
+                pc.u[6] = (uint32_t)qkv_rows;
+                pc.u[7] = (uint32_t)cfg.n_rot;
+                dispatch(p_rope_b_, (uint32_t)M * cfg.n_kv_heads, pc, "pre rope k");
+            }
+            } // L.has_rope (flint's full-attention layers are NoPE)
+            {
+                PC pc{};
+                pc.u[0] = ksrc;
+                pc.u[1] = vsrc;
+                pc.u[2] = (uint32_t)L.kv_slot;
+                pc.u[3] = (uint32_t)cfg.n_kv_heads;
+                pc.u[4] = (uint32_t)HD;
+                pc.u[5] = (uint32_t)cfg.ctx;
+                pc.u[6] = (uint32_t)qkv_rows;
+                dispatch(p_kvstore_b_, (uint32_t)M * (((uint32_t)(cfg.n_kv_heads * HD) + 255) / 256),
+                         pc, "pre kv_store");
+            }
+            {
+                PC pc{};
+                pc.u[0] = qsrc;
+                pc.u[1] = act_off_.ATTN;
+                pc.u[2] = (uint32_t)L.kv_slot;
+                pc.u[3] = (uint32_t)cfg.n_heads;
+                pc.u[4] = (uint32_t)cfg.n_kv_heads;
+                pc.u[5] = (uint32_t)HD;
+                pc.u[6] = (uint32_t)cfg.ctx;
+                pc.u[7] = q35 ? (uint32_t)q_rows : 0;
+                pc.u[8] = L.attn_sinks; // flint learned attention sinks (wf offset)
+                pc.u[9] = L.sliding ? (uint32_t)cfg.sliding_window : 0u;
+                // attn_prefill2: GQA-fused online softmax (one warp per row x kv-head).
+                // Falls back to attn_prefill for group>8 / hd not 128 or 256 (the kernel
+                // owns dims 2*lane{,+1} and +128) or AULTRAI_ATTN_OLD.
+                const int gqa = cfg.n_heads / std::max(1, cfg.n_kv_heads);
+                const bool fa2 = !getenv("AULTRAI_ATTN_OLD") && gqa <= 8 &&
+                                 (cfg.head_dim == 128 || cfg.head_dim == 256);
+                dispatch(fa2 ? p_attn_pre2_ : p_attn_pre_,
+                         (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc, "pre attn");
+            }
+            if (q35) apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows);
+            quantize(act_off_.ATTN, (uint32_t)M * q_rows);
+            gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
+                 "pre gemm wo", L.fmt_wo);
+        }
+        rms_q8(act_off_.X, act_off_.XB, L.ffn_norm, (uint32_t)E, act_off_.RES);
+        if (L.is_moe) {
+            PreDispatch pd{dispatch, dispatch2, dispatch3, gemm, quantize};
+            emit_pre_moe(cb, L, M, pd);
+        } else {
+        gemm(L.gu_q, L.gu_s, (uint32_t)F, (uint32_t)E, act_off_.GU, (uint32_t)F, "pre gemm gate",
+             L.fmt_gu);
+        gemm(L.gu2_q, L.gu2_s, (uint32_t)F, (uint32_t)E, act_off_.UP, (uint32_t)F, "pre gemm up",
+             L.fmt_gu2);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.GU;
+            pc.u[1] = act_off_.UP;
+            pc.u[2] = (uint32_t)F;
+            pc.u[3] = (uint32_t)F;
+            pc.u[4] = (uint32_t)F;
+            dispatch(p_swiglu_b_, (uint32_t)M * (((uint32_t)F + 255) / 256), pc, "pre swiglu");
+        }
+        quantize(act_off_.GU, (uint32_t)M * F);
+        gemm(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.RES, (uint32_t)E, "pre gemm down",
+             L.fmt_wd);
+        residual((uint32_t)E);
+        }
+        if (act_off_.TRACE) { // per-layer X, row 0: prefill-vs-decode comparison
+            PC pc{};
+            pc.u[0] = act_off_.X;
+            pc.u[1] = act_off_.TRACE + (uint32_t)i * (uint32_t)E;
+            pc.u[2] = (uint32_t)E;
+            dispatch(p_trace_x_, ((uint32_t)E + 255) / 256, pc, "pre trace x");
+        }
+    }
+    prof_l0 = profile_;
+
+    if (with_head && !getenv("AULTRAI_SKIP_HEAD")) { // timing gate: logits stay stale,
+        // decode budget per part (docs/PERF_VS_baseline.md); output is garbage by design.
+        PC pc{};
+        pc.u[0] = act_off_.X;
+        pc.u[1] = act_off_.XB;
+        pc.u[2] = out_norm_;
+        pc.u[3] = (uint32_t)E;
+        pc.u[4] = 3; // dyn[3] = row of the last token in the chunk
+        memcpy(&pc.u[5], &cfg.rms_eps, 4);
+        dispatch(p_rms_last_, 1, pc, "pre out_norm");
+        quantize(act_off_.XB, (uint32_t)E);
+        if (head_fmt_) {
+            PC g{};
+            g.u[0] = (uint32_t)(head_q_ / 16);
+            g.u[1] = act_off_.LOGITS;
+            g.u[2] = (uint32_t)E;
+            g.u[3] = (uint32_t)cfg.n_vocab;
+            g.u[4] = 0;
+            g.u[5] = (uint32_t)(head_s_ / 2); // block scales (Q6_K) — needed for fmt 4
+            VkPipeline hp = gemv_pipe(head_fmt_);
+            dispatch(hp, ((uint32_t)cfg.n_vocab + 3) / 4, g, "pre head gemv");
+        } else {
+            PC g{};
+            g.u[0] = (uint32_t)(head_q_ / 16);
+            g.u[1] = (uint32_t)(head_s_ / 2);
+            g.u[2] = 0;
+            g.u[3] = 0;
+            g.u[4] = (uint32_t)E;
+            g.u[5] = act_off_.LOGITS;
+            g.u[6] = (uint32_t)cfg.n_vocab;
+            g.u[7] = 0;
+            dispatch(p_gemv_, ((uint32_t)cfg.n_vocab + 3) / 4, g, "pre head gemv");
+        }
+        PC a{};
+        a.u[0] = act_off_.LOGITS;
+        a.u[1] = (uint32_t)cfg.n_vocab;
+        a.u[2] = 8;
+        dispatch(p_argmax_, 1, a, "pre argmax");
+    }
+
+    if (mrows == -1 && getenv("AULTRAI_COUNT_DISP"))
+        logi("[graph] decode capture: %d dispatches (M=%d, with_head=%d)", ndisp, M,
+             with_head ? 1 : 0);
+    vk.end(cb);
+    if (profile_) prof_recs_.push_back({cb, prof_idx_, prof_labels_});
+    narrow_gemm_ = saved_narrow;
+}
+
+} // namespace aul

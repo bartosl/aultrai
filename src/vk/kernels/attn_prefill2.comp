@@ -1,0 +1,118 @@
+#version 450
+// attn_prefill2 — GQA-fused online-softmax causal attention (prefill graph).
+//
+// One warp = (q row, kv-head): K/V of the group are read ONCE for all q heads
+// (group = n_heads/n_kv_heads, 2..8). Online softmax keeps running max/sum +
+// rescaled accumulators in registers, so there is NO score history in LDS —
+// attn_prefill.comp allocated shared float scores[4096] (16KB/wg), which capped
+// occupancy at ~4 wgs/CU and re-read K/V once per q head.
+// measured 2026-10-31 (Qwen3-0.6B pp4032): old kernel = 96% of prefill wall,
+// 145 t/s vs the baseline 2587 t/s. Same push-constant layout as attn_prefill.comp.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 7) readonly buffer KC { float16_t kc[]; };
+layout(std430, binding = 8) readonly buffer VC { float16_t vc[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint out_off;
+    uint layer;      // actually kv_slot, same meaning as in attn_prefill.comp
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;
+    uint ctx;
+    uint _d;         // qstride for split-Q (qwen35); 0 = fused qkv rows
+    uint sink_off;   // wf offset of this layer's per-head sinks (0xFFFFFFFF = none)
+    uint window;     // sliding-attention window (0 = full causal)
+} pc;
+
+#define GMAX 8
+#define NEG_INF (-3.0e38)
+
+void main() {
+    const uint gid = gl_WorkGroupID.x;
+    const uint row = gid / pc.n_kv_heads;
+    const uint kvh = gid - row * pc.n_kv_heads;
+    if (row >= dyn[4]) return;
+    const uint group = pc.n_heads / pc.n_kv_heads;
+    if (group > GMAX) return; // host must fall back to attn_prefill for big groups
+    const uint lane = gl_LocalInvocationID.x;
+    const uint hd = pc.head_dim;
+    const uint qstride = pc._d != 0u ? pc._d : (pc.n_heads + 2u * pc.n_kv_heads) * hd;
+    const uint ostride = pc.n_heads * hd;
+    const uint pos = dyn[0] + row;
+    const uint n_kv = pos + 1u;
+    const uint p0 = (pc.window != 0u && n_kv > pc.window) ? n_kv - pc.window : 0u;
+    const uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd;
+    const float scale = inversesqrt(float(hd));
+
+    // each lane owns dims {2*lane, 2*lane+1} and (hd=256) {2*lane+128, +129}
+    const uint dA = lane * 2u;
+    const uint dB = lane * 2u + 128u;
+    const bool wide = hd > 128u;
+
+    float qA0[GMAX], qA1[GMAX], qB0[GMAX], qB1[GMAX];
+    float m_[GMAX], l_[GMAX], aA0[GMAX], aA1[GMAX], aB0[GMAX], aB1[GMAX];
+    const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
+    for (uint j = 0u; j < GMAX; j++) {
+        if (j >= group) break;
+        const uint qb = pc.q_off + row * qstride + (kvh * group + j) * hd;
+        qA0[j] = act[qb + dA];
+        qA1[j] = act[qb + dA + 1u];
+        qB0[j] = wide ? act[qb + dB] : 0.0;
+        qB1[j] = wide ? act[qb + dB + 1u] : 0.0;
+        // Learned attention sink: a virtual first key whose value is zero. It only
+        // contributes softmax mass, exactly like the baseline's attn_sinks.
+        const float sink = has_sink ? wf[pc.sink_off + kvh * group + j] : 0.0;
+        m_[j] = has_sink ? sink : NEG_INF;
+        l_[j] = has_sink ? 1.0 : 0.0;
+        aA0[j] = 0.0; aA1[j] = 0.0; aB0[j] = 0.0; aB1[j] = 0.0;
+    }
+
+    for (uint p = p0; p < n_kv; p++) {
+        const uint off = kvbase + p * hd;
+        const float kA0 = float(kc[off + dA]);
+        const float kA1 = float(kc[off + dA + 1u]);
+        const float kB0 = wide ? float(kc[off + dB]) : 0.0;
+        const float kB1 = wide ? float(kc[off + dB + 1u]) : 0.0;
+        const float vA0 = float(vc[off + dA]);
+        const float vA1 = float(vc[off + dA + 1u]);
+        const float vB0 = wide ? float(vc[off + dB]) : 0.0;
+        const float vB1 = wide ? float(vc[off + dB + 1u]) : 0.0;
+        for (uint j = 0u; j < GMAX; j++) {
+            if (j >= group) break;
+            float s = qA0[j] * kA0 + qA1[j] * kA1 + qB0[j] * kB0 + qB1[j] * kB1;
+            s = subgroupAdd(s) * scale;
+            // online softmax: uniform across lanes (subgroupAdd broadcast), all
+            // heads share this p's K/V loads (the whole point of the fusion).
+            const float mn = max(m_[j], s);
+            const float r = exp(m_[j] - mn);
+            const float w = exp(s - mn);
+            m_[j] = mn;
+            l_[j] = l_[j] * r + w;
+            aA0[j] = fma(w, vA0, aA0[j] * r);
+            aA1[j] = fma(w, vA1, aA1[j] * r);
+            aB0[j] = fma(w, vB0, aB0[j] * r);
+            aB1[j] = fma(w, vB1, aB1[j] * r);
+        }
+    }
+
+    for (uint j = 0u; j < GMAX; j++) {
+        if (j >= group) break;
+        const float inv = 1.0 / l_[j];
+        const uint ob = pc.out_off + row * ostride + (kvh * group + j) * hd;
+        act[ob + dA] = aA0[j] * inv;
+        act[ob + dA + 1u] = aA1[j] * inv;
+        if (wide) {
+            act[ob + dB] = aB0[j] * inv;
+            act[ob + dB + 1u] = aB1[j] * inv;
+        }
+    }
+}

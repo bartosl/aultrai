@@ -1,0 +1,72 @@
+// Byte-level BPE tokenizer (GPT-2 style, `qwen2` pre-tokenizer rules) + Qwen3 chat template.
+#pragma once
+#include "common.h"
+#include "gguf.h"
+#include <unordered_map>
+#include <array>
+
+namespace aul {
+
+struct ChatMsg {
+    std::string role;     // "system" | "user" | "assistant" | "tool"
+    std::string content;
+    // Assistant messages that called tools: pre-rendered "<tool_call>...</tool_call>"
+    // blocks (the chat template differs per model, so the caller renders them).
+    std::string tool_calls;
+};
+
+class Tokenizer {
+public:
+    void load(const GGUF& g);
+
+    std::vector<int32_t> encode(const std::string& text, bool allow_special = true) const;
+    std::string decode(const std::vector<int32_t>& ids, bool skip_special = false) const;
+    // Streaming decode of one token: CONTROL tokens (<|im_start|>, eos, ...) are
+    // dropped, but USER_DEFINED ones (<tool_call>, <|fim_...|>) are kept - they
+    // are part of the visible output.
+    std::string decode_stream(int32_t id) const;
+    std::string token_str(int32_t id) const;
+    int32_t token_id(const std::string& s) const; // -1 if absent
+    bool is_special(int32_t id) const;
+    bool is_eog(int32_t id) const; // end-of-generation (eos + extra eog ids)
+
+    std::string chat_prompt(const std::vector<ChatMsg>& msgs,
+                            bool add_generation_prompt = true,
+                            bool enable_thinking = true,
+                            const std::string& system_block = std::string()) const;
+    // LFM2: the default reasoning instruction the GGUF chat template injects
+    // (DavidAU finetunes). Callers embed it in the system block when tools are used.
+    const char* lfm_instructions(bool thinking) const;
+
+    int32_t eos_id = -1, bos_id = -1, pad_id = -1;
+    int32_t im_start_id = -1, im_end_id = -1, think_open_id = -1, think_close_id = -1;
+    int32_t n_vocab = 0;
+    std::string pre_type;
+    bool qwen35_template = false; // Qwen3.5/3.8 chat template (reasoning effort system prompt)
+    bool xml_tools = false;       // Qwen3-Coder-Next tool syntax (<function=x><parameter=y>)
+    bool qwen35moe = false;       // Ornith / Qwen3.5-MoE: native GGUF chat template
+    bool lfm2 = false;            // LiquidAI LFM2/LFM2.5: ChatML + <|tool_call_start|>
+                                // and the LFM2 tokenizer pre-rules (\p{N}{1,3})
+    bool flint = false;           // Recursive Flint: gpt2 BPE with the "flint" pre-rules
+    std::vector<int32_t> eog_ids_; // every token that ends generation (the baseline eog list)
+
+private:
+    std::vector<std::string> tok_;                       // id -> token string
+    std::unordered_map<std::string, int32_t> tok_id_;    // token string -> id
+    std::vector<uint8_t> token_type_;
+    std::array<int32_t, 256> byte_id_{};                 // byte -> token id
+    std::array<uint32_t, 256> b2u_{};                    // byte -> pseudo codepoint
+    std::unordered_map<uint32_t, uint8_t> u2b_;          // pseudo codepoint -> byte
+    std::unordered_map<uint64_t, int32_t> merge_out_;    // (a,b) -> merged id
+    std::unordered_map<uint64_t, int32_t> merge_rank_;   // (a,b) -> rank
+    std::vector<std::pair<std::string, int32_t>> specials_;
+
+    static uint64_t pair_key(int32_t a, int32_t b) {
+        return ((uint64_t)(uint32_t)a << 32) | (uint32_t)b;
+    }
+    void build_byte_map();
+    void pre_tokenize(const std::string& text, std::vector<std::pair<size_t, size_t>>& spans) const;
+    std::vector<int32_t> bpe_span(const std::string& text, size_t begin, size_t end) const;
+};
+
+} // namespace aul

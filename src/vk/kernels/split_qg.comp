@@ -1,0 +1,29 @@
+#version 450
+// qwen35 attention: attn_q projects [q(256) | gate(256)] per head, interleaved.
+// Split a token's qkv row into a contiguous Q buffer and a G buffer (gate).
+layout(local_size_x = 64) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint src;        // QKV start (floats)
+    uint q_dst;      // contiguous Q buffer
+    uint g_dst;      // contiguous gate buffer
+    uint n_heads;
+    uint hd;
+    uint src_stride; // floats per token row in QKV
+    uint dst_stride; // floats per token row in Q/G
+    uint _d;
+} pc;
+
+void main() {
+    uint gid = gl_WorkGroupID.x;
+    uint h = gid % pc.n_heads;
+    uint t = gid / pc.n_heads;
+    uint s = pc.src + t * pc.src_stride + h * 2u * pc.hd;
+    uint q = pc.q_dst + t * pc.dst_stride + h * pc.hd;
+    uint g = pc.g_dst + t * pc.dst_stride + h * pc.hd;
+    for (uint i = gl_LocalInvocationID.x; i < pc.hd; i += 64u) {
+        act[q + i] = act[s + i];
+        act[g + i] = act[s + pc.hd + i];
+    }
+}

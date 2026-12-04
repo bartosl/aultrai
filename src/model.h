@@ -1,0 +1,482 @@
+// Qwen3 inference engine on Vulkan compute.
+#pragma once
+#include "common.h"
+#include "model/internal.h"
+#include "gguf.h"
+#include "tokenizer.h"
+#include "vk/vk_ctx.h"
+#include <functional>
+#include <unordered_map>
+#include <vector>
+#include <memory>
+
+namespace aul {
+
+struct GenStats {
+    double prefill_ms = 0, decode_ms = 0, ttft_ms = 0;
+    int prefill_tokens = 0, decode_tokens = 0;
+    int kv_pos = 0;
+    double gpu_ms = 0;
+    // MTP speculative decoding: drafts accepted / drafts generated tells the real
+    // speedup story (tokens per trunk pass = 2 + accepted/drafts - rejected).
+    int spec_rounds = 0, spec_drafts = 0, spec_accepted = 0;
+};
+
+// One source of truth for "which architectures can this engine load": the model
+// picker in server.cpp used a hardcoded copy and silently marked qwen35moe as
+// unsupported even though the engine runs it.
+bool engine_supports_arch(const std::string& name);
+std::string engine_arch_list(); // "qwen3, qwen35, qwen3moe, qwen3next, qwen35moe"
+
+class Engine {
+public:
+    struct Options {
+        std::string model;
+        int ctx = 4096;
+        bool validation = false;
+        bool verbose = true;
+        bool profile = false;
+        bool nobarrier = false;
+        int layers = 0; // 0 = all (debug)
+        int prefill_chunk = 512; // tokens per batched GEMM pass (<= kPrefillMax; 512 measured +6% pp512, cap bug fixed 2026-10-30)
+        bool native_q4k = true; // keep Q4_K weights 4-bit (dp4a); --no-native-q4k dequantizes to Q8_0
+        bool keep_gguf = false; // keep the mmap (needed by --selftest's CPU reference)
+        // MTP (nextn) speculative decoding, the baseline style: the model's own MTP
+        // block drafts mtp_n tokens and one batched trunk pass verifies them.
+        // Default OFF on purpose: measured on the 780M it is currently a large
+        // regression (decode 3.6 t/s vs 20.0 t/s with --no-mtp; greedy acceptance only
+        // 14.6% while mtptest says the drafter proposes the right token ~rank 1). So
+        // the bug is in spec_round's verify pass cost, not in the drafter. Keep --mtp
+        // for experiments; a switch that makes it 5x slower must not ship as default.
+        bool mtp = false;
+        int mtp_n = 1;          // draft tokens per round (1..kMaxDraft)
+        // an expert-streaming engine-style big-model mode: keep the packed weights on disk (mmap'd
+        // cache next to the .gguf, imported into Vulkan as host memory) and let
+        // the page cache hold only `weight_cache_gb` of them. 0 = half of RAM.
+        bool stream_weights = false;
+        int weight_cache_gb = 0;
+        // Let the engine choose: if the packed weights + buffers fit the budget,
+        // load normally; if not, keep them on disk and stream. The UI sends this.
+        bool auto_memory = false;
+    };
+
+    static constexpr int kPrefillMax = 512;
+    static constexpr int kMaxDraft = 4; // rows in the verify graph are kMaxDraft + 1
+
+    void init(const Options& opt);
+    void shutdown();
+    // Big-model mode: keep the process working set under the RAM budget by
+    // trimming evictable (mapped weight) pages. No-op when the guard is off.
+    void trim_memory(int force = 0);
+    bool trim_should_stop() const { return trim_stop_ != 0; }
+
+    // Teacher-forcing style token ingestion (used for prompt).
+    void ingest(int32_t token, bool need_logits = true);
+    // Batched prefill: consumes the whole token vector with GEMMs (chunked).
+    void prefill(const std::vector<int32_t>& tokens, bool need_logits = true);
+    void mtp_draft(int32_t tok_emb, int n_drafts, int32_t* out, int h_row = 0);
+    uint32_t* dyn_ptr() { return (uint32_t*)dyn_.ptr; }
+    uint32_t position() const { return pos_; }
+    std::string tok_str(int32_t id) const { return tok.token_str(id); }
+    void mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_row = 0);
+    // Draft logits of the most recent mtp_draft() step (diagnostics: rank of the real token)
+    const float* mtp_draft_logits() const { return (const float*)act_.ptr + act_off_.MTP_LOGITS; }
+
+    void build_spec_graph();
+    // One MTP speculative round: draft n tokens with the nextn block, verify them with
+    // a single batched trunk pass and accept with the baseline's sample-and-match, i.e. the
+    // target's own sampler decides every row - so this is correct at any temperature.
+    // Returns the number of tokens written to out[]; *next_tok is the pending token for
+    // the following round (already sampled from the target, not yet fed to the trunk).
+    int spec_round(int32_t tok, float temp, int top_k, float top_p, uint64_t& rng, int n_draft,
+                   int32_t* out, int32_t* next_tok);
+    // Sample one token from an arbitrary row of logits (the shared sampler, so the
+    // verify pass and the plain decode loop can never disagree).
+    int32_t sample_row(const float* lg, float temp, int top_k, float top_p, uint64_t& rng);
+    VkCommandBuffer cmd_head2_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_verify_ = VK_NULL_HANDLE;
+    // Sample next token from the logits produced by the last ingest().
+    int32_t sample(float temp, int top_k, float top_p, uint64_t& rng);
+    // the baseline-style repetition penalty over `recent`, applied in place to one row of
+    // logits (positive divided, negative multiplied). Shared by the plain and the
+    // speculative sampler so the two paths can never disagree.
+    static void apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent,
+                                float pen);
+    // Track the tokens the penalty window has already seen. The speculative path emits
+    // several tokens per round, so it maintains this itself.
+    void push_recent(int32_t id) {
+        recent_.push_back(id);
+        if (recent_.size() > 64) recent_.erase(recent_.begin());
+    }
+    float repeat_penalty_ = 1.0f;          // OFF by default: our windowed apply (recent_ 64)
+                                           // at baseline's 1.1 destroys short answers (Mie...) —
+                                           // measured 2026-10-30; AULTRAI_REPEAT_PENALTY to tune
+    std::vector<int32_t> recent_;          // last N sampled tokens
+    int32_t argmax_last();
+
+    void reset();
+
+    std::vector<int32_t> generate(const std::vector<int32_t>& prompt, int n_predict,
+                                  float temp, int top_k, float top_p, uint64_t seed,
+                                  const std::function<void(int32_t, bool)>& on_token,
+                                  const std::function<bool()>& should_stop = nullptr);
+
+    // raw logits (n_vocab) for probes
+    const float* logits() const;
+    int32_t n_vocab() const { return n_vocab_; }
+    double gpu_ms_last() const { return gpu_ms_last_; }
+    int prefill_chunk() const { return prefill_chunk_; }
+    // debug helpers for --test-prefill state comparison
+    uint32_t ssm_state_per_layer() const {
+        return (uint32_t)(cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state);
+    }
+    int ssm_layer_count() const {
+        int n = 0;
+        for (const auto& L : layers_) n += L.is_ssm ? 1 : 0;
+        return n;
+    }
+
+    GGUF gguf;
+    Tokenizer tok;
+    GenStats stats;
+    void dump_act();
+    void dump_x(const std::string& path);
+    void selftest();
+    void selftest_embed();
+    void selftest_head();
+    // LFM2.5 micro-tests (shortconv, sigmoid routing, IQ4_XS MoE GEMV)
+    void selftest_lfm();
+    void selftest_lfm_shortconv();
+    void selftest_lfm_route();
+    void selftest_lfm_moe();
+    VkPipeline gemv_pipe(uint8_t fmt) const;
+    VkPipeline moe_pipe_decode(uint8_t fmt) const;
+    VkPipeline moe_pipe_batch(uint8_t fmt) const;
+    bool moe_batch_ok() const;
+    VkPipeline gemm_pipe(uint8_t fmt) const;
+    void selftest_rope(int hd, int nrot, int npos);
+    void selftest_q4k(int cols);
+    void selftest_q4k_layer(int li, int embd);
+    void selftest_q4k_full(int embd);
+    void selftest_full_tensor(const std::string& name);
+    void bw_bench();
+    // Measures one GEMV kernel on real weights: bytes/s with and without the
+    // per-dispatch barrier (the first is what the graph does, the second is
+    // the memory ceiling of that kernel's access pattern).
+    void bench_gemv(const std::string& tensor, int iters);
+    // debug: dequantize a GGUF tensor to raw f32 (row-major, ne[0] fastest)
+    void dump_tensor(const std::string& tensor);
+    void dump_stored(const std::string& tensor, int nrows);
+    void lz4_bench(const std::string& path, const std::string& rawpath = std::string());
+    void debug_compare(int32_t token);
+    void dump_state(const char* path); // debug: raw ssm_state_ + ssm_conv_ to a file
+    void dump_row_state(FILE* f, uint32_t r); // debug: router logits + GU + X of one row
+    double dbg_embed = 0, dbg_flush = 0, dbg_wait = 0, dbg_inv = 0, dbg_sample = 0;
+
+    struct Cfg {
+        int n_layers = 0, n_embd = 0, n_ff = 0, n_heads = 0, n_kv_heads = 0, head_dim = 0;
+        int n_rot = 0; // rotated dims (partial RoPE, e.g. 64 of 256)
+        int n_vocab = 0, ctx = 4096;
+        // qwen35 hybrid (gated delta net) parameters
+        int ssm_inner = 0, ssm_state = 0, ssm_dt_rank = 0, ssm_group = 0, ssm_conv = 0;
+        int n_expert = 0, n_expert_used = 0, n_ff_exp = 0; // MoE (qwen3moe / qwen3next)
+        int n_expert_shared = 0, n_ff_shexp = 0;           // shared expert (qwen3next)
+        int n_dense_lead = 0; // LFM2: first N layers use the dense FFN
+        int shortconv = 0;    // LFM2: shortconv kernel width (l_cache)
+        int sliding_window = 0; // flint: sliding-attention window (0 = no sliding layers)
+        int n_layers_all = 0; // block_count including MTP blocks
+        float rms_eps = 1e-6f, rope_theta = 1e6f;
+    } cfg;
+
+    // Capabilities are derived once from the architecture descriptor (load_config)
+    // so that the rest of the engine branches on facts, not on arch name strings.
+    struct Caps {
+        bool hybrid = false;      // gated-delta-net layers mixed with attention
+        bool moe = false;         // packed expert tensors
+        bool shared_expert = false;
+        bool ssm_ba = false;       // combined ssm_ba tensor (qwen3next)
+        bool ssm_qk_repeat = false; // q/k heads repeat-interleaved to the v-head count
+        bool q6k_gemm = false;     // native Q6_K GEMM available
+        bool shortconv = false;    // LFM2: convolution (shortconv) layers instead of SSM
+        bool sigmoid_route = false; // sigmoid gating (+ expert bias, normalised top-k)
+        bool dense_lead = false;    // first cfg.n_dense_lead layers have a dense FFN
+        bool shexp_add = false;     // shared expert is an ungated FFN added to the MoE out
+    } caps_;
+
+    enum class LayerKind { ATTN, SSM, CONV };
+    std::vector<LayerKind> kind_;
+    std::vector<uint8_t> moe_; // per layer: 1 = routed expert FFN, 0 = dense FFN
+    std::string arch_;
+    int layers_loaded_ = 0;
+
+private:
+    void load_config();
+    void alloc_buffers();
+    void repack_weights();
+    void create_pipelines();
+    void build_graph(bool with_head);
+    void build_prefill_graph(bool with_head, int mrows = 0);
+    struct Layer;  // declared below; needed by the block emitters' signatures
+    // Batched MoE block, emitted through PreDispatch (model/graph_pre_moe.cpp)
+    void emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M, const PreDispatch& pd);
+    // append_q8 as a member (model/repack_blob.cpp) so repack.cpp stays reviewable
+    void repack_append(const std::string& name, uint64_t& qoff, uint64_t& soff, uint8_t* fmt,
+                       bool force_q8, uint32_t rows_mul, bool compact, uint64_t& qcur,
+                       uint64_t& scur);
+    void build_mtp_graph(bool with_head);
+    VkCommandBuffer cmd_mtp_ = VK_NULL_HANDLE;
+    // Draft-only variant: the same MTP layer without the lm_head GEMV. mtp_ingest()
+    // uses it because priming the draft's KV needs no logits - without this, every
+    // prompt token paid for a full lm_head read (prefill 133 -> 62 t/s).
+    VkCommandBuffer cmd_mtp_body_ = VK_NULL_HANDLE;
+
+    void embed_to(int32_t token, uint32_t off);
+    void dump_profile(VkCommandBuffer cb);
+    void embed_row(int32_t token, int row = 0);
+    void run_token(int32_t token, bool need_logits);
+
+    VkCtx vk;
+    VkCommandBuffer cmd_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_nohead_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_pre_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_pre_nohead_ = VK_NULL_HANDLE;
+    // Same batched graph captured for M=1: decode steps run through it so they
+    // are bit-consistent with prefill rows (the seq gemv path drifts ~0.06/layer).
+    VkCommandBuffer cmd_dec_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_dec_nohead_ = VK_NULL_HANDLE;
+
+    GpuBuffer wq_, ws_, wf_, act_, aq_, asc_, dyn_, kc_, vc_, asum_;
+    GpuBuffer af16_; // FP16 activations for the cooperative-matrix GEMMs
+    GpuBuffer wscratch_; // FP16 dequantized weights (one GEMM at a time)
+    GpuBuffer wsc_;      // side data of the compact expert layouts (scale codes, qh, d)
+    uint64_t wsc_bytes_ = 0, wsc_cur_ = 0;
+    GpuBuffer ssm_state_, ssm_conv_; // qwen35 recurrent state, per SSM layer
+    uint32_t ssm_hist_stride_ = 0;   // floats per full state copy (0 = no history)
+    uint32_t conv_hist_stride_ = 0;  // floats per full conv-state copy
+    GpuBuffer iq3_grid_;             // IQ3_S 512-entry grid table (2 KB)
+    GpuBuffer iq3xxs_tbl_;           // IQ3_XXS grid (256) + signs (128 B)
+    GpuBuffer wqx_[kWqChunks - 1]; // extra 2 GiB weight chunks (allocation size cap)
+    // file-backed weights: the blob lives in an mmap'd cache file and is imported
+    // into Vulkan as host memory, so the driver never commits it as VRAM
+    std::string model_path_;
+    std::string wq_cache_path_;
+    uint8_t* wq_map_ = nullptr;   // base of the q blob inside the mapping
+    void* wq_view_ = nullptr;
+    void* wq_file_ = nullptr;
+    size_t wq_view_size_ = 0;
+    uint64_t wq_blob_bytes_ = 0;
+    bool wq_file_mode_ = false;
+    bool wq_cache_valid_ = false; // cache file already holds the repacked blob
+    bool stream_weights_ = false;
+    bool auto_memory_ = false;
+    uint64_t ram_budget_bytes_ = 0; // 0 = no guard
+    uint64_t wq_last_trim_ = 0;
+    void* trim_thread_ = nullptr;
+    volatile int trim_stop_ = 0;
+    int weight_cache_gb_ = 0;
+    void start_ram_guard();
+    void stop_ram_guard();
+    bool wq_open_cache(uint64_t q, uint64_t s, uint64_t wf);
+    void wq_commit_cache();
+    void wq_import_chunks();
+    void wq_close_cache();
+    uint8_t* wq_ptr(uint64_t off);
+    void wq_read(void* dst, uint64_t off, size_t n);
+    void wq_write(uint64_t off, const void* src, size_t n);
+    void wq_flush();
+    void wq_release();
+    VkPipeline p_gemv_ = VK_NULL_HANDLE, p_quant_ = VK_NULL_HANDLE, p_rms_ = VK_NULL_HANDLE,
+               p_rope_ = VK_NULL_HANDLE, p_kvstore_ = VK_NULL_HANDLE, p_attn_ = VK_NULL_HANDLE,
+               p_swiglu_ = VK_NULL_HANDLE, p_add_ = VK_NULL_HANDLE, p_argmax_ = VK_NULL_HANDLE;
+    // prefill (batched) pipelines
+    VkPipeline p_gemv_q4k_ = VK_NULL_HANDLE, p_gemm_q4k_ = VK_NULL_HANDLE;
+VkPipeline p_gemv_q4k_m_ = VK_NULL_HANDLE; // Q4_K GEMV for a 1..5-row verify batch
+VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify batch
+    VkPipeline p_gemv_q5k_ = VK_NULL_HANDLE, p_gemm_q5k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q6k_ = VK_NULL_HANDLE, p_gemv_q6k_moe_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_q6k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_q6k_cm_ = VK_NULL_HANDLE, p_cvt_q8_f16_ = VK_NULL_HANDLE;
+    VkPipeline p_q6k_to_f16_ = VK_NULL_HANDLE, p_gemm_f16_cm_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_f16_cm128_ = VK_NULL_HANDLE;   // BM=128 arm (AULTRAI_F16_BM128)
+    VkPipeline p_q4k_to_f16_ = VK_NULL_HANDLE, p_q8w_to_f16_ = VK_NULL_HANDLE;
+    VkPipeline p_moe_q6k_cm_ = VK_NULL_HANDLE;
+    // skew experiment variants (one 16-token block per workgroup via grid.z),
+    // created only with AULTRAI_MOE_SPLITZ for paired A/B against the grouped form
+    VkPipeline p_moe_q4k_cmz_ = VK_NULL_HANDLE, p_moe_q6k_cmz_ = VK_NULL_HANDLE;
+    // grouped dp4a gate/up: coopmat is a 2.25 TMAC/s ceiling on RDNA3 for BOTH f16
+    // and s8, dp4a measured 94.5 TMAC/s - AULTRAI_MOE_M8 arms this path
+    VkPipeline p_moe_q4k_m8_ = VK_NULL_HANDLE;
+    VkPipeline p_moe_q4k_m8b_ = VK_NULL_HANDLE; // m8 + LDS activation staging (GU A/B)
+    VkPipeline p_moe_q4k_m8w_ = VK_NULL_HANDLE; // m8b + wide row tiles (AULTRAI_MOE_M8W)
+    VkPipeline p_moe_q4k_m8wd_ = VK_NULL_HANDLE; // wide-row MoE DOWN (AULTRAI_MOE_DN_M8WD)
+    VkPipeline p_moe_q6k_m8wd_ = VK_NULL_HANDLE; // wide-row Q6_K DOWN (AULTRAI_MOE_DN_Q6WD)
+    VkPipeline p_moe_q6k_m8_ = VK_NULL_HANDLE; // dp4a grouped Q6_K down (T-071 perf)
+    bool coopmat_ = false;
+    VkPipeline p_gemv_q4k_moe_b_ = VK_NULL_HANDLE, p_gemv_q6k_moe_b_ = VK_NULL_HANDLE,
+               p_gemv_q8_moe_b_ = VK_NULL_HANDLE, p_moe_route_b_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq3xxs_c_moe_b_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_b_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,
+               p_moe_sort_b_ = VK_NULL_HANDLE;
+    VkPipeline p_moe_q4k_cm_ = VK_NULL_HANDLE;
+    VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq3_ = VK_NULL_HANDLE, p_gemm_iq3_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq4xs_ = VK_NULL_HANDLE, p_gemm_iq4xs_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq3xxs_ = VK_NULL_HANDLE, p_gemm_iq3xxs_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq2xxs_ = VK_NULL_HANDLE, p_gemm_iq2xxs_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq2xs_ = VK_NULL_HANDLE, p_gemm_iq2xs_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq2s_ = VK_NULL_HANDLE, p_gemm_iq2s_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q2k_ = VK_NULL_HANDLE, p_gemm_q2k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq1s_ = VK_NULL_HANDLE, p_gemm_iq1s_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq1m_ = VK_NULL_HANDLE, p_gemm_iq1m_ = VK_NULL_HANDLE;
+    VkPipeline p_trace_x_ = VK_NULL_HANDLE;
+    VkPipeline p_copyf_ = VK_NULL_HANDLE, p_dbgraw_ = VK_NULL_HANDLE, p_shexp_ = VK_NULL_HANDLE,
+               p_shexp_b_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq3xxs_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_moe_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq3xxs_c_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq4xs_moe_ = VK_NULL_HANDLE, p_gemv_iq4xs_moe_b_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q4k_moe_ = VK_NULL_HANDLE, p_gemv_q8_moe_ = VK_NULL_HANDLE,
+               p_moe_route_ = VK_NULL_HANDLE;
+    VkPipeline p_moe_reduce_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_n2_[16] = {};
+    bool narrow_gemm_ = false;
+    VkPipeline p_gemm_ = VK_NULL_HANDLE, p_rms_heads_ = VK_NULL_HANDLE, p_rms_last_ = VK_NULL_HANDLE,
+               p_rope_b_ = VK_NULL_HANDLE, p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
+               p_attn_pre2_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
+               p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE;
+    // qwen35: gated attention split, linear-attention (gated delta net) kernels
+    VkPipeline p_split_ = VK_NULL_HANDLE, p_attn_gate_ = VK_NULL_HANDLE;
+    VkPipeline p_moe_q8_m8_ = VK_NULL_HANDLE;
+    VkPipeline p_ssm_prep_ = VK_NULL_HANDLE, p_ssm_conv_ = VK_NULL_HANDLE,
+               p_ssm_scan_ = VK_NULL_HANDLE, p_ssm_norm_ = VK_NULL_HANDLE;
+    VkPipeline p_ssm_qknorm_ = VK_NULL_HANDLE; // q/k L2 pre-scale for the scan
+    // S1/S3/S4 tuning arms (AULTRAI_SSM_ARM=16|16t16|4t16|16sub), prefill only.
+    VkPipeline p_ssm_scan16_ = VK_NULL_HANDLE, p_ssm_scan16t16_ = VK_NULL_HANDLE;
+    VkPipeline p_ssm_scan4t16_ = VK_NULL_HANDLE;
+    // D3' dense tile arms (AULTRAI_DENSE_TILE=bn128|bk64|auto).
+    VkPipeline p_gemm_f16_cm_bn128_ = VK_NULL_HANDLE, p_gemm_f16_cm_bk64_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_f16_cm_v16_ = VK_NULL_HANDLE, p_gemm_f16_cm_bn128v16_ = VK_NULL_HANDLE;
+    // Decode GEMV arm: 2 rows per subgroup (AULTRAI_GEMV_R8=1).
+    VkPipeline p_gemv_q4k_r8_ = VK_NULL_HANDLE;
+    VkPipeline p_shortconv_ = VK_NULL_HANDLE;
+
+    // per-layer weight offsets (bytes in wq_/ws_)
+    struct Layer {
+        uint64_t qkv_q = 0, qkv_s = 0;  // attn: q(+gate) + k + v; ssm: attn_qkv
+        uint64_t k_q = 0, k_s = 0, v_q = 0, v_s = 0; // qwen35 keeps q/k/v separate (own formats)
+        uint8_t fmt_k = 0, fmt_v = 0;
+        uint64_t wo_q = 0, wo_s = 0;
+        uint64_t gu_q = 0, gu_s = 0;
+        uint64_t wd_q = 0, wd_s = 0;
+        uint64_t gu2_q = 0, gu2_s = 0;  // ffn_up (separate now: formats may differ)
+        // qwen35 SSM/gated-delta-net projections
+        uint64_t ag_q = 0, ag_s = 0;    // attn_gate (z)
+        uint64_t al_q = 0, al_s = 0;    // ssm_alpha
+        uint64_t be_q = 0, be_s = 0;    // ssm_beta
+        uint64_t so_q = 0, so_s = 0;    // ssm_out
+        uint8_t fmt_qkv = 0, fmt_wo = 0, fmt_gu = 0, fmt_gu2 = 0, fmt_wd = 0; // 0 = Q8_0, 1 = Q4_K
+        uint8_t fmt_ag = 0, fmt_al = 0, fmt_be = 0, fmt_so = 0;
+        uint32_t attn_norm = 0, ffn_norm = 0, q_norm = 0, k_norm = 0; // wf offsets (floats)
+        uint32_t attn_sinks = UINT32_MAX; // wf offset of per-head attention sinks (flint)
+        bool sliding = false;             // flint sliding-attention layer (window mask)
+        bool has_rope = true;             // flint full-attention layers are NoPE
+        uint32_t ssm_norm = 0, ssm_a = 0, ssm_dt = 0, ssm_conv = 0;   // wf offsets (floats)
+        uint32_t sst = 0, cst = 0; // float offsets in ssm_state_ / ssm_conv_
+        int kv_slot = -1; // index into the KV cache (attention layers only)
+        bool is_ssm = false;
+        // LFM2 shortconv (conv layers)
+        bool is_conv = false;
+        uint64_t sc_q = 0, sc_s = 0;   // shortconv.in_proj [E -> 3E]
+        uint64_t so2_q = 0, so2_s = 0; // shortconv.out_proj [E -> E]
+        uint8_t fmt_sc = 0, fmt_so2 = 0;
+        uint32_t sc_w = 0;             // wf offset of shortconv.conv (3*E floats)
+        // per-layer FFN kind + LFM2 router bias
+        bool is_moe = false;
+        uint32_t exp_b = 0;            // wf offset of exp_probs_b (n_expert floats)
+        // MTP (nextn) extras
+        // MoE (qwen3moe): router + packed expert tensors
+        uint64_t rt_q = 0, rt_s = 0;   // ffn_gate_inp (router)
+        uint8_t fmt_rt = 0;
+        // shared expert (qwen3next): sigmoid-gated dense FFN next to the routed experts
+        uint64_t shg_q = 0, shg_s = 0; // ffn_gate_inp_shexp [E -> 1]
+        uint64_t she_q = 0, she_s = 0; // ffn_gate_shexp
+        uint64_t shu_q = 0, shu_s = 0; // ffn_up_shexp
+        uint64_t shd_q = 0, shd_s = 0; // ffn_down_shexp
+        uint8_t fmt_shg = 0, fmt_she = 0, fmt_shu = 0, fmt_shd = 0;
+        uint64_t ge_q = 0, ge_s = 0;   // ffn_gate_exps  (rows = n_ff_exp*n_expert)
+        uint64_t ue_q = 0, ue_s = 0;   // ffn_up_exps
+        uint64_t de_q = 0, de_s = 0;   // ffn_down_exps  (cols = n_ff_exp)
+        uint8_t fmt_ge = 0, fmt_ue = 0, fmt_de = 0;
+        uint32_t ge_stride = 0, ue_stride = 0, de_stride = 0; // uvec4 per expert
+        uint64_t eh_q = 0, eh_s = 0;    // nextn.eh_proj [2E -> E]
+        uint8_t fmt_eh = 0;
+        uint32_t mtp_enorm = 0, mtp_hnorm = 0, mtp_head_norm = 0; // wf offsets
+    };
+    std::vector<Layer> layers_;
+    Layer mtp_;                 // blk.<n_layers> (nextn / MTP block)
+    bool has_mtp_ = false;
+    bool mtp_on_ = false;       // opt-in at runtime (--mtp)
+    int spec_n_draft_ = 1;      // draft tokens per round (Options::mtp_n, clamped)
+    int spec_vm_ = 2;           // rows in the batched verify pass = spec_n_draft_ + 1
+    bool mtp_h_raw_ = true;     // feed the MTP block the raw final hidden state (HF/the baseline)
+
+    struct ActOff {
+        uint32_t X = 0, XB = 0, QKV = 0, ATTN = 0, RES = 0, GU = 0, UP = 0, LOGITS = 0;
+        // qwen35: Q/G split for the gated attention, SSM intermediates
+        uint32_t Q = 0, GATE = 0, SQKV = 0, SGATE = 0, SAB = 0, SCONV = 0, SOUT = 0;
+        // LFM2 shortconv: fused b|c|x projection output + the conv result
+        uint32_t SC_IN = 0, SC_OUT = 0, SC_STATE = 0;
+        uint32_t MOE_LOG = 0, MOE_GU = 0, MOE_UP = 0; // router logits + k*n_ff_exp
+        uint32_t MOE_SH = 0, MOE_SHG = 0, MOE_SHU = 0, MOE_SHD = 0; // shared expert
+        uint32_t MOE_DN = 0; // per-slot expert down output [n_expert_used][E]
+        uint32_t MOE_DBG = 0;                        // debug capture of the first MoE layer
+    uint32_t MOE_DNP = 0; // grouped down partials [M][n_expert_used][E]
+        uint32_t MTP_IN = 0, MTP_EMB = 0, MTP_LOGITS = 0; // MTP draft buffers
+        uint32_t SPEC_LOGITS = 0;                          // 2 rows for the verify batch
+        uint32_t MTP_H = 0, MTP_X = 0, MTP_HB = 0;        // pending h, MTP stream, chunk h rows
+        uint32_t TRACE = 0; // optional per-layer residual trace (AULTRAI_X_TRACE)
+        uint32_t total = 0;
+    } act_off_;
+    bool native_q4k_ = false;
+    std::string q4k_only_; // debug: restrict native Q4_K to tensors matching this substring
+    uint64_t emb_q_ = 0, emb_s_ = 0;      // token_embd (embedding lookup)
+    uint64_t head_q_ = 0, head_s_ = 0;    // output.weight if present, else token_embd
+    uint8_t head_fmt_ = 0;                // 0 = Q8_0, 1 = native Q4_K (smaller lm_head)
+    uint8_t emb_fmt_ = 0;                 // 0 = Q8_0, 1 = native Q4_K, 2 = raw quant (CPU dequant)
+    uint8_t emb_type_ = 0;               // GGML type of the raw token_embd
+    uint32_t emb_rowbytes_ = 0;          // bytes per embedding row (raw)
+    uint32_t out_norm_ = 0;               // wf offset (floats)
+    uint32_t invfreq_off_ = 0;
+    uint32_t test_wf_off_ = 0;
+
+    uint32_t pos_ = 0;
+    int prefill_chunk_ = 256;
+    int32_t n_vocab_ = 0;
+    double gpu_ms_last_ = 0;
+    bool profile_ = false;
+    bool profile_pre_ = false;
+    bool nobarrier_ = false;
+    // AULTRAI_CHECK_GRAPH: which weight offsets (and row counts) the graph used
+    std::unordered_map<uint64_t, uint32_t> graph_used_;
+    void check_graph_coverage();
+    int layers_override_ = 0;
+    bool profile_done_ = false;
+    uint32_t prof_idx_ = 0;
+    std::vector<std::string> prof_labels_;
+    struct ProfRec {
+        VkCommandBuffer cb = VK_NULL_HANDLE;
+        uint32_t n = 0;
+        std::vector<std::string> labels;
+    };
+    std::vector<ProfRec> prof_recs_;
+    double t_load_ = 0;
+    uint64_t rng_state_ = 0;
+};
+
+} // namespace aul
+
+
+
+
+
+

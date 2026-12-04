@@ -1,0 +1,183 @@
+#version 450
+// Native IQ4_XS batched mat-mul (prefill). One warp per row; 8 lanes per superblock
+// (32-value sub-block per lane), 8 superblocks per warp. 144 B aligned blocks.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+#define WARPS 8
+#define TMAX 2
+#define TGROUP 2
+
+layout(local_size_x = 512) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint ostride;
+    uint _a, _b, _c;
+} pc;
+
+shared uvec4 s_aq[TGROUP * 128];
+shared float s_asc[TGROUP * 64];
+
+int lutv(uint i) {
+    // kvalues_iq4nl lives at tbl[288..291] (packed int8); branchless extraction
+    // instead of the old 16-way divergent if-chain
+    uint w = tbl[288u + (i >> 2u)];
+    return int(w << (24u - 8u * (i & 3u))) >> 24;
+}
+
+
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+#define TOK(t)                                                                                 \
+    if (uint(t) < ntok) {                                                                      \
+        uvec4 av = s_aq[(uint(t) & 7u) * 128u + li];                                           \
+        uvec4 bv = s_aq[(uint(t) & 7u) * 128u + li + 1u];                                      \
+        int dot = dotPacked4x8EXT(int(p0), int(av.x)) + dotPacked4x8EXT(int(p1), int(av.y)) +            \
+                  dotPacked4x8EXT(int(p2), int(av.z)) + dotPacked4x8EXT(int(p3), int(av.w)) +            \
+                  dotPacked4x8EXT(int(q0), int(bv.x)) + dotPacked4x8EXT(int(q1), int(bv.y)) +          \
+                  dotPacked4x8EXT(int(q2), int(bv.z)) + dotPacked4x8EXT(int(q3), int(bv.w));           \
+        ACC##t += float(dot) * dscale * s_asc[(uint(t) & 7u) * 64u + al];                      \
+    }
+
+#define OUT(t)                                                                                 \
+    if (uint(t) < ntok) {                                                                      \
+        float v = subgroupAdd(ACC##t);                                                         \
+        if (lane == 0u) act[pc.out_off + uint(t) * pc.ostride + row] = v;                      \
+    }
+
+#define TOKS TOK(0) TOK(1)
+
+#define OUTS OUT(0) OUT(1)
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row = gl_WorkGroupID.x * uint(WARPS) + wave;
+    uint ntok = min(dyn[4], uint(TMAX));
+    if (ntok == 0u) return;
+
+    uint qstride = pc.cols / 16u;
+    uint sstride = pc.cols / 32u;
+    uint sb_row = pc.cols / 256u;
+    uint row_off = pc.wq_off + row * sb_row * 9u;
+    bool row_ok = row < pc.rows;
+    uint sb = lane / 8u;
+    uint s = lane % 8u;
+    uint rel = sb * 256u + s * 32u;
+    uint li = rel / 16u;
+    uint al = rel / 32u;
+
+    float ACC0 = 0.0, ACC1 = 0.0;
+
+    for (uint base = 0u; base < pc.cols; base += 2048u) {
+        uint vbase = base + rel;
+        uint qbase = base / 16u;
+        uint sbase = base / 32u;
+        uint ub = row_off + ((base / 256u) + sb) * 9u;
+        float dscale = 0.0;
+        uint p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u, q0 = 0u, q1 = 0u, q2 = 0u, q3 = 0u;
+        if (row_ok && vbase < pc.cols) {
+            uvec4 hdr = wq_load(ub);
+            float d = unpackHalf2x16(hdr.x & 0xFFFFu).x;
+            uint sh = hdr.x >> 16u;
+            uint sl = hdr.y;
+            uint ls = ((sl >> (8u * (s / 2u) + 4u * (s & 1u))) & 0xFu) | (((sh >> (2u * s)) & 3u) << 4u);
+            dscale = d * (float(int(ls) - 32));
+            uvec4 qsv = wq_load(ub + 1u + s);
+            for (uint j = 0u; j < 16u; j++) {
+                uint b = byte_of(qsv, j);
+                int lo = lutv(b & 0xFu);
+                int hi = lutv(b >> 4u);
+                uint ul = uint(lo) & 0xFFu, uh = uint(hi) & 0xFFu;
+                if (j < 4u) {
+                    p0 |= ul << (j * 8u); q0 |= uh << (j * 8u);
+                } else if (j < 8u) {
+                    p1 |= ul << ((j - 4u) * 8u); q1 |= uh << ((j - 4u) * 8u);
+                } else if (j < 12u) {
+                    p2 |= ul << ((j - 8u) * 8u); q2 |= uh << ((j - 8u) * 8u);
+                } else {
+                    p3 |= ul << ((j - 12u) * 8u); q3 |= uh << ((j - 12u) * 8u);
+                }
+            }
+        }
+
+        for (uint g = 0u; g < ((ntok + 7u) / 8u); g++) {
+            uint t0 = g * 8u;
+            for (uint i = tid; i < TGROUP * 128u; i += 512u) {
+                uint tt = i >> 7u, o = i & 127u;
+                uint st = t0 + tt;
+                bool ok = (st < ntok) && (qbase + o < qstride);
+                s_aq[i] = ok ? aq[st * qstride + qbase + o] : uvec4(0u);
+            }
+            for (uint i = tid; i < TGROUP * 64u; i += 512u) {
+                uint tt = i >> 6u, o = i & 63u;
+                uint st = t0 + tt;
+                bool ok = (st < ntok) && (sbase + o < sstride);
+                s_asc[i] = ok ? float(asc[st * sstride + sbase + o]) : 0.0;
+            }
+            barrier();
+            switch (g) { case 0u: TOKS break; default: break; }
+            barrier();
+        }
+    }
+
+    if (row_ok) {
+        OUTS
+    }
+}

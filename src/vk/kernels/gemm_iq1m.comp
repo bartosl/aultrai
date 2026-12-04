@@ -1,0 +1,232 @@
+#version 450
+// Native IQ4_XS batched mat-mul (prefill). One warp per row; 8 lanes per superblock
+// (32-value sub-block per lane), 8 superblocks per warp. 144 B aligned blocks.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+#define WARPS 8
+#define TMAX 32
+#define TGROUP 8
+
+layout(local_size_x = 512) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 27) readonly buffer GRID { uint grid[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint ostride;
+    uint _a, _b, _c;
+} pc;
+
+shared uvec4 s_aq[TGROUP * 128];
+shared int   s_asum[TGROUP * 128];
+shared float s_asc[TGROUP * 64];
+
+
+
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+
+#define PAIR(L, P0, P1)                                                                        \
+    {                                                                                          \
+        uint idx_ = ((qs4 >> (8u * (L))) & 0xFFu) | (((qh >> (3u * (L))) & 7u) << 8u);         \
+        P0 = tbl[3876u + 2u * idx_];                                                           \
+        P1 = tbl[3877u + 2u * idx_];                                                           \
+    }
+
+#define MTERM(L, G0, G1, DL, DE)                                                              \
+    {                                                                                          \
+        uvec4 vv_ = ((L) < 2u) ? s_aq[gi_ * 128u + li] : s_aq[gi_ * 128u + li + 1u];            \
+        uint c0_ = ((L) & 1u) * 2u;                                                            \
+        uint a0_ = comp(vv_, c0_), a1_ = comp(vv_, c0_ + 1u);                                   \
+        int dot_ = dotPacked4x8EXT(int(G0), int(a0_)) + dotPacked4x8EXT(int(G1), int(a1_));      \
+        int s8_ = dotPacked4x8EXT(0x01010101, int(a0_)) + dotPacked4x8EXT(0x01010101, int(a1_)); \
+        tot_ += (DL) * (float(dot_) + (DE) * float(s8_));                                       \
+    }
+
+#define TOK(t)                                                                                  \
+    if (uint(t) < ntok && vbase < pc.cols) {                                                    \
+        uint gi_ = uint(t) & 7u;                                                                \
+        float tot_ = 0.0;                                                                       \
+        MTERM(0u, gl0, gl1, dlv0, dev0)                                                         \
+        MTERM(1u, gl2, gl3, dlv1, dev1)                                                         \
+        MTERM(2u, gl4, gl5, dlv2, dev2)                                                         \
+        MTERM(3u, gl6, gl7, dlv3, dev3)                                                         \
+        ACC##t += tot_ * s_asc[gi_ * 64u + (li >> 1u)];                                         \
+    }
+
+#define OUT(t)                                                                                 \
+    if (uint(t) < ntok) {                                                                      \
+        float v = subgroupAdd(ACC##t);                                                         \
+        if (lane == 0u) act[pc.out_off + uint(t) * pc.ostride + row] = v;                      \
+    }
+
+#define TOKS                                                                                   \
+    TOK(0) TOK(1) TOK(2) TOK(3) TOK(4) TOK(5) TOK(6) TOK(7)                                    \
+    TOK(8) TOK(9) TOK(10) TOK(11) TOK(12) TOK(13) TOK(14) TOK(15)                              \
+    TOK(16) TOK(17) TOK(18) TOK(19) TOK(20) TOK(21) TOK(22) TOK(23)                            \
+    TOK(24) TOK(25) TOK(26) TOK(27) TOK(28) TOK(29) TOK(30) TOK(31)
+
+#define OUTS                                                                                   \
+    OUT(0) OUT(1) OUT(2) OUT(3) OUT(4) OUT(5) OUT(6) OUT(7)                                   \
+    OUT(8) OUT(9) OUT(10) OUT(11) OUT(12) OUT(13) OUT(14) OUT(15)                             \
+    OUT(16) OUT(17) OUT(18) OUT(19) OUT(20) OUT(21) OUT(22) OUT(23)                           \
+    OUT(24) OUT(25) OUT(26) OUT(27) OUT(28) OUT(29) OUT(30) OUT(31)
+
+uint comp(uvec4 v, uint i) {
+    return i == 0u ? v.x : (i == 1u ? v.y : (i == 2u ? v.z : v.w));
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row = gl_WorkGroupID.x * uint(WARPS) + wave;
+    uint ntok = min(dyn[4], uint(TMAX));
+    if (ntok == 0u) return;
+
+    uint qstride = pc.cols / 16u;
+    uint sstride = pc.cols / 32u;
+    uint sb_row = pc.cols / 256u;
+    uint row_off = pc.wq_off + row * sb_row * 5u;
+    bool row_ok = row < pc.rows;
+    uint sb = lane / 8u;
+    uint s = lane % 8u;
+    uint rel = sb * 256u + s * 32u;
+    uint li = rel / 16u;
+    uint al = rel / 32u;
+
+    float ACC0 = 0.0, ACC1 = 0.0, ACC2 = 0.0, ACC3 = 0.0, ACC4 = 0.0, ACC5 = 0.0, ACC6 = 0.0, ACC7 = 0.0,
+          ACC8 = 0.0, ACC9 = 0.0, ACC10 = 0.0, ACC11 = 0.0, ACC12 = 0.0, ACC13 = 0.0, ACC14 = 0.0, ACC15 = 0.0,
+          ACC16 = 0.0, ACC17 = 0.0, ACC18 = 0.0, ACC19 = 0.0, ACC20 = 0.0, ACC21 = 0.0, ACC22 = 0.0, ACC23 = 0.0,
+          ACC24 = 0.0, ACC25 = 0.0, ACC26 = 0.0, ACC27 = 0.0, ACC28 = 0.0, ACC29 = 0.0, ACC30 = 0.0, ACC31 = 0.0;
+
+    for (uint base = 0u; base < pc.cols; base += 2048u) {
+        uint vbase = base + rel;
+        uint qbase = base / 16u;
+        uint sbase = base / 32u;
+        uint ub = row_off + ((base / 256u) + sb) * 5u;
+        float dscale = 0.0;
+        float deltav = 0.0;
+        uint p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u, q0 = 0u, q1 = 0u, q2 = 0u, q3 = 0u;
+        uint gl0 = 0u, gl1 = 0u, gl2 = 0u, gl3 = 0u, gl4 = 0u, gl5 = 0u, gl6 = 0u, gl7 = 0u;
+        float dlv0 = 0.0, dlv1 = 0.0, dlv2 = 0.0, dlv3 = 0.0;
+        float dev0 = 0.0, dev1 = 0.0, dev2 = 0.0, dev3 = 0.0;
+        if (row_ok && vbase < pc.cols) {
+            uvec4 scv = wq_load(ub);
+            uvec4 rec = wq_load(ub + 1u + (s >> 1u));
+            bool even = (s & 1u) == 0u;
+            uint qs4 = even ? rec.x : rec.z;
+            uint qhw = even ? rec.y : rec.w;
+            uint qh0 = qhw & 0xFFu, qh1 = (qhw >> 8u) & 0xFFu;
+            uint sc0 = scv.x & 0xFFFFu, sc1 = scv.x >> 16u;
+            uint sc2 = scv.y & 0xFFFFu, sc3 = scv.y >> 16u;
+            uint d16 = (sc0 >> 12u) | ((sc1 >> 8u) & 0xF0u) | ((sc2 >> 4u) & 0xF00u) | (sc3 & 0xF000u);
+            float d = unpackHalf2x16(d16).x;
+            uint h = s >> 1u;
+            uint scm = h == 0u ? sc0 : (h == 1u ? sc1 : (h == 2u ? sc2 : sc3));
+            uint shm = (s & 1u) * 6u;
+            float dl1 = d * (2.0 * float((scm >> shm) & 7u) + 1.0);
+            float dl2 = d * (2.0 * float((scm >> (shm + 3u)) & 7u) + 1.0);
+
+            {
+                uint i0 = ((qs4 >> 0u) & 0xFFu) | ((qh0 << 8u) & 0x700u);
+                uint i1 = ((qs4 >> 8u) & 0xFFu) | ((qh0 << 4u) & 0x700u);
+                uint i2 = ((qs4 >> 16u) & 0xFFu) | ((qh1 << 8u) & 0x700u);
+                uint i3 = ((qs4 >> 24u) & 0xFFu) | ((qh1 << 4u) & 0x700u);
+                gl0 = tbl[3876u + 2u * i0]; gl1 = tbl[3877u + 2u * i0];
+                gl2 = tbl[3876u + 2u * i1]; gl3 = tbl[3877u + 2u * i1];
+                gl4 = tbl[3876u + 2u * i2]; gl5 = tbl[3877u + 2u * i2];
+                gl6 = tbl[3876u + 2u * i3]; gl7 = tbl[3877u + 2u * i3];
+            }
+            dlv0 = dl1; dlv1 = dl1; dlv2 = dl2; dlv3 = dl2;
+            dev0 = (qh0 & 0x08u) != 0u ? -0.125 : 0.125;
+            dev1 = (qh0 & 0x80u) != 0u ? -0.125 : 0.125;
+            dev2 = (qh1 & 0x08u) != 0u ? -0.125 : 0.125;
+            dev3 = (qh1 & 0x80u) != 0u ? -0.125 : 0.125;
+        }
+
+        for (uint g = 0u; g < ((ntok + 7u) / 8u); g++) {
+            uint t0 = g * 8u;
+            for (uint i = tid; i < TGROUP * 128u; i += 512u) {
+                uint tt = i >> 7u, o = i & 127u;
+                uint st = t0 + tt;
+                bool ok = (st < ntok) && (qbase + o < qstride);
+                s_aq[i] = ok ? aq[st * qstride + qbase + o] : uvec4(0u);
+                s_asum[i] = ok ? asum[st * qstride + qbase + o] : 0;
+            }
+            for (uint i = tid; i < TGROUP * 64u; i += 512u) {
+                uint tt = i >> 6u, o = i & 63u;
+                uint st = t0 + tt;
+                bool ok = (st < ntok) && (sbase + o < sstride);
+                s_asc[i] = ok ? float(asc[st * sstride + sbase + o]) : 0.0;
+            }
+            barrier();
+            switch (g) {
+                case 0u: TOK(0) TOK(1) TOK(2) TOK(3) TOK(4) TOK(5) TOK(6) TOK(7) break;
+                case 1u: TOK(8) TOK(9) TOK(10) TOK(11) TOK(12) TOK(13) TOK(14) TOK(15) break;
+                case 2u: TOK(16) TOK(17) TOK(18) TOK(19) TOK(20) TOK(21) TOK(22) TOK(23) break;
+                default: TOK(24) TOK(25) TOK(26) TOK(27) TOK(28) TOK(29) TOK(30) TOK(31) break;
+            }
+            barrier();
+        }
+    }
+
+    if (row_ok) {
+        OUTS
+    }
+}

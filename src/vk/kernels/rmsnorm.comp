@@ -1,0 +1,39 @@
+#version 450
+// RMSNorm over the last dimension, one warp per row.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;
+    uint out_off;
+    uint w_off;
+    uint n;
+    uint rows;
+    uint eps_bits;
+    uint _c, _d;
+} pc;
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    uint lane = gl_LocalInvocationID.x;
+    float eps = uintBitsToFloat(pc.eps_bits);
+    uint base = pc.in_off + row * pc.n;
+
+    float ss = 0.0;
+    for (uint i = lane; i < pc.n; i += 64u) {
+        float v = act[base + i];
+        ss += v * v;
+    }
+    ss = subgroupAdd(ss);
+    float rstd = inversesqrt(ss / float(pc.n) + eps);
+
+    uint obase = pc.out_off + row * pc.n;
+    for (uint i = lane; i < pc.n; i += 64u) {
+        act[obase + i] = act[base + i] * rstd * wf[pc.w_off + i];
+    }
+}

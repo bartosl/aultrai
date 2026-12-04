@@ -1,0 +1,410 @@
+// GGUF tensors -> SoA native blobs (repack orchestration).
+#include "model.h"
+#include "model/internal.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace aul {
+void Engine::repack_weights() {
+    const int E = cfg.n_embd, HD = cfg.head_dim;
+    const bool q35 = caps_.hybrid;
+    const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
+    uint8_t* ws = (uint8_t*)ws_.ptr;
+    float* wf = (float*)wf_.ptr;
+    uint64_t qcur = 0, scur = 0, wfcur = 0;
+
+    // inv_freq for (partial) rope: only cfg.n_rot of head_dim dims rotate
+    const int nrot = cfg.n_rot;
+    {
+        std::vector<float> inv((size_t)(nrot / 2));
+        // M-RoPE (qwen35moe / multimodal): rope.dimension_sections splits the rope
+        // dims into per-axis sections and each section restarts the frequency
+        // index. Text prompts put the same position on every axis, so the only
+        // effect is this frequency pattern.
+        std::vector<int> sec;
+        if (const GGUFValue* v = gguf.find_kv(arch_ + ".rope.dimension_sections")) {
+            for (const auto& e : v->as_a()) sec.push_back((int)e.as_i());
+        }
+        int sec_sum = 0;
+        for (int x : sec) sec_sum += x;
+        const bool mrope_default = false; // A/B: M-RoPE makes Ornith loop, plain rope is correct
+        bool mrope = sec_sum == nrot / 2 && (mrope_default || getenv("AULTRAI_ROPE_MROPE"));
+        if (getenv("AULTRAI_ROPE_NOMROPE")) mrope = false;
+        if (mrope) {
+            int j = 0;
+            for (int cnt : sec)
+                for (int i = 0; i < cnt && j < nrot / 2; i++, j++)
+                    inv[(size_t)j] = 1.0f / powf(cfg.rope_theta, (float)(2 * i) / (float)nrot);
+            std::string sectxt;
+            for (int x : sec) sectxt += std::to_string(x) + " ";
+            logi("[model] M-RoPE sections: %s (text mode)", sectxt.c_str());
+        } else {
+            for (int j = 0; j < nrot / 2; j++)
+                inv[(size_t)j] = 1.0f / powf(cfg.rope_theta, (float)(2 * j) / (float)nrot);
+        }
+        memcpy(wf + invfreq_off_, inv.data(), inv.size() * 4);
+        wfcur = (uint64_t)(nrot / 2);
+    }
+
+    auto append_q8 = [&](const std::string& name, uint64_t& qoff, uint64_t& soff,
+                         uint8_t* fmt = nullptr, bool force_q8 = false,
+                         uint32_t rows_mul = 1, bool compact = false) {
+        repack_append(name, qoff, soff, fmt, force_q8, rows_mul, compact, qcur, scur);
+    };
+
+    // Reorder Q8_0 rows of an already-stored tensor (used for qwen3next's ssm_ba,
+    // which the baseline stores interleaved per key head).
+    auto permute_q8_rows = [&](uint64_t qoff, uint64_t soff, uint32_t cols, uint32_t rows,
+                               const std::function<uint32_t(uint32_t)>& map) {
+        const uint32_t blocks = cols / 32u;
+        std::vector<uint8_t> all((size_t)rows * cols), perm((size_t)rows * cols);
+        std::vector<uint16_t> alls((size_t)rows * blocks), perms((size_t)rows * blocks);
+        wq_read(all.data(), qoff, all.size());
+        // scales live in the separate ws_ buffer (Q8_0 keeps its d values there),
+        // not in the quant blob. NOTE: soff == 0 is a valid offset, so never test
+        // it for truthiness -- doing that desynchronised the data and the scales.
+        memcpy(alls.data(), (const uint8_t*)ws_.ptr + soff, (size_t)rows * blocks * 2);
+        for (uint32_t d = 0; d < rows; d++) {
+            const uint32_t src = map(d);
+            memcpy(perm.data() + (size_t)d * cols, all.data() + (size_t)src * cols, cols);
+            memcpy(perms.data() + (size_t)d * blocks, alls.data() + (size_t)src * blocks,
+                   (size_t)blocks * 2);
+        }
+        wq_write(qoff, perm.data(), perm.size());
+        memcpy((uint8_t*)ws_.ptr + soff, perms.data(), (size_t)rows * blocks * 2);
+    };
+
+    auto copy_float = [&](const std::string& name, uint32_t& off, int count) {
+        const GGUFTensor* t = gguf.find(name);
+        if (!t) fail("Missing tensor %s", name.c_str());
+        if ((int)t->n_elements != count)
+            fail("Tensor %s: expected %d floats, got %llu", name.c_str(), count,
+                 (unsigned long long)t->n_elements);
+        off = (uint32_t)wfcur;
+        memcpy(wf + wfcur, gguf.tensor_data(*t), (size_t)count * 4);
+        wfcur += (uint64_t)count;
+    };
+
+    // gemm_pipe() has no Q6_K entry (fmt 4 falls through to the Q4_K GEMM, which
+    // decodes Q6_K blocks as Q4_K). Any Q6_K tensor the prefill graph feeds to a
+    // GEMM therefore has to be stored Q8_0. Decode (M=1) would be fine either way;
+    // the MoE expert tensors keep their native format because they use the
+    // dedicated batched GEMV kernels.
+    auto fq8 = [&](const std::string& nm) {
+        if (caps_.q6k_gemm) return false;
+        const GGUFTensor* tt = gguf.find(nm);
+        return tt && tt->type == 14;
+    };
+    const bool dnq8 = getenv("AULTRAI_DN_Q8") != nullptr;  // sizing pass (weights.cpp) must match
+    const GGUFValue* rope_pat = gguf.find_kv(arch_ + ".attention.rope_pattern");
+    const GGUFValue* slide_pat = gguf.find_kv(arch_ + ".attention.sliding_window_pattern");
+    layers_.resize((size_t)layers_loaded_);
+    int ssm_idx = 0, kv_idx = 0, conv_idx = 0;
+    for (int i = 0; i < layers_loaded_; i++) {
+        if (layers_loaded_ > 8 && (i % 4) == 0)
+            logi("[mem] repack layer %d/%d (%.0f MB so far)", i, layers_loaded_, qcur / 1048576.0);
+        Layer& L = layers_[(size_t)i];
+        std::string p = "blk." + std::to_string(i) + ".";
+        L.is_ssm = kind_[(size_t)i] == LayerKind::SSM;
+        L.is_conv = kind_[(size_t)i] == LayerKind::CONV;
+        L.is_moe = i < (int)moe_.size() ? moe_[(size_t)i] != 0 : cfg.n_expert != 0;
+        // flint: per-layer attention kind (sliding window + RoPE vs. full NoPE)
+        L.has_rope = true;
+        L.sliding = false;
+        if (rope_pat && rope_pat->type == GGUF_ARRAY && (size_t)i < rope_pat->as_a().size())
+            L.has_rope = rope_pat->as_a()[(size_t)i].as_i() != 0;
+        if (slide_pat && slide_pat->type == GGUF_ARRAY && (size_t)i < slide_pat->as_a().size())
+            L.sliding = slide_pat->as_a()[(size_t)i].as_i() != 0;
+        L.attn_sinks = UINT32_MAX;
+        if (L.is_conv) {
+            // LFM2 shortconv layer
+            L.cst = (uint32_t)conv_idx * (uint32_t)cfg.n_embd *
+                    (uint32_t)std::max(0, cfg.shortconv - 1);
+            conv_idx++;
+            append_q8(p + "shortconv.in_proj.weight", L.sc_q, L.sc_s, &L.fmt_sc,
+                      fq8(p + "shortconv.in_proj.weight"));
+            append_q8(p + "shortconv.out_proj.weight", L.so2_q, L.so2_s, &L.fmt_so2,
+                      fq8(p + "shortconv.out_proj.weight"));
+            copy_float(p + "attn_norm.weight", L.attn_norm, E);
+            copy_float(p + "ffn_norm.weight", L.ffn_norm, E);
+            copy_float(p + "shortconv.conv.weight", L.sc_w, cfg.shortconv * E);
+        } else if (L.is_ssm) {
+            L.sst = (uint32_t)ssm_idx * (uint32_t)(cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state);
+            L.cst = (uint32_t)ssm_idx * (uint32_t)(ssm_ch * (cfg.ssm_conv - 1));
+            ssm_idx++;
+            append_q8(p + "attn_qkv.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, fq8(p + "attn_qkv.weight"));
+            append_q8(p + "attn_gate.weight", L.ag_q, L.ag_s, &L.fmt_ag, fq8(p + "attn_gate.weight"));
+            if (caps_.ssm_ba) {
+                // qwen3next: one combined ssm_ba, interleaved per key head:
+                //   beta[h*r + j]  = ba[h*2r + j],  alpha[h*r + j] = ba[h*2r + r + j]
+                // (r = dt_rank / group). Permute the stored rows so the first half is
+                // alpha and the second half is beta -> the normal two-GEMV path works.
+                append_q8(p + "ssm_ba.weight", L.al_q, L.al_s, &L.fmt_al, true);
+                const GGUFTensor* tb = gguf.find(p + "ssm_ba.weight");
+                const uint32_t bcols = (uint32_t)tb->ne[0], brows = (uint32_t)tb->ne[1];
+                const uint32_t dt = (uint32_t)cfg.ssm_dt_rank;
+                const uint32_t r = (uint32_t)(cfg.ssm_group ? dt / cfg.ssm_group : 1);
+                if (i == 0 && getenv("AULTRAI_DEBUG_SMBA")) {
+                    std::vector<uint8_t> rawq((size_t)bcols * 2);
+                    std::vector<uint16_t> rawsc(bcols / 32u);
+                    wq_read(rawq.data(), L.al_q, rawq.size());
+                    memcpy(rawsc.data(), (const uint8_t*)ws_.ptr + L.al_s, rawsc.size() * 2);
+                    logi("[smba] fmt_al=%u al_q=%llu al_s=%llu cols=%u rows=%u dt=%u r=%u",
+                         (unsigned)L.fmt_al, (unsigned long long)L.al_q,
+                         (unsigned long long)L.al_s, bcols, brows, dt, r);
+                    for (int rr = 0; rr < 2; rr++)
+                        logi("[smba] raw row%d q[0..3] %d %d %d %d d=%.6f (gguf d=%.6f)", rr,
+                             (int)(int8_t)rawq[(size_t)rr * bcols],
+                             (int)(int8_t)rawq[(size_t)rr * bcols + 1],
+                             (int)(int8_t)rawq[(size_t)rr * bcols + 2],
+                             (int)(int8_t)rawq[(size_t)rr * bcols + 3],
+                             half_to_float(rawsc[(size_t)rr * (bcols / 32u)]),
+                             half_to_float(*(const uint16_t*)(gguf.tensor_data(*tb) +
+                                                             (size_t)rr * (bcols / 32u) * 34u)));
+                    logi("[smba] scur=%llu ws[0..7]=%02x %02x %02x %02x %02x %02x %02x %02x",
+                         (unsigned long long)scur, ((const uint8_t*)ws)[0], ((const uint8_t*)ws)[1],
+                         ((const uint8_t*)ws)[2], ((const uint8_t*)ws)[3], ((const uint8_t*)ws)[4],
+                         ((const uint8_t*)ws)[5], ((const uint8_t*)ws)[6], ((const uint8_t*)ws)[7]);
+                }
+                                if (r >= 1 && brows >= dt) {
+                    permute_q8_rows(L.al_q, L.al_s, bcols, brows, [&](uint32_t d) -> uint32_t {
+                        if (d < dt) { // alpha[v]
+                            return (d / r) * 2u * r + r + (d % r);
+                        }
+                        const uint32_t v = d - dt; // beta[v]
+                        return (v / r) * 2u * r + (v % r);
+                    });
+                } else {
+                    logi("[model] ssm_ba: unexpected shape (%u x %u), no permutation", bcols, brows);
+                }
+                if (i == 0 && getenv("AULTRAI_DEBUG_SMBA")) {
+                    std::vector<uint8_t> pq((size_t)bcols * brows);
+                    std::vector<uint16_t> psc((size_t)brows * (bcols / 32u));
+                    wq_read(pq.data(), L.al_q, pq.size());
+                    memcpy(psc.data(), (const uint8_t*)ws_.ptr + L.al_s, psc.size() * 2);
+                    for (int rr = 0; rr < 4; rr++)
+                        logi("[smba] perm row%d q[0..3] %d %d %d %d d=%.6f", rr,
+                             (int)(int8_t)pq[(size_t)rr * bcols],
+                             (int)(int8_t)pq[(size_t)rr * bcols + 1],
+                             (int)(int8_t)pq[(size_t)rr * bcols + 2],
+                             (int)(int8_t)pq[(size_t)rr * bcols + 3],
+                             half_to_float(psc[(size_t)rr * (bcols / 32u)]));
+                }
+                                L.fmt_al = 0;
+                L.fmt_be = 0;
+                L.be_q = L.al_q + (uint64_t)dt * bcols;
+                L.be_s = L.al_s + (uint64_t)dt * (bcols / 32u) * 2u;
+            } else {
+                append_q8(p + "ssm_alpha.weight", L.al_q, L.al_s, &L.fmt_al, true);
+                append_q8(p + "ssm_beta.weight", L.be_q, L.be_s, &L.fmt_be, true);
+            }
+            append_q8(p + "ssm_out.weight", L.so_q, L.so_s, &L.fmt_so, fq8(p + "ssm_out.weight"));
+            copy_float(p + "attn_norm.weight", L.attn_norm, E);
+            copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+            copy_float(p + "ssm_norm.weight", L.ssm_norm, cfg.ssm_state);
+            copy_float(p + "ssm_a", L.ssm_a, cfg.ssm_dt_rank);
+            if (gguf.find(p + "ssm_dt.bias"))
+                copy_float(p + "ssm_dt.bias", L.ssm_dt, cfg.ssm_dt_rank);
+            else
+                copy_float(p + "ssm_dt", L.ssm_dt, cfg.ssm_dt_rank);
+            copy_float(p + "ssm_conv1d.weight", L.ssm_conv, cfg.ssm_conv * ssm_ch);
+        } else {
+            L.kv_slot = kv_idx++;
+            if (q35 || cfg.n_expert) {
+                // qwen35 and qwen3moe run one GEMV per projection, so each keeps
+                // its own native format (qwen3 dense fuses them into one blob).
+                // attn_v is kept Q8_0 for MoE because the prefill graph needs a GEMM
+                // and there is no native Q6_K GEMM yet.
+                append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, fq8(p + "attn_q.weight"));
+                append_q8(p + "attn_k.weight", L.k_q, L.k_s, &L.fmt_k, fq8(p + "attn_k.weight"));
+                append_q8(p + "attn_v.weight", L.v_q, L.v_s, &L.fmt_v, cfg.n_expert || fq8(p + "attn_v.weight"));
+            } else {
+                // q/k/v share one fused GEMM, so they must share one storage format
+                bool qkv_all_q4k = native_q4k_;
+                for (const char* n : {"attn_q.weight", "attn_k.weight", "attn_v.weight"}) {
+                    const GGUFTensor* tt = gguf.find(p + n);
+                    if (!tt || tt->type != 12) qkv_all_q4k = false;
+                }
+                append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, !qkv_all_q4k);
+                {
+                    uint64_t qo, so;
+                    const bool force = !qkv_all_q4k;
+                    append_q8(p + "attn_k.weight", qo, so, nullptr, force);
+                    append_q8(p + "attn_v.weight", qo, so, nullptr, force);
+                }
+            }
+            {
+                const GGUFTensor* wo = gguf.find(p + "attn_output.weight");
+                append_q8(p + "attn_output.weight", L.wo_q, L.wo_s, &L.fmt_wo,
+                          !caps_.q6k_gemm && wo && wo->type == 14);
+            }
+            copy_float(p + "attn_norm.weight", L.attn_norm, E);
+            // qwen3 names the pre-FFN norm `ffn_norm`, qwen35 names it `post_attention_norm`
+            if (gguf.find(p + "ffn_norm.weight"))
+                copy_float(p + "ffn_norm.weight", L.ffn_norm, E);
+            else
+                copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+            copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
+            copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
+            if (gguf.find(p + "attn_sinks.weight"))
+                copy_float(p + "attn_sinks.weight", L.attn_sinks, cfg.n_heads);
+        }
+        if (L.is_moe) {
+            append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
+            append_q8(p + "ffn_gate_exps.weight", L.ge_q, L.ge_s, &L.fmt_ge, false,
+                      (uint32_t)cfg.n_expert, true);
+            append_q8(p + "ffn_up_exps.weight", L.ue_q, L.ue_s, &L.fmt_ue, false,
+                      (uint32_t)cfg.n_expert, true);
+            append_q8(p + "ffn_down_exps.weight", L.de_q, L.de_s, &L.fmt_de, dnq8,
+                      (uint32_t)cfg.n_expert, true);
+            if (gguf.find(p + "exp_probs_b.bias"))
+                copy_float(p + "exp_probs_b.bias", L.exp_b, cfg.n_expert);
+            if (cfg.n_expert_shared) {
+                if (!caps_.shexp_add)
+                    append_q8(p + "ffn_gate_inp_shexp.weight", L.shg_q, L.shg_s, &L.fmt_shg, true);
+                append_q8(p + "ffn_gate_shexp.weight", L.she_q, L.she_s, &L.fmt_she, fq8(p + "ffn_gate_shexp.weight"));
+                append_q8(p + "ffn_up_shexp.weight", L.shu_q, L.shu_s, &L.fmt_shu, fq8(p + "ffn_up_shexp.weight"));
+                append_q8(p + "ffn_down_shexp.weight", L.shd_q, L.shd_s, &L.fmt_shd, fq8(p + "ffn_down_shexp.weight"));
+            }
+            // per-expert stride in uvec4 units
+            auto stride_of = [&](const char* nm, uint32_t cols, uint32_t rows_per_exp) -> uint32_t {
+                const GGUFTensor* tt = gguf.find(p + nm);
+                const bool compact = (tt->type == 18 || tt->type == 21);
+                const bool nat = native_q4k_ && native_row_bytes(tt->type) && (cols % 256) == 0;
+                const uint64_t rowb = compact ? 96u : (uint64_t)native_row_bytes(tt->type);
+                const uint64_t bytes =
+                    nat ? (uint64_t)(cols / 256) * rowb * rows_per_exp : (uint64_t)cols * rows_per_exp;
+                return (uint32_t)(bytes / 16u);
+            };
+            L.ge_stride = stride_of("ffn_gate_exps.weight", (uint32_t)E, (uint32_t)cfg.n_ff_exp);
+            L.ue_stride = stride_of("ffn_up_exps.weight", (uint32_t)E, (uint32_t)cfg.n_ff_exp);
+            L.de_stride = dnq8 ? (uint32_t)((uint64_t)cfg.n_ff_exp * E / 16u)
+                      : stride_of("ffn_down_exps.weight", (uint32_t)cfg.n_ff_exp, (uint32_t)E);
+        } else {
+            append_q8(p + "ffn_gate.weight", L.gu_q, L.gu_s, &L.fmt_gu);
+            append_q8(p + "ffn_up.weight", L.gu2_q, L.gu2_s, &L.fmt_gu2);
+            append_q8(p + "ffn_down.weight", L.wd_q, L.wd_s, &L.fmt_wd);
+        }
+    }
+    // Embedding and lm_head are always read through the Q8_0 GEMV / CPU lookup
+    // (see embed_row and the head gemv), so they must stay Q8_0 even with
+    // --native-q4k. Qwen3-8B's token_embd is Q4_K; without this it was stored
+    // 4-bit while alloc_buffers reserved Q8_0 space and embed_row read it as
+    // int8 -> garbage embeddings (the 8B native-Q4_K divergence).
+    if (has_mtp_) {
+        std::string p = "blk." + std::to_string(cfg.n_layers) + ".";
+        Layer& L = mtp_;
+        L.is_ssm = false;
+        L.is_conv = false;
+        L.is_moe = cfg.n_expert != 0;
+        L.kv_slot = kv_idx++;
+        // The nextn block is a full decoder layer of the same kind the trunk uses: in a
+        // MoE model it carries the router + every expert + the shared expert, and only
+        // the (dense) attention projections are plain weights.
+        append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, true);
+        append_q8(p + "attn_k.weight", L.k_q, L.k_s, &L.fmt_k, true);
+        append_q8(p + "attn_v.weight", L.v_q, L.v_s, &L.fmt_v, true);
+        append_q8(p + "attn_output.weight", L.wo_q, L.wo_s, &L.fmt_wo, true);
+        if (cfg.n_expert) {
+            append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
+            append_q8(p + "ffn_gate_exps.weight", L.ge_q, L.ge_s, &L.fmt_ge, false,
+                      (uint32_t)cfg.n_expert, true);
+            append_q8(p + "ffn_up_exps.weight", L.ue_q, L.ue_s, &L.fmt_ue, false,
+                      (uint32_t)cfg.n_expert, true);
+            append_q8(p + "ffn_down_exps.weight", L.de_q, L.de_s, &L.fmt_de, dnq8,
+                      (uint32_t)cfg.n_expert, true);
+            if (cfg.n_expert_shared) {
+                if (!caps_.shexp_add)
+                    append_q8(p + "ffn_gate_inp_shexp.weight", L.shg_q, L.shg_s, &L.fmt_shg, true);
+                append_q8(p + "ffn_gate_shexp.weight", L.she_q, L.she_s, &L.fmt_she,
+                          fq8(p + "ffn_gate_shexp.weight"));
+                append_q8(p + "ffn_up_shexp.weight", L.shu_q, L.shu_s, &L.fmt_shu,
+                          fq8(p + "ffn_up_shexp.weight"));
+                append_q8(p + "ffn_down_shexp.weight", L.shd_q, L.shd_s, &L.fmt_shd,
+                          fq8(p + "ffn_down_shexp.weight"));
+            }
+            auto mstride_of = [&](const char* nm, uint32_t cols, uint32_t rows_per_exp) -> uint32_t {
+                const GGUFTensor* tt = gguf.find(p + nm);
+                const bool compact = (tt->type == 18 || tt->type == 21);
+                const bool nat = native_q4k_ && native_row_bytes(tt->type) && (cols % 256) == 0;
+                const uint64_t rowb = compact ? 96u : (uint64_t)native_row_bytes(tt->type);
+                const uint64_t bytes =
+                    nat ? (uint64_t)(cols / 256) * rowb * rows_per_exp : (uint64_t)cols * rows_per_exp;
+                return (uint32_t)(bytes / 16u);
+            };
+            L.ge_stride = mstride_of("ffn_gate_exps.weight", (uint32_t)E, (uint32_t)cfg.n_ff_exp);
+            L.ue_stride = mstride_of("ffn_up_exps.weight", (uint32_t)E, (uint32_t)cfg.n_ff_exp);
+            L.de_stride = dnq8 ? (uint32_t)((uint64_t)cfg.n_ff_exp * E / 16u)
+                      : mstride_of("ffn_down_exps.weight", (uint32_t)cfg.n_ff_exp, (uint32_t)E);
+        } else {
+            append_q8(p + "ffn_gate.weight", L.gu_q, L.gu_s, &L.fmt_gu, true);
+            append_q8(p + "ffn_up.weight", L.gu2_q, L.gu2_s, &L.fmt_gu2, true);
+            append_q8(p + "ffn_down.weight", L.wd_q, L.wd_s, &L.fmt_wd, true);
+        }
+        append_q8(p + "nextn.eh_proj.weight", L.eh_q, L.eh_s, &L.fmt_eh, true);
+        copy_float(p + "attn_norm.weight", L.attn_norm, E);
+        copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+        copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
+        copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
+        copy_float(p + "nextn.enorm.weight", L.mtp_enorm, E);
+        copy_float(p + "nextn.hnorm.weight", L.mtp_hnorm, E);
+        copy_float(p + "nextn.shared_head_norm.weight", L.mtp_head_norm, E);
+        logi("[mem] MTP block: blk.%d loaded (%s FFN, eh_proj %s, kv slot %d)", cfg.n_layers,
+             cfg.n_expert ? "MoE" : "dense", L.fmt_eh ? "native" : "Q8_0", L.kv_slot);
+    }
+    {
+        const GGUFTensor* t = gguf.find("token_embd.weight");
+        const bool emb_raw = gguf.find("output.weight") && t && ggml_type_block_elems(t->type) &&
+                             ggml_type_block_bytes(t->type) &&
+                             (t->ne[0] % ggml_type_block_elems(t->type)) == 0;
+        if (emb_raw) {
+            const uint64_t rb = (t->ne[0] / ggml_type_block_elems(t->type)) * ggml_type_block_bytes(t->type);
+            emb_q_ = qcur;
+            emb_s_ = 0;
+            emb_fmt_ = 2;
+            emb_type_ = (uint8_t)t->type;
+            emb_rowbytes_ = (uint32_t)rb;
+            wq_write(qcur, gguf.tensor_data(*t), (size_t)(t->ne[1] * rb));
+            qcur += (t->ne[1] * rb + 15) & ~(uint64_t)15;
+            logi("[mem] token_embd: raw %s (%.0f MB, CPU row dequant)", ggml_type_name(t->type),
+                 (double)t->ne[1] * rb / 1048576.0);
+        } else {
+            append_q8("token_embd.weight", emb_q_, emb_s_, &emb_fmt_, true);
+        }
+    }
+    if (const GGUFTensor* t = gguf.find("output.weight")) { // untied lm_head
+        append_q8("output.weight", head_q_, head_s_, &head_fmt_, getenv("AULTRAI_HEAD_Q8") != nullptr);
+        if (head_fmt_)
+            logi("[mem] untied lm_head: native %s (%.0f MB)", ggml_type_name(t->type),
+                 (double)t->ne[1] * (t->ne[0] / 256) * 144 / 1048576.0);
+        else
+            logi("[mem] untied lm_head: Q8_0 expanded from %s", ggml_type_name(t->type));
+    } else {
+        head_q_ = emb_q_;
+        head_s_ = emb_s_;
+    }
+    {
+        // LFM2 calls the final norm `token_embd_norm`; every other arch uses
+        // `output_norm`.
+        const GGUFTensor* t = gguf.find("output_norm.weight");
+        if (!t) t = gguf.find("token_embd_norm.weight");
+        if (!t) fail("Missing tensor output_norm.weight");
+        memcpy(wf + out_norm_, gguf.tensor_data(*t), (size_t)E * 4);
+        wfcur += (uint64_t)E;
+    }
+    (void)E;
+    wq_flush();
+    vk.flush(ws_);
+    vk.flush(wf_);
+    if (wsc_bytes_) vk.flush(wsc_); // compact expert side data (scale codes / qh / d)
+    if (wsc_bytes_)
+        logi("[mem] compact side: wrote %.1f MB of %.1f MB allocated (q blob %.1f MB)",
+             wsc_cur_ / 1048576.0, wsc_bytes_ / 1048576.0, qcur / 1048576.0);
+    logi("[mem] repacked %llu MB quants + %llu MB scales -> SoA layout",
+         (unsigned long long)(qcur / 1048576), (unsigned long long)(scur / 1048576));
+}
+
+} // namespace aul

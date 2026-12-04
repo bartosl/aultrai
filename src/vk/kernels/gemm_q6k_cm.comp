@@ -1,0 +1,185 @@
+#version 450
+// Cooperative-matrix prefill GEMM for native Q6_K weights (fp16 tensor cores).
+//
+// One workgroup = one subgroup = 16 tokens x 16 output rows.
+// K is processed in 128-value khalf-superblocks: the weights are dequantized
+// from the repacked Q6_K blocks into padded FP16 tiles in shared memory, the
+// activations come from q8_to_f16, and the dot runs through 16x16x16 fp16 ->
+// fp32 cooperative matrices.
+//
+// Shared-memory layout is padded (KP = 128 + 8 halves): a 256-khalf stride is a
+// multiple of the 128 B bank cycle and serializes coopMatLoad.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;  // uvec4 units
+    uint ws_off;  // f16 units (block scales)
+    uint out_off; // float units
+    uint cols;    // K (multiple of 256)
+    uint rows;    // N
+    uint ostride; // float units between output token rows
+    uint _a, _b;
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+#define MT 32u  // token rows per workgroup
+#define KT 128u // K values per tile (khalf a Q6_K superblock)
+#define KP 136u // padded stride to avoid shared-memory bank conflicts
+
+shared float16_t sA[MT * KP];
+shared float16_t sB[16u * KP];
+
+void main() {
+    const uint lane = gl_LocalInvocationID.x;
+    const uint token0 = gl_WorkGroupID.x * MT;
+    const uint row0 = gl_WorkGroupID.y * 16u;
+    // cap must track kPrefillMax (512) - same latent mine as gemm_f16_cm had
+    const uint ntok = min(dyn[4], 512u);
+    if (token0 >= ntok) return;
+
+    const uint nblk = pc.cols / 256u;
+    const uint r0 = lane / 8u;          // row within the 8-row pass
+    const uint lj = (lane % 8u) * 16u;  // 16-value group inside the 128-value khalf
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am0, am1;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm0, cm1;
+    cm0 = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    cm1 = cm0;
+
+    for (uint kt = 0u; kt < pc.cols; kt += KT) {
+        const uint sb = kt / 256u;
+        const uint kbase = kt - sb * 256u; // 0 or 128
+        const uint khalf = kbase / 128u;
+
+        // Q6_K lane mapping inside the superblock (see gemv_q6k)
+        const uint gi = khalf * 8u + (lane % 8u);
+        const uint hf = gi / 8u;
+        const uint g = (gi % 8u) / 2u;
+        const uint l16 = gi % 2u;
+        const uint qi = hf * 4u + (g & 1u) * 2u + l16;
+        const uint hi_ = 8u + hf * 2u + l16;
+        const bool high = (g >= 2u);
+        const uint sh = g * 2u;
+        const uint sbi = hf * 8u + g * 2u + l16;
+
+        // ---- activations: 16 tokens x 128 K halves ----
+        for (uint i = lane; i < MT * KT; i += 64u) {
+            uint r = i / KT;
+            uint j = i - r * KT;
+            uint t = token0 + r;
+            if (t < ntok) {
+                uint idx = t * pc.cols + kt + j;
+                uvec4 av = aq[idx >> 4u];
+                uint w = av[(idx >> 2u) & 3u];
+                int qq = int((w >> ((idx & 3u) * 8u)) & 0xFFu);
+                qq = (qq << 24) >> 24;
+                sA[r * KP + j] = float16_t(float(asc[idx >> 5u]) * float(qq));
+            } else {
+                sA[r * KP + j] = float16_t(0.0);
+            }
+        }
+        // ---- weights: dequantize 16 rows x 128 values into fp16 ----
+        for (uint pass = 0u; pass < 2u; pass++) {
+            uint r = r0 + pass * 8u;
+            uint row = row0 + r;
+            if (row >= pc.rows) {
+                for (uint j = 0u; j < 16u; j++) sB[r * KP + lj + j] = float16_t(0.0);
+                continue;
+            }
+            uint boff = pc.wq_off + row * nblk * 13u + sb * 13u;
+            uvec4 a = wq_load(boff + qi);
+            uvec4 h = wq_load(boff + hi_);
+            uvec4 scw = wq_load(boff + 12u);
+
+            uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))
+                            : (a & uvec4(0x0F0F0F0Fu));
+            uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+            uvec4 q = lo | (hb << uvec4(4u));
+            q = ((q | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^ uvec4(0x80808080u);
+
+            uint w = (sbi < 4u) ? scw.x : ((sbi < 8u) ? scw.y : ((sbi < 12u) ? scw.z : scw.w));
+            int sc = int((w >> ((sbi & 3u) * 8u)) & 0xFFu);
+            sc = (sc << 24) >> 24;
+
+            float dw = float(ws[pc.ws_off + row * nblk + sb]);
+            float s = dw * float(sc);
+            for (uint j = 0u; j < 4u; j++) {
+                uint v = (j == 0u) ? q.x : ((j == 1u) ? q.y : ((j == 2u) ? q.z : q.w));
+                for (uint k = 0u; k < 4u; k++) {
+                    int qq = int((v >> ((k & 3u) * 8u)) & 0xFFu);
+                    qq = (qq << 24) >> 24;
+                    sB[r * KP + lj + j * 4u + k] = float16_t(s * float(qq));
+                }
+            }
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < KT; kk += 16u) {
+            coopMatLoad(bm, sB, kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatLoad(am0, sA, kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            cm0 = coopMatMulAdd(am0, bm, cm0);
+            coopMatLoad(am1, sA, 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            cm1 = coopMatMulAdd(am1, bm, cm1);
+        }
+        barrier();
+    }
+
+    coopMatStore(cm0, act, pc.out_off + token0 * pc.ostride + row0, pc.ostride,
+                 gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(cm1, act, pc.out_off + (token0 + 16u) * pc.ostride + row0, pc.ostride,
+                 gl_CooperativeMatrixLayoutRowMajor);
+}
+
+
+
+
+
+

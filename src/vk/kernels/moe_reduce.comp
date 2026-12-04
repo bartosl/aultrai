@@ -1,0 +1,26 @@
+#version 450
+// Sum the per-slot expert outputs: act[dst + r] += sum_s w_s * act[src + s*rows + r]
+// (the routed experts write one row block per slot; this fuses their routing
+// weights and the residual add into one cheap dispatch).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint src;    // [nslot][rows]
+    uint dst;
+    uint rows;
+    uint nslot;
+    uint _a, _b, _c, _d;
+} pc;
+
+void main() {
+    uint r = gl_GlobalInvocationID.x;
+    if (r >= pc.rows) return;
+    float acc = 0.0;
+    for (uint s = 0; s < pc.nslot; s++) {
+        float w = uintBitsToFloat(dyn[16u + 2u * s + 1u]);
+        acc += w * act[pc.src + s * pc.rows + r];
+    }
+    act[pc.dst + r] += acc;
+}

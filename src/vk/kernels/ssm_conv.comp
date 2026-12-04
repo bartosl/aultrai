@@ -1,0 +1,51 @@
+#version 450
+// qwen35 causal depthwise conv1d over the qkv projection (kernel 4) + silu.
+// One thread per channel; the last 3 inputs are kept in the per-layer state.
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 26) buffer SSC { float ssc[]; };
+
+layout(push_constant) uniform PC {
+    uint src_off;   // act offset of [ntok, channels] input
+    uint dst_off;   // act offset of [ntok, channels] output
+    uint w_off;     // wf offset of conv weights [channels, 4]
+    uint st_off;    // float offset in the conv-state buffer, layout [channel][3]
+    uint ch;
+    uint ntok;
+    uint conv;      // kernel size (must be 4)
+    uint hist_stride; // floats per full conv-state copy; 0 = no per-row history
+} pc;
+
+void main() {
+    uint ntok = dyn[4];
+    uint c = gl_GlobalInvocationID.x;
+    if (c >= pc.ch || pc.conv != 4u) return;
+    uint s = pc.st_off + c * 3u;
+    float s0 = ssc[s + 0u];
+    float s1 = ssc[s + 1u];
+    float s2 = ssc[s + 2u];
+    uint w = pc.w_off + c * 4u;
+    float w0 = wf[w + 0u], w1 = wf[w + 1u], w2 = wf[w + 2u], w3 = wf[w + 3u];
+    for (uint t = 0; t < ntok; t++) {
+        uint idx = t * pc.ch + c;
+        float x = act[pc.src_off + idx];
+        float y = w0 * s0 + w1 * s1 + w2 * s2 + w3 * x;
+        act[pc.dst_off + idx] = y / (1.0 + exp(-y));
+        s0 = s1;
+        s1 = s2;
+        s2 = x;
+        if (pc.hist_stride != 0u) {
+            uint hb = (t + 1u) * pc.hist_stride + s;
+            ssc[hb + 0u] = s0;
+            ssc[hb + 1u] = s1;
+            ssc[hb + 2u] = s2;
+        }
+    }
+    ssc[s + 0u] = s0;
+    ssc[s + 1u] = s1;
+    ssc[s + 2u] = s2;
+}
+
+

@@ -1,0 +1,87 @@
+#version 450
+// Memory read microbenchmark: measures raw read bandwidth for different access
+// widths / patterns so we can compare with the GEMV kernel's real pattern.
+//   mode 0: uvec4 (16 B / lane)  - what the weight kernels use
+//   mode 1: uint  ( 4 B / lane)
+//   mode 2: uint8 ( 1 B / lane)  - what the LZ4 raw copy used
+#extension GL_KHR_shader_subgroup_basic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer B16 { uvec4 b16[]; };
+layout(std430, binding = 1) readonly buffer B32 { uint b32[]; };
+layout(std430, binding = 3) buffer RESB { uint res[]; };
+
+layout(push_constant) uniform PC {
+    uint n16;    // number of uvec4 elements
+    uint mode;
+    uint _a, _b;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint acc = 0u;
+    if (pc.mode == 0u) {
+        for (uint i = gid; i < pc.n16; i += stride) {
+            uvec4 v = b16[i];
+            acc ^= v.x ^ v.y ^ v.z ^ v.w;
+        }
+    } else if (pc.mode == 1u) {
+        uint n = pc.n16 * 4u;
+        for (uint i = gid; i < n; i += stride) acc ^= b32[i];
+    } else if (pc.mode == 2u) {
+        uint n = pc.n16 * 16u;
+        for (uint i = gid; i < n; i += stride) acc ^= b32[i >> 2u];
+    } else if (pc.mode == 4u) {
+        // mode 4: one row per workgroup (4 waves cooperate on the same row)
+        uint wave = gl_SubgroupID;
+        uint lane = gl_SubgroupInvocationID;
+        uint row = gl_WorkGroupID.x;
+        uint rows = pc._a;
+        uint cols = pc._b;
+        if (row >= rows) return;
+        uint sb_row = cols / 256u;
+        uint row_off = row * sb_row * 24u;
+        uint g = lane % 8u;
+        for (uint base = wave * 8u; base < sb_row; base += 32u) {
+            uint blk = row_off + base * 24u + g * 3u;
+            acc ^= b32[blk] ^ b32[blk + 1u] ^ b32[blk + 2u];
+        }
+    } else if (pc.mode == 5u) {
+        // mode 5: current mapping, loop unrolled x2 (more loads in flight)
+        uint wave = gl_SubgroupID;
+        uint lane = gl_SubgroupInvocationID;
+        uint row = gl_WorkGroupID.x * 4u + wave;
+        uint rows = pc._a;
+        uint cols = pc._b;
+        if (row >= rows) return;
+        uint sb_row = cols / 256u;
+        uint row_off = row * sb_row * 24u;
+        uint sb = lane / 8u;
+        uint g = lane % 8u;
+        for (uint base = 0u; base < cols; base += 4096u) {
+            uint blk = row_off + ((base / 256u) + sb) * 24u + g * 3u;
+            acc ^= b32[blk] ^ b32[blk + 1u] ^ b32[blk + 2u];
+            uint blk2 = blk + 8u * 24u;
+            acc ^= b32[blk2] ^ b32[blk2 + 1u] ^ b32[blk2 + 2u];
+        }
+    } else {
+        // mode 3: exactly the GEMV weight-addressing pattern (8 lanes/block,
+        // 4 rows per workgroup, 3 u32 per 256-value block, no decode work)
+        uint wave = gl_SubgroupID;
+        uint lane = gl_SubgroupInvocationID;
+        uint row = gl_WorkGroupID.x * 4u + wave;
+        uint rows = pc._a;
+        uint cols = pc._b;
+        if (row >= rows) return;
+        uint sb_row = cols / 256u;
+        uint row_off = row * sb_row * 24u;
+        uint sb = lane / 8u;
+        uint g = lane % 8u;
+        for (uint base = 0u; base < cols; base += 2048u) {
+            uint blk = row_off + ((base / 256u) + sb) * 24u + g * 3u;
+            acc ^= b32[blk] ^ b32[blk + 1u] ^ b32[blk + 2u];
+        }
+    }
+    if (acc == 0xFFFFFFFFu) res[gid & 255u] = acc; // keep the loads alive
+}

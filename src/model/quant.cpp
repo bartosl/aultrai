@@ -1,0 +1,412 @@
+// Quantization codecs: half float, dequant of all native formats,
+// activation quantizers. Pure CPU, unit-tested (tests/test_quant.cpp).
+#define NOMINMAX
+#include <windows.h>
+#include "model.h"
+#include "model/internal.h"
+#include "vk/iq3s_grid.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace aul {
+// IQ4_XS 4-bit codebook (ggml kvalues_iq4nl)
+static const int8_t kIq4nl[16] = {-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113};
+
+float half_to_float(uint16_t h) {
+    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x3FFu;
+    uint32_t f;
+    if (exp == 0) {
+        if (mant == 0) {
+            f = sign;
+        } else {
+            exp = 127 - 15 + 1;
+            while (!(mant & 0x400u)) {
+                mant <<= 1;
+                exp--;
+            }
+            mant &= 0x3FFu;
+            f = sign | (exp << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        f = sign | 0x7F800000u | (mant << 13);
+    } else {
+        f = sign | ((exp - 15 + 127) << 23) | (mant << 13);
+    }
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
+
+uint64_t xorshift64(uint64_t& s) {
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return s;
+}
+
+uint16_t float_to_half(float v) {
+    uint32_t f;
+    memcpy(&f, &v, 4);
+    const uint32_t sign = (f >> 16) & 0x8000u;
+    const uint32_t absf = f & 0x7FFFFFFFu;
+    if (absf >= 0x7F800000u) // inf / nan
+        return (uint16_t)(sign | 0x7C00u | (absf > 0x7F800000u ? 0x200u : 0u));
+    int32_t exp = (int32_t)(absf >> 23) - 127 + 15;
+    uint32_t mant = absf & 0x7FFFFFu;
+    if (exp >= 31) return (uint16_t)(sign | 0x7C00u); // overflow -> inf
+    if (exp <= 0) {
+        // f16 subnormal: the old version flushed these to zero, which silently
+        // zeroed every 32-weight block whose Q8 scale was below 6.1e-5
+        if (exp < -10) return (uint16_t)sign;
+        mant |= 0x800000u;
+        const uint32_t shift = (uint32_t)(14 - exp);
+        uint32_t m = mant >> shift;
+        const uint32_t rem = mant & ((1u << shift) - 1u);
+        const uint32_t half = 1u << (shift - 1u);
+        if (rem > half || (rem == half && (m & 1u))) m++;
+        return (uint16_t)(sign | m);
+    }
+    uint32_t m = mant >> 13;
+    const uint32_t rem = mant & 0x1FFFu;
+    if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) {
+        if (++m == 0x400u) {
+            m = 0;
+            if (++exp >= 31) return (uint16_t)(sign | 0x7C00u);
+        }
+    }
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | m);
+}
+
+// ---- GGML dequantization (only the block formats we may meet in the wild) ----
+void k_scale_min(int j, const uint8_t* q, uint8_t* d, uint8_t* m) {
+    if (j < 4) {
+        *d = q[j] & 63;
+        *m = q[j + 4] & 63;
+    } else {
+        *d = (uint8_t)((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
+        *m = (uint8_t)((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
+// External dequant helpers are not loaded; unsupported formats fail with a clear message below.
+bool dll_dequant(int, const uint8_t*, int, float*) { return false; }
+
+// Native (repacked) formats: bytes per 256-value block, fmt code, and uvec4 stride.
+uint32_t native_row_bytes(uint32_t type) {
+    switch (type) {
+        case 10: return 96;  // Q2_K   (84 B pad)
+        case 12: return 144; // Q4_K
+        case 14: return 208; // Q6_K   (210 B -> ql|qh|scales, d in the scale array)
+        case 13: return 176; // Q5_K
+        case 16: return 80;  // IQ2_XXS (66 B -> 8x8 B records + scales)
+        case 17: return 96;  // IQ2_XS  (74 B -> 8x12 B records)
+        case 19: return 64;  // IQ1_S   (50 B -> 8x8 B records)
+        case 29: return 80;  // IQ1_M   (56 B -> scales + 8x8 B records)
+        case 18: return 128; // IQ3_XXS (98 B -> 8x16 B records)
+        case 21: return 128; // IQ3_S   (110 B -> 8x16 B records)
+        case 22: return 96;  // IQ2_S   (82 B -> 8x12 B records)
+        case 23: return 144; // IQ4_XS  (136 B -> 144)
+        default: return 0;
+    }
+}
+uint8_t native_fmt_of(uint32_t type) {
+    switch (type) {
+        case 10: return 10; case 19: return 11; case 29: return 12; case 12: return 1; case 13: return 2; case 18: return 6; case 21: return 3;
+        case 22: return 9; case 23: return 5; case 16: return 7; case 17: return 8; case 14: return 4;
+        default: return 0;
+    }
+}
+uint32_t fmt_row_uvec(uint8_t fmt) {
+    switch (fmt) {
+        case 0: return 16; // Q8_0: 256 values = 256 B = 16 uvec4
+        case 4: return 13;
+        case 2: return 11;
+        case 3: case 6: return 8;
+        case 7: return 5; case 8: return 6;
+        case 9: return 6;
+        case 10: return 6;
+        case 11: return 4;
+        case 12: return 5;
+        default: return 9; // Q4_K / IQ4_XS
+    }
+}
+
+// Dequantize `n` values of `type` from src into out (n is a block multiple).
+void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
+    if (type == 0) { // F32
+        memcpy(out, src, (size_t)n * 4);
+        return;
+    }
+    if (type == 1) { // F16
+        const uint16_t* h = (const uint16_t*)src;
+        for (int i = 0; i < n; i++) out[i] = half_to_float(h[i]);
+        return;
+    }
+    if (type == 30) { // BF16
+        const uint16_t* h = (const uint16_t*)src;
+        for (int i = 0; i < n; i++) {
+            uint32_t w = (uint32_t)h[i] << 16;
+            float f;
+            memcpy(&f, &w, 4);
+            out[i] = f;
+        }
+        return;
+    }
+    if (type == 8) { // Q8_0
+        const int nb = n / 32;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 34;
+            float d = half_to_float(*(const uint16_t*)p);
+            const int8_t* q = (const int8_t*)(p + 2);
+            for (int i = 0; i < 32; i++) out[b * 32 + i] = (float)q[i] * d;
+        }
+        return;
+    }
+    if (type == 2) { // Q4_0
+        const int nb = n / 32;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 18;
+            float d = half_to_float(*(const uint16_t*)p);
+            for (int i = 0; i < 16; i++) {
+                int lo = (p[2 + i] & 0x0F) - 8;
+                int hi = (p[2 + i] >> 4) - 8;
+                out[b * 32 + i] = (float)lo * d;
+                out[b * 32 + i + 16] = (float)hi * d;
+            }
+        }
+        return;
+    }
+    if (type == 12) { // Q4_K
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 144;
+            float d = half_to_float(*(const uint16_t*)p);
+            float dmin = half_to_float(*(const uint16_t*)(p + 2));
+            const uint8_t* scales = p + 4;
+            const uint8_t* q = p + 16;
+            float* y = out + b * 256;
+            int is = 0;
+            for (int j = 0; j < 256; j += 64) {
+                uint8_t sc, m;
+                k_scale_min(is + 0, scales, &sc, &m);
+                float d1 = d * (float)sc, m1 = dmin * (float)m;
+                k_scale_min(is + 1, scales, &sc, &m);
+                float d2 = d * (float)sc, m2 = dmin * (float)m;
+                for (int l = 0; l < 32; l++) *y++ = d1 * (float)(q[l] & 0x0F) - m1;
+                for (int l = 0; l < 32; l++) *y++ = d2 * (float)(q[l] >> 4) - m2;
+                q += 32;
+                is += 2;
+            }
+        }
+        return;
+    }
+    if (type == 13) { // Q5_K
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 176;
+            float d = half_to_float(*(const uint16_t*)p);
+            float dmin = half_to_float(*(const uint16_t*)(p + 2));
+            const uint8_t* scales = p + 4;
+            const uint8_t* qh = p + 16;
+            const uint8_t* ql = p + 48;
+            float* y = out + b * 256;
+            int is = 0;
+            uint8_t u1 = 1, u2 = 2;
+            for (int j = 0; j < 256; j += 64) {
+                uint8_t sc, m;
+                k_scale_min(is + 0, scales, &sc, &m);
+                float d1 = d * (float)sc, m1 = dmin * (float)m;
+                k_scale_min(is + 1, scales, &sc, &m);
+                float d2 = d * (float)sc, m2 = dmin * (float)m;
+                for (int l = 0; l < 32; l++)
+                    *y++ = d1 * (float)((ql[l] & 0x0F) + ((qh[l] & u1) ? 16 : 0)) - m1;
+                for (int l = 0; l < 32; l++)
+                    *y++ = d2 * (float)((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - m2;
+                ql += 32;
+                is += 2;
+                u1 = (uint8_t)(u1 << 2);
+                u2 = (uint8_t)(u2 << 2);
+            }
+        }
+        return;
+    }
+    if (type == 14) { // Q6_K
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 210;
+            const uint8_t* ql = p;
+            const uint8_t* qh = p + 128;
+            const int8_t* sc = (const int8_t*)(p + 192);
+            float d = half_to_float(*(const uint16_t*)(p + 208));
+            float* y = out + b * 256;
+            for (int h = 0; h < 2; h++) {
+                for (int l = 0; l < 32; l++) {
+                    int is = l / 16;
+                    int q1 = (int)((ql[l + 0] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                    int q2 = (int)((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                    int q3 = (int)((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                    int q4 = (int)((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                    y[l + 0] = d * (float)sc[is + 0] * (float)q1;
+                    y[l + 32] = d * (float)sc[is + 2] * (float)q2;
+                    y[l + 64] = d * (float)sc[is + 4] * (float)q3;
+                    y[l + 96] = d * (float)sc[is + 6] * (float)q4;
+                }
+                y += 128;
+                ql += 64;
+                qh += 32;
+                sc += 8;
+            }
+        }
+        return;
+    }
+    if (type == 23) { // IQ4_XS
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 136;
+            float d = half_to_float(*(const uint16_t*)p);
+            uint32_t sh = *(const uint16_t*)(p + 2);
+            const uint8_t* sl = p + 4;
+            const uint8_t* qs = p + 8;
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib++) {
+                int ls = (int)((sl[ib / 2] >> (4 * (ib & 1))) & 0xF) | (int)(((sh >> (2 * ib)) & 3) << 4);
+                float dl = d * (float)(ls - 32);
+                const uint8_t* q = qs + 16 * ib;
+                for (int j = 0; j < 16; j++) {
+                    y[j] = dl * (float)kIq4nl[q[j] & 0xF];
+                    y[j + 16] = dl * (float)kIq4nl[q[j] >> 4];
+                }
+                y += 32;
+            }
+        }
+        return;
+    }
+    if (type == 21) { // IQ3_S
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 110;
+            float d = half_to_float(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const uint8_t* qh = p + 66;
+            const uint8_t* signs = p + 74;
+            const uint8_t* scales = p + 106;
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib += 2) {
+                float db1 = d * (1.0f + 2.0f * (float)(scales[ib / 2] & 0xF));
+                float db2 = d * (1.0f + 2.0f * (float)(scales[ib / 2] >> 4));
+                for (int half = 0; half < 2; half++) {
+                    float db = half ? db2 : db1;
+                    uint8_t qhb = qh[half];
+                    for (int l = 0; l < 4; l++) {
+                        uint32_t i0 = (uint32_t)qs[2 * l] | ((uint32_t)(qhb << (8 - 2 * l)) & 0x100u);
+                        uint32_t i1 = (uint32_t)qs[2 * l + 1] | ((uint32_t)(qhb << (7 - 2 * l)) & 0x100u);
+                        uint32_t g0 = kIq3sGrid[i0], g1 = kIq3sGrid[i1];
+                        uint32_t sg = signs[l];
+                        for (int j = 0; j < 4; j++)
+                            y[j] = db * (float)((g0 >> (8 * j)) & 0xFF) * ((sg & (1u << j)) ? -1.0f : 1.0f);
+                        for (int j = 0; j < 4; j++)
+                            y[j + 4] = db * (float)((g1 >> (8 * j)) & 0xFF) * ((sg & (1u << (j + 4))) ? -1.0f : 1.0f);
+                        y += 8;
+                    }
+                    qs += 8;
+                    signs += 4;
+                }
+                qh += 2;
+            }
+        }
+        return;
+    }
+    if (dll_dequant(type, src, n, out)) return;
+    fail("cannot dequantize %s weights (supported: Q8_0, Q4_0, Q4_K, Q5_K, IQ3_S, Q6_K, F16, BF16, F32)",
+         ggml_type_name(type));
+}
+
+// Same math as the GPU quantizer: per-32-block symmetric int8 with an f16 scale.
+void quantize_row_q8(const float* x, int n, int8_t* dq, uint16_t* ds) {
+    const int nb = n / 32;
+    for (int b = 0; b < nb; b++) {
+        const float* xb = x + b * 32;
+        float amax = 0;
+        for (int i = 0; i < 32; i++) amax = std::max(amax, fabsf(xb[i]));
+        float d = amax / 127.0f;
+        float id = d > 0 ? 1.0f / d : 0.0f;
+        ds[b] = float_to_half(d);
+        for (int i = 0; i < 32; i++) {
+            float v = xb[i] * id;
+            int q = (int)lrintf(std::max(-127.0f, std::min(127.0f, v)));
+            dq[b * 32 + i] = (int8_t)q;
+        }
+    }
+}
+
+// Quantize one row of n floats to Q4_K superblocks (inverse of dequant type 12).
+// Used only for the untied lm_head so it can stay 4-bit (0.72 GB instead of 1.27 GB).
+void quantize_row_q4k(const float* x, int n, uint8_t* out) {
+    const int nb = n / 256;
+    for (int b = 0; b < nb; b++) {
+        const float* xs = x + b * 256;
+        uint8_t* p = out + (size_t)b * 144;
+        float sc[8], mn[8];
+        uint8_t sc6[8], m6[8];
+        for (int j = 0; j < 8; j++) {
+            float lo = xs[j * 32], hi = xs[j * 32];
+            for (int i = 1; i < 32; i++) {
+                lo = std::min(lo, xs[j * 32 + i]);
+                hi = std::max(hi, xs[j * 32 + i]);
+            }
+            sc[j] = std::max(1e-8f, (hi - lo) / 15.0f);
+            mn[j] = -lo;
+        }
+        float max_sc = 0, max_mn = 0;
+        for (int j = 0; j < 8; j++) {
+            max_sc = std::max(max_sc, sc[j]);
+            max_mn = std::max(max_mn, mn[j]);
+        }
+        float d = max_sc / 63.0f;
+        float dmin = std::max(1e-8f, max_mn / 63.0f);
+        for (int j = 0; j < 8; j++) {
+            sc6[j] = (uint8_t)std::min(63.0f, std::max(0.0f, roundf(sc[j] / d)));
+            m6[j] = (uint8_t)std::min(63.0f, std::max(0.0f, roundf(mn[j] / dmin)));
+            if (sc6[j] == 0) sc6[j] = 1;
+        }
+        *(uint16_t*)p = float_to_half(d);
+        *(uint16_t*)(p + 2) = float_to_half(dmin);
+        uint8_t* scales = p + 4;
+        for (int j = 0; j < 4; j++) {
+            scales[j] = (uint8_t)((sc6[j] & 63) | ((sc6[j + 4] >> 4) << 6));
+            scales[j + 4] = (uint8_t)((m6[j] & 63) | ((m6[j + 4] >> 4) << 6));
+        }
+        uint8_t* qs = p + 16;
+        for (int c = 0; c < 4; c++) {
+            float den0 = d * (float)sc6[2 * c];
+            float den1 = d * (float)sc6[2 * c + 1];
+            for (int l = 0; l < 32; l++) {
+                float v0 = (xs[(2 * c) * 32 + l] + dmin * (float)m6[2 * c]) / den0;
+                float v1 = (xs[(2 * c + 1) * 32 + l] + dmin * (float)m6[2 * c + 1]) / den1;
+                int q0 = (int)lrintf(v0);
+                int q1 = (int)lrintf(v1);
+                q0 = std::min(15, std::max(0, q0));
+                q1 = std::min(15, std::max(0, q1));
+                qs[c * 32 + l] = (uint8_t)(q0 | (q1 << 4));
+            }
+        }
+    }
+}
+
+
+// ---- chunked weight blob helpers (a single allocation is capped at 2 GiB) ----
+struct WqCacheHdr {
+    char magic[8];      // "AULTRAIB"
+    uint32_t version;   // 1
+    uint32_t hdr_bytes; // 64 KiB (keeps the blob 64 KiB aligned)
+    uint64_t q_bytes, s_bytes, wf_bytes;
+    uint64_t key;
+    uint32_t chunk_bytes;
+    uint32_t _pad;
+};
+
+} // namespace aul

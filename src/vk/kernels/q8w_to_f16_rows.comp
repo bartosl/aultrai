@@ -1,0 +1,84 @@
+#version 450
+// Dequantize Q8_0 weight rows (32 int8 values per block, f16 scale in ws) to FP16.
+// Grid: (ceil((cols/32)/64), rows), one lane per 32-value block.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 31) writeonly buffer DST { float16_t dst[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;  // uvec4
+    uint ws_off;  // f16
+    uint cols;
+    uint rows;
+    uint dst_off;
+    uint _a, _b, _c;
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint blk = gl_WorkGroupID.x * 64u + lane; // 32-value block in the row
+    uint row = gl_WorkGroupID.y;
+    uint nblk = pc.cols / 32u;
+    if (row >= pc.rows || blk >= nblk) return;
+
+    uint qoff = pc.wq_off + row * (pc.cols / 16u) + (blk * 32u) / 16u;
+    uvec4 a = wq_load(qoff);
+    uvec4 b = wq_load(qoff + 1u);
+    float d = float(ws[pc.ws_off + row * nblk + blk]);
+    uint base = pc.dst_off + row * pc.cols + blk * 32u;
+    for (uint j = 0u; j < 4u; j++) {
+        uint v = (j == 0u) ? a.x : ((j == 1u) ? a.y : ((j == 2u) ? a.z : a.w));
+        for (uint k = 0u; k < 4u; k++) {
+            int q = int((v >> ((k & 3u) * 8u)) & 0xFFu);
+            q = (q << 24) >> 24;
+            dst[base + j * 4u + k] = float16_t(d * float(q));
+        }
+    }
+    for (uint j = 0u; j < 4u; j++) {
+        uint v = (j == 0u) ? b.x : ((j == 1u) ? b.y : ((j == 2u) ? b.z : b.w));
+        for (uint k = 0u; k < 4u; k++) {
+            int q = int((v >> ((k & 3u) * 8u)) & 0xFFu);
+            q = (q << 24) >> 24;
+            dst[base + 16u + j * 4u + k] = float16_t(d * float(q));
+        }
+    }
+}

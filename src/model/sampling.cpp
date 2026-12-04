@@ -1,0 +1,190 @@
+// Logit post-processing and sampling (shared by decode + verify).
+#include "model.h"
+#include "model/internal.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace aul {
+// Repeat penalty (the baseline semantics: positive logits are divided, negative ones
+// multiplied) over the recently generated tokens, applied in place to one row of
+// logits. Shared with the speculative path, which needs it per verify row.
+void Engine::apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent, float pen) {
+    if (pen <= 1.0f || recent.empty()) return;
+    for (int32_t id : recent)
+        if (id >= 0 && id < n_vocab) lg[id] = lg[id] > 0 ? lg[id] / pen : lg[id] * pen;
+}
+
+int32_t Engine::sample(float temp, int top_k, float top_p, uint64_t& rng) {
+    // Repetition penalty over the recently generated tokens. Without it this model
+    // falls into "fruit = fruit = fruit" / byte-token loops. Applied on the host
+    // because the GPU argmax ran before the penalty was applied.
+    apply_penalties(const_cast<float*>(logits()), n_vocab_, recent_, repeat_penalty_);
+    return sample_row(logits(), temp, top_k, top_p, rng);
+}
+
+int32_t Engine::sample_row(const float* lg, float temp, int top_k, float top_p, uint64_t& rng) {
+    if (temp <= 0.0f) {
+        // greedy over the (already penalized) logits
+        int best = 0;
+        for (int i = 1; i < n_vocab_; i++)
+            if (lg[i] > lg[best]) best = i;
+        return best;
+    }
+    // Only the top candidates ever matter, so never touch the whole vocab with
+    // float work: one max pass + a partial selection over indices, then softmax
+    // on a few dozen values (this used to cost ~230 ms/token on UMA).
+    const int n = n_vocab_;
+    // Keep only the best `want` logits in a small min-heap while scanning once:
+    // no 600 KB scratch array, no expf over the whole vocab.
+    const int want = std::max(8, std::min(n, std::max(top_k, 1) + 8));
+    static std::vector<std::pair<float, int>> heap;
+    heap.clear();
+    heap.reserve((size_t)want + 1);
+    float maxv = lg[0];
+    for (int i = 0; i < n; i++) {
+        float v = lg[i];
+        if (v > maxv) maxv = v;
+        if ((int)heap.size() < want) {
+            heap.emplace_back(v, i);
+            std::push_heap(heap.begin(), heap.end(), std::greater<>());
+        } else if (v > heap.front().first) {
+            std::pop_heap(heap.begin(), heap.end(), std::greater<>());
+            heap.back() = {v, i};
+            std::push_heap(heap.begin(), heap.end(), std::greater<>());
+        }
+    }
+    static std::vector<std::pair<float, int>> cand;
+    cand.clear();
+    cand.reserve(heap.size());
+    for (auto& kv : heap) cand.emplace_back(expf((kv.first - maxv) / temp), kv.second);
+    std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    if (top_k > 0 && top_k < (int)cand.size()) cand.resize((size_t)top_k);
+    double sum = 0;
+    for (auto& c : cand) sum += c.first;
+    if (top_p > 0.0f && top_p < 1.0f) {
+        double acc = 0;
+        size_t cut = cand.size();
+        for (size_t i = 0; i < cand.size(); i++) {
+            acc += cand[i].first / sum;
+            if (acc >= top_p) {
+                cut = i + 1;
+                break;
+            }
+        }
+        cand.resize(cut);
+        sum = 0;
+        for (auto& c : cand) sum += c.first;
+    }
+    double r = (double)(xorshift64(rng) >> 11) / (double)(1ull << 53);
+    double acc = 0;
+    for (auto& c : cand) {
+        acc += c.first / sum;
+        if (r <= acc) return c.second;
+    }
+    return cand.back().second;
+}
+
+std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_predict, float temp,
+                                      int top_k, float top_p, uint64_t seed,
+                                      const std::function<void(int32_t, bool)>& on_token,
+                                      const std::function<bool()>& should_stop) {
+    reset();
+    recent_.clear();
+    if (seed == 0) seed = 0x9E3779B97F4A7C15ull;
+    uint64_t rng = seed;
+    stats = {};
+    double t0 = now_ms();
+    if (!prompt.empty()) prefill(prompt, true);
+    stats.prefill_ms = now_ms() - t0;
+    stats.prefill_tokens = (int)prompt.size();
+    stats.ttft_ms = stats.prefill_ms;
+
+    std::vector<int32_t> out;
+    out.reserve((size_t)n_predict);
+    double gpu_sum = 0;
+    double td0 = now_ms();
+    if (has_mtp_ && !prompt.empty()) {
+        // MTP speculative decoding. Unlike the baseline's default (--spec-type none) this
+        // runs at any temperature: the drafts are greedy guesses from the nextn block,
+        // but every row of the verify pass is decided by the target's own sampler, so
+        // the accepted sequence is exactly what the target would have produced.
+        double ts0 = now_ms();
+        int32_t t = sample(temp, top_k, top_p, rng);
+        dbg_sample += now_ms() - ts0;
+        int produced = 0;
+        bool first = true;
+        int32_t acc[kMaxDraft + 1];
+        // Speculation is only a win when enough drafts get accepted; on prompts
+        // where the drafter disagrees often the verify pass is pure overhead. Track
+        // the running acceptance and fall back to plain decode (one weight pass per
+        // token, exactly the non-MTP path) when it stays below break-even.
+        bool spec_on = true;
+        int s_rounds = 0, s_drafts = 0, s_hits = 0;
+        while (produced < n_predict && !tok.is_eog(t)) {
+            if (should_stop && should_stop()) break;
+            // the verify batch writes vm rows of KV/state - refuse to run off the end
+            if ((int)(pos_ + (uint32_t)spec_vm_) > cfg.ctx) spec_on = false;
+            if (!spec_on) {
+                // Emit the pending token first (it was sampled by the previous step
+                // and never went through spec_round), then extend the trunk by it.
+                out.push_back(t);
+                recent_.push_back(t);
+                if (recent_.size() > 64) recent_.erase(recent_.begin());
+                if (on_token) on_token(t, first);
+                first = false;
+                produced++;
+                if (produced >= n_predict) break;
+                double tp = now_ms();
+                ingest(t, true);
+                gpu_sum += gpu_ms_last_;
+                t = sample(temp, top_k, top_p, rng);
+                dbg_sample += now_ms() - tp;
+                if (tok.is_eog(t)) break;
+                continue;
+            }
+            const int a0 = stats.spec_accepted;
+            int32_t nxt = tok.eos_id;
+            double tr0 = now_ms();
+            int n = spec_round(t, temp, top_k, top_p, rng, spec_n_draft_, acc, &nxt);
+            gpu_sum += now_ms() - tr0;
+            if (n <= 0) break;
+            for (int k = 0; k < n && produced < n_predict; k++) {
+                if (tok.is_eog(acc[k])) { produced = n_predict; break; }
+                out.push_back(acc[k]);
+                if (on_token) on_token(acc[k], first);
+                first = false;
+                produced++;
+            }
+            s_rounds++;
+            s_drafts += spec_n_draft_;
+            s_hits += stats.spec_accepted - a0;
+            if (s_rounds >= 6 && s_hits * 2 < s_drafts) spec_on = false;
+            t = nxt;
+        }
+    } else
+    for (int i = 0; i < n_predict; i++) {
+        if (should_stop && should_stop()) break;
+        double ts0 = now_ms();
+        int32_t t = sample(temp, top_k, top_p, rng);
+        dbg_sample += now_ms() - ts0;
+        if (tok.is_eog(t)) break;
+        out.push_back(t);
+        recent_.push_back(t);
+        if (recent_.size() > 64) recent_.erase(recent_.begin());
+        if (on_token) on_token(t, i == 0);
+        if (i + 1 < n_predict) { ingest(t, true); gpu_sum += gpu_ms_last_; }
+    }
+    stats.decode_ms = now_ms() - td0;
+    stats.gpu_ms = gpu_sum;
+    stats.decode_tokens = (int)out.size();
+    stats.kv_pos = (int)pos_;
+    if (getenv("AU_GEN_IDS")) {
+        printf("genids:");
+        for (int32_t id : out) printf(" %d", id);
+        printf("\n");
+    }
+    return out;
+}
+
+} // namespace aul

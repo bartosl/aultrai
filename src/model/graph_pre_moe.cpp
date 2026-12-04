@@ -1,0 +1,408 @@
+// Batched-graph MoE block: router, sort, grouped gate/up/down, shared expert.
+#include "model.h"
+#include "model/internal.h"
+#include <cstdlib>
+#include <algorithm>
+#include <cstring>
+
+namespace aul {
+
+void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
+                        const PreDispatch& pd) {
+    const int E = cfg.n_embd;
+    // grid.x only needs to cover the experts that receive tokens (compact list
+    // built by moe_sort_b): for M=1 decode that is <= n_expert_used, not 256.
+    const uint32_t egrid = std::min((uint32_t)cfg.n_expert,
+                                    (uint32_t)M * (uint32_t)std::max(1, cfg.n_expert_used));
+    auto dispatch = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
+        pd.dispatch(p, gx, pc, label);
+    };
+    auto dispatch2 = [&](VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc, const char* label) {
+        pd.dispatch2(p, gx, gy, pc, label);
+    };
+    auto dispatch3 = [&](VkPipeline p, uint32_t gx, uint32_t gy, uint32_t gz, const PC& pc,
+                         const char* label) { pd.dispatch3(p, gx, gy, gz, pc, label); };
+    auto gemm = [&](uint64_t wq_off, uint64_t ws_off, uint32_t n_rows, uint32_t cols,
+                    uint32_t out_off, uint32_t ostride, const char* label, int fmt,
+                    bool force_i8 = false) {
+        pd.gemm(wq_off, ws_off, n_rows, cols, out_off, ostride, label, fmt, force_i8);
+    };
+    auto quantize = [&](uint32_t src_off, uint32_t n) { pd.quantize(src_off, n); };
+    // Fine MoE budget gates (timing only, garbage output). Measured 2026-10-31:
+    // MoE = 73.5 % of pp512, yet the m8/cmz/gemv_g GU variants all cost nearly
+    // the same -> the bottleneck is in the chain SHARED by them. These gates say
+    // which part: RT=router+top-k+sort, GU=expert gate/up, SW=swiglu+quant,
+    // DN=expert down+reduce, SH=shared expert.
+    const bool no_rt = getenv("AULTRAI_SKIP_MOE_RT") != nullptr;
+    const bool no_gu = getenv("AULTRAI_SKIP_MOE_GU") != nullptr;
+    const bool no_sw = getenv("AULTRAI_SKIP_MOE_SW") != nullptr;
+    const bool no_dn = getenv("AULTRAI_SKIP_MOE_DN") != nullptr;
+    const bool no_sh = getenv("AULTRAI_SKIP_MOE_SH") != nullptr;
+
+    auto moe_gemv_g = [&](uint64_t q, uint32_t rows, uint32_t cols, uint32_t out,
+                          uint32_t stride, uint32_t flags, uint8_t fmt) {
+        PC pc{};
+        pc.u[0] = (uint32_t)(q / 16);
+        pc.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+        pc.u[2] = cols;
+        pc.u[3] = out;
+        pc.u[4] = rows;
+        pc.u[5] = flags;
+        pc.u[6] = (uint32_t)cfg.n_expert_used;
+        pc.u[7] = stride;
+        VkPipeline pl = (fmt == 1) ? p_gemm_q4k_moe_g_ : p_gemm_iq2xxs_moe_g_;
+        dispatch2(pl, egrid, (rows + 3) / 4, pc, "pre moe grouped");
+    };
+    auto moe_gemv_b = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols, uint32_t out,
+                          uint8_t fmt, uint32_t stride, uint32_t flags, const char* label) {
+        PC pc{};
+        pc.u[0] = (uint32_t)(q / 16);
+        pc.u[1] = (uint32_t)((fmt == 20 || fmt == 22) ? so / 4 : so / 2);
+        pc.u[2] = cols;
+        pc.u[3] = out;
+        pc.u[4] = rows;
+        pc.u[5] = flags;
+        pc.u[6] = (uint32_t)cfg.n_expert_used;
+        pc.u[7] = stride;
+        VkPipeline pl = (fmt == 1)    ? p_gemv_q4k_moe_b_
+                        : (fmt == 4)  ? p_gemv_q6k_moe_b_
+                        : (fmt == 20) ? p_gemv_iq3xxs_c_moe_b_
+                        : (fmt == 22) ? p_gemv_iq3s_c_moe_b_
+                        : (fmt == 7)  ? p_gemv_iq2xxs_moe_b_
+                        : (fmt == 5)  ? p_gemv_iq4xs_moe_b_
+                                      : p_gemv_q8_moe_b_;
+        dispatch2(pl, (uint32_t)M, (rows + 3) / 4, pc, label);
+    };
+            if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
+            else {
+            const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
+            const uint32_t nact = (uint32_t)cfg.n_expert_used * nfe;
+            // force_i8: router MUST match the decode gv bit-for-bit. The f16-coopmat
+            // variant rounds int products (127*127 > f16 exact range) -> borderline
+            // top-8 selections FLIP -> whole MoE output diverges (measured: batch vs
+            // seq rel 0.60 on a 12-token prompt, top1 mismatch). int8 dp4a == gv.
+            if (act_off_.TRACE) { // T-071: snapshot pre-MoE residual (RES is dead past
+                // residual add). DEBUG-ONLY: unconditional it cost one dispatch+barrier
+                // per layer on decode (measured 2026-10-31: 123 sites, AULTRAI_X_TRACE off).
+                PC cp{}; cp.u[0] = act_off_.X; cp.u[1] = act_off_.RES;
+                cp.u[2] = (uint32_t)M * (uint32_t)cfg.n_embd;
+                dispatch(p_copyf_, (uint32_t)M * ((uint32_t)cfg.n_embd + 255) / 256, cp,
+                         "pre trace xp");
+            }
+            if (!no_rt) {
+            gemm(L.rt_q, L.rt_s, (uint32_t)cfg.n_expert, (uint32_t)E, act_off_.MOE_LOG,
+                 (uint32_t)cfg.n_expert, "pre moe router", L.fmt_rt, true);
+            if (act_off_.TRACE) { // router logits of the last token (prefill==decode check)
+                PC pc{};
+                pc.u[0] = act_off_.MOE_LOG;
+                pc.u[1] = act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)E;
+                pc.u[2] = (uint32_t)cfg.n_expert;
+                dispatch(p_trace_x_, ((uint32_t)cfg.n_expert + 255) / 256, pc, "pre trace router");
+            }
+            {
+                PC pc{};
+                pc.u[0] = act_off_.MOE_LOG;
+                pc.u[1] = (uint32_t)cfg.n_expert;
+                pc.u[2] = (uint32_t)cfg.n_expert_used;
+                pc.u[3] = (uint32_t)cfg.n_expert;
+                pc.u[4] = (caps_.sigmoid_route ? 1u : 0u) | (L.exp_b ? 2u : 0u);
+                pc.u[5] = L.exp_b;
+                const float rs = 1.0f;
+                memcpy(&pc.u[6], &rs, 4);
+                dispatch2(p_moe_route_b_, 1, (uint32_t)M, pc, "pre moe route_b");
+            }
+            } // AULTRAI_SKIP_MOE_RT
+            // Expert grouping: sort the (token,slot) pairs by expert once, then run
+            // one grouped pass per matrix. The grouped kernel reads an expert's
+            // weights once for all of its tokens instead of once per token.
+            // Grouped prefill kernels exist for IQ2_XXS and native Q4_K (Ornith).
+            const bool grouped_gu =
+                (L.fmt_ge == L.fmt_ue) && (L.fmt_ge == 7 || L.fmt_ge == 1) &&
+                getenv("AULTRAI_MOE_NO_GROUP") == nullptr;
+            const bool grouped_dn = grouped_gu && L.fmt_de == L.fmt_ge &&
+                                    getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
+            if (grouped_gu) {
+                PC pc{};
+                pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+                pc.u[1] = (uint32_t)cfg.n_expert;
+                pc.u[2] = (uint32_t)cfg.n_expert_used;
+                pc.u[3] = (uint32_t)M;
+                dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
+                if (!no_gu) {
+                if ((coopmat_ || p_moe_q4k_m8_ != VK_NULL_HANDLE) &&
+                    !getenv("AULTRAI_NO_MOE_CM") && L.fmt_ge == 1 && L.fmt_ue == 1 &&
+                    (nfe % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_GU") == nullptr) {
+                    // m8 needs cols%1024==0 (its 64-word passes); otherwise stay on coopmat
+                    const bool use_m8 = (p_moe_q4k_m8_ != VK_NULL_HANDLE ||
+                                         p_moe_q4k_m8b_ != VK_NULL_HANDLE) &&
+                                        (E % 1024u) == 0u;
+                    auto moe_cm = [&](uint64_t q, uint32_t out, uint32_t stride) {
+                        PC m{};
+                        m.u[0] = (uint32_t)(q / 16);
+                        m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                        m.u[2] = (uint32_t)E;
+                        m.u[3] = out;
+                        m.u[4] = nfe;
+                        m.u[5] = 4u;
+                        m.u[6] = (uint32_t)cfg.n_expert_used;
+                        m.u[7] = stride;
+                        if (p_moe_q4k_m8w_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
+                            (E % 1024u) == 0u)
+                            dispatch2(p_moe_q4k_m8w_, egrid, (nfe + 255u) / 256u, m,
+                                      "pre moe cm gate");
+                        else if (use_m8)
+                            dispatch2(p_moe_q4k_m8b_ != VK_NULL_HANDLE ? p_moe_q4k_m8b_
+                                                                        : p_moe_q4k_m8_,
+                                      egrid, (nfe + 15) / 16, m,
+                                      "pre moe cm gate");
+                        else if (p_moe_q4k_cmz_ != VK_NULL_HANDLE) {
+                            // flat (expert,tile) worklist: gx = descriptor count
+                            const uint32_t tc = (uint32_t)std::min<size_t>(
+                                512, (size_t)cfg.n_expert +
+                                     ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                            dispatch2(p_moe_q4k_cmz_, tc, (nfe + 63) / 64, m,
+                                      "pre moe cm gate");
+                        }
+                        else
+                            dispatch2(p_moe_q4k_cm_, egrid, (nfe + 63) / 64, m,
+                                      "pre moe cm gate");
+                    };
+                    moe_cm(L.ge_q, act_off_.MOE_GU, L.ge_stride);
+                    moe_cm(L.ue_q, act_off_.MOE_UP, L.ue_stride);
+                } else {
+                    moe_gemv_g(L.ge_q, nfe, (uint32_t)E, act_off_.MOE_GU, L.ge_stride, 4u, L.fmt_ge);
+                    moe_gemv_g(L.ue_q, nfe, (uint32_t)E, act_off_.MOE_UP, L.ue_stride, 4u, L.fmt_ue);
+                }
+                } // AULTRAI_SKIP_MOE_GU
+            } else if (!no_gu) {
+                moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge, L.ge_stride,
+                           4u, "pre moe gate");
+                moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue, L.ue_stride,
+                           4u, "pre moe up");
+            }
+            if (!no_sw) {
+            {
+                PC pc{};
+                pc.u[0] = act_off_.MOE_GU;
+                pc.u[1] = act_off_.MOE_UP;
+                pc.u[2] = nact; // all k expert slices of one token are contiguous
+                pc.u[3] = nact;
+                pc.u[4] = nact;
+                dispatch(p_swiglu_b_, (uint32_t)M * ((nact + 255) / 256), pc, "pre moe swiglu");
+            }
+            quantize(act_off_.MOE_GU, (uint32_t)M * nact);
+            } // AULTRAI_SKIP_MOE_SW
+            // down accumulates straight into the residual X
+            if (!no_dn) {
+            // q4k down joins the coopmat grouped path (2026-10-31): the dp4a
+            // grouped gemv cost 1148 ms/chunk vs 228 ms for the same shape in
+            // q6k cmz - moe_gemm_q4k_cmz gained flags bit3 (rw) for exactly this.
+            const bool cm_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") && grouped_gu &&
+                               (E % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_DN") == nullptr &&
+                               (L.fmt_de == 4 || (L.fmt_de == 1 && p_moe_q4k_cmz_ != VK_NULL_HANDLE));
+            const bool m8_dn = p_moe_q6k_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 4 &&
+                               getenv("AULTRAI_MOE_DN_M8") != nullptr;
+                               // Back to opt-in 2026-11-02 evening: the micro
+                               // (NC=128 -> 32 entries/expert) said m8 was 11 %
+                               // faster, but the MODEL profile says the opposite
+                               // by 1.6x (292 vs ~184 ms for 20 layers) because
+                               // cm streams the expert once while m8 re-reads it
+                               // per 16-entry block and production routing is
+                               // skewed. Model wins over micro here.
+            const bool m8wd_dn = p_moe_q4k_m8wd_ != VK_NULL_HANDLE && grouped_gu &&
+                                 L.fmt_de == 1 && (nfe % 16u) == 0u &&
+                                 getenv("AULTRAI_MOE_NO_DN_M8WD") == nullptr;
+            const bool q8_dn = p_moe_q8_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 0 &&
+                               getenv("AULTRAI_DN_Q8") != nullptr && (nfe % 16u) == 0u;
+            if (q8_dn) {
+                // Q8_0-expanded down (AULTRAI_DN_Q8): one coalesced 16-lane row
+                // read + 1 dp4a stream, replaces the 13-chunk q6k unpack
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = (uint32_t)(L.de_s / 2);
+                m.u[2] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[3] = act_off_.MOE_DNP;
+                m.u[4] = nfe;
+                m.u[5] = (uint32_t)E;
+                m.u[6] = L.de_stride;
+                dispatch2(p_moe_q8_m8_, egrid, ((uint32_t)E + 15u) / 16u, m, "pre moe q8 down");
+                PC rp{};
+                rp.u[0] = act_off_.MOE_DNP;
+                rp.u[1] = act_off_.X;
+                rp.u[2] = (uint32_t)E;
+                rp.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), rp,
+                         "pre moe dn sum");
+            } else if (m8wd_dn) {
+                // wide-row dp4a down: 256 rows/wg, 1 lane per row, per-entry
+                // partials with the routing weight folded in (flags bit3)
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[2] = nfe;
+                m.u[3] = act_off_.MOE_DNP;
+                m.u[4] = (uint32_t)E;
+                m.u[5] = 2u | 8u;
+                m.u[6] = (uint32_t)cfg.n_expert_used;
+                m.u[7] = (uint32_t)L.de_stride;
+                dispatch2(p_moe_q4k_m8wd_, egrid, ((uint32_t)E + 255u) / 256u, m,
+                          "pre moe m8wd down");
+                PC rp{};
+                rp.u[0] = act_off_.MOE_DNP;
+                rp.u[1] = act_off_.X;
+                rp.u[2] = (uint32_t)E;
+                rp.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), rp,
+                         "pre moe dn sum");
+            } else if (m8_dn) {
+                // dp4a grouped down: weights stream once per expert row for ALL
+                // routed tokens (the cmz shape re-streams them per 16-token z-chunk)
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = (uint32_t)(L.de_s / 2);
+                m.u[2] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[3] = act_off_.MOE_DNP;
+                m.u[4] = nfe;
+                m.u[5] = (uint32_t)E;
+                m.u[6] = L.de_stride;
+                dispatch2(p_moe_q6k_m8_, egrid, ((uint32_t)E + 15u) / 16u, m,
+                          "pre moe m8 down");
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else if (cm_dn) {
+                // grouped coopmat down: the expert matrix is read once for all
+                // routed entries (the baseline mul_mat_id shape), partials per entry
+                // are summed with the routing weights already applied
+                if (L.fmt_de == 1) {
+                    // Q4_K down on the gate/up kernel + bit1 (activation row per
+                    // entry, MOE_GU is entry-major) + bit3 (fold rw into scatter).
+                    // Replaces the dp4a grouped gemv which ran 8.6x slower here.
+                    PC m{};
+                    m.u[0] = (uint32_t)(L.de_q / 16);
+                    m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    m.u[2] = nfe;
+                    m.u[3] = act_off_.MOE_DNP;
+                    m.u[4] = (uint32_t)E;
+                    m.u[5] = 2u | 8u;
+                    m.u[6] = (uint32_t)cfg.n_expert_used;
+                    m.u[7] = (uint32_t)L.de_stride;
+                    {   // flat tile worklist (see moe_sort_b): no empty z tiles
+                        const uint32_t tc = (uint32_t)std::min<size_t>(
+                            512, (size_t)cfg.n_expert +
+                                 ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                        dispatch2(p_moe_q4k_cmz_, tc, ((uint32_t)E + 63) / 64, m,
+                                  "pre moe q4k cm down");
+                    }
+                } else {
+                // Q6_K down: plain cm (one wg per expert row tile, streams the
+                // expert once). Measured 2026-10-31: the z-split cmz RE-READS
+                // the wider q6k blocks per 16-entry chunk (228 -> 397 ms);
+                // cmz only pays off for q4k (1148 -> 346 ms vs dp4a gemv).
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[2] = (uint32_t)(L.de_s / 2);
+                m.u[3] = nfe;
+                m.u[4] = act_off_.MOE_DNP;
+                m.u[5] = (uint32_t)E;
+                m.u[6] = L.de_stride;
+                if (p_moe_q6k_m8wd_ != VK_NULL_HANDLE && (nfe % 512u) == 0u)
+                    dispatch2(p_moe_q6k_m8wd_, egrid, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe q6wd down");
+                else if (p_moe_q6k_cm_ != VK_NULL_HANDLE)
+                    dispatch2(p_moe_q6k_cm_, egrid, ((uint32_t)E + 63) / 64, m,
+                              "pre moe cm down");
+                else if (p_moe_q6k_cmz_ != VK_NULL_HANDLE) {
+                    const uint32_t tc = (uint32_t)std::min<size_t>(
+                        512, (size_t)cfg.n_expert +
+                             ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                    dispatch2(p_moe_q6k_cmz_, tc, ((uint32_t)E + 63) / 64, m,
+                              "pre moe cm down");
+                }
+                }
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else if (grouped_dn) {
+                // grouped down writes one partial per (token,slot); a reduce pass
+                // then sums the k slots into X
+                moe_gemv_g(L.de_q, (uint32_t)E, nfe, act_off_.MOE_DNP, L.de_stride, 14u, L.fmt_de);
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else {
+                moe_gemv_b(L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.X, L.fmt_de, L.de_stride, 11u,
+                           "pre moe down");
+            }
+            } // AULTRAI_SKIP_MOE_DN
+            if (cfg.n_expert_shared && !no_sh) {
+                const uint32_t nfs = (uint32_t)cfg.n_ff_shexp;
+                // aq_ is a single scratch: the expert-down pass quantized MOE_GU into
+                // it, so the shared-expert GEMMs must re-quantize the FFN input XB
+                // first (decode path does the same via quantize(XB, E) after down).
+                quantize(act_off_.XB, (uint32_t)M * E);
+                const bool force_i8 = !caps_.shexp_add; // qwen3next needs int8 parity
+                if (!caps_.shexp_add)
+                    gemm(L.shg_q, L.shg_s, 1, (uint32_t)E, act_off_.MOE_SH, 1, "pre shexp gate",
+                         L.fmt_shg);
+                gemm(L.she_q, L.she_s, nfs, (uint32_t)E, act_off_.MOE_SHG, nfs, "pre shexp gate2",
+                     L.fmt_she, force_i8);
+                gemm(L.shu_q, L.shu_s, nfs, (uint32_t)E, act_off_.MOE_SHU, nfs, "pre shexp up",
+                     L.fmt_shu, force_i8);
+                {
+                    PC pc{};
+                    pc.u[0] = act_off_.MOE_SHG;
+                    pc.u[1] = act_off_.MOE_SHU;
+                    pc.u[2] = nfs;
+                    pc.u[3] = nfs;
+                    pc.u[4] = nfs;
+                    dispatch(p_swiglu_b_, (uint32_t)M * ((nfs + 255) / 256), pc, "pre shexp swiglu");
+                }
+                quantize(act_off_.MOE_SHG, (uint32_t)M * nfs);
+                gemm(L.shd_q, L.shd_s, (uint32_t)E, nfs, act_off_.MOE_SHD, (uint32_t)E,
+                     "pre shexp down", L.fmt_shd, force_i8);
+                if (caps_.shexp_add) {
+                    // Flint's shared expert is an ungated FFN: add its output directly
+                    PC pc{};
+                    pc.u[0] = act_off_.X;
+                    pc.u[1] = act_off_.MOE_SHD;
+                    pc.u[2] = (uint32_t)E;
+                    pc.u[3] = (uint32_t)E;
+                    pc.u[4] = (uint32_t)E;
+                    dispatch(p_add_b_, (uint32_t)M * (((uint32_t)E + 255) / 256), pc,
+                             "pre shexp add");
+                } else {
+                    PC pc{};
+                    pc.u[0] = act_off_.X;
+                    pc.u[1] = act_off_.MOE_SHD;
+                    pc.u[2] = act_off_.MOE_SH;
+                    pc.u[3] = (uint32_t)E;
+                    pc.u[4] = (uint32_t)E;
+                    pc.u[5] = (uint32_t)E;
+                    pc.u[6] = 1;
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_shexp_b_);
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds,
+                                            0, nullptr);
+                    vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC),
+                                       pc.u);
+                    vkCmdDispatch(cb, ((uint32_t)E + 255) / 256, (uint32_t)M, 1);
+                    if (!nobarrier_) vk.barrier(cb);
+                }
+            }
+            }
+}
+
+} // namespace aul

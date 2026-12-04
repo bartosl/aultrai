@@ -1,0 +1,105 @@
+#version 450
+// O1 ablation twin of gemm_f16_cm (timing only, never used in production).
+// Goal: without RGP, split the dense bucket into its three costs so we can
+// name the limiter: weight traffic, activation traffic, coopmat issue, barrier.
+//
+//   pc._a bit0  skip sA (activation) load
+//   pc._a bit1  skip sB (weight)     load
+//   pc._a bit2  skip coopmat math (loads stay, results consumed trivially)
+//   pc._a bit3  skip the trailing barrier (barrier cost probe)
+//
+// Bit2 is only valid with bit0|bit1 set (otherwise the loaded tiles are used
+// by the trivial consumer instead of the MMA).
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;
+    uint w_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint ostride;
+    uint mode;
+    uint _b;
+} pc;
+
+#define BM 64u
+#define BN 64u
+#define BK 32u
+#define KP 40u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = min(dyn[4], 512u);
+    const uint mode = pc.mode;
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[4];
+    for (uint j = 0u; j < 4u; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        if ((mode & 1u) == 0u) {
+            for (uint i = tid; i < BM * BK; i += 256u) {
+                uint r = i / BK;
+                uint k = i - r * BK;
+                uint t = token0 + r;
+                sA[r * KP + k] = (t < ntok) ? af[pc.a_off + t * pc.cols + kb + k] : float16_t(0.0);
+            }
+        } else if (kb == 0u) {
+            for (uint i = tid; i < BM * KP; i += 256u) sA[i] = float16_t(1.0);
+        }
+        if ((mode & 2u) == 0u) {
+            for (uint i = tid; i < BN * BK; i += 256u) {
+                uint r = i / BK;
+                uint k = i - r * BK;
+                uint row = row0 + r;
+                sB[r * KP + k] = (row < pc.rows) ? wf[pc.w_off + row * pc.cols + kb + k]
+                                                 : float16_t(0.0);
+            }
+        } else if (kb == 0u) {
+            for (uint i = tid; i < BN * KP; i += 256u) sB[i] = float16_t(1.0);
+        }
+        barrier();
+
+        if ((mode & 4u) == 0u) {
+            for (uint kk = 0u; kk < BK; kk += 16u) {
+                coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+                for (uint j = 0u; j < 4u; j++) {
+                    coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                    cm[j] = coopMatMulAdd(am, bm, cm[j]);
+                }
+            }
+        } else {
+            // tiny consumer so the shared stores above are not dead code
+            if (tid == 0u) act[pc.out_off + token0 * pc.ostride + row0] += float(sA[0]) + float(sB[0]);
+        }
+        if ((mode & 8u) == 0u) barrier();
+    }
+
+    if ((mode & 4u) == 0u) {
+        for (uint j = 0u; j < 4u; j++) {
+            coopMatStore(cm[j], act,
+                         pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                         pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+        }
+    }
+}

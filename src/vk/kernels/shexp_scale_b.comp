@@ -1,0 +1,25 @@
+#version 450
+// Batched shared-expert scale: act[dst + r*dstride + i] += sigmoid(act[gate + r*gstride]) * act[src + r*sstride + i]
+// One workgroup per (token row, 256-element chunk).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint dst;
+    uint src;
+    uint gate;
+    uint n;
+    uint dstride;
+    uint sstride;
+    uint gstride;
+    uint _d;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint r = gl_WorkGroupID.y;
+    if (i >= pc.n || r >= dyn[4]) return;
+    float s = 1.0 / (1.0 + exp(-act[pc.gate + r * pc.gstride]));
+    act[pc.dst + r * pc.dstride + i] += s * act[pc.src + r * pc.sstride + i];
+}

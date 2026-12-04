@@ -1,0 +1,89 @@
+#version 450
+// gemm_f16_cm with BM=128 (docs/OPTIMIZATIONS.md §1: dense f16 GEMM bucket
+// 494+91 ms sits 2-4x over its byte floor because every 64-token tile makes
+// a full pass over the FP16 weights: with prefill M=512 that is 8 weight
+// re-passes. This variant tiles 128 tokens (8 subgroups x 16 tokens, local
+// 512), halving weight traffic. LDS = (128+64) x 40 x 2B = 15 KB < 32 KB.
+// Accumulation order per output element (kb asc, kk asc) is IDENTICAL to
+// gemm_f16_cm -> bit-identical results; only the tile shape changed.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 512) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;   // f16 units (activations)
+    uint w_off;   // f16 units (dequantized weights)
+    uint out_off; // float units
+    uint cols;    // K
+    uint rows;    // N
+    uint ostride; // float units between token rows
+    uint _a, _b;
+} pc;
+
+#define BM 128u
+#define BN 64u
+#define BK 32u
+#define KP 40u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;            // 0..7 -> 16-token slice
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    // cap tracks kPrefillMax (512), same guard as gemm_f16_cm (chunk>512 and
+    // the >256-row silent-skip bug, see comments there).
+    const uint ntok = min(dyn[4], 512u);
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[4];
+    for (uint j = 0u; j < 4u; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        for (uint i = tid; i < BM * BK; i += 512u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint t = token0 + r;
+            sA[r * KP + k] = (t < ntok) ? af[pc.a_off + t * pc.cols + kb + k] : float16_t(0.0);
+        }
+        for (uint i = tid; i < BN * BK; i += 512u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint row = row0 + r;
+            sB[r * KP + k] = (row < pc.rows) ? wf[pc.w_off + row * pc.cols + kb + k]
+                                             : float16_t(0.0);
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            for (uint j = 0u; j < 4u; j++) {
+                coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                cm[j] = coopMatMulAdd(am, bm, cm[j]);
+            }
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < 4u; j++) {
+        // sg tiles fully past ntok never contribute valid rows (same garbage
+        // policy as gemm_f16_cm, bounded to one 16-row tile at the tail)
+        if (token0 + sg * 16u < ntok)
+            coopMatStore(cm[j], act,
+                         pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                         pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

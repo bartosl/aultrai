@@ -1,0 +1,254 @@
+// Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
+#include "server/gen.h"
+#include "server/json.h"
+#include "server/tools.h"
+#include "model.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+namespace aul {
+
+void sse(httplib::DataSink& sink, const char* ev, const std::string& json) {
+    std::string s = "event: ";
+    s += ev;
+    s += "\ndata: ";
+    s += json;
+    s += "\n\n";
+    sink.write(s.data(), s.size());
+}
+
+// write an SSE event, true if the client is still connected
+bool sse_ok(httplib::DataSink& sink, const char* ev, const std::string& json) {
+    std::string s = "event: ";
+    s += ev;
+    s += "\ndata: ";
+    s += json;
+    s += "\n\n";
+    return sink.write(s.data(), s.size());
+}
+
+// This vendored cpp-httplib only terminates a chunked body in sink.done();
+// returning false from the provider drops the connection mid-body, which
+// clients report as "response ended prematurely".
+bool finish_stream(httplib::DataSink& sink) {
+    sink.done();
+    return true;
+}
+
+std::string ctx_check(App& app, size_t prompt_tokens, int max_tokens) {
+    const int ctx = app.opt.ctx;
+    if ((int)prompt_tokens + max_tokens <= ctx) return std::string();
+    char b[320];
+    snprintf(b, sizeof(b),
+             "context length exceeded: prompt %zu tokens + max_tokens %d > ctx %d. "
+             "Start the server with a bigger --ctx (e.g. --ctx 16384) or send less history.",
+             prompt_tokens, max_tokens, ctx);
+    return std::string(b);
+}
+
+void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float temp,
+               int top_k, float top_p, uint64_t seed, const std::vector<std::string>& stops,
+               const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools,
+               const std::function<bool(const ToolCallOut&)>& on_tool,
+               const std::function<bool()>& peer_alive) {
+    Engine& e = *app.engine;
+    g = GenOut{};
+    const bool lfm = e.tok.lfm2;
+    std::string buf; // decoded, not yet emitted/classified
+    int n_calls = 0;
+    size_t stop_hold = 0;
+    for (const auto& st : stops) stop_hold = std::max(stop_hold, st.empty() ? 0 : st.size() - 1);
+    auto emit = [&](const std::string& s) {
+        if (s.empty()) return;
+        g.text += s;
+        if (on_delta && !on_delta(s)) g.aborted = true;
+    };
+    // trailing bytes that could still become "<tool_call>"
+    auto held_tag = [](const std::string& s, size_t n) -> size_t {
+        static const char kTag[] = "<tool_call>";
+        for (size_t k = std::min<size_t>(sizeof(kTag) - 2, n); k > 0; k--)
+            if (s.compare(n - k, k, kTag, k) == 0) return k;
+        return 0;
+    };
+    // same for LFM2's (control) tool-call marker
+    auto held_lfm = [](const std::string& s, size_t n) -> size_t {
+        static const char kTag[] = "<|tool_call_start|>";
+        for (size_t k = std::min<size_t>(sizeof(kTag) - 2, n); k > 0; k--)
+            if (s.compare(n - k, k, kTag, k) == 0) return k;
+        return 0;
+    };
+    std::function<void(bool)> flush = [&](bool final) {
+        if (!tools) {
+            size_t n = utf8_safe_len(buf);
+            if (!final) n -= std::min(stop_hold, n);
+            if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+            return;
+        }
+        if (lfm) {
+            static const char kStart[] = "<|tool_call_start|>";
+            static const char kEnd[] = "<|tool_call_end|>";
+            const size_t kSL = sizeof(kStart) - 1, kEL = sizeof(kEnd) - 1;
+            for (;;) {
+                size_t p = buf.find(kStart);
+                if (p == std::string::npos) {
+                    size_t n = utf8_safe_len(buf);
+                    if (!final) {
+                        size_t hold = held_lfm(buf, n);
+                        hold = std::max(hold, std::min(stop_hold, n));
+                        n -= hold;
+                    }
+                    if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                    return;
+                }
+                if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
+                size_t q = buf.find(kEnd);
+                if (q == std::string::npos) {
+                    if (final) {
+                        // Unterminated call: salvage what we can, but never leak
+                        // the control-token markers into the answer.
+                        std::vector<ToolCallOut> calls;
+                        if (parse_lfm_tool_call(buf.substr(kSL), calls)) {
+                            for (auto& tc : calls) {
+                                tc.id = "call_" + std::to_string(++n_calls);
+                                g.calls.push_back(tc);
+                                if (on_tool && !on_tool(tc)) g.aborted = true;
+                            }
+                        }
+                        buf.clear();
+                    }
+                    return;
+                }
+                std::string body = buf.substr(kSL, q - kSL);
+                buf.erase(0, q + kEL);
+                std::vector<ToolCallOut> calls;
+                if (parse_lfm_tool_call(body, calls)) {
+                    for (auto& tc : calls) {
+                        tc.id = "call_" + std::to_string(++n_calls);
+                        g.calls.push_back(tc);
+                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                    }
+                } else {
+                    emit(body); // unparsable: show the payload, not the markers
+                }
+            }
+        }
+        for (;;) {
+            size_t p = buf.find("<tool_call>");
+            if (p == std::string::npos) {
+                size_t n = utf8_safe_len(buf);
+                if (!final) {
+                    size_t hold = held_tag(buf, n);
+                    hold = std::max(hold, std::min(stop_hold, n));
+                    n -= hold;
+                }
+                if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                return;
+            }
+            if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
+            size_t q = buf.find("</tool_call>");
+            if (q == std::string::npos) {
+                if (final) {
+                    // Unterminated call: try to salvage it, but never leak the
+                    // raw XML into the answer (that used to show up as
+                    // "</parameter></function></to ol_call>" in the chat).
+                    std::string body = buf.substr(11);
+                    ToolCallOut tc;
+                    if (parse_tool_call(body, tc)) {
+                        tc.id = "call_" + std::to_string(++n_calls);
+                        g.calls.push_back(tc);
+                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                    }
+                    buf.clear();
+                }
+                return;
+            }
+            std::string body = buf.substr(11, q - 11);
+            buf.erase(0, q + 12);
+            ToolCallOut tc;
+            if (parse_tool_call(body, tc)) {
+                tc.id = "call_" + std::to_string(++n_calls);
+                g.calls.push_back(tc);
+                if (on_tool && !on_tool(tc)) g.aborted = true;
+            } else {
+                emit("<tool_call>" + body + "</tool_call>");
+            }
+        }
+    };
+    auto on_token = [&](int32_t t, bool) {
+        g.n_out++;
+        if (tools && getenv("AULTRAI_DBG_TOKENS"))
+            logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
+        buf += e.tok.decode_stream(t); // raw bytes: may end mid-character
+        for (const auto& st : stops) {
+            if (st.empty()) continue;
+            size_t p = buf.find(st);
+            if (p != std::string::npos) {
+                buf.resize(p);
+                g.aborted = true;
+            }
+        }
+        flush(false);
+    };
+    auto stop = [&]() {
+        // a client that hangs up (Stop button, closed window) does not make
+        // sink.write() fail for a long time: the tiny SSE chunks just sit in
+        // the socket buffer and generation keeps the engine busy for the whole
+        // answer. The provider passes a peer check that polls the socket.
+        if (g_stop.load()) g.aborted = true;
+        if (!g.aborted && peer_alive && !peer_alive()) g.aborted = true;
+        return g.aborted;
+    };
+    g_stop = false;
+    e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop);
+    flush(true);
+    g.hit_limit = !g.aborted && g.n_out >= max_tokens;
+    {
+        const GenStats& gs = e.stats;
+        g.ttft_ms = gs.ttft_ms;
+        g.prefill_ms = gs.prefill_ms;
+        g.decode_ms = gs.decode_ms;
+        g.prefill_tokens = gs.prefill_tokens;
+        g.decode_tokens = gs.decode_tokens;
+        g.kv_pos = gs.kv_pos;
+    }
+}
+
+void note_gen_stats(App& app, const GenOut& g) {
+    double pre_tps = g.prefill_ms > 0 ? (double)g.prefill_tokens * 1000.0 / g.prefill_ms : 0.0;
+    double dec_tps = (g.decode_ms > 0 && g.decode_tokens > 1)
+                         ? (double)(g.decode_tokens - 1) * 1000.0 / g.decode_ms
+                         : 0.0;
+    std::lock_guard<std::mutex> slk(app.st_mu);
+    app.st.requests++;
+    app.st.tokens_in += g.prefill_tokens;
+    app.st.tokens_out += g.decode_tokens;
+    app.st.sum_ttft += g.ttft_ms;
+    app.st.sum_pre += g.prefill_ms;
+    app.st.sum_dec += g.decode_ms;
+    app.st.last_ttft = g.ttft_ms;
+    app.st.last_pre = g.prefill_ms;
+    app.st.last_dec = g.decode_ms;
+    app.st.last_pre_tps = pre_tps;
+    app.st.last_dec_tps = dec_tps;
+    app.st.last_prompt = (int)g.prefill_tokens;
+    app.st.last_gen = (int)g.decode_tokens;
+    app.st.last_total = g.ttft_ms + g.decode_ms;  // close enough for /v1 (UI shows
+                                                  // ttft+decode anyway)
+    app.st.kv_pos = g.kv_pos;
+}
+
+std::string metrics_json(const GenOut& g) {
+    double pre = g.prefill_ms > 0 ? (double)g.prefill_tokens * 1000.0 / g.prefill_ms : 0.0;
+    double dec = (g.decode_ms > 0 && g.decode_tokens > 1)
+                     ? (double)(g.decode_tokens - 1) * 1000.0 / g.decode_ms
+                     : 0.0;
+    char b[384];
+    snprintf(b, sizeof(b),
+             "{\"ttft_ms\":%.1f,\"prefill_ms\":%.1f,\"prefill_tps\":%.1f,\"prompt_tokens\":%lld,"
+             "\"decode_ms\":%.1f,\"decode_tps\":%.1f,\"gen_tokens\":%lld}",
+             g.ttft_ms, g.prefill_ms, pre, g.prefill_tokens, g.decode_ms, dec, g.decode_tokens);
+    return std::string(b);
+}
+
+} // namespace aul

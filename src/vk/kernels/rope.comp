@@ -1,0 +1,37 @@
+#version 450
+// NeoX-style RoPE, in place. One warp per head (head_dim = 128 -> 64 pairs).
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint k_off;
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;
+    uint invfreq_off;
+    uint n_rot; // rotated dims (partial RoPE); == head_dim rotates everything
+    uint _d;
+} pc;
+
+void main() {
+    uint gid = gl_WorkGroupID.x;
+    bool is_q = gid < pc.n_heads;
+    uint head = is_q ? gid : (gid - pc.n_heads);
+    uint base = (is_q ? pc.q_off : pc.k_off) + head * pc.head_dim;
+    uint halfd = pc.n_rot / 2u; // number of rotated pairs
+    uint pos = dyn[0];
+    uint lane = gl_LocalInvocationID.x;
+
+    for (uint j = lane; j < halfd; j += 64u) {
+        float angle = float(pos) * wf[pc.invfreq_off + j];
+        float c = cos(angle);
+        float s = sin(angle);
+        float x0 = act[base + j];
+        float x1 = act[base + j + halfd];
+        act[base + j] = x0 * c - x1 * s;
+        act[base + j + halfd] = x1 * c + x0 * s;
+    }
+}

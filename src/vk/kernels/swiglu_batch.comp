@@ -1,0 +1,26 @@
+#version 450
+// SwiGLU over a batch of token rows: out = silu(gate) * up, written in place into gate.
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint gate_off;
+    uint up_off;
+    uint n;
+    uint gstride; // floats between token rows (gate)
+    uint ustride; // floats between token rows (up)
+    uint _c, _d, _e;
+} pc;
+
+void main() {
+    uint per_row = (pc.n + 255u) / 256u;
+    uint wg = gl_WorkGroupID.x;
+    uint row = wg / per_row;
+    uint i = (wg - row * per_row) * 256u + gl_LocalInvocationID.x;
+    if (row >= dyn[4] || i >= pc.n) return;
+    uint g = pc.gate_off + row * pc.gstride + i;
+    float v = act[g];
+    float u = act[pc.up_off + row * pc.ustride + i];
+    act[g] = (v / (1.0 + exp(-v))) * u;
+}

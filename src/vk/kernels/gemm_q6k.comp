@@ -1,0 +1,237 @@
+#version 450
+// Native Q6_K batched mat-mul for prefill. Repacked superblock = 208 B:
+// [ql 128 | qh 64 | scales 16], the f16 block scale lives in the SoA scale array.
+// One warp (64 lanes) per output row: 16 lanes per superblock, 16 values per
+// lane, so a 1024-column K-step uses 4 superblocks.
+//
+// 2026-10-30 (1): the weight words used to be loaded INSIDE the token loop - every
+//   token re-walked the row's weights through 3 branchy wq_load calls: 1.7 GB/s.
+// 2026-10-30 (2): the register-cache rewrite must use SCALARS, not arrays indexed
+//   by the runtime K-step loop: SPIR-V keeps private arrays in thread-local scratch
+//   and the "register" loads became per-token memory traffic again (still 14 ms).
+// All Q6_K matrices here are 1024..4096 cols => at most 4 scalar K-steps.
+// The per-lane float sum order (ascending K-step) is unchanged so results stay
+// bit-identical with the decode gemv.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint ws_off;   // f16 units (block scales)
+    uint out_off;  // float units
+    uint cols;     // K (multiple of 256)
+    uint rows;     // N
+    uint ostride;  // float units between output token rows
+    uint _a, _b;
+} pc;
+
+// uvec4 load with the 2 GiB chunk selected on the index (32-bit safe)
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+// One K-step's partial dot for one token. Function (not macro) so the compiler can
+// interleave 8 independent token chains - the per-token store/read aliasing otherwise
+// serialises every token at memory latency and capped this kernel at 15 ms.
+float stepdot(uint t, uint qstride, uvec4 q, uint aidx, uint sidx, float dw, float sc) {
+    ivec4 av = ivec4(aq[t * qstride + aidx]);
+    int p = dotPacked4x8EXT(int(q.x), av.x) + dotPacked4x8EXT(int(q.y), av.y) +
+            dotPacked4x8EXT(int(q.z), av.z) + dotPacked4x8EXT(int(q.w), av.w);
+    // exact multiplication order of the original kernel - float is not associative
+    // and bit-parity with the decode gemv is a product requirement, not a nicety
+    return ((dw * float(asc[t * (qstride / 2u) + sidx])) * sc) * float(p);
+}
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row = gl_WorkGroupID.x * 4u + wave;
+    if (row >= pc.rows) return;
+    // The cap must track kPrefillMax: it silently skipped rows 256..511 for chunk 512
+    uint ntok = min(dyn[4], 512u);
+    if (ntok == 0u) return;
+
+    const uint nblk = pc.cols / 256u;
+    const uint row_off = pc.wq_off + row * nblk * 13u;
+    const uint srow = pc.ws_off + row * nblk;
+    const uint qstride = pc.cols / 16u;
+    const uint sstride = pc.cols / 32u;
+
+    uint sb = lane / 16u;     // superblock within the 1024-value K-step
+    uint gi = lane % 16u;     // 16-value group inside the superblock
+    uint hf = gi / 8u;        // first or second 128-value half
+    uint g = (gi % 8u) / 2u;  // q1..q4
+    uint l16 = gi % 2u;       // which 16 of the 32
+    uint qi = hf * 4u + (g & 1u) * 2u + l16;  // ql uvec4
+    uint hi_ = 8u + hf * 2u + l16;            // qh uvec4
+    bool high = (g >= 2u);
+    uint sh = g * 2u;
+    uint sbi = hf * 8u + g * 2u + l16;        // scale byte
+
+    if ((pc.cols % 1024u) == 0u && pc.cols <= 4096u) {
+        // ---- fast path: row weights in SCALAR registers, 8 tokens in flight ----
+        // The one-token-per-iteration loop stuck at ~15 ms: the act[] store aliases
+        // the aq[] loads, so every token waited for its full load->dot->shuffle->store
+        // latency chain before the next one could start. Eight independent
+        // accumulators restore ILP. K-steps are still added in ASCENDING order, so
+        // results stay bit-identical to the decode gemv.
+        uint nk = pc.cols / 1024u;
+        uint q0x = 0u, q0y = 0u, q0z = 0u, q0w = 0u, a0 = 0u, s0o = 0u; float dd0 = 0.0, ss0 = 0.0;
+        uint q1x = 0u, q1y = 0u, q1z = 0u, q1w = 0u, a1 = 0u, s1o = 0u; float dd1 = 0.0, ss1 = 0.0;
+        uint q2x = 0u, q2y = 0u, q2z = 0u, q2w = 0u, a2 = 0u, s2o = 0u; float dd2 = 0.0, ss2 = 0.0;
+        uint q3x = 0u, q3y = 0u, q3z = 0u, q3w = 0u, a3 = 0u, s3o = 0u; float dd3 = 0.0, ss3 = 0.0;
+        for (uint kk = 0u; kk < nk; kk++) {
+            uint vbase = kk * 1024u + sb * 256u + gi * 16u;
+            uint boff = row_off + (kk * 4u + sb) * 13u;
+            uvec4 a = wq_load(boff + qi);
+            uvec4 h = wq_load(boff + hi_);
+            uvec4 scw = wq_load(boff + 12u);
+            uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))
+                            : (a & uvec4(0x0F0F0F0Fu));
+            uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+            uvec4 q = lo | (hb << uvec4(4u));
+            q = ((q | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^ uvec4(0x80808080u);
+            uint w = (sbi < 4u) ? scw.x : ((sbi < 8u) ? scw.y : ((sbi < 12u) ? scw.z : scw.w));
+            int sc = int((w >> ((sbi & 3u) * 8u)) & 0xFFu);
+            sc = (sc << 24) >> 24;
+            float dw = float(ws[srow + kk * 4u + sb]);
+            float scf = float(sc);
+            if (kk == 0u) { q0x=q.x; q0y=q.y; q0z=q.z; q0w=q.w; dd0=dw; ss0=scf; a0=vbase/16u; s0o=vbase/32u; }
+            if (kk == 1u) { q1x=q.x; q1y=q.y; q1z=q.z; q1w=q.w; dd1=dw; ss1=scf; a1=vbase/16u; s1o=vbase/32u; }
+            if (kk == 2u) { q2x=q.x; q2y=q.y; q2z=q.z; q2w=q.w; dd2=dw; ss2=scf; a2=vbase/16u; s2o=vbase/32u; }
+            if (kk == 3u) { q3x=q.x; q3y=q.y; q3z=q.z; q3w=q.w; dd3=dw; ss3=scf; a3=vbase/16u; s3o=vbase/32u; }
+        }
+        uvec4 wq0 = uvec4(q0x, q0y, q0z, q0w);
+        uvec4 wq1 = uvec4(q1x, q1y, q1z, q1w);
+        uvec4 wq2 = uvec4(q2x, q2y, q2z, q2w);
+        uvec4 wq3 = uvec4(q3x, q3y, q3z, q3w);
+        const uint last = ntok - 1u;
+        for (uint t8 = 0u; t8 < ntok; t8 += 8u) {
+            // clamp the tail so an unrolled lane never reads past the aq/asc buffers;
+            // clamped results are dropped by the store guards below
+            uint b0 = t8 + 0u, b1 = t8 + 1u, b2 = t8 + 2u, b3 = t8 + 3u;
+            uint b4 = t8 + 4u, b5 = t8 + 5u, b6 = t8 + 6u, b7 = t8 + 7u;
+            b0 = min(b0, last); b1 = min(b1, last); b2 = min(b2, last); b3 = min(b3, last);
+            b4 = min(b4, last); b5 = min(b5, last); b6 = min(b6, last); b7 = min(b7, last);
+            float c0 = stepdot(b0, qstride, wq0, a0, s0o, dd0, ss0);
+            float c1 = stepdot(b1, qstride, wq0, a0, s0o, dd0, ss0);
+            float c2 = stepdot(b2, qstride, wq0, a0, s0o, dd0, ss0);
+            float c3 = stepdot(b3, qstride, wq0, a0, s0o, dd0, ss0);
+            float c4 = stepdot(b4, qstride, wq0, a0, s0o, dd0, ss0);
+            float c5 = stepdot(b5, qstride, wq0, a0, s0o, dd0, ss0);
+            float c6 = stepdot(b6, qstride, wq0, a0, s0o, dd0, ss0);
+            float c7 = stepdot(b7, qstride, wq0, a0, s0o, dd0, ss0);
+            if (nk > 1u) {
+                c0 += stepdot(b0, qstride, wq1, a1, s1o, dd1, ss1);
+                c1 += stepdot(b1, qstride, wq1, a1, s1o, dd1, ss1);
+                c2 += stepdot(b2, qstride, wq1, a1, s1o, dd1, ss1);
+                c3 += stepdot(b3, qstride, wq1, a1, s1o, dd1, ss1);
+                c4 += stepdot(b4, qstride, wq1, a1, s1o, dd1, ss1);
+                c5 += stepdot(b5, qstride, wq1, a1, s1o, dd1, ss1);
+                c6 += stepdot(b6, qstride, wq1, a1, s1o, dd1, ss1);
+                c7 += stepdot(b7, qstride, wq1, a1, s1o, dd1, ss1);
+            }
+            if (nk > 2u) {
+                c0 += stepdot(b0, qstride, wq2, a2, s2o, dd2, ss2);
+                c1 += stepdot(b1, qstride, wq2, a2, s2o, dd2, ss2);
+                c2 += stepdot(b2, qstride, wq2, a2, s2o, dd2, ss2);
+                c3 += stepdot(b3, qstride, wq2, a2, s2o, dd2, ss2);
+                c4 += stepdot(b4, qstride, wq2, a2, s2o, dd2, ss2);
+                c5 += stepdot(b5, qstride, wq2, a2, s2o, dd2, ss2);
+                c6 += stepdot(b6, qstride, wq2, a2, s2o, dd2, ss2);
+                c7 += stepdot(b7, qstride, wq2, a2, s2o, dd2, ss2);
+            }
+            if (nk > 3u) {
+                c0 += stepdot(b0, qstride, wq3, a3, s3o, dd3, ss3);
+                c1 += stepdot(b1, qstride, wq3, a3, s3o, dd3, ss3);
+                c2 += stepdot(b2, qstride, wq3, a3, s3o, dd3, ss3);
+                c3 += stepdot(b3, qstride, wq3, a3, s3o, dd3, ss3);
+                c4 += stepdot(b4, qstride, wq3, a3, s3o, dd3, ss3);
+                c5 += stepdot(b5, qstride, wq3, a3, s3o, dd3, ss3);
+                c6 += stepdot(b6, qstride, wq3, a3, s3o, dd3, ss3);
+                c7 += stepdot(b7, qstride, wq3, a3, s3o, dd3, ss3);
+            }
+            #pragma unroll
+            for (uint j = 0u; j < 8u; j++) {
+                uint tt = t8 + j;
+                if (tt >= ntok) break;
+                float cc = (j == 0u) ? c0 : (j == 1u) ? c1 : (j == 2u) ? c2 : (j == 3u) ? c3
+                           : (j == 4u) ? c4 : (j == 5u) ? c5 : (j == 6u) ? c6 : c7;
+                cc = subgroupAdd(cc);
+                if (lane == 0u) act[pc.out_off + tt * pc.ostride + row] = cc;
+            }
+        }
+        return;
+    }
+
+    // ---- general fallback (any cols multiple of 256): previous loop shape ----
+    for (uint t = 0u; t < ntok; t++) {
+        float acc = 0.0;
+        for (uint base = 0u; base < pc.cols; base += 1024u) {
+            uint vb = base + sb * 256u + gi * 16u;
+            if (vb >= pc.cols) continue;
+            uint boff = row_off + (base / 256u + sb) * 13u;
+            uvec4 a = wq_load(boff + qi);
+            uvec4 h = wq_load(boff + hi_);
+            uvec4 scw = wq_load(boff + 12u);
+            uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))
+                            : (a & uvec4(0x0F0F0F0Fu));
+            uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+            uvec4 q = lo | (hb << uvec4(4u));
+            q = ((q | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^ uvec4(0x80808080u);
+            ivec4 av = ivec4(aq[t * qstride + vb / 16u]);
+            int p = dotPacked4x8EXT(int(q.x), av.x) + dotPacked4x8EXT(int(q.y), av.y) +
+                    dotPacked4x8EXT(int(q.z), av.z) + dotPacked4x8EXT(int(q.w), av.w);
+            uint w = (sbi < 4u) ? scw.x : ((sbi < 8u) ? scw.y : ((sbi < 12u) ? scw.z : scw.w));
+            int sc = int((w >> ((sbi & 3u) * 8u)) & 0xFFu);
+            sc = (sc << 24) >> 24;
+            float dw = float(ws[srow + base / 256u + sb]);
+            float da = float(asc[t * sstride + vb / 32u]);
+            acc += dw * da * float(sc) * float(p);
+        }
+        acc = subgroupAdd(acc);
+        if (lane == 0u) act[pc.out_off + t * pc.ostride + row] = acc;
+    }
+}

@@ -1,0 +1,209 @@
+#version 450
+// Grouped DP4A MoE gate/up (native Q4_K) - 16-token blocks share each weight word.
+//
+// Rationale (all measured 2026-10-30 on the 780M, --coopmat-bench):
+//   coopmat f16 16x16x16 : 2.24 TMAC/s
+//   coopmat s8xu8 -> s32 : 2.27 TMAC/s  (so an int8 COOPMAT MoE kernel buys 0)
+//   dp4a (dotPacked4x8EXT, pure ALU) : 94.5 TMAC/s  (42x the coopmat ceiling)
+// the baseline's AMD path (mul_mat_id/mmq) rides the same pipe; that, not coopmat,
+// is where its pp512 comes from.
+//
+// This kernel batches gemv_q4k_moe's exact math over 16 routed tokens per weight
+// word:  contribution = ((d*s)*dot4 - (dmin*m)*asum16) * da16
+// NO LDS, NO barriers, no float conversion of any weight/activation value:
+// activations are i8 words (AQ), nibble planes are 4 ALU ops per word, loaded
+// ONCE per workgroup (everything weight-side is hoisted out of the token loop),
+// and one qs word serves 16 dot4 instructions.
+//
+// Task shape: 16 lanes per output row, lane owns 4 consecutive 16-value words
+// (64 per row total); the 16 per-token accumulators are reduced with
+// subgroupShuffleXor (xor 1,2,4,8 stays inside the row's 16-lane group) and lane
+// 0 scatters act[entry*rows + row]. Row count per workgroup = 16 (grid.y tiles).
+#define NROW 16u
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint map_off;
+    uint cols;
+    uint out_off;
+    uint rows;
+    uint flags;   // bit1 per-slot activation rows (same contract as moe_gemm_q4k_cm)
+    uint nslot;
+    uint stride;  // uvec4 per expert
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+uint sbyte(uvec4 hw, uint j) {
+    uint w = (j < 4u) ? hw.x : ((j < 8u) ? hw.y : hw.z);
+    return (w >> ((j & 3u) * 8u)) & 0xFFu;
+}
+void kmins(uvec4 hw, uint j, out uint d, out uint m) {
+    if (j < 4u) { d = sbyte(hw, j) & 63u; m = sbyte(hw, j + 4u) & 63u; }
+    else {
+        d = (sbyte(hw, j + 4u) & 0x0Fu) | ((sbyte(hw, j - 4u) >> 6) << 4);
+        m = (sbyte(hw, j + 4u) >> 4) | ((sbyte(hw, j) >> 6) << 4);
+    }
+}
+
+// one routed token: four consecutive 16-value words = one 64-value piece of a
+// 32-block pair (words b..b+3; asc pairs b>>1 and b>>1+1, asum per word)
+#define TOK4(T, ACC)                                                            \
+    if ((T) < jn) {                                                             \
+        uint entry = dyn[listb + st + j0 + (T)];                                \
+        uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);        \
+        uint b = aqo * ncol16 + wbase;                                          \
+        float daA = float(asc[b >> 1u]);                                        \
+        float daB = float(asc[(b >> 1u) + 1u]);                                 \
+        ivec4 v0 = ivec4(aq[b]);                                                \
+        ACC += (wcA * (dotPacked4x8EXT(pv0.x, v0.x) + dotPacked4x8EXT(pv0.y, v0.y) \
+                     + dotPacked4x8EXT(pv0.z, v0.z) + dotPacked4x8EXT(pv0.w, v0.w)) \
+              - mcA * float(asum[b])) * daA;                                    \
+        ivec4 v1 = ivec4(aq[b + 1u]);                                           \
+        ACC += (wcA * (dotPacked4x8EXT(pv1.x, v1.x) + dotPacked4x8EXT(pv1.y, v1.y) \
+                     + dotPacked4x8EXT(pv1.z, v1.z) + dotPacked4x8EXT(pv1.w, v1.w)) \
+              - mcA * float(asum[b + 1u])) * daA;                               \
+        ivec4 v2 = ivec4(aq[b + 2u]);                                           \
+        ACC += (wcB * (dotPacked4x8EXT(ph0.x, v2.x) + dotPacked4x8EXT(ph0.y, v2.y) \
+                     + dotPacked4x8EXT(ph0.z, v2.z) + dotPacked4x8EXT(ph0.w, v2.w)) \
+              - mcB * float(asum[b + 2u])) * daB;                               \
+        ivec4 v3 = ivec4(aq[b + 3u]);                                           \
+        ACC += (wcB * (dotPacked4x8EXT(ph1.x, v3.x) + dotPacked4x8EXT(ph1.y, v3.y) \
+                     + dotPacked4x8EXT(ph1.z, v3.z) + dotPacked4x8EXT(ph1.w, v3.w)) \
+              - mcB * float(asum[b + 3u])) * daB;                               \
+    }
+
+#define RED4(T, ACC)                                                            \
+    ACC += subgroupShuffleXor(ACC, 1u);                                         \
+    ACC += subgroupShuffleXor(ACC, 2u);                                         \
+    ACC += subgroupShuffleXor(ACC, 4u);                                         \
+    ACC += subgroupShuffleXor(ACC, 8u);
+
+#define OUT4(T, ACC)                                                            \
+    if ((T) < jn && lane16 == 0u) {                                             \
+        uint entry = dyn[listb + st + j0 + (T)];                                \
+        act[pc.out_off + entry * pc.rows + row] = ACC;                          \
+    }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    uint e;
+    uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list
+    if (gl_WorkGroupID.x >= dyn[co_]) return;
+    e = dyn[co_ + 1u + gl_WorkGroupID.x];
+    uint st = dyn[pc.map_off + 1u + e];
+    uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+
+    const uint lane16 = tid % 16u;           // 16 lanes reduce one row
+    const uint row = gl_WorkGroupID.y * NROW + tid / 16u;
+    if (row >= pc.rows) return;              // grid.y tiles NROW; nfe%64==0 guaranteed at dispatch
+    const uint ncol16 = pc.cols / 16u;       // 16-value words per token row (=cols/16)
+    const uint nsb = pc.cols / 256u;
+    if ((ncol16 % 64u) != 0u) return;        // host only dispatches cols%1024==0 models
+
+    // lane covers 4 consecutive words of a 64-word pass; a pass = 4 superblocks.
+    // cols is n_embd (2048 for this model = TWO passes - a v1 that covered one
+    // pass silently computed half of K, the gen=0 EOS bug). Per pass the whole
+    // weight side (hdr/kmins/nibble planes) is hoisted and reused for all tokens.
+    const uint q = lane16 % 4u;              // which qs word pair this lane owns
+    const uint c = lane16 / 4u;              // which superblock within the pass
+    float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+    float acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+    float acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+    float acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
+
+    for (uint j0 = 0u; j0 < cnt; j0 += 16u) {
+        uint jn = min(16u, cnt - j0);
+        for (uint kw = 0u; kw < ncol16; kw += 64u) {
+            const uint wbase = kw + lane16 * 4u;
+            const uint sb = kw / 16u + c;
+            const uint sboff = pc.wq_off + e * pc.stride + row * nsb * 9u + sb * 9u;
+            uvec4 hdr = wq_load(sboff);
+            uvec4 qsA = wq_load(sboff + 1u + 2u * q);
+            uvec4 qsB = wq_load(sboff + 2u + 2u * q);
+            float d = unpackHalf2x16(hdr.x).x;
+            float dmin = unpackHalf2x16(hdr.x).y;
+            uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
+            uint sA_, mA_, sB_, mB_;
+            kmins(hw, 2u * q, sA_, mA_);
+            kmins(hw, 2u * q + 1u, sB_, mB_);
+            const float wcA = d * float(sA_);
+            const float mcA = dmin * float(mA_);
+            const float wcB = d * float(sB_);
+            const float mcB = dmin * float(mB_);
+            const ivec4 pv0 = ivec4(qsA & uvec4(0x0F0F0F0Fu));
+            const ivec4 pv1 = ivec4(qsB & uvec4(0x0F0F0F0Fu));
+            const ivec4 ph0 = ivec4((qsA >> 4u) & uvec4(0x0F0F0F0Fu));
+            const ivec4 ph1 = ivec4((qsB >> 4u) & uvec4(0x0F0F0F0Fu));
+            TOK4(0u, acc0) TOK4(1u, acc1) TOK4(2u, acc2) TOK4(3u, acc3)
+            TOK4(4u, acc4) TOK4(5u, acc5) TOK4(6u, acc6) TOK4(7u, acc7)
+            TOK4(8u, acc8) TOK4(9u, acc9) TOK4(10u, acc10) TOK4(11u, acc11)
+            TOK4(12u, acc12) TOK4(13u, acc13) TOK4(14u, acc14) TOK4(15u, acc15)
+        }
+
+        RED4(0u, acc0) RED4(1u, acc1) RED4(2u, acc2) RED4(3u, acc3)
+        RED4(4u, acc4) RED4(5u, acc5) RED4(6u, acc6) RED4(7u, acc7)
+        RED4(8u, acc8) RED4(9u, acc9) RED4(10u, acc10) RED4(11u, acc11)
+        RED4(12u, acc12) RED4(13u, acc13) RED4(14u, acc14) RED4(15u, acc15)
+
+        OUT4(0u, acc0) OUT4(1u, acc1) OUT4(2u, acc2) OUT4(3u, acc3)
+        OUT4(4u, acc4) OUT4(5u, acc5) OUT4(6u, acc6) OUT4(7u, acc7)
+        OUT4(8u, acc8) OUT4(9u, acc9) OUT4(10u, acc10) OUT4(11u, acc11)
+        OUT4(12u, acc12) OUT4(13u, acc13) OUT4(14u, acc14) OUT4(15u, acc15)
+
+        acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+        acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+        acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+        acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
+    }
+}

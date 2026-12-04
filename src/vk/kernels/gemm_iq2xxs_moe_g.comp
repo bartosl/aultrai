@@ -1,0 +1,179 @@
+#version 450
+// Expert-grouped IQ2_XXS mat-vec for prefill.
+//
+// One workgroup per (expert, row block). The expert's weight rows are read once
+// and applied to every (token,slot) that routed to it (the map built by
+// moe_sort_b), instead of re-reading them once per token. With 256 tokens and
+// top-10 that is ~5x less weight traffic; the same kernel serves gate, up and
+// down (the flags select the activation/output layout).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+uint comp(uvec4 a, uvec4 b, uint i) {
+    if (i < 4u) return (i == 0u) ? a.x : ((i == 1u) ? a.y : ((i == 2u) ? a.z : a.w));
+    uint j = i - 4u;
+    return (j == 0u) ? b.x : ((j == 1u) ? b.y : ((j == 2u) ? b.z : b.w));
+}
+
+void wq_rec2(uint blk, uint w, out uint a, out uint b) {
+    uint u = blk + (w >> 2u);
+    uint i = w & 3u;
+    uvec4 ra = wq_load(u), rb = wq_load(u + 1u);
+    a = comp(ra, rb, i);
+    b = comp(ra, rb, i + 1u);
+}
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint map_off;  // u32 units into dyn (see moe_sort_b)
+    uint cols;
+    uint out_off;
+    uint rows;
+    uint flags;    // bit1 per-slot activation, bit2 per-entry out, bit3 routing weight
+    uint nslot;
+    uint stride;   // uvec4 per expert
+} pc;
+
+#define PAIR(GI, SGB, A0, A1)                                                                  \
+    {                                                                                          \
+        uint g0 = sgrid[2u * (GI)], g1 = sgrid[2u * (GI) + 1u];                            \
+        int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
+        int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
+        int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                                \
+        int v6 = int((g1 >> 16u) & 0xFFu), v7 = int(g1 >> 24u);                                \
+        if (((SGB) & 1u) != 0u) v0 = -v0;                                                      \
+        if (((SGB) & 2u) != 0u) v1 = -v1;                                                       \
+        if (((SGB) & 4u) != 0u) v2 = -v2;                                                       \
+        if (((SGB) & 8u) != 0u) v3 = -v3;                                                       \
+        if (((SGB) & 16u) != 0u) v4 = -v4;                                                      \
+        if (((SGB) & 32u) != 0u) v5 = -v5;                                                      \
+        if (((SGB) & 64u) != 0u) v6 = -v6;                                                      \
+        if (((SGB) & 128u) != 0u) v7 = -v7;                                                     \
+        uint p0 = (uint(v0) & 0xFFu) | ((uint(v1) & 0xFFu) << 8u) |                            \
+                  ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                   \
+        uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                            \
+                  ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                   \
+        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+    }
+
+#define ENT 8u
+
+// the IQ2_XXS grid table (256 x 2 u32 at tbl[292]) is read 8 times per 32
+// values; keep it in LDS instead of going through L1 every PAIR
+shared uint sgrid[512];
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint e;
+    uint row = gl_WorkGroupID.y * 4u + wave;
+
+    for (uint i = gl_LocalInvocationID.x; i < 512u; i += 256u) sgrid[i] = tbl[292u + i];
+    barrier();
+
+    uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list
+    if (gl_WorkGroupID.x >= dyn[co_]) return;
+    e = dyn[co_ + 1u + gl_WorkGroupID.x];
+    uint st = dyn[pc.map_off + 1u + e];
+    uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u || row >= pc.rows) return;
+
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+    const uint nblk = pc.cols / 256u;
+    const uint aqstride = pc.cols / 16u;
+    const uint asstride = pc.cols / 32u;
+    uint sb = lane / 8u;
+    uint b = lane % 8u;
+    uint row_off = pc.wq_off + e * pc.stride + row * nblk * 5u; // 80 B = 5 uvec4
+
+    for (uint j0 = 0u; j0 < cnt; j0 += ENT) {
+        uint jn = min(ENT, cnt - j0);
+        float acc[ENT];
+        for (uint q = 0u; q < ENT; q++) acc[q] = 0.0;
+
+        for (uint k = sb; k < nblk; k += 8u) {
+            uint blk = row_off + k * 5u;
+            uint gridw, signw;
+            wq_rec2(blk, b * 2u, gridw, signw);
+            uvec4 dw = wq_load(blk + 4u);
+            float d = unpackHalf2x16(dw.z).x;
+            uint scl = (((b >> 2u) == 0u) ? dw.x : dw.y) >> ((b & 3u) * 8u);
+            float db = d * (0.5 + float(scl & 0xFu)) * 0.25;
+            uint vbase = k * 256u + b * 32u;
+
+            for (uint q = 0u; q < jn; q++) {
+                uint entry = dyn[listb + st + j0 + q];
+                uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                uvec4 av = aq[aqo * aqstride + vbase / 16u];
+                uvec4 bv = aq[aqo * aqstride + vbase / 16u + 1u];
+                int dot = 0;
+                PAIR((gridw) & 0xFFu, (signw) & 0xFFu, av.x, av.y)
+                PAIR((gridw >> 8u) & 0xFFu, (signw >> 8u) & 0xFFu, av.z, av.w)
+                PAIR((gridw >> 16u) & 0xFFu, (signw >> 16u) & 0xFFu, bv.x, bv.y)
+                PAIR((gridw >> 24u) & 0xFFu, (signw >> 24u) & 0xFFu, bv.z, bv.w)
+                acc[q] += float(dot) * db * float(asc[aqo * asstride + vbase / 32u]);
+            }
+        }
+
+        for (uint q = 0u; q < jn; q++) {
+            float v = subgroupAdd(acc[q]);
+            if (lane == 0u) {
+                uint entry = dyn[listb + st + j0 + q];
+                uint tok = entry / pc.nslot;
+                float rw = ((pc.flags & 8u) != 0u) ? uintBitsToFloat(dyn[16u + 2u * entry + 1u]) : 1.0;
+                uint o = ((pc.flags & 4u) != 0u) ? entry * pc.rows : tok * pc.rows;
+                act[pc.out_off + o + row] = v * rw;
+            }
+        }
+    }
+}

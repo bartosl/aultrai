@@ -1,0 +1,88 @@
+#version 450
+// MoE router (single token): softmax/sigmoid over all experts -> top-k ->
+// renormalise (Qwen3 semantics; LFM2 adds a selection bias and sigmoid gating).
+//   flags bit0: sigmoid gating (else softmax over all experts)
+//   flags bit1: add the expert-selection bias before top-k (not into the weight)
+// One workgroup per token, all experts handled in parallel (n_exp <= 1024).
+layout(local_size_x = 128) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) readonly buffer ACT { float act[]; };
+layout(std430, binding = 6) buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint logits_off; // float offset in act of the router logits
+    uint n_exp;
+    uint k;
+    uint flags;      // bit0 sigmoid, bit1 selection bias
+    uint bias_off;   // wf offset of the expert bias
+    uint scale_bits; // routed scale (float bits), 1.0 = none
+    uint _a, _b;
+} pc;
+
+shared float sp[1024];    // routing probabilities
+shared float ssel[1024];  // selection scores
+shared float sred[128];   // reduction scratch
+shared uint sidx[128];
+shared float stopk[16];   // the k selected probabilities (k <= 16)
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    const uint n = min(pc.n_exp, 1024u);
+
+    if ((pc.flags & 1u) != 0u) {
+        for (uint i = tid; i < n; i += 128u) sp[i] = 1.0 / (1.0 + exp(-act[pc.logits_off + i]));
+    } else {
+        float mx = -1e30;
+        for (uint i = tid; i < n; i += 128u) mx = max(mx, act[pc.logits_off + i]);
+        sred[tid] = mx;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (tid < s) sred[tid] = max(sred[tid], sred[tid + s]);
+            barrier();
+        }
+        mx = sred[0];
+        // exp (the softmax denominator cancels in the renormalised top-k weights)
+        for (uint i = tid; i < n; i += 128u) sp[i] = exp(act[pc.logits_off + i] - mx);
+    }
+    barrier();
+    if ((pc.flags & 2u) != 0u) {
+        for (uint i = tid; i < n; i += 128u) ssel[i] = sp[i] + wf[pc.bias_off + i];
+    } else {
+        for (uint i = tid; i < n; i += 128u) ssel[i] = sp[i];
+    }
+    barrier();
+
+    for (uint j = 0u; j < pc.k; j++) {
+        float best = -1.0e30;
+        uint bi = 0u;
+        for (uint i = tid; i < n; i += 128u)
+            if (ssel[i] > best) { best = ssel[i]; bi = i; }
+        sred[tid] = best;
+        sidx[tid] = bi;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (tid < s && sred[tid + s] > sred[tid]) {
+                sred[tid] = sred[tid + s];
+                sidx[tid] = sidx[tid + s];
+            }
+            barrier();
+        }
+        if (tid == 0u) {
+            uint ix = sidx[0];
+            // interleaved layout: dyn[16 + 2*slot] = expert, [+1] = routing weight
+            dyn[16u + 2u * j] = ix;
+            stopk[j] = sp[ix];
+            ssel[ix] = -1.0e30;
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        float ws = 0.0;
+        for (uint j = 0u; j < pc.k; j++) ws += stopk[j];
+        ws = max(ws, 6.103515625e-5);
+        float scale = uintBitsToFloat(pc.scale_bits);
+        for (uint j = 0u; j < pc.k; j++)
+            dyn[16u + 2u * j + 1u] = floatBitsToUint(stopk[j] / ws * scale);
+    }
+}

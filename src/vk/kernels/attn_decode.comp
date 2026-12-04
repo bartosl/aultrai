@@ -1,0 +1,80 @@
+#version 450
+// Grouped-query attention for a single query token. One warp per query head.
+// head_dim is 128 (qwen3) or 256 (qwen35): each lane owns 2 values per 128 dims.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 7) readonly buffer KC { float16_t kc[]; };
+layout(std430, binding = 8) readonly buffer VC { float16_t vc[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint out_off;
+    uint layer;
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;
+    uint ctx;
+    uint _d;
+    uint sink_off;
+    uint window;
+} pc;
+
+shared float scores[4096];
+
+void main() {
+    uint h = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint group = pc.n_heads / pc.n_kv_heads;
+    uint kvh = h / group;
+    uint d0 = lane * 2u;
+    uint qbase = pc.q_off + h * pc.head_dim;
+    uint n_kv = dyn[1];
+    uint p0 = (pc.window != 0u && n_kv > pc.window) ? n_kv - pc.window : 0u;
+    uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * pc.head_dim;
+    float scale = inversesqrt(float(pc.head_dim));
+
+    for (uint p = p0; p < n_kv; p++) {
+        float s = 0.0;
+        for (uint d = d0; d < pc.head_dim; d += 128u) {
+            uint off = kvbase + p * pc.head_dim + d;
+            s += act[qbase + d] * float(kc[off]) + act[qbase + d + 1u] * float(kc[off + 1u]);
+        }
+        s = subgroupAdd(s * scale);
+        if (lane == 0u) scores[p] = s;
+    }
+    barrier();
+
+    const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
+    const float sink = has_sink ? wf[pc.sink_off + h] : 0.0;
+    float mx = has_sink ? sink : -3.0e38;
+    for (uint p = p0 + lane; p < n_kv; p += 64u) mx = max(mx, scores[p]);
+    mx = subgroupMax(mx);
+
+    float sum = has_sink ? exp(sink - mx) : 0.0;
+    for (uint p = p0 + lane; p < n_kv; p += 64u) sum += exp(scores[p] - mx);
+    sum = subgroupAdd(sum);
+    float inv = 1.0 / sum;
+    // weights in place -> the value pass stays a plain multiply-accumulate
+    for (uint p = p0 + lane; p < n_kv; p += 64u) scores[p] = exp(scores[p] - mx) * inv;
+    barrier();
+
+    for (uint d = d0; d < pc.head_dim; d += 128u) {
+        float a0 = 0.0;
+        float a1 = 0.0;
+        for (uint p = p0; p < n_kv; p++) {
+            float w = scores[p];
+            uint off = kvbase + p * pc.head_dim + d;
+            a0 += w * float(vc[off]);
+            a1 += w * float(vc[off + 1u]);
+        }
+        act[pc.out_off + h * pc.head_dim + d] = a0;
+        act[pc.out_off + h * pc.head_dim + d + 1u] = a1;
+    }
+}

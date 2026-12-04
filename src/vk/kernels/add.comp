@@ -1,0 +1,17 @@
+#version 450
+// act[dst + i] += act[src + i]
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint dst_off;
+    uint src_off;
+    uint n;
+    uint _a, _b, _c, _d, _e;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    act[pc.dst_off + i] += act[pc.src_off + i];
+}

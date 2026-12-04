@@ -1,0 +1,53 @@
+#version 450
+// LFM2 shortconv: depthwise causal convolution over the token axis.
+//   in  = in_proj(x) = [b | c | x]   (3 * nch per token row)
+//   cur = b * x
+//   out[t] = c * ( sum_{j=0..K-2} state[j] * w[j] + cur * w[K-1] )
+//   state is shifted left and cur appended, so decode (M=1) and prefill (M>1)
+//   produce the same values and the state carries across chunks.
+// One invocation per channel (the whole token axis is serial per channel, which
+// is what a causal depthwise convolution needs).
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;    // [M][3*nch] b|c|x
+    uint out_off;   // [M][nch]
+    uint w_off;     // wf offset of shortconv.conv [nch][K]
+    uint state_off; // act offset of the state [nch][K-1] (oldest first)
+    uint ntok;      // M
+    uint nch;       // channels (n_embd)
+    uint k;         // kernel width (l_cache, 2..4)
+    uint _d;
+} pc;
+
+void main() {
+    uint ch = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+    if (ch >= pc.nch) return;
+
+    uint km1 = pc.k - 1u;
+    float st[4];
+    for (uint j = 0u; j < km1; j++) st[j] = act[pc.state_off + ch * km1 + j];
+
+    uint wb = pc.w_off + ch * pc.k;
+    // dyn[4] is the real row count: the batched graphs are captured for the full
+    // chunk (512) but the last chunk of a prompt can be shorter. Processing the
+    // padding rows would push garbage into the conv state.
+    uint ntok = min(pc.ntok, dyn[4]);
+    for (uint t = 0u; t < ntok; t++) {
+        uint ib = pc.in_off + t * 3u * pc.nch + ch;
+        float b = act[ib];
+        float c = act[ib + pc.nch];
+        float x = act[ib + 2u * pc.nch];
+        float cur = b * x;
+        float y = cur * wf[wb + km1];
+        for (uint j = 0u; j < km1; j++) y += st[j] * wf[wb + j];
+        act[pc.out_off + t * pc.nch + ch] = c * y;
+        for (uint j = 0u; j + 1u < km1; j++) st[j] = st[j + 1u];
+        st[km1 - 1u] = cur;
+    }
+
+    for (uint j = 0u; j < km1; j++) act[pc.state_off + ch * km1 + j] = st[j];
+}

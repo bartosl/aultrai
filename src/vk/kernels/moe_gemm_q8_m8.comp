@@ -1,0 +1,150 @@
+#version 450
+// Grouped DP4A MoE DOWN on Q8_0-expanded expert weights - one weight load per
+// 16 values, weights streamed once per expert for the 16-token block.
+//
+// Why: with native Q6_K storage, ffn_down_exps is the single biggest prefill
+// cost - measured 2026-10-31 (gates in emit_pre_moe): DN = 1369 ms of pp512
+// (48%), ~0.33 us per token slot = issue-bound on the 3-uvec4 lo/hi/scale
+// unpack per (row,superblock). The Q8_0 blob (1 i8/value, f16 scale per 32)
+// halves the weight-side instruction count and makes the 16-lane row read
+// 256 contiguous bytes (one coalesced burst vs 13 scattered chunks).
+// Same workgroup shape as moe_gemm_q6k_m8: 256 threads = 16 rows x 16 lanes;
+// the j0 token loop is INSIDE the workgroup (weights hoisted across 16
+// tokens). Q6_K -> Q8_0 expansion is the engine's existing dequant->requant
+// path (AULTRAI_DN_Q8 repack flag) - the same storage the SSM tensors use.
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+#define NROW 16u
+#define KQ 256u
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint ws_off;   // f16 units
+    uint map_off;  // u32 units into dyn (expert map from moe_sort_b)
+    uint out_off;  // float units: partials at out + entry*rows
+    uint cols;     // K (n_ff_exp, multiple of 256)
+    uint rows;     // N (n_embd)
+    uint stride;   // uvec4 per expert (rows * cols/16)
+    uint _d;
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    return wq0[o];
+}
+
+// one routed token: lane's 16-value block dot + weight/act q8_0 scales
+#define TOK(T, ACC)                                                              \
+    if ((T) < jn) {                                                              \
+        uint entry = dyn[listb + st + j0 + (T)];                                 \
+        ivec4 av = ivec4(aq[entry * (pc.cols / 16u) + sb * 16u + lane16]);       \
+        int p = dotPacked4x8EXT(q.x, av.x) + dotPacked4x8EXT(q.y, av.y) +        \
+                dotPacked4x8EXT(q.z, av.z) + dotPacked4x8EXT(q.w, av.w);         \
+        ACC += dsc * float(p) * float(asc[entry * (pc.cols / 32u) + sb * 8u + (lane16 >> 1u)]); \
+    }
+
+#define RED4(T, ACC)                                                             \
+    ACC += subgroupShuffleXor(ACC, 1u);                                          \
+    ACC += subgroupShuffleXor(ACC, 2u);                                          \
+    ACC += subgroupShuffleXor(ACC, 4u);                                          \
+    ACC += subgroupShuffleXor(ACC, 8u);
+
+#define OUT4(T, ACC)                                                             \
+    if ((T) < jn && lane16 == 0u) {                                              \
+        uint entry = dyn[listb + st + j0 + (T)];                                 \
+        float rw = uintBitsToFloat(dyn[16u + 2u * entry + 1u]);                  \
+        act[pc.out_off + entry * pc.rows + row] = ACC * rw;                      \
+    }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    uint e;
+    const uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list
+    if (gl_WorkGroupID.x >= dyn[co_]) return;
+    e = dyn[co_ + 1u + gl_WorkGroupID.x];
+    const uint st = dyn[pc.map_off + 1u + e];
+    const uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+
+    const uint lane16 = tid % 16u;               // 16 lanes reduce one row
+    const uint row = gl_WorkGroupID.y * NROW + tid / 16u;
+    if (row >= pc.rows) return;
+    const uint nsb = pc.cols / 256u;             // 256-value superblocks per row
+    if ((pc.cols % 256u) != 0u) return;
+    const uint rowq = pc.cols / 16u;             // uvec4 per weight row
+    const uint blocks = pc.cols / 32u;           // f16 scales per weight row
+
+    float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+    float acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+    float acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+    float acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
+
+    for (uint j0 = 0u; j0 < cnt; j0 += 16u) {
+        const uint jn = min(16u, cnt - j0);
+        for (uint sb = 0u; sb < nsb; sb++) {
+            const uvec4 q = wq_load(pc.wq_off + e * pc.stride + row * rowq + sb * 16u + lane16);
+            const float dsc = float(ws[pc.ws_off + e * (pc.stride / 2u) +
+                                       row * blocks + sb * 8u + (lane16 >> 1u)]);
+            TOK(0u, acc0) TOK(1u, acc1) TOK(2u, acc2) TOK(3u, acc3)
+            TOK(4u, acc4) TOK(5u, acc5) TOK(6u, acc6) TOK(7u, acc7)
+            TOK(8u, acc8) TOK(9u, acc9) TOK(10u, acc10) TOK(11u, acc11)
+            TOK(12u, acc12) TOK(13u, acc13) TOK(14u, acc14) TOK(15u, acc15)
+        }
+        RED4(0u, acc0) RED4(1u, acc1) RED4(2u, acc2) RED4(3u, acc3)
+        RED4(4u, acc4) RED4(5u, acc5) RED4(6u, acc6) RED4(7u, acc7)
+        RED4(8u, acc8) RED4(9u, acc9) RED4(10u, acc10) RED4(11u, acc11)
+        RED4(12u, acc12) RED4(13u, acc13) RED4(14u, acc14) RED4(15u, acc15)
+        OUT4(0u, acc0) OUT4(1u, acc1) OUT4(2u, acc2) OUT4(3u, acc3)
+        OUT4(4u, acc4) OUT4(5u, acc5) OUT4(6u, acc6) OUT4(7u, acc7)
+        OUT4(8u, acc8) OUT4(9u, acc9) OUT4(10u, acc10) OUT4(11u, acc11)
+        OUT4(12u, acc12) OUT4(13u, acc13) OUT4(14u, acc14) OUT4(15u, acc15)
+        acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+        acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+        acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+        acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
+    }
+}

@@ -1,0 +1,24 @@
+#version 450
+// act[dst + row * dstride + i] += act[src + row * sstride + i]  (prefill residual)
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint dst_off;
+    uint src_off;
+    uint n;
+    uint sstride;
+    uint dstride;
+    uint _c, _d, _e;
+} pc;
+
+void main() {
+    uint per_row = (pc.n + 255u) / 256u;
+    uint wg = gl_WorkGroupID.x;
+    uint row = wg / per_row;
+    uint i = (wg - row * per_row) * 256u + gl_LocalInvocationID.x;
+    if (row >= dyn[4] || i >= pc.n) return;
+    uint d = pc.dst_off + row * pc.dstride + i;
+    act[d] += act[pc.src_off + row * pc.sstride + i];
+}

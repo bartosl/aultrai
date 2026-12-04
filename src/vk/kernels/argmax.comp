@@ -1,0 +1,61 @@
+#version 450
+// GPU argmax over the logits (one workgroup, 1024 threads) -> uint result in dyn[].
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 1024) in;
+layout(std430, binding = 3) readonly buffer ACT { float act[]; };
+layout(std430, binding = 6) buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint off;
+    uint n;
+    uint out_idx;
+    uint _a, _b, _c, _d, _e;
+} pc;
+
+shared float sv[16];
+shared uint si[16];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint lane = gl_SubgroupInvocationID;
+    uint sg = gl_SubgroupID;
+
+    float best = -3.0e38;
+    uint bi = 0;
+    for (uint i = tid; i < pc.n; i += 1024u) {
+        float v = act[pc.off + i];
+        if (v > best) {
+            best = v;
+            bi = i;
+        }
+    }
+    for (uint m = 1u; m < 64u; m <<= 1u) {
+        float ov = subgroupShuffleXor(best, m);
+        uint oi = subgroupShuffleXor(bi, m);
+        if (ov > best) {
+            best = ov;
+            bi = oi;
+        }
+    }
+    if (lane == 0u) {
+        sv[sg] = best;
+        si[sg] = bi;
+    }
+    barrier();
+    if (sg == 0u) {
+        float v = (lane < 16u) ? sv[lane] : -3.0e38;
+        uint i = (lane < 16u) ? si[lane] : 0u;
+        for (uint m = 1u; m < 64u; m <<= 1u) {
+            float ov = subgroupShuffleXor(v, m);
+            uint oi = subgroupShuffleXor(i, m);
+            if (ov > v) {
+                v = ov;
+                i = oi;
+            }
+        }
+        if (lane == 0u) dyn[pc.out_idx] = i;
+    }
+}

@@ -1,0 +1,37 @@
+#version 450
+// Cooperative-matrix layout probe: C[16][16] = A[16][16] * B^T, where B is
+// stored [n][k] (ColumnMajor). Uses only 0/1 values so the host can check the
+// exact layout without float conversion ambiguity.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { float16_t a[]; };
+layout(std430, binding = 1) readonly buffer B { float16_t b[]; };
+layout(std430, binding = 3) writeonly buffer C { float c[]; };
+
+#define KP 24u // 16 + 8 pad
+shared float16_t sA[16u * KP];
+shared float16_t sB[16u * KP];
+
+void main() {
+    for (uint i = gl_LocalInvocationID.x; i < 256u; i += 64u) {
+        uint r = i / 16u;
+        uint k = i - r * 16u;
+        sA[r * KP + k] = a[i];
+        sB[r * KP + k] = b[i];
+    }
+    barrier();
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm;
+    cm = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    coopMatLoad(am, sA, 0u, KP, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(bm, sB, 0u, KP, gl_CooperativeMatrixLayoutColumnMajor);
+    cm = coopMatMulAdd(am, bm, cm);
+    coopMatStore(cm, c, 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+}

@@ -1,0 +1,34 @@
+#version 450
+// qwen35 gated delta net: turn the raw alpha/beta projections into
+//   gate = softplus(alpha + dt_bias) * ssm_a      (per v-head, per token)
+//   beta = sigmoid(beta_raw)
+// and write them back into the same [gate | beta] slot per token (2*heads wide).
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint ab_off;   // act offset of [gate|beta] rows
+    uint a_off;    // wf offset of ssm_a[heads]
+    uint dt_off;   // wf offset of ssm_dt[heads]
+    uint heads;    // n_v_heads (dt_rank)
+    uint ntok;
+    uint _a, _b, _c;
+} pc;
+
+void main() {
+    uint ntok = dyn[4];
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= ntok * pc.heads) return;
+    uint t = idx / pc.heads;
+    uint h = idx - t * pc.heads;
+    uint base = pc.ab_off + t * (2u * pc.heads);
+    float alpha = act[base + h] + wf[pc.dt_off + h];
+    float sp = alpha > 20.0 ? alpha : log(1.0 + exp(alpha));
+    act[base + h] = sp * wf[pc.a_off + h];
+    float b = act[base + pc.heads + h];
+    act[base + pc.heads + h] = 1.0 / (1.0 + exp(-b));
+}
+
+

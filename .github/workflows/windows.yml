@@ -1,0 +1,32 @@
+name: build-windows
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Vulkan SDK
+        uses: humbletim/setup-vulkan-sdk@v1.2.0
+        with:
+          vulkanVersion: '1.3.296.0'
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aultrai-windows-x64
+          path: aultrai.exe

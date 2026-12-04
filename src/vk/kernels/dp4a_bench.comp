@@ -1,0 +1,39 @@
+#version 450
+// dp4a (integer dot product) throughput probe - pure ALU, no coopmat, no LDS.
+// Records whether RDNA3 int8 dp4a has a higher ceiling than the coopmat path
+// (measured coopmat: f16 2.25 TMAC/s, s8xu8 2.19 TMAC/s - identical, so int8
+// coopmat buys nothing). 8 independent accumulators keep the pipe full; v
+// alternates every iteration so the dots are NOT loop-invariant (a hoistable
+// bench measures 0 ALU work, not the pipe).
+#extension GL_EXT_integer_dot_product : require
+
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform PC {
+    uint iters;
+    uint _pad0, _pad1, _pad2;
+    uint _pad3, _pad4, _pad5, _pad6;
+} pc;
+
+void main() {
+    ivec4 a = ivec4(0x01010101);
+    ivec4 b = ivec4(0x03030303);
+    ivec4 c = ivec4(0x05050505);
+    ivec4 v = ivec4(0x02020202);
+    ivec4 u = ivec4(0x04040404);
+    int a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0;
+    for (uint i = 0u; i < pc.iters; i++) {
+        v += ivec4(1, 0, 0, 0);  // strictly new operand value EVERY iteration
+        u += ivec4(0, 1, 0, 0);
+        a0 += dotPacked4x8EXT(a.x, v.x);
+        a1 += dotPacked4x8EXT(b.x, v.x);
+        a2 += dotPacked4x8EXT(c.x, v.x);
+        a3 += dotPacked4x8EXT(a.x, u.y);
+        a4 += dotPacked4x8EXT(b.x, u.y);
+        a5 += dotPacked4x8EXT(c.x, u.y);
+        a6 += dotPacked4x8EXT(a.x, -v.x);
+        a7 += dotPacked4x8EXT(b.x, -u.y);
+    }
+    int r = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
+    if (r == 0x77777777) r = 1;  // keep every dot alive; never true
+}

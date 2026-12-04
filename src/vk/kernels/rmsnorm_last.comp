@@ -1,0 +1,37 @@
+#version 450
+// RMSNorm of the last token row of the chunk (prefill head). One warp, one row.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint src;      // base of the token-major buffer
+    uint dst;      // single output row
+    uint w_off;
+    uint n;
+    uint row_dyn;  // dyn[] slot holding the row index to normalize
+    uint eps_bits;
+    uint _c, _d;
+} pc;
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    float eps = uintBitsToFloat(pc.eps_bits);
+    uint base = pc.src + dyn[pc.row_dyn] * pc.n;
+
+    float ss = 0.0;
+    for (uint i = lane; i < pc.n; i += 64u) {
+        float v = act[base + i];
+        ss += v * v;
+    }
+    ss = subgroupAdd(ss);
+    float rstd = inversesqrt(ss / float(pc.n) + eps);
+
+    for (uint i = lane; i < pc.n; i += 64u) {
+        act[pc.dst + i] = act[base + i] * rstd * wf[pc.w_off + i];
+    }
+}

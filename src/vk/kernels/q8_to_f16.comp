@@ -1,0 +1,31 @@
+#version 450
+// Q8_0 activations -> FP16 (one element per thread). The cooperative-matrix
+// GEMM consumes FP16 operands; this keeps the exact Q8 values the int8 path
+// uses (asc * q), only rounded to FP16.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
+
+layout(push_constant) uniform PC {
+    uint dst_off; // f16 units
+    uint cols;    // K per token
+    uint _a, _b, _c, _d, _e, _f;
+} pc;
+
+void main() {
+    uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    uint n = dyn[4] * pc.cols;
+    if (i >= n) return;
+
+    uvec4 v = aq[i >> 4u];
+    uint w = v[(i >> 2u) & 3u];
+    int q = int((w >> ((i & 3u) * 8u)) & 0xFFu);
+    q = (q << 24) >> 24;
+    float d = float(asc[i >> 5u]);
+    af[pc.dst_off + i] = float16_t(d * float(q));
+}

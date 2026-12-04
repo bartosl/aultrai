@@ -1,0 +1,714 @@
+// Weight storage: activation arena layout + the mmap-backed quant blob
+// (chunk import, host caching, read/write through views).
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+#include "model.h"
+#include "model/internal.h"
+#include "vk/iq3s_grid.h"
+#include "vk/iq3xxs_tables.h"
+#include <cstdlib>
+#include <cstring>
+
+namespace aul {
+
+struct WqCacheHdr {
+    char magic[8];      // "AULTRAIB"
+    uint32_t version;   // 2
+    uint32_t hdr_bytes; // 64 KiB (keeps the blob 64 KiB aligned)
+    uint64_t q_bytes, s_bytes, wf_bytes;
+    uint64_t key;
+    uint32_t chunk_bytes;
+    uint32_t ready;     // 1 = repack finished; a partial file is not reused
+};
+static uint64_t total_phys_bytes() {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    return GlobalMemoryStatusEx(&ms) ? (uint64_t)ms.ullTotalPhys : 0ull;
+}
+bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
+    // Big-model mode: the packed blob stays in a disk file and is imported as
+    // host memory, so only the pages the GPU touches are resident. `stream_weights_`
+    // (UI/CLI) or the old AULTRAI_WEIGHT_CACHE=1 env turns it on.
+    if (!stream_weights_ && !getenv("AULTRAI_WEIGHT_CACHE")) return false;
+    const uint64_t hdr = 65536;
+    wq_cache_path_ = model_path_ + ".aultrai";
+
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExA(model_path_.c_str(), GetFileExInfoStandard, &fad)) return false;
+    const uint64_t fsize = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    const uint64_t fmtime =
+        ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    // invalidate when the GGUF, the arch, the native-4bit choice or the sizes change
+    uint64_t key = fsize * 1000003ull ^ fmtime ^ (uint64_t)q ^ ((uint64_t)s << 17);
+    for (char c : arch_) key = key * 131ull + (uint8_t)c;
+    if (native_q4k_) key ^= 0x9E3779B97F4A7C15ull;
+
+    HANDLE h = CreateFileA(wq_cache_path_.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        logi("[mem] weight cache: cannot open %s (err %lu) -> RAM blob", wq_cache_path_.c_str(),
+             GetLastError());
+        return false;
+    }
+    const uint64_t want = hdr + q;
+    bool valid = false;
+    LARGE_INTEGER sz{};
+    if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart >= want) {
+        WqCacheHdr hh{};
+        DWORD got = 0;
+        SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+        if (ReadFile(h, &hh, sizeof(hh), &got, nullptr) && got == sizeof(hh) &&
+            !memcmp(hh.magic, "AULTRAIB", 8) && hh.version == 2 && hh.ready == 1 &&
+            hh.hdr_bytes == (uint32_t)hdr &&
+            hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key)
+            valid = true;
+    }
+    if (!valid) {
+        LARGE_INTEGER li{};
+        li.QuadPart = (LONGLONG)want;
+        if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) {
+            logi("[mem] weight cache: cannot size %s to %.1f GB (err %lu, free %.1f GB) -> RAM blob",
+                 wq_cache_path_.c_str(), (double)want / 1e9, GetLastError(),
+                 (double)((uint64_t)(want - GetFileSize(h, nullptr))) / 1e9);
+            CloseHandle(h);
+            return false;
+        }
+        WqCacheHdr hh{};
+        memcpy(hh.magic, "AULTRAIB", 8);
+        hh.version = 2;
+        hh.hdr_bytes = (uint32_t)hdr;
+        hh.q_bytes = q;
+        hh.s_bytes = s;
+        hh.wf_bytes = wf;
+        hh.key = key;
+        hh.chunk_bytes = (uint32_t)kWqChunkBytes;
+        hh.ready = 0; // set by wq_commit_cache() once repack has written every tensor
+        DWORD wr = 0;
+        SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+        if (!WriteFile(h, &hh, sizeof(hh), &wr, nullptr)) {
+            CloseHandle(h);
+            return false;
+        }
+        logi("[mem] weight cache: creating %s (%.1f GB, one-time write during repack)",
+             wq_cache_path_.c_str(), (double)want / 1e9);
+    } else {
+        logi("[mem] weight cache: reusing %s (%.1f GB, mmap)", wq_cache_path_.c_str(),
+             (double)want / 1e9);
+    }
+    HANDLE m = CreateFileMappingA(h, nullptr, PAGE_READWRITE, (DWORD)(want >> 32),
+                                  (DWORD)(want & 0xFFFFFFFFull), nullptr);
+    if (!m) {
+        CloseHandle(h);
+        return false;
+    }
+    void* view = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+    CloseHandle(m);
+    if (!view) {
+        CloseHandle(h);
+        return false;
+    }
+    wq_file_ = (void*)h;
+    wq_view_ = view;
+    wq_view_size_ = (size_t)want;
+    wq_map_ = (uint8_t*)view + hdr;
+    wq_blob_bytes_ = q;
+    wq_file_mode_ = true;
+    wq_cache_valid_ = valid; // valid -> repack only re-computes offsets
+    if (stream_weights_ && ram_budget_bytes_ == 0) {
+        const uint64_t total = total_phys_bytes();
+        ram_budget_bytes_ = (weight_cache_gb_ > 0) ? ((uint64_t)weight_cache_gb_ << 30) : (total / 2);
+        if (ram_budget_bytes_ < (1ull << 30)) ram_budget_bytes_ = 1ull << 30;
+        if (total && ram_budget_bytes_ > total) ram_budget_bytes_ = total;
+        logi("[mem] big-model mode: weights %.1f GB on disk, RAM cache %.1f GB (of %.1f GB)",
+             (double)q / 1e9, (double)ram_budget_bytes_ / 1e9, (double)total / 1e9);
+    }
+    return true;
+}
+
+// Rewrite the header with ready=1 only after every tensor has been written, so a
+// crash in the middle of a multi-GB repack can never be mistaken for a valid cache.
+void Engine::wq_commit_cache() {
+    if (!wq_file_mode_ || !wq_file_ || !wq_view_) return;
+    HANDLE h = (HANDLE)wq_file_;
+    WqCacheHdr hh{};
+    DWORD got = 0;
+    SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+    if (!ReadFile(h, &hh, sizeof(hh), &got, nullptr) || got != sizeof(hh)) return;
+    if (memcmp(hh.magic, "AULTRAIB", 8) != 0) return;
+    FlushViewOfFile(wq_view_, 0); // every blob page on disk before the ready flag
+    hh.ready = 1;
+    SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+    DWORD wr = 0;
+    if (WriteFile(h, &hh, sizeof(hh), &wr, nullptr)) {
+        FlushFileBuffers(h);
+        logi("[mem] big-model cache: committed (%s)", wq_cache_path_.c_str());
+    }
+}
+
+void Engine::trim_memory(int force) {
+    if (!ram_budget_bytes_) return;
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return;
+    const uint64_t ws = (uint64_t)pmc.WorkingSetSize;
+    // Do NOT call SetProcessWorkingSetSize here while the weights are imported
+    // host memory: evicting those pages from under the GPU produced garbage
+    // tokens (observed 2026-11-03). The low memory priority set in
+    // start_ram_guard still lets Windows reclaim them under pressure; the real
+    // budget needs the future expert-slot cache, not process trimming.
+    if (getenv("AULTRAI_TRIM_LOG"))
+        logi("[mem] guard: WS %.2f GB (budget %.2f GB) - no trim (host-imported weights)",
+             (double)ws / 1e9, (double)ram_budget_bytes_ / 1e9);
+}
+
+static DWORD WINAPI trim_proc(LPVOID p) {
+    Engine* e = (Engine*)p;
+    while (!e->trim_should_stop()) {
+        Sleep(1000);
+        e->trim_memory(0);
+    }
+    return 0;
+}
+
+void Engine::start_ram_guard() {
+    if (!ram_budget_bytes_ || !wq_file_mode_ || trim_thread_) return;
+    // Let Windows prefer our mapped weight pages when memory is tight.
+    MEMORY_PRIORITY_INFORMATION mpi{};
+    mpi.MemoryPriority = MEMORY_PRIORITY_VERY_LOW;
+    SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &mpi, sizeof(mpi));
+    trim_stop_ = 0;
+    trim_thread_ = CreateThread(nullptr, 0, trim_proc, this, 0, nullptr);
+    if (!trim_thread_)
+        logi("[mem] big-model mode: RAM guard thread could not start (err %lu)", GetLastError());
+    else
+        logi("[mem] big-model mode: RAM guard armed (%.1f GB), memory priority low",
+             (double)ram_budget_bytes_ / 1e9);
+    trim_memory(1);
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        logi("[mem] guard: process working set %.2f GB (budget %.2f GB)",
+             (double)pmc.WorkingSetSize / 1e9, (double)ram_budget_bytes_ / 1e9);
+        if ((uint64_t)pmc.WorkingSetSize > ram_budget_bytes_ + (512ull << 20))
+            logi("[mem] warning: working set %.1f GB is above the %.1f GB budget - the driver "
+                 "appears to pin the imported weights; the budget is only advisory",
+                 (double)pmc.WorkingSetSize / 1e9, (double)ram_budget_bytes_ / 1e9);
+    }
+}
+
+void Engine::stop_ram_guard() {
+    if (!trim_thread_) return;
+    trim_stop_ = 1;
+    WaitForSingleObject((HANDLE)trim_thread_, 3000);
+    CloseHandle((HANDLE)trim_thread_);
+    trim_thread_ = nullptr;
+}
+
+void Engine::wq_close_cache() {
+    if (wq_view_) {
+        FlushViewOfFile(wq_view_, 0);
+        UnmapViewOfFile(wq_view_);
+        wq_view_ = nullptr;
+        wq_map_ = nullptr;
+    }
+    if (wq_file_) {
+        CloseHandle((HANDLE)wq_file_);
+        wq_file_ = nullptr;
+    }
+    wq_file_mode_ = false;
+}
+
+// One Vulkan buffer per 2 GiB window of the mapping (maxMemoryAllocationSize).
+void Engine::wq_import_chunks() {
+    const uint64_t chunk = kWqChunkBytes;
+    const int nchunks = (int)((wq_blob_bytes_ + chunk - 1) / chunk);
+    try {
+        wq_ = vk.import_host(wq_map_, std::min<uint64_t>(wq_blob_bytes_, chunk), "wq0");
+        for (int c = 1; c < nchunks; c++) {
+            const uint64_t off = (uint64_t)c * chunk;
+            wqx_[c - 1] = vk.import_host(wq_map_ + off, std::min<uint64_t>(chunk, wq_blob_bytes_ - off),
+                                         "wqx");
+        }
+        logi("[mem] weights: %d host-memory window(s) imported (page-cache backed)", nchunks);
+        return;
+    } catch (const std::exception& e) {
+        logi("[mem] import failed (%s) -> falling back to a RAM copy", e.what());
+    }
+    wq_file_mode_ = false;
+    ram_budget_bytes_ = 0; // fallback copied the blob into RAM; there is nothing to trim
+    wq_ = vk.alloc(std::min<uint64_t>(wq_blob_bytes_, chunk), "wq0");
+    memcpy(wq_.ptr, wq_map_, (size_t)std::min<uint64_t>(wq_blob_bytes_, chunk));
+    for (int c = 1; c < nchunks; c++) {
+        const uint64_t off = (uint64_t)c * chunk;
+        const uint64_t sz = std::min<uint64_t>(chunk, wq_blob_bytes_ - off);
+        wqx_[c - 1] = vk.alloc(sz, "wqx");
+        memcpy(wqx_[c - 1].ptr, wq_map_ + off, (size_t)sz);
+    }
+}
+
+uint8_t* Engine::wq_ptr(uint64_t off) {
+    if (wq_file_mode_) {
+        if (off >= wq_blob_bytes_) fail("weight offset %.2f GiB out of range", off / 1073741824.0);
+        return wq_map_ + off;
+    }
+    int c = (int)(off / kWqChunkBytes);
+    if (c >= kWqChunks) fail("weight offset %.2f GiB out of range", off / 1073741824.0);
+    uint64_t in = off - (uint64_t)c * kWqChunkBytes;
+    return (c == 0 ? (uint8_t*)wq_.ptr : (uint8_t*)wqx_[c - 1].ptr) + in;
+}
+
+void Engine::wq_read(void* dst, uint64_t off, size_t n) {
+    if (wq_file_mode_) {
+        if (off + n > wq_blob_bytes_) fail("weight read %.2f GiB out of range", off / 1073741824.0);
+        memcpy(dst, wq_map_ + off, n);
+        return;
+    }
+    uint8_t* d = (uint8_t*)dst;
+    while (n) {
+        int c = (int)(off / kWqChunkBytes);
+        if (c >= kWqChunks) fail("weight read %.2f GiB out of range", off / 1073741824.0);
+        uint64_t in = off - (uint64_t)c * kWqChunkBytes;
+        uint64_t take = std::min<uint64_t>(n, kWqChunkBytes - in);
+        const uint8_t* src = (c == 0 ? (const uint8_t*)wq_.ptr : (const uint8_t*)wqx_[c - 1].ptr) + in;
+        memcpy(d, src, (size_t)take);
+        d += take;
+        off += take;
+        n -= (size_t)take;
+    }
+}
+
+void Engine::wq_write(uint64_t off, const void* src, size_t n) {
+    if (wq_file_mode_) {
+        if (off + n > wq_blob_bytes_)
+            fail("weight write %.2f MB past the cache blob (%.2f MB)", (off + n) / 1048576.0,
+                 wq_blob_bytes_ / 1048576.0);
+        memcpy(wq_map_ + off, src, n);
+        // First run: repack writes the whole blob. Trim every 1 GiB so a model
+        // larger than RAM does not push the machine into the pagefile.
+        if (ram_budget_bytes_ && off + n - wq_last_trim_ > (1ull << 30)) {
+            wq_last_trim_ = off + n;
+            trim_memory(0);
+        }
+        return;
+    }
+    const uint8_t* s = (const uint8_t*)src;
+    while (n) {
+        int c = (int)(off / kWqChunkBytes);
+        if (c >= kWqChunks) fail("weight write %.2f GiB out of range", off / 1073741824.0);
+        uint64_t in = off - (uint64_t)c * kWqChunkBytes;
+        uint64_t take = std::min<uint64_t>(n, kWqChunkBytes - in);
+        uint8_t* dst = (c == 0) ? (uint8_t*)wq_.ptr : (uint8_t*)wqx_[c - 1].ptr;
+        uint64_t cap = (c == 0) ? wq_.size : wqx_[c - 1].size;
+        if (in + take > cap)
+            fail("weight write past chunk %d: in %.2f MB + take %.2f MB > cap %.2f MB",
+                 c, in / 1048576.0, take / 1048576.0, cap / 1048576.0);
+        memcpy(dst + in, s, (size_t)take);
+        s += take;
+        off += take;
+        n -= (size_t)take;
+    }
+}
+
+void Engine::wq_flush() {
+    if (wq_file_mode_) return; // mapping is coherent with the GPU (same pages)
+    vk.flush(wq_);
+    for (int c = 0; c < kWqChunks - 1; c++)
+        if (wqx_[c].mem) vk.flush(wqx_[c]);
+}
+
+void Engine::wq_release() {
+    vk.release(wq_);
+    for (int c = 0; c < kWqChunks - 1; c++)
+        if (wqx_[c].mem) vk.release(wqx_[c]);
+}
+
+void Engine::alloc_buffers() {
+    const int E = cfg.n_embd, F = cfg.n_ff, HD = cfg.head_dim;
+    const bool q35 = caps_.hybrid;
+    const int q_rows = cfg.n_heads * HD;
+    const int kv_rows = cfg.n_kv_heads * HD;
+    // qwen35 attention projects query + gate interleaved in one tensor
+    const int qkv_rows = q35 ? (2 * q_rows + 2 * kv_rows) : (q_rows + 2 * kv_rows);
+    const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
+    const int ssm_gate = q35 ? cfg.ssm_inner : 0;
+    const int M = kPrefillMax; // token rows per batched pass
+    int n_ssm = 0, n_attn = 0, n_conv = 0;
+    for (int i = 0; i < layers_loaded_; i++) {
+        if (kind_[(size_t)i] == LayerKind::SSM) n_ssm++;
+        else if (kind_[(size_t)i] == LayerKind::CONV) n_conv++;
+        else n_attn++;
+    }
+
+    act_off_.X = 0;
+    act_off_.XB = act_off_.X + (uint32_t)M * E;
+    act_off_.QKV = act_off_.XB + (uint32_t)M * E;
+    act_off_.ATTN = act_off_.QKV + (uint32_t)M * qkv_rows;
+    act_off_.RES = act_off_.ATTN + (uint32_t)M * q_rows;
+    act_off_.GU = act_off_.RES + (uint32_t)M * E;
+    act_off_.UP = act_off_.GU + (uint32_t)M * F;
+    act_off_.Q = act_off_.UP + (uint32_t)M * F;
+    act_off_.GATE = act_off_.Q + (uint32_t)M * q_rows;
+    act_off_.SQKV = act_off_.GATE + (uint32_t)M * q_rows;
+    act_off_.SGATE = act_off_.SQKV + (uint32_t)M * ssm_ch;
+    act_off_.SAB = act_off_.SGATE + (uint32_t)M * ssm_gate;
+    act_off_.SCONV = act_off_.SAB + (uint32_t)M * 96;
+    act_off_.SOUT = act_off_.SCONV + (uint32_t)M * ssm_ch;
+    // LFM2 shortconv: [M][3E] projection output (b|c|x) and the [M][E] conv result
+    act_off_.SC_IN = act_off_.SOUT + (uint32_t)M * ssm_gate;
+    act_off_.SC_OUT = act_off_.SC_IN;
+    act_off_.MOE_LOG = act_off_.SC_IN;
+    if (caps_.shortconv) {
+        act_off_.SC_OUT = act_off_.SC_IN + (uint32_t)M * 3u * (uint32_t)E;
+        act_off_.MOE_LOG = act_off_.SC_OUT + (uint32_t)M * (uint32_t)E;
+    }
+    const int n_moe = cfg.n_expert_used * cfg.n_ff_exp;
+    act_off_.MOE_GU = act_off_.MOE_LOG + (uint32_t)std::max(M * cfg.n_expert, 512);
+    act_off_.MOE_UP = act_off_.MOE_GU + (uint32_t)std::max(M * n_moe, 4096);
+    act_off_.MOE_SH = act_off_.MOE_UP + (uint32_t)std::max(M * n_moe, 4096);
+    act_off_.MOE_SHG = act_off_.MOE_SH + (uint32_t)std::max(M * 32, 32);
+    act_off_.MOE_SHU = act_off_.MOE_SHG + (uint32_t)(M * cfg.n_ff_shexp);
+    act_off_.MOE_SHD = act_off_.MOE_SHU + (uint32_t)(M * cfg.n_ff_shexp);
+    act_off_.MOE_DN = act_off_.MOE_SHD + (uint32_t)(M * E);
+    act_off_.MOE_DBG = act_off_.MOE_DN + (uint32_t)(cfg.n_expert_used * E);
+    act_off_.MOE_DNP = act_off_.MOE_DBG + 4u * (uint32_t)E + 2u * (uint32_t)n_moe + 64u +
+                       (uint32_t)n_moe / 4u + (uint32_t)n_moe / 64u + 64u;
+    // grouped down projection writes one partial per (token,slot); a reduce pass
+    // sums the k slots into the residual
+    act_off_.LOGITS = act_off_.MOE_DNP +
+                      (uint32_t)M * (uint32_t)cfg.n_expert_used * (uint32_t)E;
+    act_off_.total = act_off_.LOGITS + (uint32_t)cfg.n_vocab + 512; // + scratch for self-tests
+    // LFM2 shortconv state: (l_cache - 1) previous values per channel and conv layer
+    const uint32_t sc_state_floats =
+        caps_.shortconv
+            ? (uint32_t)n_conv * (uint32_t)E * (uint32_t)std::max(0, cfg.shortconv - 1)
+            : 0u;
+    act_off_.SC_STATE = act_off_.total;
+    act_off_.total += sc_state_floats;
+    if (getenv("AULTRAI_X_TRACE")) { // per-layer residual dump for prefill==decode checks
+        act_off_.TRACE = act_off_.total;
+        act_off_.total += (uint32_t)(cfg.n_layers + 1) * (uint32_t)E;
+        act_off_.total += (uint32_t)cfg.n_expert + 64; // router logits of the last token
+    }
+    logi("[act] X %u XB %u QKV %u Q %u GATE %u ATTN %u RES %u | SQKV %u SGATE %u SAB %u SCONV %u "
+         "SOUT %u | MOE_LOG %u GU %u UP %u total %u",
+         act_off_.X, act_off_.XB, act_off_.QKV, act_off_.Q, act_off_.GATE, act_off_.ATTN,
+         act_off_.RES, act_off_.SQKV, act_off_.SGATE, act_off_.SAB, act_off_.SCONV, act_off_.SOUT,
+         act_off_.MOE_LOG, act_off_.MOE_GU, act_off_.MOE_UP, act_off_.total);
+    if (has_mtp_) {
+        act_off_.MTP_IN = act_off_.total;
+        act_off_.MTP_EMB = act_off_.MTP_IN + 2u * (uint32_t)E;
+        act_off_.MTP_H = act_off_.MTP_EMB + (uint32_t)E;
+        act_off_.MTP_X = act_off_.MTP_H + (uint32_t)E;
+        act_off_.MTP_HB = act_off_.MTP_X + (uint32_t)E;
+        act_off_.MTP_LOGITS = act_off_.MTP_HB + (uint32_t)kPrefillMax * (uint32_t)E;
+        act_off_.SPEC_LOGITS = act_off_.MTP_LOGITS + (uint32_t)cfg.n_vocab + 8;
+        // one row of target logits per verified token (pending + drafts)
+        act_off_.total = act_off_.SPEC_LOGITS + (uint32_t)spec_vm_ * (uint32_t)cfg.n_vocab;
+    }
+
+    // weight blob sizes: Q4_K may stay 4-bit (native kernels), everything else is Q8_0
+    uint64_t q8_bytes = 0, s_bytes = 0;
+    {
+        auto add = [&](const std::string& name, bool force_q8, uint32_t rows_mul = 1,
+                       bool compact = false) {
+            const GGUFTensor* tt = gguf.find(name);
+            if (!tt) return;
+            // 1-D tensors (e.g. ffn_gate_inp_shexp) have ne.size() == 1 -> one row
+            const uint64_t rows = (uint64_t)(tt->ne.size() > 1 ? tt->ne[1] : 1) * rows_mul,
+                           cols = tt->ne[0];
+            if (compact && (tt->type == 18 || tt->type == 21)) {
+                const uint64_t nblk = cols / 256;
+                q8_bytes += rows * nblk * 96;
+                wsc_bytes_ += rows * nblk * (tt->type == 18 ? 8u : 16u);
+                return;
+            }
+            if (native_q4k_ && !force_q8 && native_row_bytes(tt->type) && (cols % 256) == 0 &&
+                (tt->type != 14 || cfg.n_expert) &&
+                // IQ4_XS GEMM is a 32-token kernel: keep the (bulky) expert tensors
+                // native (batched MoE kernels take any M) but expand the few dense
+                // ones to Q8_0 so prefill uses the fast multi-token GEMM.
+                (tt->type != 23 || rows_mul > 1)) {
+                q8_bytes += rows * (cols / 256) * native_row_bytes(tt->type);
+                if (tt->type == 14) s_bytes += rows * (cols / 256) * 2;
+                return;
+            }
+            q8_bytes += rows * cols;
+            s_bytes += rows * (cols / 32) * 2;
+        };
+        // Q6_K has no GEMM kernel yet, so a Q6_K tensor that the prefill graph runs
+        // through a GEMM has to stay Q8_0 (see docs/ADD_QUANT_FORMAT.md)
+        auto force_wo_q8 = [&](const std::string& pr) {
+            if (caps_.q6k_gemm) return false;
+            const GGUFTensor* tt = gguf.find(pr + "attn_output.weight");
+            return tt && tt->type == 14;
+        };
+        // same rule as the loader: any Q6_K tensor fed to a GEMM must be Q8_0
+        auto fq8 = [&](const std::string& nm) {
+            if (caps_.q6k_gemm) return false;
+            const GGUFTensor* tt = gguf.find(nm);
+            return tt && tt->type == 14;
+        };
+        const bool dnq8 = getenv("AULTRAI_DN_Q8") != nullptr;  // keep in sync with rep_layers() (repack.cpp)
+        for (int i = 0; i < layers_loaded_; i++) {
+            std::string pr = "blk." + std::to_string(i) + ".";
+            const bool is_moe_layer = i < (int)moe_.size() ? moe_[(size_t)i] != 0 : cfg.n_expert != 0;
+            if (kind_[(size_t)i] == LayerKind::SSM) {
+                add(pr + "attn_qkv.weight", fq8(pr + "attn_qkv.weight"));
+                add(pr + "attn_gate.weight", fq8(pr + "attn_gate.weight"));
+                // alpha/beta are tiny and feed softplus/exp: keep them 8-bit
+                if (caps_.ssm_ba) {
+                    add(pr + "ssm_ba.weight", true); // qwen3next: combined [beta|alpha]
+                } else {
+                    add(pr + "ssm_alpha.weight", true);
+                    add(pr + "ssm_beta.weight", true);
+                }
+                add(pr + "ssm_out.weight", fq8(pr + "ssm_out.weight"));
+            } else if (kind_[(size_t)i] == LayerKind::CONV) {
+                // LFM2 shortconv layer: b|c|x projection + the depthwise conv
+                add(pr + "shortconv.in_proj.weight", fq8(pr + "shortconv.in_proj.weight"));
+                add(pr + "shortconv.out_proj.weight", fq8(pr + "shortconv.out_proj.weight"));
+            } else if (q35) {
+                // qwen35: keep every projection in its own format (q/k are Q4_K,
+                // attn_v is Q5_K -> dequantized to Q8_0)
+                add(pr + "attn_q.weight", fq8(pr + "attn_q.weight"));
+                add(pr + "attn_k.weight", fq8(pr + "attn_k.weight"));
+                add(pr + "attn_v.weight", fq8(pr + "attn_v.weight"));
+                add(pr + "attn_output.weight", force_wo_q8(pr));
+            } else if (cfg.n_expert) {
+                // MoE archs (qwen3moe / lfm2moe) keep q/k/v separate. attn_v stays
+                // Q8_0 to match repack.cpp (the prefill GEMM rule).
+                add(pr + "attn_q.weight", fq8(pr + "attn_q.weight"));
+                add(pr + "attn_k.weight", fq8(pr + "attn_k.weight"));
+                add(pr + "attn_v.weight", true);
+                add(pr + "attn_output.weight", force_wo_q8(pr));
+            } else {
+                bool all_q4k = native_q4k_;
+                for (const char* n : {"attn_q.weight", "attn_k.weight", "attn_v.weight"}) {
+                    const GGUFTensor* tt = gguf.find(pr + n);
+                    if (!tt || tt->type != 12) all_q4k = false;
+                }
+                add(pr + "attn_q.weight", !all_q4k);
+                add(pr + "attn_k.weight", !all_q4k);
+                add(pr + "attn_v.weight", !all_q4k);
+                add(pr + "attn_output.weight", false);
+            }
+            if (is_moe_layer) {
+                // MoE layer: router (small, kept 8-bit) + packed expert tensors
+                add(pr + "ffn_gate_inp.weight", true);
+                add(pr + "ffn_gate_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                add(pr + "ffn_up_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
+                if (cfg.n_expert_shared) {
+                    // DeepSeek-style shared expert: one dense FFN + a sigmoid gate
+                    add(pr + "ffn_gate_inp_shexp.weight", true);
+                    add(pr + "ffn_gate_shexp.weight", fq8(pr + "ffn_gate_shexp.weight"));
+                    add(pr + "ffn_up_shexp.weight", fq8(pr + "ffn_up_shexp.weight"));
+                    add(pr + "ffn_down_shexp.weight", fq8(pr + "ffn_down_shexp.weight"));
+                }
+            } else {
+                add(pr + "ffn_gate.weight", false);
+                add(pr + "ffn_up.weight", false);
+                add(pr + "ffn_down.weight", false);
+            }
+        }
+        // The CPU embedding lookup only reads one row per token, so keep token_embd
+        // in its ORIGINAL quantized format (any type) when the lm_head is untied:
+        // saves the whole int8 expansion (~1.2 GB for IQ2_S here).
+        const GGUFTensor* temb = gguf.find("token_embd.weight");
+        const bool emb_raw = gguf.find("output.weight") && temb && ggml_type_block_elems(temb->type) &&
+                             ggml_type_block_bytes(temb->type) &&
+                             (temb->ne[0] % ggml_type_block_elems(temb->type)) == 0;
+        if (emb_raw) {
+            const uint64_t rb = (temb->ne[0] / ggml_type_block_elems(temb->type)) * ggml_type_block_bytes(temb->type);
+            q8_bytes += (temb->ne[1] * rb + 15) & ~(uint64_t)15;
+        } else {
+            add("token_embd.weight", true);
+        }
+        if (has_mtp_) {
+            std::string p = "blk." + std::to_string(cfg.n_layers) + ".";
+            add(p + "attn_q.weight", true);
+            add(p + "attn_k.weight", true);
+            add(p + "attn_v.weight", true);
+            add(p + "attn_output.weight", true);
+            // The MTP block is a *full* decoder layer: in a MoE model it carries the
+            // router + all experts + the shared expert, exactly like a trunk layer.
+            if (cfg.n_expert) {
+                add(p + "ffn_gate_inp.weight", true);
+                add(p + "ffn_gate_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                add(p + "ffn_up_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                add(p + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
+                if (cfg.n_expert_shared) {
+                    add(p + "ffn_gate_inp_shexp.weight", true);
+                    add(p + "ffn_gate_shexp.weight", fq8(p + "ffn_gate_shexp.weight"));
+                    add(p + "ffn_up_shexp.weight", fq8(p + "ffn_up_shexp.weight"));
+                    add(p + "ffn_down_shexp.weight", fq8(p + "ffn_down_shexp.weight"));
+                }
+            } else {
+                add(p + "ffn_gate.weight", true);
+                add(p + "ffn_up.weight", true);
+                add(p + "ffn_down.weight", true);
+            }
+            add(p + "nextn.eh_proj.weight", true);
+        }
+        add("output.weight", getenv("AULTRAI_HEAD_Q8") != nullptr); // native when we have a kernel (raw copy, no requant)
+    }
+
+    // float side: inv_freq + per-layer norms + SSM parameters + output_norm + test scratch
+    uint64_t wf_floats = (uint64_t)(cfg.n_rot / 2);
+    for (int i = 0; i < layers_loaded_; i++) {
+        wf_floats += 2ull * (uint32_t)E;
+        if (kind_[(size_t)i] == LayerKind::SSM)
+            wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
+        else if (kind_[(size_t)i] == LayerKind::CONV)
+            wf_floats += 3ull * (uint64_t)E; // shortconv.conv
+        else
+            wf_floats += (uint64_t)(2 * HD);
+        if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
+            wf_floats += (uint64_t)cfg.n_heads;
+        if (i < (int)moe_.size() && moe_[(size_t)i]) wf_floats += (uint64_t)cfg.n_expert;
+    }
+    const uint64_t out_norm_off = wf_floats;
+    wf_floats += (uint64_t)E;
+    if (has_mtp_) wf_floats += 5ull * (uint64_t)E + 2ull * (uint64_t)HD; // enorm/hnorm/head_norm + attn_norm/ffn_norm + q/k norms
+    test_wf_off_ = (uint32_t)wf_floats;
+    wf_floats += 256; // scratch for self-tests (rope tables)
+    invfreq_off_ = 0;
+    out_norm_ = (uint32_t)out_norm_off;
+
+    logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
+         (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
+         (double)n_attn * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2 / 1048576.0,
+         (double)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 / 1048576.0,
+         act_off_.total * 4.0 / 1048576.0);
+
+    {
+        // 1 % + 64 MiB slack: the estimate sums per-tensor sizes, and rounding
+        // differences (e.g. IQ1_M expert tensors) used to overflow the last chunk
+        // by a few MB, aborting the load of otherwise valid models.
+        q8_bytes += (64ull << 20);
+        // Auto policy: the user gives one number (how much RAM the engine may
+        // use). If the packed weights plus the always-needed buffers fit, load
+        // them normally; otherwise keep them on disk and stream. The KV/state/
+        // activation arenas are counted, so the budget really is the process total.
+        if (auto_memory_) {
+            const uint64_t total = total_phys_bytes();
+            if (ram_budget_bytes_ == 0) {
+                ram_budget_bytes_ = (weight_cache_gb_ > 0) ? ((uint64_t)weight_cache_gb_ << 30)
+                                                           : (total / 2);
+                if (ram_budget_bytes_ < (1ull << 30)) ram_budget_bytes_ = 1ull << 30;
+                if (total && ram_budget_bytes_ > total - (1ull << 30))
+                    ram_budget_bytes_ = total - (1ull << 30);
+            }
+            const uint64_t kv_est = (uint64_t)(n_attn + (has_mtp_ ? 1 : 0)) * cfg.n_kv_heads *
+                                    cfg.ctx * HD * 2 * 2;
+            const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
+            const uint64_t state_est = (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state *
+                                       cfg.ssm_state * 4 * hist;
+            const uint64_t conv_est = (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1) * 4 * hist;
+            const uint64_t non_weight = kv_est + (uint64_t)act_off_.total * 4 + s_bytes +
+                                        (uint64_t)wf_floats * 4 + state_est + conv_est +
+                                        (512ull << 20); // driver/Vulkan margin
+            if (q8_bytes + non_weight <= ram_budget_bytes_) {
+                stream_weights_ = false;
+                logi("[mem] auto: weights %.1f GB + buffers %.1f GB fit the %.1f GB budget -> normal RAM load",
+                     (double)q8_bytes / 1e9, (double)non_weight / 1e9,
+                     (double)ram_budget_bytes_ / 1e9);
+                ram_budget_bytes_ = 0; // nothing to trim, keep the fast path untouched
+            } else {
+                stream_weights_ = true;
+                uint64_t wb = ram_budget_bytes_ > non_weight + (1ull << 30)
+                                  ? ram_budget_bytes_ - non_weight
+                                  : (1ull << 30);
+                weight_cache_gb_ = (int)(wb >> 30);
+                if (weight_cache_gb_ < 1) weight_cache_gb_ = 1;
+                logi("[mem] auto: weights %.1f GB + buffers %.1f GB exceed the %.1f GB budget -> "
+                     "streaming from disk (%.1f GB of weights in RAM)",
+                     (double)q8_bytes / 1e9, (double)non_weight / 1e9,
+                     (double)ram_budget_bytes_ / 1e9, (double)wb / 1e9);
+            }
+        }
+        const uint64_t chunk = kWqChunkBytes;
+        const int nchunks = (int)((q8_bytes + chunk - 1) / chunk);
+        if (nchunks > kWqChunks)
+            fail("weights need %.1f GiB but the engine supports %.0f GiB (Q8_0 blob)",
+                 q8_bytes / 1073741824.0, (double)kWqChunks * 2.0);
+        if (wq_open_cache(q8_bytes, s_bytes, (uint64_t)wf_floats * 4)) {
+            logi("[mem] weight blob: %.2f GiB file-backed (mmap), %d window(s) of %.2f GiB",
+                 q8_bytes / 1073741824.0, nchunks, chunk / 1073741824.0);
+        } else {
+            wq_ = vk.alloc(std::min(q8_bytes, chunk), "wq0");
+            for (int c = 1; c < kWqChunks; c++) {
+                uint64_t sz = (c < nchunks) ? std::min(chunk, q8_bytes - (uint64_t)c * chunk) : 64;
+                char nm[8];
+                snprintf(nm, sizeof(nm), "wq%d", c);
+                wqx_[c - 1] = vk.alloc(sz, nm);
+            }
+            logi("[mem] weight blob: %.2f GiB in %d chunk(s) of %.2f GiB", q8_bytes / 1073741824.0,
+                 nchunks, chunk / 1073741824.0);
+        }
+    }
+    // the scale array had no slack: a model whose estimate comes out a little
+    // short (Ornith's Q6_K lm_head) writes past the buffer and dies with an
+    // access violation during load
+    s_bytes += (4ull << 20);
+    ws_ = vk.alloc(s_bytes, "ws");
+    if (wsc_bytes_) logi("[mem] compact expert side data: %.1f MB", wsc_bytes_ / 1048576.0);
+    wsc_ = vk.alloc(std::max<uint64_t>(wsc_bytes_, 64), "wsc");
+    wf_ = vk.alloc(wf_floats * 4, "wf");
+    act_ = vk.alloc((uint64_t)act_off_.total * 4, "act", true);
+    if (sc_state_floats) { // shortconv state lives at the tail, past the 64 MiB zeroing
+        memset((float*)act_.ptr + act_off_.SC_STATE, 0, (size_t)sc_state_floats * 4);
+        vk.flush(act_);
+    }
+    uint32_t kmax =
+        (uint32_t)std::max(std::max(std::max(E, q_rows), F), std::max(ssm_ch, ssm_gate));
+    kmax = std::max<uint32_t>(kmax, (uint32_t)(cfg.n_expert_used * cfg.n_ff_exp));
+    aq_ = vk.alloc((uint64_t)kPrefillMax * kmax, "aq");
+    asc_ = vk.alloc((uint64_t)kPrefillMax * (kmax / 32) * 2, "asc");
+    asum_ = vk.alloc((uint64_t)kPrefillMax * (kmax / 16) * 4, "asum");
+    af16_ = vk.alloc((uint64_t)kPrefillMax * kmax * 2, "af16");
+    wscratch_ = vk.alloc(64ull << 20, "wscratch"); // 64 MiB fp16 scratch
+    // 0..9 graph; 16..31 single-token MoE routing; 16.. (2*k*M) interleaved
+    // per-token routing for the batched (prefill) MoE path; after that the
+    // expert-grouped map (start[n_exp+1] + cursors[n_exp] + list[M*k]).
+    size_t dyn_u32 = 16u + 2u * (size_t)kPrefillMax * (size_t)std::max(1, cfg.n_expert_used) +
+                           2u * (size_t)cfg.n_expert + 2u +
+                           (size_t)kPrefillMax * (size_t)std::max(1, cfg.n_expert_used) + 64u;
+    const size_t moe_co = dyn_u32;  // compact touched-expert list region
+    // + flat tile worklist at co+512 (count) / co+513..+1024 (descriptors)
+    dyn_u32 += (size_t)cfg.n_expert + 1032u;
+    dyn_ = vk.alloc((uint64_t)dyn_u32 * 4u, "dyn", true);
+    memset(dyn_.ptr, 0, dyn_u32 * 4);
+    ((uint32_t*)dyn_.ptr)[5] = (uint32_t)moe_co;  // grouped kernels read this
+    vk.flush(dyn_);
+    iq3_grid_ = vk.alloc(512 * 4, "iq3g");
+    memcpy(iq3_grid_.ptr, kIq3sGrid, 512 * 4);
+    vk.flush(iq3_grid_);
+    iq3xxs_tbl_ = vk.alloc(sizeof(kIq3xxsTbl), "iq3x");
+    memcpy(iq3xxs_tbl_.ptr, kIq3xxsTbl, sizeof(kIq3xxsTbl));
+    vk.flush(iq3xxs_tbl_);
+    uint64_t kv_bytes = (uint64_t)(n_attn + (has_mtp_ ? 1 : 0)) * cfg.n_kv_heads * cfg.ctx * HD * 2;
+    kc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "kc");
+    vc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "vc");
+
+    // Recurrent state, slot 0 = the running state. On MTP builds the spec verify
+    // pass also keeps one copy per verified row (history[k] = state after k rows),
+    // so a rejected draft rolls back with one device copy instead of replaying the
+    // accepted prefix through the whole graph.
+    const uint64_t state_floats = (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state;
+    const uint64_t conv_floats = (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1);
+    const uint64_t hist_slots = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
+    ssm_hist_stride_ = (uint32_t)state_floats;
+    conv_hist_stride_ = (uint32_t)conv_floats;
+    if (state_floats) {
+        ssm_state_ = vk.alloc(state_floats * 4ull * hist_slots, "ssmst");
+        memset(ssm_state_.ptr, 0, (size_t)ssm_state_.size);
+        vk.flush(ssm_state_);
+    }
+    if (conv_floats) {
+        ssm_conv_ = vk.alloc(conv_floats * 4ull * hist_slots, "ssmc");
+        memset(ssm_conv_.ptr, 0, (size_t)ssm_conv_.size);
+        vk.flush(ssm_conv_);
+    }
+}
+
+} // namespace aul

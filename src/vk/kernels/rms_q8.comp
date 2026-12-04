@@ -1,0 +1,112 @@
+#version 450
+// Fused residual-add + RMSNorm + Q8_0 activation quantizer (one dispatch).
+// Decode is ~1000 dispatches/token and every dispatch costs a pipeline barrier
+// (~40-70 us measured via skip-env deltas, 2026-10-31: dec_budget.py on Distill);
+// merging the (add, rmsnorm, quantize) triple that ends every block removes 2
+// dispatches per layer (~123 per decode step on 41 layers).
+//
+// Bit-exactness rule: all arithmetic mirrors rmsnorm.comp + quantize_q8_0.comp
+// op-for-op (same accumulation strides, same 32-lane block layout, same shared
+// sb/words staging). X is written back first (like add_batch did), then the
+// quant path recomputes act* rstd * w exactly as rmsnorm would write XB.
+// PC: in_off, out_off, w_off, n, rows, eps_bits, res_off, flags(bit0 = add res)
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;
+    uint out_off;
+    uint w_off;
+    uint n;         // row length (multiple of 64)
+    uint rows;      // M
+    uint eps_bits;
+    uint res_off;   // only used when flags bit0 set
+    uint flags;
+} pc;
+
+shared int sb[64];
+shared uint words[16];
+
+float max32(float v) {
+    v = max(v, subgroupShuffleXor(v, 1u));
+    v = max(v, subgroupShuffleXor(v, 2u));
+    v = max(v, subgroupShuffleXor(v, 4u));
+    v = max(v, subgroupShuffleXor(v, 8u));
+    v = max(v, subgroupShuffleXor(v, 16u));
+    return v;
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    const uint lane = gl_LocalInvocationID.x;
+    // add_batch only touched rows < dyn[4] (partial chunk tail rows keep their
+    // old X); mirror that gate byte-for-byte.
+    const bool has_res = (pc.flags & 1u) != 0u && row < dyn[4];
+    float eps = uintBitsToFloat(pc.eps_bits);
+    uint base = pc.in_off + row * pc.n;
+    uint rbase = pc.res_off + row * pc.n;
+
+    float ss = 0.0;
+    for (uint i = lane; i < pc.n; i += 64u) {
+        float v = act[base + i];
+        if (has_res) {
+            v = v + act[rbase + i];      // add_batch: act[d] += act[src...]
+            act[base + i] = v;
+        }
+        ss += v * v;                     // rmsnorm.comp stride-64 accumulation
+    }
+    ss = subgroupAdd(ss);
+    float rstd = inversesqrt(ss / float(pc.n) + eps);
+
+    const uint half_ = lane >> 5u;
+    const uint li = lane & 31u;
+    const uint nbp = pc.n / 64u;         // 64-float block-pairs per row
+    for (uint bp = 0u; bp < nbp; bp++) {
+        uint idx_lin = row * pc.n + bp * 64u + half_ * 32u + li;
+        float xr = act[base + bp * 64u + half_ * 32u + li];
+        float x = xr * rstd * wf[pc.w_off + bp * 64u + half_ * 32u + li];
+        act[pc.out_off + idx_lin] = x;
+
+        float amax = max32(abs(x));
+        float d = amax / 127.0;
+        float id = (d > 0.0) ? (1.0 / d) : 0.0;
+        int q = int(round(clamp(x * id, -127.0, 127.0)));
+        sb[lane] = q;
+        uint blk_lin = idx_lin >> 5u;
+        if (li == 0u) asc[blk_lin] = float16_t(d);
+
+        int s16 = q;
+        s16 += int(subgroupShuffleXor(s16, 1u));
+        s16 += int(subgroupShuffleXor(s16, 2u));
+        s16 += int(subgroupShuffleXor(s16, 4u));
+        s16 += int(subgroupShuffleXor(s16, 8u));
+        if ((li & 15u) == 0u) asum[idx_lin >> 4u] = s16;
+        barrier();
+
+        if (li < 8u) {
+            uint b = half_ * 32u + li * 4u;
+            uint w = (uint(uint(sb[b]) & 0xFFu)) | ((uint(sb[b + 1u]) & 0xFFu) << 8u) |
+                     ((uint(sb[b + 2u]) & 0xFFu) << 16u) | ((uint(sb[b + 3u]) & 0xFFu) << 24u);
+            words[half_ * 8u + li] = w;
+        }
+        barrier();
+
+        if (li < 2u) {
+            uint wbase = half_ * 8u + li * 4u;
+            aq[blk_lin * 2u + li] =
+                uvec4(words[wbase], words[wbase + 1u], words[wbase + 2u], words[wbase + 3u]);
+        }
+    }
+}

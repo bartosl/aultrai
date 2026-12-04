@@ -1,0 +1,301 @@
+<p align="center">
+  <img src="banner.svg" alt="Aultrai Engine" width="860">
+</p>
+
+<p align="center">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square">
+  <img alt="vulkan" src="https://img.shields.io/badge/Vulkan-1.3%2B-AC162C?style=flat-square">
+  <img alt="c++" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square">
+</p>
+
+# Aultrai Engine
+
+A **Vulkan compute LLM runtime** built for the case where the model does not fit
+in RAM: weights can stay **on disk and stream through the GPU**, layers can be
+split between GPU and CPU, and the whole runtime is **one native executable**
+with no Python, no framework and no external inference library.
+
+> **No model files are included.** Bring your own GGUF (see
+> [models/README.md](models/README.md)). The engine is a runtime, not a model
+> downloader.
+
+---
+
+## Contents
+
+- [Why this exists](#why-this-exists)
+- [Quick start](#quick-start)
+- [Build](#build)
+- [Run](#run)
+- [CLI](#cli)
+- [HTTP API](#http-api)
+- [Big models: weights on disk](#big-models-weights-on-disk)
+- [Supported models](#supported-models)
+- [Tests](#tests)
+- [Troubleshooting](#troubleshooting)
+- [Project layout](#project-layout)
+- [Roadmap](#roadmap)
+- [License](#license)
+
+---
+
+## Why this exists
+
+Most local LLM runtimes assume the model fits comfortably in VRAM or RAM.
+This one is designed around the opposite case:
+
+- **Weights on disk.** The model is packed into a native `.aultrai` blob next
+  to the GGUF, memory-mapped, and imported into Vulkan with
+  `VK_EXT_external_memory_host`. The GPU reads OS page cache directly — no
+  copy into VRAM. A RAM budget (`--cache-gb`) keeps the working set in check.
+- **It decides automatically.** `--auto-memory` checks whether weights + KV +
+  state fit the budget; if they do, it takes the fast in-memory path, otherwise
+  it streams from disk.
+- **Partial loading.** `--layers N` loads only the first N layers.
+- **Per-layer GPU/CPU split.** Vulkan compute for the layers that fit,
+  AVX-512 VNNI CPU kernels for the rest.
+- **Native quantized kernels.** Q8_0, Q4_K, Q5_K, Q6_K and IQ1/IQ2/IQ3
+  variants have dedicated GEMV/GEMM shaders; F16 cooperative matrices and
+  DP4A are used where available.
+- **One process.** OpenAI-compatible API, SSE streaming, `/metrics` and an
+  embedded web chat UI ship in the same binary.
+
+The engine is **experimental**: model coverage and performance are still being
+improved. Absolute measurements are in [PERFORMANCE.md](PERFORMANCE.md).
+
+---
+
+## Quick start
+
+```bat
+:: 1) build (needs Visual Studio Build Tools + Vulkan SDK, see below)
+build.bat
+
+:: 2) look at a model before loading it
+aultrai.exe --info --model C:\models\Qwen3-8B-Q4_K_M.gguf
+
+:: 3) serve it: web UI at http://127.0.0.1:8080/ , API at /v1
+aultrai.exe --serve --port 8080 --model C:\models\Qwen3-8B-Q4_K_M.gguf
+```
+
+That is the whole setup. There is no configuration file, no service to install,
+and no Python at runtime.
+
+### Web UI
+
+<p align="center">
+  <img src="docs/webui.png" alt="Aultrai web UI" width="900">
+</p>
+
+The engine serves its own UI at `/` — no separate web server. The interface is
+available in **English and Slovak** (toggle in the header) and stores
+conversations locally in the browser.
+
+---
+
+## Build
+
+### Requirements
+
+| Requirement | Notes |
+|---|---|
+| Windows 10/11 x64 | Primary target. Linux/macOS work is welcome. |
+| Visual Studio 2022 Build Tools | C++ workload, `cl.exe`, Windows SDK |
+| Vulkan SDK 1.3+ | `glslc.exe`, `vulkan-1.lib`, headers. Set `VULKAN_SDK`. |
+| Python 3.10+ | Build time only: shader embedding + web UI bundling |
+
+### Build
+
+```bat
+build.bat
+```
+
+What it does:
+
+1. compiles every `src\vk\kernels\*.comp` with `glslc` to SPIR-V,
+2. embeds the SPIR-V into `build\shaders_spv.h`,
+3. bundles `web\` into `src\server\webui_html.h`,
+4. compiles the C++20 sources and links `aultrai.exe`.
+
+If the Vulkan SDK is not found automatically:
+
+```bat
+set VULKAN_SDK=C:\VulkanSDK\1.3.296.0
+build.bat
+```
+
+The Vulkan test harness builds separately:
+
+```bat
+tests\vk\build_vk.bat
+```
+
+---
+
+## Run
+
+### Server + web UI
+
+```bat
+aultrai.exe --serve --port 8080 --model C:\models\Qwen3-8B-Q4_K_M.gguf
+```
+
+- Web UI: `http://127.0.0.1:8080/`
+- OpenAI base URL: `http://127.0.0.1:8080/v1`
+- Metrics: `http://127.0.0.1:8080/metrics`
+
+### One-shot commands
+
+```bat
+aultrai.exe --info --model model.gguf
+aultrai.exe --list-models
+aultrai.exe --bench-prefill --pp 512 --runs 3 --model model.gguf
+aultrai.exe --test-prefill "hello world" --model model.gguf
+aultrai.exe --selftest --model model.gguf
+```
+
+---
+
+## CLI
+
+| Flag | Meaning |
+|---|---|
+| `--model PATH` | GGUF model to load |
+| `--serve` | start the HTTP server + web UI |
+| `--port N` | server port (default 8080) |
+| `--host ADDR` | bind address (default `127.0.0.1`) |
+| `--ctx N` | context length |
+| `--layers N` | load only the first N layers |
+| `--auto-memory` | choose in-memory vs disk streaming automatically |
+| `--cache-gb N` | RAM budget for the weight cache (`0` = half of RAM) |
+| `--stream-weights` | force disk streaming (`--weights-on-disk` alias) |
+| `--ram-budget N` | hard RAM budget in GB |
+| `--mtp` / `--no-mtp` | enable/disable MTP speculative decoding |
+| `--layers` `--profile` | partial load, per-dispatch timings |
+| `--selftest` | kernel checks against CPU references |
+| `--bench-prefill` | prefill throughput |
+| `--test-prefill TEXT` | batched prefill vs token-by-token parity |
+
+Run `aultrai.exe --help` for the full list.
+
+---
+
+## HTTP API
+
+OpenAI-compatible chat completions:
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "content-type: application/json" \
+  -d '{
+    "model": "aultrai",
+    "messages": [{"role": "user", "content": "Ahoj, ako sa mas?"}],
+    "temperature": 0.7
+  }'
+```
+
+Streaming uses the same endpoint with `"stream": true` (SSE).
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/v1/chat/completions` | chat (JSON and SSE) |
+| GET | `/v1/models` | model list |
+| GET | `/metrics` | counters and timings |
+| GET | `/` | embedded web UI |
+
+---
+
+## Big models: weights on disk
+
+When a model does not fit the RAM budget, the engine keeps the packed weights in
+a file and streams pages on demand.
+
+```bat
+aultrai.exe --serve --auto-memory --cache-gb 24 --ctx 32768 --model big.gguf
+```
+
+How it works:
+
+1. First start writes `<model>.gguf.aultrai` (packed weights, roughly model
+   size). Later starts reuse it; a partial write is never treated as valid.
+2. The file is memory-mapped (`CreateFileMapping` / `MapViewOfFile`) and
+   imported into Vulkan in 2 GiB windows via `VK_EXT_external_memory_host`.
+3. Windows keeps only the touched pages resident. The engine sets memory
+   priority to low and trims its working set when the budget is exceeded.
+   Evicted pages are read back from disk on the next use.
+
+Trade-off: the first pass and every cache miss are slower, but the model runs.
+Details and tunables: [docs/BIG_MODELS.md](docs/BIG_MODELS.md).
+
+---
+
+## Supported models
+
+| Family | GGUF architecture | Notes |
+|---|---|---|
+| Qwen3 dense | `qwen3` | GQA, full attention |
+| Qwen3 MoE | `qwen3moe` | routed experts |
+| Qwen3-Next | `qwen3next` | hybrid SSM + attention |
+| Qwen3.5 | `qwen35` | SSM layers, partial support |
+| Qwen3.5 MoE | `qwen35moe` | hybrid, separate alpha/beta |
+| LFM2.5 | `lfm2moe` | shortconv + attention |
+| Flint-style | `flint` | dense + 256-expert MoE |
+
+Quantization: Q8_0, Q4_K/Q6_K family, IQ1/IQ2/IQ3 variants, F16.
+Run `aultrai.exe --info --model file.gguf` to see what the engine read before
+any weights are allocated. More in [models/README.md](models/README.md).
+
+---
+
+## Tests
+
+All model-level tests need a real GGUF file (no model is bundled):
+
+```bat
+aultrai.exe --selftest --model model.gguf
+aultrai.exe --test-prefill "hello world" --model model.gguf
+tests\vk\build_vk.bat && build\vk\vk_main.exe
+```
+
+The Vk harness runs GEMM/attention/SSM/elementwise cases with its own tiny
+Vulkan context. See [docs/TESTING.md](docs/TESTING.md).
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `glslc not found` | Set `VULKAN_SDK` to a Vulkan SDK 1.3+ install and rebuild |
+| `Cannot open model file` | Pass `--model` with a path to an existing `.gguf` |
+| `Missing tensor ...` | Architecture not supported yet; check `--info` output |
+| Out of memory | Use `--auto-memory --cache-gb N` (disk streaming) or `--layers N` |
+| Slow first token on big model | Expected in streaming mode: page cache is cold |
+| `VkResult -4` / driver reset | Reduce budget/context; avoid forcing atypical driver paths |
+
+---
+
+## Project layout
+
+```
+src/            engine core: GGUF, tokenizer, sampler, model graph, CLI
+src/vk/         Vulkan context, buffers, 130 compute kernels (.comp)
+src/server/     HTTP server, OpenAI routes, web UI bundle
+tests/vk/       Vulkan test harness
+web/            web chat UI sources
+tools/          build helpers (SPIR-V embed, web UI bundle)
+docs/           kernel ABI, adding architectures, big models, testing
+```
+
+## Roadmap
+
+1. Cooperative-matrix flash-attention prefill.
+2. Faster cold start (repack + mapping).
+3. Linux and macOS (MoltenVK) builds.
+4. More architectures and quantization formats.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Third-party components:
+[THIRD_PARTY.md](THIRD_PARTY.md). Model files keep their own licenses.

@@ -1,0 +1,259 @@
+// Pipeline registry: per-format kernel selection + pipeline creation.
+#include "model.h"
+#include "model/internal.h"
+#include <cstdlib>
+
+namespace aul {
+// Expert GEMV pipeline for one token: the format decides the kernel.
+VkPipeline Engine::moe_pipe_batch(uint8_t fmt) const {
+    switch (fmt) {
+        case 1: return p_gemv_q4k_moe_b_;
+        case 4: return p_gemv_q6k_moe_b_;
+        case 20: return p_gemv_iq3xxs_c_moe_b_;
+        case 22: return p_gemv_iq3s_c_moe_b_;
+        case 7: return p_gemv_iq2xxs_moe_b_;   // IQ2_XXS native (80 B blocks)
+        case 5: return p_gemv_iq4xs_moe_b_;    // IQ4_XS native (144 B blocks)
+        default: return p_gemv_q8_moe_b_;
+    }
+}
+
+VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
+    switch (fmt) {
+        case 1: return p_gemv_q4k_moe_;    // Q4_K
+        case 4: return p_gemv_q6k_moe_;    // Q6_K
+        case 6: return p_gemv_iq3xxs_moe_; // IQ3_XXS (128 B blocks)
+        case 3: return p_gemv_iq3s_moe_;   // IQ3_S   (128 B blocks)
+        case 20: return p_gemv_iq3xxs_c_moe_; // IQ3_XXS compact (96 B + side)
+        case 22: return p_gemv_iq3s_c_moe_;   // IQ3_S compact
+        case 5: return p_gemv_iq4xs_moe_;     // IQ4_XS native (144 B blocks)
+        default: return p_gemv_q8_moe_;    // Q8_0 / requantised
+    }
+}
+
+VkPipeline Engine::gemv_pipe(uint8_t fmt) const {
+    switch (fmt) {
+        case 7: return p_gemv_iq2xxs_;
+        case 8: return p_gemv_iq2xs_;
+        case 9: return p_gemv_iq2s_;
+        case 10: return p_gemv_q2k_;
+        case 11: return p_gemv_iq1s_;
+        case 12: return p_gemv_iq1m_;
+        case 6: return p_gemv_iq3xxs_;
+        case 5: return p_gemv_iq4xs_;
+        case 4: return p_gemv_q6k_;
+        case 3: return p_gemv_iq3_;
+        case 2: return p_gemv_q5k_;
+        case 1: return p_gemv_q4k_;
+        default: return p_gemv_;
+    }
+}
+
+VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
+    if (narrow_gemm_ && fmt < 16 && p_gemm_n2_[fmt] != VK_NULL_HANDLE) return p_gemm_n2_[fmt];
+    switch (fmt) {
+        case 0: return p_gemm_; // Q8_0 batch GEMV (its push-constant layout differs,
+                                // but gemm() fills the matching one)
+        case 7: return p_gemm_iq2xxs_;
+        case 8: return p_gemm_iq2xs_;
+        case 9: return p_gemm_iq2s_;
+        case 10: return p_gemm_q2k_;
+        case 11: return p_gemm_iq1s_;
+        case 12: return p_gemm_iq1m_;
+        case 6: return p_gemm_iq3xxs_;
+        case 5: return p_gemm_iq4xs_;
+        case 3: return p_gemm_iq3_;
+        case 2: return p_gemm_q5k_;
+        case 4: return p_gemm_q6k_;
+        default: return p_gemm_q4k_;
+    }
+}
+
+void Engine::create_pipelines() {
+    p_gemv_ = vk.make_pipeline("gemv_q8_0", 32);
+    p_quant_ = vk.make_pipeline("quantize_q8_0", 32);
+    p_rms_q8_ = vk.make_pipeline("rms_q8", 32);
+    p_moe_q8_m8_ = vk.make_pipeline("moe_gemm_q8_m8", 32);
+    p_rms_ = vk.make_pipeline("rmsnorm", 32);
+    p_rope_ = vk.make_pipeline("rope", 32);
+    p_kvstore_ = vk.make_pipeline("kv_store", 32);
+    p_attn_ = vk.make_pipeline("attn_decode", 32);
+    p_swiglu_ = vk.make_pipeline("swiglu", 32);
+    p_add_ = vk.make_pipeline("add", 32);
+    p_argmax_ = vk.make_pipeline("argmax", 32);
+    p_gemm_ = vk.make_pipeline("gemm_q8_0", 32);
+    p_gemv_q4k_ = vk.make_pipeline("gemv_q4k", 32);
+    p_gemv_q4k_m_ = vk.make_pipeline("gemv_q4k_m", 32);
+    p_gemv_q6k_m_ = vk.make_pipeline("gemv_q6k_m", 32);
+    p_gemv_q6k_ = vk.make_pipeline("gemv_q6k", 32);
+    p_gemm_q4k_ = vk.make_pipeline("gemm_q4k", 32);
+    coopmat_ = vk.coopmat;
+    if (coopmat_) {
+        p_gemm_q6k_cm_ = vk.make_pipeline("gemm_q6k_cm", 32);
+        p_cvt_q8_f16_ = vk.make_pipeline("q8_to_f16", 32);
+        p_q6k_to_f16_ = vk.make_pipeline("q6k_to_f16_rows", 32);
+        p_q4k_to_f16_ = vk.make_pipeline("q4k_to_f16_rows", 32);
+        p_q8w_to_f16_ = vk.make_pipeline("q8w_to_f16_rows", 32);
+        p_gemm_f16_cm_ = vk.make_pipeline("gemm_f16_cm", 32);
+        // BM=128 tile arm (halves dense weight re-passes; bit-identical order).
+        // A/B default OFF until the model bench confirms the micro win.
+        if (getenv("AULTRAI_F16_BM128"))
+            p_gemm_f16_cm128_ = vk.make_pipeline("gemm_f16_cm128", 32);
+        // D3' tile arms. Default is "auto" (per-shape rule, measured +5-8 %);
+        // AULTRAI_DENSE_TILE=off restores the old BM=64/BN=64 kernel.
+        const char* tile = getenv("AULTRAI_DENSE_TILE");
+        if (!tile) tile = "auto";
+        if (strcmp(tile, "off")) {
+            if (!strcmp(tile, "bn128") || !strcmp(tile, "auto"))
+                p_gemm_f16_cm_bn128_ = vk.make_pipeline("gemm_f16_cm_bn128", 32);
+            if (!strcmp(tile, "bk64") || !strcmp(tile, "auto"))
+                p_gemm_f16_cm_bk64_ = vk.make_pipeline("gemm_f16_cm_bk64", 32);
+            if (!strcmp(tile, "v16") || !strcmp(tile, "auto"))
+                p_gemm_f16_cm_v16_ = vk.make_pipeline("gemm_f16_cm_v16", 32);
+            if (!strcmp(tile, "bn128v16") || !strcmp(tile, "auto"))
+                p_gemm_f16_cm_bn128v16_ = vk.make_pipeline("gemm_f16_cm_bn128v16", 32);
+            if (strcmp(tile, "bn128") && strcmp(tile, "bk64") && strcmp(tile, "auto") &&
+                strcmp(tile, "v16") && strcmp(tile, "bn128v16") && strcmp(tile, "off"))
+                logi("[cm] unknown AULTRAI_DENSE_TILE '%s' (off|bn128|bk64|v16|bn128v16|auto)", tile);
+        }
+    }
+    p_gemv_q5k_ = vk.make_pipeline("gemv_q5k", 32);
+    // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg (AULTRAI_GEMV_R8=1).
+    if (getenv("AULTRAI_GEMV_R8"))
+        p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
+    p_gemv_iq3_ = vk.make_pipeline("gemv_iq3_s", 32);
+    p_gemm_iq3_ = vk.make_pipeline("gemm_iq3_s", 32);
+    p_gemv_iq4xs_ = vk.make_pipeline("gemv_iq4xs", 32);
+    p_gemm_iq4xs_ = vk.make_pipeline("gemm_iq4xs", 32);
+    p_gemv_iq3xxs_ = vk.make_pipeline("gemv_iq3xxs", 32);
+    p_gemm_iq3xxs_ = vk.make_pipeline("gemm_iq3xxs", 32);
+    p_gemv_iq2xxs_ = vk.make_pipeline("gemv_iq2xxs", 32);
+    p_gemm_iq2xxs_ = vk.make_pipeline("gemm_iq2xxs", 32);
+    p_gemv_iq2xs_ = vk.make_pipeline("gemv_iq2xs", 32);
+    p_gemm_iq2xs_ = vk.make_pipeline("gemm_iq2xs", 32);
+    p_gemv_iq1m_ = vk.make_pipeline("gemv_iq1m", 32);
+    p_gemm_iq1m_ = vk.make_pipeline("gemm_iq1m", 32);
+    p_gemv_iq1s_ = vk.make_pipeline("gemv_iq1s", 32);
+    p_gemm_iq1s_ = vk.make_pipeline("gemm_iq1s", 32);
+    p_gemv_q2k_ = vk.make_pipeline("gemv_q2k", 32);
+    p_gemm_q2k_ = vk.make_pipeline("gemm_q2k", 32);
+    p_gemm_n2_[10] = vk.make_pipeline("gemm_q2k_n2", 32);
+    p_gemm_n2_[0] = vk.make_pipeline("gemm_q8_0_n2", 32);
+    p_gemm_n2_[1] = vk.make_pipeline("gemm_q4k_n2", 32);
+    p_gemm_n2_[2] = vk.make_pipeline("gemm_q5k_n2", 32);
+    p_gemm_n2_[3] = vk.make_pipeline("gemm_iq3_s_n2", 32);
+    p_gemm_n2_[5] = vk.make_pipeline("gemm_iq4xs_n2", 32);
+    p_gemm_n2_[6] = vk.make_pipeline("gemm_iq3xxs_n2", 32);
+    p_gemm_n2_[7] = vk.make_pipeline("gemm_iq2xxs_n2", 32);
+    p_gemm_n2_[8] = vk.make_pipeline("gemm_iq2xs_n2", 32);
+    p_gemm_n2_[9] = vk.make_pipeline("gemm_iq2s_n2", 32);
+    p_gemv_iq2s_ = vk.make_pipeline("gemv_iq2s", 32);
+    p_gemm_iq2s_ = vk.make_pipeline("gemm_iq2s", 32);
+    p_rms_heads_ = vk.make_pipeline("rmsnorm_heads", 32);
+    p_rms_last_ = vk.make_pipeline("rmsnorm_last", 32);
+    p_rope_b_ = vk.make_pipeline("rope_batch", 32);
+    p_kvstore_b_ = vk.make_pipeline("kv_store_batch", 32);
+    p_attn_pre_ = vk.make_pipeline("attn_prefill", 32);
+    p_attn_pre2_ = vk.make_pipeline("attn_prefill2", 32);
+    p_swiglu_b_ = vk.make_pipeline("swiglu_batch", 32);
+    p_add_b_ = vk.make_pipeline("add_batch", 32);
+    p_copyf_ = vk.make_pipeline("copyf", 32);
+        p_trace_x_ = vk.make_pipeline("trace_x", 32);
+    p_shexp_ = vk.make_pipeline("shexp_scale", 32);
+    p_shexp_b_ = vk.make_pipeline("shexp_scale_b", 32);
+    p_dbgraw_ = vk.make_pipeline("dbgraw", 32);
+    if (cfg.n_expert) {
+        p_gemv_q4k_moe_ = vk.make_pipeline("gemv_q4k_moe", 32);
+        p_gemv_iq3xxs_moe_ = vk.make_pipeline("gemv_iq3xxs_moe", 32);
+        p_gemv_iq3s_moe_ = vk.make_pipeline("gemv_iq3_s_moe", 32);
+        p_gemv_iq3xxs_c_moe_ = vk.make_pipeline("gemv_iq3xxs_c_moe", 32);
+        p_gemv_iq3s_c_moe_ = vk.make_pipeline("gemv_iq3_s_c_moe", 32);
+        p_gemv_q6k_moe_ = vk.make_pipeline("gemv_q6k_moe", 32);
+        p_gemv_q8_moe_ = vk.make_pipeline("gemv_q8_moe", 32);
+        p_moe_route_ = vk.make_pipeline("moe_route", 32);
+        p_moe_reduce_ = vk.make_pipeline("moe_reduce", 32);
+        p_gemv_q4k_moe_b_ = vk.make_pipeline("gemv_q4k_moe_b", 32);
+        p_gemv_q6k_moe_b_ = vk.make_pipeline("gemv_q6k_moe_b", 32);
+        p_gemv_q8_moe_b_ = vk.make_pipeline("gemv_q8_moe_b", 32);
+        p_gemv_iq3xxs_c_moe_b_ = vk.make_pipeline("gemv_iq3xxs_c_moe_b", 32);
+        p_gemv_iq3s_c_moe_b_ = vk.make_pipeline("gemv_iq3_s_c_moe_b", 32);
+        p_gemv_iq2xxs_moe_b_ = vk.make_pipeline("gemv_iq2xxs_moe_b", 32);
+        p_gemv_iq4xs_moe_ = vk.make_pipeline("gemv_iq4xs_moe", 32);
+        p_gemv_iq4xs_moe_b_ = vk.make_pipeline("gemv_iq4xs_moe_b", 32);
+        p_gemm_q6k_ = vk.make_pipeline("gemm_q6k", 32);
+        p_gemm_iq2xxs_moe_g_ = vk.make_pipeline("gemm_iq2xxs_moe_g", 32);
+        p_gemm_q4k_moe_g_ = vk.make_pipeline("gemm_q4k_moe_g", 32);
+        if (coopmat_) p_moe_q4k_cm_ = vk.make_pipeline("moe_gemm_q4k_cm", 32);
+        if (coopmat_) p_moe_q6k_cm_ = vk.make_pipeline("moe_gemm_q6k_cm", 32);
+        // skew-split (z-dim chunks of 16 entries): default ON since 2026-10-31 —
+        // measured with Q4_K down routed through it: pp512 3150 ms -> 2350 ms
+        // (160 -> 215 t/s, Distill). Whole-expert workgroups serialized hot
+        // experts (60-128 tokens) while the GPU drained; AULTRAI_MOE_NO_SPLITZ=1
+        // restores the cm-only arm for A/B.
+        if (coopmat_ && !getenv("AULTRAI_MOE_NO_SPLITZ")) {
+            p_moe_q4k_cmz_ = vk.make_pipeline("moe_gemm_q4k_cmz", 32);
+            p_moe_q6k_cmz_ = vk.make_pipeline("moe_gemm_q6k_cmz", 32);
+        }
+        // dp4a MoE arm (see dp4a_bench): default ON wherever int8 dot exists.
+        // AULTRAI_MOE_NO_M8=1 falls back to the coopmat path.
+        if (vk.int8dot && !getenv("AULTRAI_MOE_NO_M8")) {
+            p_moe_q4k_m8_ = vk.make_pipeline("moe_gemm_q4k_m8", 32);
+            p_moe_q6k_m8_ = vk.make_pipeline("moe_gemm_q6k_m8", 32);
+            // LDS activation-staging arm for gate/up. DEFAULT ON since 2026-11-02:
+            // interleaved A/B (bench/prefill_arm_ab.ps1, 5 rounds x 8 runs,
+            // steady = last 3) gave pp512 202 -> 216 t/s, +3.2..+10.0% in every
+            // round, base stable to +-1%. Micro m8b is bit-identical to m8.
+            // AULTRAI_MOE_NO_M8B=1 restores the m8 (global aq) path for A/B.
+            if (!getenv("AULTRAI_MOE_NO_M8B"))
+                p_moe_q4k_m8b_ = vk.make_pipeline("moe_gemm_q4k_m8b", 32);
+            // Wide-row GU arm (2026-11-02): one workgroup covers 256 output
+            // rows with 1 lane per row, so the staged activation block is
+            // reused 16x more and the activation re-reads drop out of DRAM.
+            // Micro interleaved A/B: 4.87 vs 6.26 ms (-22 %); model A/B
+            // (4 rounds, paired): +2.1..+6.6 %. DEFAULT ON, escape below.
+            if (!getenv("AULTRAI_MOE_NO_M8W"))
+                p_moe_q4k_m8w_ = vk.make_pipeline("moe_gemm_q4k_m8w1", 32);
+            // Wide-row DOWN arm (same trick at K=512, per-entry rows + rw).
+            // Micro: 6.39 vs 18.41 ms (-65 %); model A/B: +12.1 % (unanimous).
+            // The q4k-down bucket was 610 ms of the 2420 ms prefill profile.
+            // AULTRAI_MOE_NO_DN_M8WD=1 restores the coopmat down path.
+            if (!getenv("AULTRAI_MOE_NO_DN_M8WD"))
+                p_moe_q4k_m8wd_ = vk.make_pipeline("moe_gemm_q4k_m8wd", 32);
+            if (getenv("AULTRAI_MOE_DN_Q6WD"))
+                p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
+        }
+        p_moe_sort_b_ = vk.make_pipeline("moe_sort_b", 32);
+        p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
+        p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);
+    }
+    if (caps_.hybrid) {
+        p_split_ = vk.make_pipeline("split_qg", 32);
+        p_attn_gate_ = vk.make_pipeline("attn_gate", 32);
+        p_ssm_prep_ = vk.make_pipeline("ssm_prep", 32);
+        p_ssm_conv_ = vk.make_pipeline("ssm_conv", 32);
+        p_ssm_scan_ = vk.make_pipeline("ssm_scan", 32);
+    // S1 (16 columns/wg) is the default since 2026-11-02: model A/B +7.1 %
+    // pp512 (4/4 rounds, base spread 0.7 %). AULTRAI_SSM_ARM overrides:
+    // 4 = old 4-column kernel, 16t16 = 16 columns + TBLK16, 4t16, 16sub.
+    const char* sarc = getenv("AULTRAI_SSM_ARM");
+    if (!sarc || !strcmp(sarc, "16")) {
+        p_ssm_scan16_ = vk.make_pipeline("ssm_scan16", 32);
+    } else if (!strcmp(sarc, "4")) {
+        logi("[ssm] arm 4 (old 4-column scan)");
+    } else if (!strcmp(sarc, "16t16")) {
+        p_ssm_scan16t16_ = vk.make_pipeline("ssm_scan16t16", 32);
+    } else if (!strcmp(sarc, "4t16")) {
+        p_ssm_scan4t16_ = vk.make_pipeline("ssm_scan4t16", 32);
+    } else {
+        logi("[ssm] unknown AULTRAI_SSM_ARM '%s' (4|16|16t16|4t16|16sub)", sarc);
+        p_ssm_scan16_ = vk.make_pipeline("ssm_scan16", 32);
+    }
+        // One 32-lane wg per (token, k-head): folds the q/k L2 norms into the
+        // conv output once instead of 32x redundantly inside every scan wg.
+        if (!getenv("AULTRAI_NO_SSM_QKNORM"))
+            p_ssm_qknorm_ = vk.make_pipeline("ssm_qknorm", 32);
+        p_ssm_norm_ = vk.make_pipeline("ssm_norm", 32);
+    }
+    if (caps_.shortconv) p_shortconv_ = vk.make_pipeline("shortconv", 32);
+}
+
+} // namespace aul

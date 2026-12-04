@@ -1,0 +1,84 @@
+#version 450
+// ssm_qknorm - pre-scale the q/k rows of the gated-delta-net conv output.
+//
+// Why (docs/OPTIMIZATIONS.md 8): ssm_scan (233 ms/chunk) normalises q and k
+// *inside* the per-token loop, and one workgroup owns only 4 of the 128 state
+// columns of a head. With hd/4 = 32 workgroups per head, the same two L2 norms
+// are computed 32x redundantly: 2 x reduce32 (10 shuffles) + 8 multiplies +
+// 2 inversesqrt per token per workgroup, i.e. half of all shuffles in the scan.
+//
+// Here the norm is computed once per (token, k-head) and folded into the q/k
+// rows in place, which is exactly what the scan did with the same values
+// (q *= inversesqrt(sum(q^2)+eps) * 1/sqrt(hd), k *= inversesqrt(sum(k^2)+eps)),
+// so the scan only has to load them. v channels are untouched.
+//
+// Grid: one 32-lane workgroup per (token, k-head). Each lane owns 4 of the 128
+// values, mirroring ssm_scan's layout.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 32) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint x_off;    // conv output base
+    uint ntok;     // tokens in this chunk
+    uint heads;    // n_v_heads (dt_rank)
+    uint hd;       // state / head dim (128)
+    uint nk;       // n_k_heads (16)
+    uint ab_off;   // S2: gate rows (exp folded here); 0 = disabled
+    uint _b, _c;
+} pc;
+
+float reduce32(float v) {
+    v += subgroupShuffleXor(v, 16u);
+    v += subgroupShuffleXor(v, 8u);
+    v += subgroupShuffleXor(v, 4u);
+    v += subgroupShuffleXor(v, 2u);
+    v += subgroupShuffleXor(v, 1u);
+    return v;
+}
+
+void main() {
+    uint ntok = dyn[4];
+    if (ntok > pc.ntok) ntok = pc.ntok;
+    uint gid = gl_WorkGroupID.x;
+    uint nkv = pc.nk & 0xFFFFu;
+    uint hk = gid % nkv;
+    uint t = gid / nkv;
+    if (t >= ntok) return;
+    uint lane = gl_LocalInvocationID.x;
+
+    // S2: fold exp(gate) into this pre-pass (one workgroup per token, all
+    // v-head gates fit one warp). ssm_scan then reads the value instead of
+    // recomputing exp 32x per head (bit-identical: same exp, once).
+    if (pc.ab_off != 0u && hk == 0u) {
+        uint ab = pc.ab_off + t * (2u * pc.heads) + lane;
+        act[ab] = exp(act[ab]);
+    }
+
+    // same head mapping as ssm_scan: repeat (nk|0x10000) or cycle
+    uint xstride = 2u * nkv * pc.hd + pc.heads * pc.hd;
+    uint qbase = pc.x_off + t * xstride + hk * pc.hd;
+    uint kbase = qbase + nkv * pc.hd;
+
+    float q0 = act[qbase + lane], q1 = act[qbase + lane + 32u];
+    float q2 = act[qbase + lane + 64u], q3 = act[qbase + lane + 96u];
+    float k0 = act[kbase + lane], k1 = act[kbase + lane + 32u];
+    float k2 = act[kbase + lane + 64u], k3 = act[kbase + lane + 96u];
+    float sq = reduce32(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
+    float sk = reduce32(k0 * k0 + k1 * k1 + k2 * k2 + k3 * k3);
+    float iq = inversesqrt(sq + 1e-6) * inversesqrt(float(pc.hd));
+    float ik = inversesqrt(sk + 1e-6);
+
+    act[qbase + lane] = q0 * iq;
+    act[qbase + lane + 32u] = q1 * iq;
+    act[qbase + lane + 64u] = q2 * iq;
+    act[qbase + lane + 96u] = q3 * iq;
+    act[kbase + lane] = k0 * ik;
+    act[kbase + lane + 32u] = k1 * ik;
+    act[kbase + lane + 64u] = k2 * ik;
+    act[kbase + lane + 96u] = k3 * ik;
+}
+

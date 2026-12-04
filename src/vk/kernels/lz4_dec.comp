@@ -1,0 +1,86 @@
+#version 450
+// GPU LZ4 block decoder, warp-per-block (one 64-lane subgroup decodes one block).
+//
+// Why this is fast where a naive port is not:
+//   * byte-addressable buffers (8-bit storage) -> one store per byte, no RMW
+//   * all lanes walk the token stream together (uniform reads = broadcast)
+//   * literal / match copies are lane-strided -> consecutive bytes per wave,
+//     so every memory transaction is fully coalesced
+//
+// container (u32): [magic][nblocks][block_bytes][off0..offN] payload, off bit31 = raw
+#extension GL_EXT_shader_8bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer SRC { uint8_t src[]; };
+layout(std430, binding = 3) buffer DST { uint8_t dst[]; };
+
+layout(push_constant) uniform PC {
+    uint nblocks;
+    uint block_bytes;
+    uint mode;        // 0 = lz4 decode, 1 = raw copy reference
+    uint total_bytes; // decompressed size (bytes)
+} pc;
+
+uint ld32(uint o) {
+    return uint(src[o]) | (uint(src[o + 1u]) << 8u) | (uint(src[o + 2u]) << 16u) |
+           (uint(src[o + 3u]) << 24u);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint W = gl_WorkGroupSize.x;
+
+    uint b = gl_WorkGroupID.x;
+    if (b >= pc.nblocks) return;
+
+    if (pc.mode == 1u) { // plain read+write reference, same access pattern
+        uint o = b * pc.block_bytes;
+        for (uint k = lane; k < pc.block_bytes; k += W) dst[o + k] = src[o + k];
+        return;
+    }
+
+    const uint pbase = 12u + (pc.nblocks + 1u) * 8u; // u64 offset table
+    uint lo = ld32(12u + b * 8u);
+    uint hi = ld32(12u + b * 8u + 4u); // bit 31 of the high word = stored raw
+    uint ip = pbase + lo;
+    uint op = b * pc.block_bytes;
+
+    if ((hi & 0x80000000u) != 0u) { // stored raw
+        for (uint k = lane; k < pc.block_bytes; k += W) dst[op + k] = src[ip + k];
+        return;
+    }
+    uint pend = pbase + ld32(12u + (b + 1u) * 8u);
+
+    while (true) {
+        uint tok = uint(src[ip]);
+        ip++;
+        uint lit = tok >> 4u;
+        if (lit == 15u) {
+            uint s;
+            do { s = uint(src[ip]); ip++; lit += s; } while (s == 255u);
+        }
+        for (uint k = lane; k < lit; k += W) dst[op + k] = src[ip + k];
+        ip += lit;
+        op += lit;
+        if (ip >= pend) break;
+
+        uint moff = uint(src[ip]) | (uint(src[ip + 1u]) << 8u);
+        ip += 2u;
+        uint mlen = tok & 15u;
+        if (mlen == 15u) {
+            uint s;
+            do { s = uint(src[ip]); ip++; mlen += s; } while (s == 255u);
+        }
+        mlen += 4u;
+        if (moff == 0u || moff > op) break;
+
+        if (moff >= W) {
+            // no lane reads a byte written in the same iteration
+            for (uint k = lane; k < mlen; k += W) dst[op + k] = dst[op - moff + k];
+        } else {
+            // overlapping match (distance < wave width): must be sequential
+            for (uint k = 0u; k < mlen; k++) dst[op + k] = dst[op - moff + k];
+        }
+        op += mlen;
+    }
+}

@@ -1,0 +1,160 @@
+#version 450
+// Native Q4_K mat-vec (M=1), one warp per output row.
+// A Q4_K superblock is 256 values in 144 B: f16 d, f16 dmin, 12 B packed 6-bit
+// scales/mins, 128 B of 4-bit quants. Each 16 B group of quants holds the low
+// nibbles of one 16-value half-block and the high nibbles of the next one, so a
+// lane takes one 16 B group and produces two partial dots with two scale pairs.
+//   sum((d*s*q - dmin*m) * a) = d*s*sum(q*a) - dmin*m*sum(a)
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+// The weight blob may be split over up to 16 x 2 GiB buffers: a single Vulkan
+// allocation is capped by maxMemoryAllocationSize (2 GiB on AMD/Windows).
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+// off is in uvec4 units, 2 GiB chunk = 2^27 uvec4
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint _ws;      // unused, keeps the layout identical to gemv_q8_moe
+    uint cols;     // K (multiple of 256)
+    uint out_off;  // float units
+    uint rows;     // N
+    uint accumulate; // bit0 = accumulate, bit1 = per-slot activation slice
+    uint nslot;      // experts active for this token
+    uint stride;     // uvec4 per expert
+} pc;
+
+uint sbyte(uvec4 hw, uint j) {
+    uint w = (j < 4u) ? hw.x : ((j < 8u) ? hw.y : hw.z);
+    return (w >> ((j & 3u) * 8u)) & 0xFFu;
+}
+
+// packed 6-bit scale/min pair j (0..7) of a Q4_K superblock
+void kmins(uvec4 hw, uint j, out uint d, out uint m) {
+    if (j < 4u) {
+        d = sbyte(hw, j) & 63u;
+        m = sbyte(hw, j + 4u) & 63u;
+    } else {
+        d = (sbyte(hw, j + 4u) & 0x0Fu) | ((sbyte(hw, j - 4u) >> 6) << 4);
+        m = (sbyte(hw, j + 4u) >> 4) | ((sbyte(hw, j) >> 6) << 4);
+    }
+}
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    const uint tok = gl_WorkGroupID.x;
+    uint row = gl_WorkGroupID.y * 4u + wave;
+    if (row >= pc.rows || tok >= dyn[4]) return;
+
+    uint sb_row = pc.cols / 256u;             // superblocks per row
+    uint sb = lane / 8u;                      // superblock handled by this lane
+    uint u = lane % 8u;                       // 16 B qs group inside it
+
+    // batched (prefill) mode: gl_WorkGroupID.y selects the token, the routing
+    // entries are interleaved as dyn[16 + 2*(tok*nslot+slot)] = expert,
+    // [... + 1] = routing weight
+
+    const uint ibase = 16u + 2u * tok * pc.nslot;
+    const uint aqob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 16u);
+    const uint obase = (pc.accumulate & 4u) != 0u ? tok * pc.nslot * pc.rows : tok * pc.rows;
+    float tot = 0.0;
+    for (uint slot = 0u; slot < pc.nslot; slot++) {
+    uint row_off = pc.wq_off + dyn[ibase + slot * 2u] * pc.stride + row * sb_row * 9u;
+    uint aqo = aqob + (((pc.accumulate & 2u) != 0u) ? slot * (pc.cols / 16u) : 0u);
+    float acc = 0.0;
+    for (uint base = 0u; base < pc.cols; base += 2048u) {
+        uint vbase = base + sb * 256u + (u / 2u) * 64u + (u % 2u) * 16u;
+        if (vbase < pc.cols) {
+            uint sboff = row_off + (base / 256u + sb) * 9u;
+            uvec4 hdr = wq_load(sboff);
+            uvec4 qs = wq_load(sboff + 1u + u);
+            float d = unpackHalf2x16(hdr.x).x;
+            float dmin = unpackHalf2x16(hdr.x).y;
+            uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
+            uint s1, m1, s2, m2;
+            kmins(hw, (u / 2u) * 2u, s1, m1);
+            kmins(hw, (u / 2u) * 2u + 1u, s2, m2);
+
+            uvec4 lo = uvec4(qs.x & 0x0F0F0F0Fu, qs.y & 0x0F0F0F0Fu, qs.z & 0x0F0F0F0Fu, qs.w & 0x0F0F0F0Fu);
+            uvec4 hi = uvec4((qs.x >> 4u) & 0x0F0F0F0Fu, (qs.y >> 4u) & 0x0F0F0F0Fu,
+                             (qs.z >> 4u) & 0x0F0F0F0Fu, (qs.w >> 4u) & 0x0F0F0F0Fu);
+            uvec4 al = aq[aqo + vbase / 16u];
+            uvec4 ah = aq[aqo + vbase / 16u + 2u];
+            ivec4 il = ivec4(lo), ih = ivec4(hi);
+            ivec4 vl = ivec4(al), vh = ivec4(ah);
+            int dot1 = dotPacked4x8EXT(il.x, vl.x) + dotPacked4x8EXT(il.y, vl.y) +
+                       dotPacked4x8EXT(il.z, vl.z) + dotPacked4x8EXT(il.w, vl.w);
+            int dot2 = dotPacked4x8EXT(ih.x, vh.x) + dotPacked4x8EXT(ih.y, vh.y) +
+                       dotPacked4x8EXT(ih.z, vh.z) + dotPacked4x8EXT(ih.w, vh.w);
+
+            uint b1 = aqo + vbase / 16u;
+            float da1 = float(asc[b1 >> 1u]);
+            float da2 = float(asc[(b1 >> 1u) + 1u]);
+            float t1 = d * float(s1) * float(dot1) - dmin * float(m1) * float(asum[b1]);
+            float t2 = d * float(s2) * float(dot2) - dmin * float(m2) * float(asum[b1 + 2u]);
+            acc += t1 * da1 + t2 * da2;
+        }
+    }
+    // bit3: multiply by the routing weight (only the down projection; gate/up
+    // must stay unscaled because silu() is non-linear)
+    float rw = ((pc.accumulate & 8u) != 0u) ? uintBitsToFloat(dyn[ibase + slot * 2u + 1u]) : 1.0;
+    float contrib = subgroupAdd(acc) * rw;
+    if ((pc.accumulate & 4u) != 0u) {
+        if (lane == 0u) act[pc.out_off + obase + slot * pc.rows + row] = contrib; // per-expert slice
+    } else {
+        tot += contrib;
+    }
+    }
+    if ((pc.accumulate & 4u) == 0u && lane == 0u) {
+        if ((pc.accumulate & 1u) != 0u) act[pc.out_off + obase + row] += tot;
+        else act[pc.out_off + obase + row] = tot;
+    }
+}
+

@@ -1,0 +1,267 @@
+{
+    "vk.gemv_q4k_moe":  {
+                            "ok":  1,
+                            "ns":  36269.7,
+                            "gbs":  48.787
+                        },
+    "vk.shexp_scale_b":  {
+                             "ok":  1,
+                             "ns":  3154.7,
+                             "gbs":  5.843
+                         },
+    "vk.ssm_conv":  {
+                        "ok":  1,
+                        "ns":  4699.7,
+                        "gbs":  2.615
+                    },
+    "vk.q8_to_f16":  {
+                         "ok":  1,
+                         "ns":  4379.7,
+                         "gbs":  2.806
+                     },
+    "vk.gemm_f16_cm":  {
+                           "ok":  1,
+                           "ns":  189074.7,
+                           "gbs":  2.253
+                       },
+    "vk.moe_gu_m8b_scale":  {
+                                "ok":  1,
+                                "ns":  6150139.7,
+                                "gbs":  12.276
+                            },
+    "vk.q4k_to_f16_rows_scale":  {
+                                     "ok":  1,
+                                     "ns":  766509.7,
+                                     "gbs":  14.022
+                                 },
+    "vk.moe_reduce":  {
+                          "ok":  1,
+                          "ns":  6389.7,
+                          "gbs":  12.821
+                      },
+    "vk.kv_store_batch":  {
+                              "ok":  1,
+                              "ns":  3674.7,
+                              "gbs":  5.016
+                          },
+    "vk.rmsnorm":  {
+                       "ok":  1,
+                       "ns":  338339.7,
+                       "gbs":  24.818
+                   },
+    "vk.q6k_to_f16_rows":  {
+                               "ok":  1,
+                               "ns":  6804.7,
+                               "gbs":  13.581
+                           },
+    "vk.gemm_q4k_M32":  {
+                            "ok":  1,
+                            "ns":  204989.7,
+                            "gbs":  4.476
+                        },
+    "vk.rmsnorm_last":  {
+                            "ok":  1,
+                            "ns":  37129.7,
+                            "gbs":  0.662
+                        },
+    "vk.gemv_q8_0":  {
+                         "ok":  1,
+                         "ns":  61889.7,
+                         "gbs":  68.035
+                     },
+    "vk.gemv_q6k":  {
+                        "ok":  1,
+                        "ns":  56199.7,
+                        "gbs":  61.513
+                    },
+    "vk.add_batch":  {
+                         "ok":  1,
+                         "ns":  182729.7,
+                         "gbs":  68.861
+                     },
+    "vk.kv_store":  {
+                        "ok":  1,
+                        "ns":  3384.7,
+                        "gbs":  1.815
+                    },
+    "vk.gemv_q6k_moe":  {
+                            "ok":  1,
+                            "ns":  75289.7,
+                            "gbs":  34.274
+                        },
+    "vk.attn_prefill2":  {
+                             "ok":  1,
+                             "ns":  17549.7,
+                             "gbs":  0.700
+                         },
+    "vk.gemm_f16_cm128_scale":  {
+                                    "ok":  1,
+                                    "ns":  2054134.7,
+                                    "gbs":  7.147
+                                },
+    "vk.q4k_to_f16_rows":  {
+                               "ok":  1,
+                               "ns":  17784.7,
+                               "gbs":  18.885
+                           },
+    "vk.moe_dn_cmz_scale":  {
+                                "ok":  1,
+                                "ns":  17425469.7,
+                                "gbs":  4.333
+                            },
+    "vk.gemm_f16_cm_scale":  {
+                                 "ok":  1,
+                                 "ns":  2771854.7,
+                                 "gbs":  5.296
+                             },
+    "vk.ssm_scan":  {
+                        "ok":  1,
+                        "ns":  5667299.7,
+                        "gbs":  8.141
+                    },
+    "vk.gemm_q4k_M20tail":  {
+                                "ok":  1,
+                                "ns":  140959.7,
+                                "gbs":  5.637
+                            },
+    "vk.rms_q8":  {
+                      "ok":  1,
+                      "ns":  62049.7,
+                      "gbs":  0.858
+                  },
+    "vk.rmsnorm_heads":  {
+                             "ok":  1,
+                             "ns":  4269.7,
+                             "gbs":  3.957
+                         },
+    "vk.moe_gu_cmz_scale":  {
+                                "ok":  1,
+                                "ns":  13292634.7,
+                                "gbs":  5.680
+                            },
+    "vk.swiglu":  {
+                      "ok":  1,
+                      "ns":  3364.7,
+                      "gbs":  15.293
+                  },
+    "vk.shexp_scale":  {
+                           "ok":  1,
+                           "ns":  5789.7,
+                           "gbs":  4.245
+                       },
+    "vk.swiglu_batch":  {
+                            "ok":  1,
+                            "ns":  9089.7,
+                            "gbs":  21.630
+                        },
+    "vk.rope":  {
+                    "ok":  1,
+                    "ns":  3989.7,
+                    "gbs":  2.567
+                },
+    "vk.quantize_q8_0":  {
+                             "ok":  1,
+                             "ns":  114854.7,
+                             "gbs":  46.219
+                         },
+    "vk.moe_reduce_b":  {
+                            "ok":  1,
+                            "ns":  5064.7,
+                            "gbs":  7.279
+                        },
+    "vk.ssm_norm":  {
+                        "ok":  1,
+                        "ns":  5044.7,
+                        "gbs":  9.845
+                    },
+    "vk.gemv_q8_moe":  {
+                           "ok":  1,
+                           "ns":  42719.7,
+                           "gbs":  78.239
+                       },
+    "vk.moe_gu_grouped_scale":  {
+                                    "ok":  1,
+                                    "ns":  9448369.7,
+                                    "gbs":  7.991
+                                },
+    "vk.moe_cmz_down_toy":  {
+                                "ok":  1,
+                                "ns":  16284.7,
+                                "gbs":  4.527
+                            },
+    "vk.ssm_prep":  {
+                        "ok":  1,
+                        "ns":  4109.7,
+                        "gbs":  0.249
+                    },
+    "vk.moe_route":  {
+                         "ok":  1,
+                         "ns":  20274.7,
+                         "gbs":  0.025
+                     },
+    "vk.attn_prefill":  {
+                            "ok":  1,
+                            "ns":  17184.7,
+                            "gbs":  0.715
+                        },
+    "vk.gemv_q4k":  {
+                        "ok":  1,
+                        "ns":  50824.7,
+                        "gbs":  46.743
+                    },
+    "vk.split_qg":  {
+                        "ok":  1,
+                        "ns":  4369.7,
+                        "gbs":  7.499
+                    },
+    "vk.copyf":  {
+                     "ok":  1,
+                     "ns":  4174.7,
+                     "gbs":  31.397
+                 },
+    "vk.q8w_to_f16_rows":  {
+                               "ok":  1,
+                               "ns":  15799.7,
+                               "gbs":  6.222
+                           },
+    "vk.add":  {
+                   "ok":  1,
+                   "ns":  5974.7,
+                   "gbs":  16.453
+               },
+    "vk.rope_batch":  {
+                          "ok":  1,
+                          "ns":  4444.7,
+                          "gbs":  6.912
+                      },
+    "vk.moe_gu_m8_scale":  {
+                               "ok":  1,
+                               "ns":  8593854.7,
+                               "gbs":  8.785
+                           },
+    "vk.argmax":  {
+                      "ok":  1,
+                      "ns":  79249.7,
+                      "gbs":  7.675
+                  },
+    "vk.attn_gate":  {
+                         "ok":  1,
+                         "ns":  5119.7,
+                         "gbs":  4.800
+                     },
+    "vk.moe_route_b":  {
+                           "ok":  1,
+                           "ns":  21379.7,
+                           "gbs":  0.072
+                       },
+    "vk.attn_prefill2_hd256":  {
+                                   "ok":  1,
+                                   "ns":  32129.7,
+                                   "gbs":  0.382
+                               },
+    "vk.attn_decode":  {
+                           "ok":  1,
+                           "ns":  103424.7,
+                           "gbs":  2.970
+                       }
+}

@@ -1,0 +1,140 @@
+#version 450
+// O1 ablation twin of ssm_scan (timing only, never used in production).
+// Splits the 22.8 ms/layer into staging traffic, shuffle reductions, exp and
+// the state write, so the SSM limiter is named without RGP.
+//
+//   pc.nk bits 24..27 (mode):
+//     bit0  read q/k straight from act (no LDS staging, no barrier)
+//     bit1  reduce32 returns the lane value (no 5x shuffle)
+//     bit2  ge = 0.99 (no exp)
+//     bit3  skip the final state store
+//
+// Everything else is identical to ssm_scan.comp; timing arms only.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 128) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 25) buffer SST { float sst[]; };
+
+layout(push_constant) uniform PC {
+    uint x_off;
+    uint out_off;
+    uint ab_off;
+    uint st_off;
+    uint ntok;
+    uint heads;
+    uint hd;
+    uint nk;
+} pc;
+
+uint g_mode;
+
+float reduce32(float v) {
+    if ((g_mode & 2u) != 0u) return v;
+    v += subgroupShuffleXor(v, 16u);
+    v += subgroupShuffleXor(v, 8u);
+    v += subgroupShuffleXor(v, 4u);
+    v += subgroupShuffleXor(v, 2u);
+    v += subgroupShuffleXor(v, 1u);
+    return v;
+}
+
+#define TBLK 8u
+shared float sq_[TBLK * 128u];
+shared float sk_[TBLK * 128u];
+
+void main() {
+    uint ntok = dyn[4];
+    uint tid = gl_LocalInvocationID.x;
+    uint cgcount = (pc.hd + 3u) / 4u;
+    uint h = gl_WorkGroupID.x / cgcount;
+    uint cg = gl_WorkGroupID.x - h * cgcount;
+    uint col = cg * 4u + (tid >> 5u);
+    uint lane = tid & 31u;
+    if (col >= pc.hd) return;
+
+    uint hd = pc.hd;
+    uint nkv = pc.nk & 0xFFFFu;
+    uint rep = (nkv != 0u) ? (pc.heads / nkv) : 1u;
+    uint hk = ((pc.nk & 0x10000u) != 0u) ? (h / (rep != 0u ? rep : 1u)) : (h % (nkv != 0u ? nkv : 1u));
+    uint xstride = 2u * nkv * hd + pc.heads * hd;
+    uint ostride = pc.heads * hd;
+    uint q0 = pc.x_off + hk * hd;
+    uint k0 = q0 + nkv * hd;
+    uint v0 = pc.x_off + 2u * nkv * hd + h * hd + col;
+
+    uint sb = pc.st_off + (h * hd + col) * hd;
+    float s0 = sst[sb + lane + 0u];
+    float s1 = sst[sb + lane + 32u];
+    float s2 = sst[sb + lane + 64u];
+    float s3 = sst[sb + lane + 96u];
+
+    g_mode = (pc.nk >> 24) & 0xFu;
+    const bool no_stage = (g_mode & 1u) != 0u;
+    const bool skip_state = (g_mode & 8u) != 0u;
+    float iq = 0.0, ik = 0.0;
+    const bool prescaled = (pc.nk & 0x20000u) != 0u;
+
+    for (uint tb = 0; tb < ntok; tb += TBLK) {
+        const uint ntb = min(TBLK, ntok - tb);
+        if (!no_stage) {
+            for (uint i = tid; i < ntb * 128u; i += gl_WorkGroupSize.x) {
+                uint xr = (tb + i / 128u) * xstride + (i & 127u);
+                sq_[i] = act[q0 + xr];
+                sk_[i] = act[k0 + xr];
+            }
+            barrier();
+        }
+        for (uint t = 0; t < ntb; t++) {
+            uint xr = (tb + t) * xstride;
+            float qa, qb, qc, qd, ka, kb, kc, kd;
+            if (no_stage) {
+                qa = act[q0 + xr + lane]; qb = act[q0 + xr + lane + 32u];
+                qc = act[q0 + xr + lane + 64u]; qd = act[q0 + xr + lane + 96u];
+                ka = act[k0 + xr + lane]; kb = act[k0 + xr + lane + 32u];
+                kc = act[k0 + xr + lane + 64u]; kd = act[k0 + xr + lane + 96u];
+            } else {
+                qa = sq_[t * 128u + lane + 0u]; qb = sq_[t * 128u + lane + 32u];
+                qc = sq_[t * 128u + lane + 64u]; qd = sq_[t * 128u + lane + 96u];
+                ka = sk_[t * 128u + lane + 0u]; kb = sk_[t * 128u + lane + 32u];
+                kc = sk_[t * 128u + lane + 64u]; kd = sk_[t * 128u + lane + 96u];
+            }
+            if (!prescaled) {
+                float sq = qa * qa + qb * qb + qc * qc + qd * qd;
+                float sk = ka * ka + kb * kb + kc * kc + kd * kd;
+                sq = reduce32(sq);
+                sk = reduce32(sk);
+                iq = inversesqrt(sq + 1e-6) * inversesqrt(float(hd));
+                ik = inversesqrt(sk + 1e-6);
+                qa *= iq; qb *= iq; qc *= iq; qd *= iq;
+                ka *= ik; kb *= ik; kc *= ik; kd *= ik;
+            }
+
+            uint ab = pc.ab_off + (tb + t) * (2u * pc.heads) + h;
+            float ge = ((g_mode & 4u) != 0u) ? 0.99 : exp(act[ab]);
+            float be = act[ab + pc.heads];
+
+            float vv = act[v0 + xr];
+            float kv = ge * (s0 * ka + s1 * kb + s2 * kc + s3 * kd);
+            kv = reduce32(kv);
+            float delta = (vv - kv) * be;
+            s0 = ge * s0 + ka * delta;
+            s1 = ge * s1 + kb * delta;
+            s2 = ge * s2 + kc * delta;
+            s3 = ge * s3 + kd * delta;
+            float o = s0 * qa + s1 * qb + s2 * qc + s3 * qd;
+            o = reduce32(o);
+            if (lane == 0u) act[pc.out_off + (tb + t) * ostride + h * hd + col] = o;
+        }
+        if (!no_stage) barrier();
+    }
+
+    if (!skip_state) {
+        sst[sb + lane + 0u] = s0;
+        sst[sb + lane + 32u] = s1;
+        sst[sb + lane + 64u] = s2;
+        sst[sb + lane + 96u] = s3;
+    }
+}

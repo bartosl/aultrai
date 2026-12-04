@@ -1,0 +1,44 @@
+#version 450
+// s8/u8 cooperative-matrix throughput probe. Decides whether an int8 coopmat MoE
+// kernel is a hardware option: the shape list proves 16x16x16 s8xu8->s32 EXISTS on
+// RDNA3, only a measured rate tells us if the tensor pipe actually gets faster
+// than f16 (design docs promise 2x; drivers sometimes fall back to emulation).
+// Same structure as coopmat_bench: 4 independent accumulators, loads hoisted.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { int8_t a[]; };
+layout(std430, binding = 1) readonly buffer B { uint8_t b[]; };
+layout(std430, binding = 2) writeonly buffer C { int c[]; };
+
+layout(push_constant) uniform PC {
+    uint iters;
+    uint _pad0, _pad1, _pad2;
+    uint _pad3, _pad4, _pad5, _pad6;
+} pc;
+
+void main() {
+    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<uint8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> c0, c1, c2, c3;
+
+    coopMatLoad(am, a, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(bm, b, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    c0 = coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
+    c1 = c0;
+    c2 = c0;
+    c3 = c0;
+
+    for (uint i = 0u; i < pc.iters; i++) {
+        c0 = coopMatMulAdd(am, bm, c0);
+        c1 = coopMatMulAdd(am, bm, c1);
+        c2 = coopMatMulAdd(am, bm, c2);
+        c3 = coopMatMulAdd(am, bm, c3);
+    }
+    c0 += c1;
+    c0 += c2;
+    c0 += c3;
+    coopMatStore(c0, c, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+}

@@ -1,0 +1,86 @@
+#version 450
+// FP16 cooperative-matrix prefill GEMM (T-030).
+//
+// Weights were dequantized once per GEMM into an FP16 scratch buffer by
+// q6k_to_f16_rows, so this kernel only streams FP16. Tile: 64 tokens x 64
+// output rows per workgroup, K step 32 (2x 16x16x16), 4 subgroups; each
+// subgroup owns 16 tokens x 64 rows (4 accumulators).
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;   // f16 units (activations)
+    uint w_off;   // f16 units (dequantized weights)
+    uint out_off; // float units
+    uint cols;    // K
+    uint rows;    // N
+    uint ostride; // float units between token rows
+    uint _a, _b;
+} pc;
+
+#define BM 64u
+#define BN 64u
+#define BK 32u
+#define KP 40u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;            // 0..3 -> 16-token slice
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    // cap must track kPrefillMax (512): the old 256 silently skipped rows 256..
+    // whenever M>256, feeding the head stale activations (identical logits for
+    // different prompts - the 433-token UI-prompt corruption).
+    const uint ntok = min(dyn[4], 512u);
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[4];
+    for (uint j = 0u; j < 4u; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        for (uint i = tid; i < BM * BK; i += 256u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint t = token0 + r;
+            sA[r * KP + k] = (t < ntok) ? af[pc.a_off + t * pc.cols + kb + k] : float16_t(0.0);
+        }
+        for (uint i = tid; i < BN * BK; i += 256u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint row = row0 + r;
+            sB[r * KP + k] = (row < pc.rows) ? wf[pc.w_off + row * pc.cols + kb + k]
+                                             : float16_t(0.0);
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            for (uint j = 0u; j < 4u; j++) {
+                coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                cm[j] = coopMatMulAdd(am, bm, cm[j]);
+            }
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < 4u; j++) {
+        coopMatStore(cm[j], act,
+                     pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                     pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

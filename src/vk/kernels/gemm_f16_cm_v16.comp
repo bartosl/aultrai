@@ -1,0 +1,107 @@
+#version 450
+// D3' staging arm: BM=64, BN=64, BK=32, but the shared tiles are filled with
+// 16-byte contiguous per-thread loads instead of 8 strided 2-byte loads.
+// Old mapping: i = tid; i < 2048; i += 256 -> each thread touched 8 different
+// rows at the same k (8 separate 2-byte transactions per thread, poor
+// coalescing). New mapping: r = tid/4, k = (tid%4)*8 -> each thread reads one
+// contiguous 8-half row segment; a 4-thread group covers a whole 32-wide row.
+// Same tile shape and accumulation order as gemm_f16_cm.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;
+    uint w_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint ostride;
+    uint _a, _b;
+} pc;
+
+#define BM 64u
+#define BN 64u
+#define BK 32u
+#define KP 40u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+// 8 contiguous halves (16 B) -> 8 shared stores. The stores are contiguous and
+// 16 B aligned (KP=40 -> 80 B row stride), so the compiler emits STS.128.
+void stageA(uint tid, uint kb, uint token0) {
+    uint r = tid >> 2;
+    uint k = (tid & 3u) << 3;
+    uint t = token0 + r;
+    uint o = r * KP + k;
+    if (t < min(dyn[4], 512u)) {
+        uint b = pc.a_off + t * pc.cols + kb + k;
+        float16_t v0 = af[b + 0u], v1 = af[b + 1u], v2 = af[b + 2u], v3 = af[b + 3u];
+        float16_t v4 = af[b + 4u], v5 = af[b + 5u], v6 = af[b + 6u], v7 = af[b + 7u];
+        sA[o + 0u] = v0; sA[o + 1u] = v1; sA[o + 2u] = v2; sA[o + 3u] = v3;
+        sA[o + 4u] = v4; sA[o + 5u] = v5; sA[o + 6u] = v6; sA[o + 7u] = v7;
+    } else {
+        for (uint q = 0u; q < 8u; q++) sA[o + q] = float16_t(0.0);
+    }
+}
+
+void stageB(uint tid, uint kb, uint row0) {
+    uint r = tid >> 2;
+    uint k = (tid & 3u) << 3;
+    uint row = row0 + r;
+    uint o = r * KP + k;
+    if (row < pc.rows) {
+        uint b = pc.w_off + row * pc.cols + kb + k;
+        float16_t v0 = wf[b + 0u], v1 = wf[b + 1u], v2 = wf[b + 2u], v3 = wf[b + 3u];
+        float16_t v4 = wf[b + 4u], v5 = wf[b + 5u], v6 = wf[b + 6u], v7 = wf[b + 7u];
+        sB[o + 0u] = v0; sB[o + 1u] = v1; sB[o + 2u] = v2; sB[o + 3u] = v3;
+        sB[o + 4u] = v4; sB[o + 5u] = v5; sB[o + 6u] = v6; sB[o + 7u] = v7;
+    } else {
+        for (uint q = 0u; q < 8u; q++) sB[o + q] = float16_t(0.0);
+    }
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = min(dyn[4], 512u);
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[4];
+    for (uint j = 0u; j < 4u; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        stageA(tid, kb, token0);
+        stageB(tid, kb, row0);
+        barrier();
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            for (uint j = 0u; j < 4u; j++) {
+                coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                cm[j] = coopMatMulAdd(am, bm, cm[j]);
+            }
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < 4u; j++) {
+        coopMatStore(cm[j], act,
+                     pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                     pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

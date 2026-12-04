@@ -1,0 +1,97 @@
+#version 450
+// D3' combined arm: BM=64, BN=128 with 16-byte contiguous staging loads.
+// A tile: 64x32 = 2048 halves -> 8 per thread (same as v16).
+// B tile: 128x32 = 4096 halves -> 16 per thread = two 8-half segments.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;
+    uint w_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint ostride;
+    uint _a, _b;
+} pc;
+
+#define BM 64u
+#define BN 128u
+#define BK 32u
+#define KP 40u
+#define NA 8u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = min(dyn[4], 512u);
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[NA];
+    for (uint j = 0u; j < NA; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    const uint ar = tid >> 2, ak = (tid & 3u) << 3;
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        // A: one 8-half segment per thread
+        {
+            uint t = token0 + ar;
+            uint o = ar * KP + ak;
+            if (t < ntok) {
+                uint b = pc.a_off + t * pc.cols + kb + ak;
+                float16_t v0 = af[b + 0u], v1 = af[b + 1u], v2 = af[b + 2u], v3 = af[b + 3u];
+                float16_t v4 = af[b + 4u], v5 = af[b + 5u], v6 = af[b + 6u], v7 = af[b + 7u];
+                sA[o + 0u] = v0; sA[o + 1u] = v1; sA[o + 2u] = v2; sA[o + 3u] = v3;
+                sA[o + 4u] = v4; sA[o + 5u] = v5; sA[o + 6u] = v6; sA[o + 7u] = v7;
+            } else {
+                for (uint q = 0u; q < 8u; q++) sA[o + q] = float16_t(0.0);
+            }
+        }
+        // B: two 8-half segments (rows 0..63 and 64..127)
+        for (uint hh = 0u; hh < 2u; hh++) {
+            uint row = row0 + hh * 64u + ar;
+            uint o = (hh * 64u + ar) * KP + ak;
+            if (row < pc.rows) {
+                uint b = pc.w_off + row * pc.cols + kb + ak;
+                float16_t v0 = wf[b + 0u], v1 = wf[b + 1u], v2 = wf[b + 2u], v3 = wf[b + 3u];
+                float16_t v4 = wf[b + 4u], v5 = wf[b + 5u], v6 = wf[b + 6u], v7 = wf[b + 7u];
+                sB[o + 0u] = v0; sB[o + 1u] = v1; sB[o + 2u] = v2; sB[o + 3u] = v3;
+                sB[o + 4u] = v4; sB[o + 5u] = v5; sB[o + 6u] = v6; sB[o + 7u] = v7;
+            } else {
+                for (uint q = 0u; q < 8u; q++) sB[o + q] = float16_t(0.0);
+            }
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            for (uint j = 0u; j < NA; j++) {
+                coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                cm[j] = coopMatMulAdd(am, bm, cm[j]);
+            }
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < NA; j++) {
+        coopMatStore(cm[j], act,
+                     pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                     pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

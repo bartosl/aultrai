@@ -1,0 +1,104 @@
+#version 450
+// Dequantize native Q4_K rows (144 B superblock: hdr 16 B + qs 128 B) to FP16.
+// Grid: (ceil(nblk/8), rows), 64 lanes (8 lanes per superblock, 32 values/lane).
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 31) writeonly buffer DST { float16_t dst[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;  // uvec4
+    uint ws_off;  // f16
+    uint cols;
+    uint rows;
+    uint dst_off; // f16
+    uint _a, _b, _c;
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+uint sbyte(uvec4 hw, uint j) {
+    uint w = (j < 4u) ? hw.x : ((j < 8u) ? hw.y : hw.z);
+    return (w >> ((j & 3u) * 8u)) & 0xFFu;
+}
+void kmins(uvec4 hw, uint j, out uint d, out uint m) {
+    if (j < 4u) { d = sbyte(hw, j) & 63u; m = sbyte(hw, j + 4u) & 63u; }
+    else {
+        d = (sbyte(hw, j + 4u) & 0x0Fu) | ((sbyte(hw, j - 4u) >> 6) << 4);
+        m = (sbyte(hw, j + 4u) >> 4) | ((sbyte(hw, j) >> 6) << 4);
+    }
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint sb = lane / 8u;
+    uint u = lane % 8u;
+    uint blk = gl_WorkGroupID.x * 8u + sb;
+    uint row = gl_WorkGroupID.y;
+    uint nblk = pc.cols / 256u;
+    if (row >= pc.rows || blk >= nblk) return;
+
+    uint sboff = pc.wq_off + row * nblk * 9u + blk * 9u;
+    uvec4 hdr = wq_load(sboff);
+    uvec4 qs = wq_load(sboff + 1u + u);
+    float d = unpackHalf2x16(hdr.x).x;
+    float dmin = unpackHalf2x16(hdr.x).y;
+    uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
+    uint s1, m1, s2, m2;
+    kmins(hw, (u / 2u) * 2u, s1, m1);
+    kmins(hw, (u / 2u) * 2u + 1u, s2, m2);
+    float w1 = d * float(s1), c1 = dmin * float(m1);
+    float w2 = d * float(s2), c2 = dmin * float(m2);
+
+    uvec4 lo = uvec4(qs.x & 0x0F0F0F0Fu, qs.y & 0x0F0F0F0Fu, qs.z & 0x0F0F0F0Fu,
+                     qs.w & 0x0F0F0F0Fu);
+    uvec4 hi = uvec4((qs.x >> 4u) & 0x0F0F0F0Fu, (qs.y >> 4u) & 0x0F0F0F0Fu,
+                     (qs.z >> 4u) & 0x0F0F0F0Fu, (qs.w >> 4u) & 0x0F0F0F0Fu);
+    uint base = pc.dst_off + row * pc.cols + blk * 256u + (u / 2u) * 64u + (u % 2u) * 16u;
+    for (uint j = 0u; j < 4u; j++) {
+        uint lv = (j == 0u) ? lo.x : ((j == 1u) ? lo.y : ((j == 2u) ? lo.z : lo.w));
+        uint hv = (j == 0u) ? hi.x : ((j == 1u) ? hi.y : ((j == 2u) ? hi.z : hi.w));
+        for (uint k = 0u; k < 4u; k++) {
+            uint ql = (lv >> ((k & 3u) * 8u)) & 0xFFu;
+            uint qh = (hv >> ((k & 3u) * 8u)) & 0xFFu;
+            dst[base + j * 4u + k] = float16_t(w1 * float(ql) - c1);
+            dst[base + 32u + j * 4u + k] = float16_t(w2 * float(qh) - c2);
+        }
+    }
+}

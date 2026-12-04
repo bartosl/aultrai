@@ -1,0 +1,245 @@
+#include "model.h"
+#include "model/internal.h"
+#include "vk/iq3s_grid.h"
+#include "vk/iq3xxs_tables.h"
+#define NOMINMAX
+#include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <filesystem>
+#include <random>
+
+namespace aul {
+
+// Runtime caches go to cache/ so a checkout's root stays clean (logs -> log/,
+// temporary dumps -> tmp/). Failure is harmless: the pipeline cache is optional.
+static const char* pcache_path() {
+    std::error_code ec;
+    std::filesystem::create_directories("cache", ec);
+    return "cache/aultrai_pcache.bin";
+}
+
+
+
+
+
+
+
+
+void Engine::init(const Options& opt) {
+    double t0 = now_ms();
+    model_path_ = opt.model;
+    cfg.ctx = opt.ctx;
+    gguf.open(opt.model);
+    tok.load(gguf);
+    load_config();
+    if (opt.verbose) {
+        logi("[model] %s: %d layers, embd %d, ff %d, heads %d/%d, hd %d, vocab %d",
+             gguf.get<std::string>("general.name", "?").c_str(), cfg.n_layers, cfg.n_embd, cfg.n_ff,
+             cfg.n_heads, cfg.n_kv_heads, cfg.head_dim, cfg.n_vocab);
+    }
+
+    profile_ = opt.profile;
+    profile_pre_ = opt.profile; // --profile also times the prefill graph
+    layers_override_ = opt.layers;
+    nobarrier_ = opt.nobarrier;
+    layers_loaded_ = (opt.layers > 0 && opt.layers < cfg.n_layers) ? opt.layers : cfg.n_layers;
+    mtp_on_ = opt.mtp;
+    has_mtp_ = opt.mtp && (cfg.n_layers_all > cfg.n_layers) && layers_loaded_ == cfg.n_layers;
+    // Draft length: the MTP block runs mtp_n times, one batched trunk pass then
+    // verifies mtp_n + 1 rows (the pending token + the drafts). On a bandwidth-bound
+    // GPU the win comes from reading the weights once for several tokens.
+    spec_n_draft_ = std::max(1, std::min(kMaxDraft, opt.mtp_n));
+    spec_vm_ = spec_n_draft_ + 1;
+    // Big-model mode (an expert-streaming engine-style): weights stay in the packed file, the page
+    // cache keeps at most the budget. Env aliases keep old scripts working.
+    stream_weights_ = opt.stream_weights || getenv("AULTRAI_STREAM_WEIGHTS") ||
+                      getenv("AULTRAI_WEIGHT_CACHE") != nullptr;
+    weight_cache_gb_ = opt.weight_cache_gb;
+    auto_memory_ = opt.auto_memory || getenv("AULTRAI_AUTO_MEMORY") != nullptr;
+    if (const char* e = getenv("AULTRAI_WEIGHT_CACHE_GB")) weight_cache_gb_ = atoi(e);
+    if (opt.mtp && !has_mtp_)
+        logi("[mtp] requested but unavailable: nextn block %s, layers %d/%d",
+             cfg.n_layers_all > cfg.n_layers ? "present" : "absent", layers_loaded_, cfg.n_layers);
+    if (layers_loaded_ != cfg.n_layers)
+        logi("[model] partial load: %d of %d layers (output will NOT match the full model)",
+             layers_loaded_, cfg.n_layers);
+    vk.init(opt.validation);
+    vk.load_pipeline_cache(pcache_path());
+    prefill_chunk_ = std::max(1, std::min(opt.prefill_chunk, kPrefillMax));
+    if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repeat_penalty_ = (float)atof(rp);
+    if (const char* e = getenv("AU_MTP_H_RAW")) mtp_h_raw_ = atoi(e) != 0;
+    // 2026-10-29: batched prefill is now numerically correct for hybrid (SSM)
+    // models at any chunk size -- the dense int8 GEMMs used to silently drop
+    // token rows above TMAX=32, and the Q4_K/Q8 dense mats now run through the
+    // FP16 coopmat path with a token-block fallback. No clamp needed anymore.
+    // qwen35 (27B) only fits when Q4_K stays 4-bit (17 GiB vs ~25 GiB dequantized)
+    native_q4k_ = opt.native_q4k || caps_.hybrid || caps_.moe;
+    if (native_q4k_ && !opt.native_q4k && caps_.hybrid)
+        logi("[mem] qwen35: native Q4_K enabled automatically (needed to fit in memory)");
+    if (const char* e = getenv("AUL_Q4K_ONLY")) q4k_only_ = e;
+    alloc_buffers();
+    repack_weights();
+    if (wq_file_mode_) {
+        // Only a freshly repacked cache needs the ready flag + 20 GB flush;
+        // doing it on a reused cache stalls startup for minutes.
+        if (!wq_cache_valid_) wq_commit_cache();
+        wq_import_chunks();
+    }
+    if (!opt.keep_gguf) {
+        gguf.release_data();
+        logi("[mem] GGUF mmap released (metadata kept)");
+    }
+    {
+        std::vector<GpuBuffer*> bl = {&wq_, &ws_, &wf_, &act_, &aq_, &asc_, &dyn_, &kc_, &vc_};
+        for (int c = 0; c < 15; c++) bl.push_back(&wqx_[c]); // bindings 9..23 (chunks 1..15)
+        bl.push_back(&asum_);                       // binding 24
+        bl.push_back(ssm_state_.buf ? &ssm_state_ : &dyn_); // binding 25
+        bl.push_back(ssm_conv_.buf ? &ssm_conv_ : &dyn_);   // binding 26
+        bl.push_back(iq3_grid_.buf ? &iq3_grid_ : &dyn_);   // binding 27 (IQ3_S grid)
+        bl.push_back(iq3xxs_tbl_.buf ? &iq3xxs_tbl_ : &dyn_); // binding 28 (IQ3_XXS tables)
+        bl.push_back(wsc_.buf ? &wsc_ : &dyn_);              // binding 29 (compact expert side data)
+        bl.push_back(&af16_);                                // binding 30 (fp16 activations, coopmat)
+        bl.push_back(&wscratch_);                            // binding 31 (fp16 dequantized weights)
+        while ((int)bl.size() < kBindingCount) bl.push_back(&dyn_); // unused slots
+        vk.bind_all(bl);
+    }
+    create_pipelines();
+    build_graph(true);
+    build_graph(false);
+    if (has_mtp_) {
+        build_mtp_graph(true);  // drafter: layer + head + argmax
+        build_mtp_graph(false); // ingest: same layer, no lm_head read
+        build_spec_graph();
+        build_prefill_graph(false, spec_vm_); // one batched pass verifies pending + drafts
+        logi("[mtp] speculative decoding on: %d draft(s), %d-row verify pass, h = %s",
+             spec_n_draft_, spec_vm_, mtp_h_raw_ ? "raw (as trained)" : "output-normalized");
+    }
+    // capture with M = the ACTUAL runtime chunk (mrows==-2, was kPrefillMax): a
+    // chunk-512 run on a kPrefillMax-1024 build processed 1024 grid rows for 512
+    // tokens - quantize has no dyn[4] mask, half the work was garbage rows
+    // (pp512 184.9 -> 160.7 t/s, measured 2026-10-31).
+    build_prefill_graph(true, -2);
+    build_prefill_graph(false, -2);
+    build_prefill_graph(true, -1);  // decode: M=1 grids, batched numerics
+    build_prefill_graph(false, -1);
+
+    start_ram_guard();
+    trim_memory(1);
+
+    t_load_ = now_ms() - t0;
+    logi("[model] ready in %.0f ms (gpu mem %.0f MB)", t_load_, vk.mem_used_mb);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+void Engine::shutdown() {
+    stop_ram_guard();
+    if (vk.dev) {
+        vkDeviceWaitIdle(vk.dev);
+        vk.save_pipeline_cache(pcache_path());
+        if (cmd_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_);
+            cmd_ = VK_NULL_HANDLE;
+        }
+        if (cmd_nohead_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_nohead_);
+            cmd_nohead_ = VK_NULL_HANDLE;
+        }
+        if (cmd_pre_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_);
+            cmd_pre_ = VK_NULL_HANDLE;
+        }
+        if (cmd_pre_nohead_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_nohead_);
+            cmd_pre_nohead_ = VK_NULL_HANDLE;
+        }
+        VkPipeline pipes[] = {p_gemv_, p_gemv_q4k_, p_gemm_q4k_, p_quant_, p_rms_, p_rope_, p_kvstore_, p_attn_, p_swiglu_, p_add_, p_argmax_,
+                              p_gemm_, p_rms_heads_, p_rms_last_, p_rope_b_, p_kvstore_b_, p_attn_pre_,
+                              p_swiglu_b_, p_add_b_};
+        for (auto p : pipes)
+            if (p) vkDestroyPipeline(vk.dev, p, nullptr);
+        wq_release(); vk.release(ws_); vk.release(wf_); vk.release(act_);
+        vk.release(aq_); vk.release(asc_); vk.release(asum_); vk.release(dyn_); vk.release(kc_); vk.release(vc_);
+    }
+    vk.shutdown();
+}
+
+} // namespace aul
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

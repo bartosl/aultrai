@@ -1,0 +1,38 @@
+# build
+build/
+out/
+dist/
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.spv
+shaders_spv.h
+
+# visual studio / editors
+.vs/
+*.vcxproj*
+*.sln
+*.user
+.idea/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# models & runtime data (never commit)
+models/*.gguf
+models/*.jns
+*.gguf
+*.jns
+*.part
+
+# logs / caches
+*.log
+log/
+cache/
+tmp/

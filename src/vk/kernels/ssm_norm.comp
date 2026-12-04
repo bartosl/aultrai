@@ -1,0 +1,47 @@
+#version 450
+// qwen35 linear-attention output: per-head RMSNorm of the delta-net output,
+// gated elementwise by silu(z) from attn_gate (build_norm_gated in the baseline).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint o_off;
+    uint z_off;
+    uint w_off;
+    uint ntok;
+    uint heads;
+    uint hd;
+    uint eps_bits;
+    uint _d;
+} pc;
+
+void main() {
+    uint gid = gl_WorkGroupID.x;
+    uint t = gid / pc.heads;
+    uint h = gid - t * pc.heads;
+    if (t >= dyn[4]) return;
+    uint lane = gl_LocalInvocationID.x;
+    uint base = pc.o_off + (t * pc.heads + h) * pc.hd;
+    uint zbase = pc.z_off + (t * pc.heads + h) * pc.hd;
+
+    float ss = 0.0;
+    for (uint i = lane; i < pc.hd; i += 64u) {
+        float v = act[base + i];
+        ss += v * v;
+    }
+    ss = subgroupAdd(ss);
+    float eps = uintBitsToFloat(pc.eps_bits);
+    float rstd = inversesqrt(ss / float(pc.hd) + eps);
+    for (uint i = lane; i < pc.hd; i += 64u) {
+        float z = act[zbase + i];
+        float g = z / (1.0 + exp(-z));
+        act[base + i] = act[base + i] * rstd * wf[pc.w_off + i] * g;
+    }
+}
+
+

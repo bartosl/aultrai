@@ -1,0 +1,44 @@
+#version 450
+// Isolated Q6_K dequant probe: one 210 B superblock (ql 128 | qh 64 | scales 16 | d f16)
+// -> 256 floats, using the same lane mapping as gemv_q6k / gemm_q6k_cm.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) readonly buffer WQ { uvec4 wq[]; };
+layout(std430, binding = 3) writeonly buffer OUTV { float outv[]; };
+
+void main() {
+    uint gi = gl_LocalInvocationID.x; // 0..15
+    uint hf = gi / 8u;
+    uint g = (gi % 8u) / 2u;
+    uint l16 = gi % 2u;
+    uint qi = hf * 4u + (g & 1u) * 2u + l16;
+    uint hi_ = 8u + hf * 2u + l16;
+    bool high = (g >= 2u);
+    uint sh = g * 2u;
+    uint sbi = hf * 8u + g * 2u + l16;
+
+    uvec4 a = wq[qi];
+    uvec4 h = wq[hi_];
+    uvec4 scw = wq[12];
+    float d = unpackHalf2x16(wq[13].x).x; // block d at bytes 208..209
+
+    uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu)) : (a & uvec4(0x0F0F0F0Fu));
+    uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+    uvec4 q = lo | (hb << uvec4(4u));
+    q = ((q | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^ uvec4(0x80808080u);
+
+    uint w = (sbi < 4u) ? scw.x : ((sbi < 8u) ? scw.y : ((sbi < 12u) ? scw.z : scw.w));
+    int sc = int((w >> ((sbi & 3u) * 8u)) & 0xFFu);
+    sc = (sc << 24) >> 24;
+
+    for (uint j = 0u; j < 4u; j++) {
+        uint v = (j == 0u) ? q.x : ((j == 1u) ? q.y : ((j == 2u) ? q.z : q.w));
+        for (uint k = 0u; k < 4u; k++) {
+            int qq = int((v >> ((k & 3u) * 8u)) & 0xFFu);
+            qq = (qq << 24) >> 24;
+            outv[gi * 16u + j * 4u + k] = d * float(sc) * float(qq);
+        }
+    }
+}
