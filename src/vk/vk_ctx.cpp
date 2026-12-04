@@ -464,6 +464,14 @@ VkPipeline VkCtx::make_pipeline(const char* spv_name, uint32_t push_bytes) {
     return pipe;
 }
 
+VkPipeline VkCtx::make_pipeline_optional(const char* spv_name, uint32_t push_bytes) {
+    for (int i = 0; i < kSpvBlobCount; i++)
+        if (strcmp(kSpvBlobs[i].name, spv_name) == 0)
+            return make_pipeline(spv_name, push_bytes);
+    logi("[vk] optional pipeline '%s' not embedded yet (kernel item pending)", spv_name);
+    return VK_NULL_HANDLE;
+}
+
 VkCommandBuffer VkCtx::begin(bool one_time) {
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = cmdpool;

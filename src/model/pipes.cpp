@@ -30,6 +30,10 @@ VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
         case 20: return p_gemv_iq3xxs_c_moe_; // IQ3_XXS compact (96 B + side)
         case 22: return p_gemv_iq3s_c_moe_;   // IQ3_S compact
         case 5: return p_gemv_iq4xs_moe_;     // IQ4_XS native (144 B blocks)
+        case 7: return p_gemv_iq2xxs_moe_;    // IQ2_XXS native (80 B blocks)
+        case 8: return p_gemv_iq2xs_moe_;     // IQ2_XS native (96 B blocks)
+        case 9: return p_gemv_iq2s_moe_;      // IQ2_S native (96 B blocks)
+        case 11: return p_gemv_iq1s_moe_;     // IQ1_S native (64 B blocks)
         default: return p_gemv_q8_moe_;    // Q8_0 / requantised
     }
 }
@@ -280,6 +284,25 @@ void Engine::create_pipelines() {
     p_ple_conv_ = vk.make_pipeline("ple_conv", 32);
     p_ple_hist_ = vk.make_pipeline("ple_hist", 32);
     p_ple_apply_ = vk.make_pipeline("ple_apply", 32);
+    // Inkling-2 registry (design §5.1). Kernel items INK-020..INK-029 only add
+    // the .comp files + tests; the handles live here. Optional creation keeps
+    // this scaffold mergeable while those shaders are still absent: a missing
+    // blob logs once and leaves the handle null (the graph item guards binds).
+    p_situ_ = vk.make_pipeline_optional("situ", 32);
+    p_clip_l2_ = vk.make_pipeline_optional("clip_l2", 32);
+    p_shortconv_dyn_ = vk.make_pipeline_optional("shortconv_dyn", 32);
+    p_rel_bias_ = vk.make_pipeline_optional("rel_bias", 32);
+    p_logscale_ = vk.make_pipeline_optional("logscale", 32);
+    p_mix_ = vk.make_pipeline_optional("mix", 32);
+    p_mix_batch_ = vk.make_pipeline_optional("mix_batch", 32);
+    p_loop_ctrl_ = vk.make_pipeline_optional("loop_ctrl", 32);
+    p_softcap_ = vk.make_pipeline_optional("softcap", 32);
+    p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
+    p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);
+    p_gemv_iq1s_moe_ = vk.make_pipeline_optional("gemv_iq1s_moe", 32);
+    p_gemv_iq2xs_moe_ = vk.make_pipeline_optional("gemv_iq2xs_moe", 32);
+    p_gemv_iq2s_moe_ = vk.make_pipeline_optional("gemv_iq2s_moe", 32);
+    p_gemv_iq2xxs_moe_ = vk.make_pipeline_optional("gemv_iq2xxs_moe", 32);
 }
 
 } // namespace aul
