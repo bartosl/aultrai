@@ -321,10 +321,18 @@ int real_main(int argc, char** argv) {
             tok.load(g);
             if (cmd == "info") {
                 auto arch = g.get<std::string>("general.architecture", "?");
+                const bool inkling = arch == "inkling2_loop";
                 auto gi = [&](const char* s, long long d) { return (long long)g.get<int64_t>(arch + "." + s, d); };
                 auto gd = [&](const char* s, double d) { return g.get<double>(arch + "." + s, d); };
                 const int nl = (int)gi("block_count", 0);
-                const int nh = (int)gi("attention.head_count", 0);
+                int nh = (int)gi("attention.head_count", 0);
+                // Inkling-2 stores head_count as a per-layer array (24 x 24);
+                // LFM2 may store it per-layer too. Print the max, like kv below.
+                if (const GGUFValue* v = g.find_kv(arch + ".attention.head_count");
+                    v && v->type == GGUF_ARRAY) {
+                    nh = 0;
+                    for (const auto& e : v->as_a()) nh = std::max(nh, (int)e.as_i());
+                }
                 int hd = (int)gi("attention.key_length", 0);
                 int kv = (int)gi("attention.head_count_kv", 0);
                 // LFM2: head_count_kv is a per-layer array, key_length is absent
@@ -346,7 +354,7 @@ int real_main(int argc, char** argv) {
                     if (g.find(p + "attn_q.weight")) n_attn++;
                     else if (g.find(p + "ssm_out.weight")) n_ssm++;
                     else if (g.find(p + "shortconv.in_proj.weight")) n_conv++;
-                    if (g.find(p + "ffn_gate_exps.weight")) n_moe++;
+                    if (g.find(p + "ffn_gate_exps.weight") || g.find(p + "ffn_gate_up_exps.weight")) n_moe++;
                 }
                 printf("arch        : %s%s\n", arch.c_str(),
                        engine_supports_arch(arch) ? "" : "   [not supported by the engine]");
@@ -365,13 +373,42 @@ int real_main(int argc, char** argv) {
                 }
                 printf("heads       : %d / kv %d\n", nh, kv);
                 printf("head_dim    : %d (rope %d)\n", hd, nrot);
+                if (inkling) {
+                    int n_swa = 0, n_full = 0;
+                    if (const GGUFValue* v = g.find_kv(arch + ".attention.sliding_window_pattern");
+                        v && v->type == GGUF_ARRAY) {
+                        for (const auto& e : v->as_a()) (e.as_i() ? n_swa : n_full)++;
+                    }
+                    const int experts = (int)gi("expert_count", 0);
+                    if (experts) printf("moe         : %d experts top-%d\n", experts, (int)gi("expert_used_count", 0));
+                    if (n_swa + n_full) printf("SWA         : %d / full %d\n", n_swa, n_full);
+                    const int ls = (int)gi("loop.start", 0), le = (int)gi("loop.end", 0);
+                    const int lc = (int)gi("loop.count", 0);
+                    if (lc) printf("loop        : %d..%d x%d\n", ls, le, lc);
+                    const int rl = (int)gi("attention.relative_length", 0);
+                    const int re = (int)gi("attention.relative_extent", 0);
+                    if (rl || re) printf("relative    : %d / %d\n", rl, re);
+                    printf("rope        : none (learned relative bias)\n");
+                }
                 if (const int dc = (int)gi("leading_dense_block_count", 0))
                     printf("dense lead  : %d\n", dc);
                 if (const int sc = (int)gi("shortconv.l_cache", 0))
                     printf("shortconv   : l_cache %d\n", sc);
                 printf("rope theta  : %.1f\n", gd("rope.freq_base", 10000.0));
                 printf("rms eps     : %.3g\n", gd("attention.layer_norm_rms_epsilon", 1e-6));
-                printf("vocab       : %d\n", tok.n_vocab);
+                if (inkling) {
+                    int padded = tok.n_vocab;
+                    for (const char* nm : {"token_embd.weight", "output.weight"}) {
+                        const GGUFTensor* t = g.find(nm);
+                        if (t && t->ne.size() > 1) padded = std::max(padded, (int)t->ne[1]);
+                    }
+                    if (padded != tok.n_vocab)
+                        printf("vocab       : %d (padded %d)\n", tok.n_vocab, padded);
+                    else
+                        printf("vocab       : %d\n", tok.n_vocab);
+                } else {
+                    printf("vocab       : %d\n", tok.n_vocab);
+                }
                 printf("eos/bos/pad : %d / %d / %d\n", tok.eos_id, tok.bos_id, tok.pad_id);
                 printf("im_start/end: %d / %d\n", tok.im_start_id, tok.im_end_id);
                 uint64_t total = 0;
