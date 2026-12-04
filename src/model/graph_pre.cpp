@@ -6,6 +6,10 @@
 
 namespace aul {
 void Engine::build_prefill_graph(bool with_head, int mrows) {
+    if (caps_.inkling) {
+        // M1 prefill is token-by-token ingest() through the decode graph.
+        return;
+    }
     const int E = cfg.n_embd, F = cfg.n_ff, HD = cfg.head_dim;
     const int q_rows = cfg.n_heads * HD, k_rows = cfg.n_kv_heads * HD;
     const bool q35 = caps_.hybrid;
