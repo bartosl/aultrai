@@ -76,7 +76,8 @@ ModelInfo inspect_model(const std::string& path) {
     static const char* need[] = {"attn_q.weight",     "attn_k.weight",    "attn_v.weight",
                                  "attn_qkv.weight",   "attn_gate.weight", "attn_output.weight",
                                  "ssm_out.weight",    "ffn_gate.weight",  "ffn_up.weight",
-                                 "ffn_down.weight",   "output.weight"};
+                                 "ffn_down.weight",   "ffn_gate_up_exps.weight",
+                                 "output.weight"};
     // types the loader can dequantize to Q8_0 at load time
     // the loader can handle every type it knows the block layout of (native keep or
     // dequantise to Q8_0), so mirror that instead of a hand-written list
