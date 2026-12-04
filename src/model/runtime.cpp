@@ -275,7 +275,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
 }
 
 void Engine::reset() {
-    pos_ = 0;
+    pos_ = 0; // KV reads restart at 0; stale entries past n_kv are never read (§4)
     if (caps_.qwen4) {
         const uint32_t hist_n = (uint32_t)((cfg.ple_conv - 1) * cfg.ple_ngram) *
                                 (uint32_t)cfg.hc_count * (uint32_t)cfg.n_embd;
@@ -295,6 +295,16 @@ void Engine::reset() {
     // LFM2 shortconv state (tail of the activation arena)
     if (caps_.shortconv && act_.buf) {
         const uint32_t n = act_off_.total - act_off_.SC_STATE;
+        if (n) {
+            memset((float*)act_.ptr + act_off_.SC_STATE, 0, (size_t)n * 4);
+            vk.flush(act_);
+        }
+    }
+    // Inkling loop conv state: [n_cache_slots][3][n_sconv_channels], one slice
+    // per visit. Zero every slot so pass 1/2 starts without stale K/V/A/FFN taps.
+    if (caps_.inkling && act_.buf) {
+        const uint64_t n = (uint64_t)cfg.ink.n_cache_slots * 3ull *
+                           (uint64_t)cfg.ink.n_sconv_channels;
         if (n) {
             memset((float*)act_.ptr + act_off_.SC_STATE, 0, (size_t)n * 4);
             vk.flush(act_);
