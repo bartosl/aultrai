@@ -107,6 +107,11 @@ void Engine::selftest() {
     }
     selftest_embed();
     selftest_head();
+    if (caps_.inkling) {
+        // Kernel-level Inkling rows; the graph rows (INK-030) are hooked separately.
+        selftest_inkling();
+        return;
+    }
     if (caps_.shortconv) selftest_lfm();
     const int E = cfg.n_embd;
     const int rows = 4;
