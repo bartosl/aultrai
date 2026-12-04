@@ -353,6 +353,26 @@ body.dark .wordmark .wm-a{filter:drop-shadow(0 4px 12px rgba(47,129,247,.35))}
 body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff}
 body.dark .tag{color:#6e7b8b}
 
+/* ---------------- FORCECODE branding ---------------- */
+.made-by{
+  display:flex;align-items:center;gap:10px;margin-top:10px;padding:9px 10px;
+  border:1px solid var(--line);border-radius:12px;text-decoration:none;
+  background:linear-gradient(135deg,rgba(29,78,216,.08),rgba(8,145,178,.08));
+  transition:background .16s,border-color .16s,transform .16s;
+}
+.made-by:hover{border-color:rgba(47,129,247,.5);transform:translateY(-1px)}
+.fc-mark{
+  width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
+  color:#fff;font-weight:900;font-size:14px;
+  background:linear-gradient(135deg,#1d4ed8,#0891b2);
+  box-shadow:0 6px 14px rgba(29,78,216,.35);
+}
+.fc-txt{min-width:0}
+.fc-txt b{display:block;font-size:11px;letter-spacing:.16em;color:var(--ink-2);line-height:1.2}
+.fc-txt em{display:block;font-style:normal;font-size:10px;color:var(--muted);line-height:1.3}
+body.dark .made-by{background:linear-gradient(135deg,rgba(47,129,247,.12),rgba(8,145,178,.10));border-color:#21262d}
+body.dark .fc-txt b{color:#c7d2e0}
+
 /* ---------------- scrollbars ---------------- */
 *{scrollbar-width:thin;scrollbar-color:#2a3644 transparent}
 *::-webkit-scrollbar{width:10px;height:10px}
@@ -424,6 +444,11 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
       <div class="side-model" id="sideModel">…</div>
       <button id="settings" class="icon-btn" title="Nastavenia">⚙</button>
     </div>
+
+    <a class="made-by" href="https://forcecode.sk" target="_blank" rel="noopener">
+      <span class="fc-mark">F</span>
+      <span class="fc-txt"><b>FORCECODE</b><em>forcecode.sk</em></span>
+    </a>
   </aside>
 
   <div class="main">
@@ -545,7 +570,8 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
 
     <div class="sheet-actions">
-      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
+)HTML"
+R"HTML(      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
       <button id="loadModel" data-i18n="load">Load model</button>
     </div>
 
@@ -566,8 +592,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
         </label>
         <label class="field"><span data-i18n="context">Context</span><input id="connCtx" readonly></label>
       </div>
-)HTML"
-R"HTML(      <details class="snippet" open>
+      <details class="snippet" open>
         <summary data-i18n="snippetContinue">Continue (VS Code / JetBrains)</summary>
         <pre><code id="snipContinue"></code></pre>
       </details>
@@ -786,7 +811,8 @@ R"HTML(      <details class="snippet" open>
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
     });
-    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
+)HTML"
+R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
 
     if (!shown.length) {
       if (q) {
@@ -820,8 +846,7 @@ R"HTML(      <details class="snippet" open>
       t.className = 't';
       t.textContent = chatLabel(c);
 
-)HTML"
-R"HTML(      // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
+      // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'del';
@@ -1066,7 +1091,8 @@ R"HTML(      // Delete on the RIGHT: two clicks, so one stray click cannot wipe 
       models = [];
       renderModels(true);
       return null;
-    }
+)HTML"
+R"HTML(    }
   }
 
   function renderModels(err) {
@@ -1087,8 +1113,7 @@ R"HTML(      // Delete on the RIGHT: two clicks, so one stray click cannot wipe 
       const meta = [m.arch, m.quant, (m.gb || 0).toFixed(2) + ' GB'].filter(Boolean).join(' · ');
       return '<button class="model-card' + sel + '" data-path="' + esc(m.path || '') + '">' +
         '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
-)HTML"
-R"HTML(        '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' + esc(m.mix) : '') + '</div>' +
+        '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' + esc(m.mix) : '') + '</div>' +
         (m.reason ? '<div class="mc-reason">' + esc(m.reason) + '</div>' : '') +
         '</div><div class="mc-badges">' + badges.join(' ') + '</div></button>';
     }).join('');
@@ -1317,7 +1342,8 @@ R"HTML(        '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' 
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
     const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
     const withTimeout = () => (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
-      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
+)HTML"
+R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
       : sig;
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
@@ -1340,8 +1366,7 @@ R"HTML(        '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' 
   }
 
   // A tool result (a whole web page) must not be poured into the context: it is
-)HTML"
-R"HTML(  // condensed into a short summary first. The full text stays in the trace panel.
+  // condensed into a short summary first. The full text stays in the trace panel.
   async function condenseToolResult(name, text) {
     if (!text || text.length < 1200) return text;
     try {
@@ -1572,7 +1597,8 @@ R"HTML(  // condensed into a short summary first. The full text stays in the tra
     $('#toolFetch').checked = !!tl.fetch;
     $('#toolSearch').checked = !!tl.search;
     $('#toolTime').checked = !!tl.time;
-    $('#anim').checked = settings.anim !== false;
+)HTML"
+R"HTML(    $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
     document.body.classList.toggle('dark', settings.theme !== 'light');
@@ -1593,8 +1619,7 @@ R"HTML(  // condensed into a short summary first. The full text stays in the tra
       modelsDir: settings.modelsDir || '',
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
     };
-)HTML"
-R"HTML(    document.body.classList.toggle('no-anim', settings.anim === false);
+    document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
     saveSettings();
     $('#modal').classList.remove('open');

@@ -9,6 +9,8 @@
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square">
 </p>
 
+<p align="center"><sub>Built by <a href="https://forcecode.sk"><b>FORCECODE</b></a> - forcecode.sk</sub></p>
+
 # Aultrai Engine
 
 A **Vulkan compute LLM runtime** built for the case where the model does not fit
@@ -298,5 +300,7 @@ docs/           kernel ABI, adding architectures, big models, testing
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party components:
+MIT - see [LICENSE](LICENSE). Third-party components:
 [THIRD_PARTY.md](THIRD_PARTY.md). Model files keep their own licenses.
+
+Built by [FORCECODE](https://forcecode.sk) - forcecode.sk.
