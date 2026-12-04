@@ -2,9 +2,12 @@
 // clip_l2 - per-head L2 clip with an optional per-channel scale.
 //
 // One 64-lane workgroup per head vector (row). For each row:
-//   y[i] = scale[head][i] * x[i] * min(1, threshold / ||x||)
-// which is evaluated as x * threshold / max(||x||, threshold) so a zero vector
-// and huge values stay finite (no Inf/NaN). scale_off == 0xFFFFFFFF disables it.
+//   y[i] = scale[head][i] * x[i]
+//   out[i] = y[i] * min(1, threshold / ||y||)
+// i.e. the scale is applied BEFORE the norm, matching llama.cpp's
+// ggml_mul(cur, scale) -> ggml_l2_norm(). The factor is evaluated as
+// threshold / max(||y||, threshold) so zero and huge values stay finite.
+// scale_off == 0xFFFFFFFF disables the scale.
 //
 // Grid: gl_WorkGroupID.x = flattened row (token * heads + head).
 // Rows use an explicit stride so padded activations work. x and out may alias.
@@ -36,7 +39,8 @@ void main() {
 
     float ss = 0.0;
     for (uint i = lane; i < pc.n; i += 64u) {
-        const float v = act[xb + i];
+        float v = act[xb + i];
+        if (pc.scale_off != 0xFFFFFFFFu) v *= wf[pc.scale_off + head * pc.n + i];
         ss += v * v;
     }
     ss = subgroupAdd(ss);
