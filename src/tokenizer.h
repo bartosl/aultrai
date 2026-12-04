@@ -8,12 +8,43 @@
 
 namespace aul {
 
+struct ChatPart {
+    // "text"/"input_text" (or empty) -> text block; image/audio types follow the
+    // GGUF Inkling template; anything else is a hard error.
+    std::string type;
+    std::string text;
+};
+
+struct ChatToolArg {
+    std::string key;
+    std::string value_json; // compact JSON value; object key order is preserved
+};
+
+struct ChatToolCall {
+    std::string id;         // matches a later tool message's tool_call_id
+    std::string name;
+    std::vector<ChatToolArg> args; // sorted case-sensitively by key at render time
+};
+
+struct ChatTool {           // one function declaration (OpenAI tools[i])
+    std::string name;
+    std::string description;
+    std::string parameters_json; // JSON object; canonicalized (sorted keys) at render
+    std::string type = "function";
+};
+
 struct ChatMsg {
     std::string role;     // "system" | "user" | "assistant" | "tool"
     std::string content;
     // Assistant messages that called tools: pre-rendered "<tool_call>...</tool_call>"
     // blocks (the chat template differs per model, so the caller renders them).
     std::string tool_calls;
+    // Inkling template fields.
+    std::string reasoning_content;
+    std::string name;
+    std::string tool_call_id;
+    std::vector<ChatToolCall> calls;
+    std::vector<ChatPart> parts;
 };
 
 class Tokenizer {
@@ -31,10 +62,15 @@ public:
     bool is_special(int32_t id) const;
     bool is_eog(int32_t id) const; // end-of-generation (eos + extra eog ids)
 
+    // Inkling ignores `system_block` (tools go through `tools`) and never appends
+    // a generation prompt; `reasoning_effort` is "" (0.9), a name ("high", ...),
+    // or a number in [0, 0.99]. Other architectures keep their old behaviour.
     std::string chat_prompt(const std::vector<ChatMsg>& msgs,
                             bool add_generation_prompt = true,
                             bool enable_thinking = true,
-                            const std::string& system_block = std::string()) const;
+                            const std::string& system_block = std::string(),
+                            const std::vector<ChatTool>& tools = {},
+                            const std::string& reasoning_effort = std::string()) const;
     // LFM2: the default reasoning instruction the GGUF chat template injects
     // (DavidAU finetunes). Callers embed it in the system block when tools are used.
     const char* lfm_instructions(bool thinking) const;
@@ -51,6 +87,7 @@ public:
     bool flint = false;           // Recursive Flint: gpt2 BPE with the "flint" pre-rules
     bool gpt4o = false;           // Inkling (`inkling2`): GPT4O pre-rules (case split,
                                 // \p{N}{1,3}) + the ignore_merges whole-word shortcut
+    bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)
     bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab
     bool add_bos = false;         // GGUF tokenizer.ggml.add_bos_token; encode() is BOS-free
                                   // by contract, so no BOS is ever prepended here
