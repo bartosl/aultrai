@@ -1,0 +1,3 @@
+# INK-054: these are tiny (~56 KB) generated test fixtures, not model weights.
+# The repository ignores *.gguf globally; re-include only this directory.
+!*.gguf
