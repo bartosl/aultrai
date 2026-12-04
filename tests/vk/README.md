@@ -53,6 +53,18 @@ not matter. `vk_main.cpp` runs the four legacy families (`cases_elem`,
 * **Clean setup.** `build_vk.bat` requires `build\shaders_spv.h` from
   `build.bat`; it does not build the engine or the GPU shaders.
 
+## Push constants (48 B rule)
+
+`PC` is 12 x `uint32_t` = **48 bytes** and the production pipeline layout
+reserves 48 B. `H::dispatch` and `H::bench` always push `sizeof(PC)` (48 B);
+never add a local 32-B copy in a case. Shaders may declare only a prefix of the
+block (e.g. the first 8 fields); the tail is ignored by those kernels.
+
+Attention kernels use `PC.u[8]` as the learned-sink offset:
+`0xFFFFFFFF` disables the virtual sink key. Legacy attention cases set this
+explicitly; forgetting it makes the shader add a zero-value key and corrupts
+the softmax.
+
 ## Filters, iterations, failure semantics
 
 * `build\vk\vk_main.exe <substr>` runs cases whose name contains `<substr>`.

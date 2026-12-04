@@ -28,7 +28,7 @@ static size_t rss_kb() {
 VkPipeline H::pipe(const char* name) {
     auto it = pipes.find(name);
     if (it != pipes.end()) return it->second;
-    VkPipeline p = vk.make_pipeline(name, 32);  // production path: embedded SPIR-V
+    VkPipeline p = vk.make_pipeline(name, (uint32_t)sizeof(PC));  // production path: embedded SPIR-V
     pipes[name] = p;
     return p;
 }
@@ -101,7 +101,7 @@ void H::dispatch(VkPipeline p, uint32_t gx, uint32_t gy, uint32_t gz, const PC& 
     VkCommandBuffer cb = vk.begin(true);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-    vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+    vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
     vkCmdDispatch(cb, gx, gy, gz);
     vk.end(cb);
     vk.submit(cb);
@@ -115,7 +115,7 @@ double H::bench(VkPipeline p, uint32_t gx, uint32_t gy, uint32_t gz, const PC& p
     for (int i = 0; i < iters; i++) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, gz);
         vk.barrier(cb);            // production graph always runs barriers
     }
