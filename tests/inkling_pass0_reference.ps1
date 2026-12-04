@@ -71,6 +71,50 @@ if ($Check) {
             $checked++
         }
     }
+    # INK-059: layer-0 aliasing check. Byte-identical stages are only allowed for
+    # the graph-construction groups in layer0_aliases.json.
+    $p1 = $m.prompts | Where-Object { $_.id -eq "P1" } | Select-Object -First 1
+    if ($p1 -and @($p1.layer0_stages).Count -gt 0) {
+        $aliasesPath = Join-Path $Out "layer0_aliases.json"
+        if (-not (Test-Path -LiteralPath $aliasesPath)) { Fail "missing layer0_aliases.json" }
+        $aliases = Read-Json $aliasesPath
+        $expected = @()
+        foreach ($g in $aliases.expected_equal) {
+            $expected += (@($g | Sort-Object) -join "|")
+        }
+        $byHash = @{}
+        foreach ($f in $p1.files) {
+            if ($f.path -notlike "layer0/*.f32") { continue }
+            $n = [IO.Path]::GetFileNameWithoutExtension($f.path)
+            if (-not $byHash.ContainsKey($f.sha256)) {
+                $byHash[$f.sha256] = New-Object System.Collections.ArrayList
+            }
+            [void]$byHash[$f.sha256].Add($n)
+        }
+        foreach ($h in $byHash.Keys) {
+            $grp = @($byHash[$h] | Sort-Object)
+            if ($grp.Count -lt 2) { continue }
+            $key = ($grp -join "|")
+            if ($expected -notcontains $key) {
+                Fail ("layer0 aliasing: {0} are byte-identical but not an expected-equal group" -f ($grp -join ", "))
+            }
+        }
+        foreach ($g in $aliases.expected_equal) {
+            $names = @($g)
+            $hashes = @()
+            foreach ($n in $names) {
+                $f = $p1.files | Where-Object {
+                    $_.path -like "layer0/*.f32" -and
+                    [IO.Path]::GetFileNameWithoutExtension($_.path) -eq $n
+                } | Select-Object -First 1
+                if (-not $f) { Fail "layer0 aliasing: missing stage $n" }
+                $hashes += $f.sha256
+            }
+            if (($hashes | Select-Object -Unique).Count -ne 1) {
+                Fail ("layer0 aliasing: expected-equal group {0} differs" -f ($names -join ", "))
+            }
+        }
+    }
     Write-Host "PASS0 REFERENCE: INTEGRITY PASS ($checked files, model $($modelSha.Substring(0,12))..., commit $($Commit.Substring(0,10)))"
     exit 0
 }
@@ -133,33 +177,42 @@ function Build-Dir($root) {
         $full = Join-Path $work "$id-full"
         $s1 = Join-Path $work "$id-s1"
         $s2 = Join-Path $work "$id-s2"
-        # INK-059: layer-0 substages are captured for P1 only (small f32 set).
-        $l0 = $null
-        if ($id -eq "P1") {
-            $l0 = Join-Path $work "$id-l0"
-            New-Item -ItemType Directory -Force -Path $l0 | Out-Null
-        }
-        Invoke-Dump $p.text $full 0 $l0
-        Invoke-Dump $p.text $s1 1
-        Invoke-Dump $p.text $s2 2
+        # true immediate snapshots: layer inputs, out_norm and layer-0 substages
+        $dfull = Join-Path $work "$id-dump-full"
+        $d1 = Join-Path $work "$id-dump-s1"
+        $d2 = Join-Path $work "$id-dump-s2"
+        Invoke-Dump $p.text $full 0 $dfull
+        Invoke-Dump $p.text $s1 1 $d1
+        Invoke-Dump $p.text $s2 2 $d2
 
         $dst = Join-Path $root $id
         Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force -Path $dst | Out-Null
-        Copy-Item (Join-Path $s1 "out_norm.f32") (Join-Path $dst "ref_x_l1.f32") -Force
-        Copy-Item (Join-Path $s2 "out_norm.f32") (Join-Path $dst "ref_x_l2.f32") -Force
+        Copy-Item (Join-Path $d1 "out_norm.f32") (Join-Path $dst "ref_x_l1.f32") -Force
+        Copy-Item (Join-Path $d2 "out_norm.f32") (Join-Path $dst "ref_x_l2.f32") -Force
         for ($i = 0; $i -lt $NLayer; $i++) {
             $n = "ref_layer_{0:D2}.f32" -f $i
-            Copy-Item (Join-Path $full ("layer_{0}.f32" -f $i)) (Join-Path $dst $n) -Force
+            Copy-Item (Join-Path $dfull ("l_inp-{0}.f32" -f $i)) (Join-Path $dst $n) -Force
         }
-        Copy-Item (Join-Path $full "out_norm.f32") (Join-Path $dst "ref_out_norm.f32") -Force
+        Copy-Item (Join-Path $dfull "out_norm.f32") (Join-Path $dst "ref_out_norm.f32") -Force
         Copy-Item (Join-Path $full "logits_pre.f32") (Join-Path $dst "ref_logits_pre.f32") -Force
         Copy-Item (Join-Path $full "logits_post.f32") (Join-Path $dst "ref_logits_post.f32") -Force
         Copy-Item (Join-Path $full "dump.json") (Join-Path $dst "dump.json") -Force
-        if ($l0) {
+
+        if ($id -eq "P1") {
             $l0dst = Join-Path $dst "layer0"
             New-Item -ItemType Directory -Force -Path $l0dst | Out-Null
-            Copy-Item (Join-Path $l0 "*") $l0dst -Force
+            $idx = @()
+            foreach ($line in (Get-Content -LiteralPath (Join-Path $dfull "index.txt"))) {
+                $name = ($line -split '\s+')[0]
+                if ($name -match '-0$') {
+                    Copy-Item (Join-Path $dfull ($name + ".f32")) (Join-Path $l0dst ($name + ".f32")) -Force
+                    $idx += $line
+                }
+            }
+            $idxPath = Join-Path $l0dst "index.txt"
+            $txt = (($idx -join "`n") + "`n")
+            [IO.File]::WriteAllText($idxPath, $txt, (New-Object Text.UTF8Encoding($false)))
         }
     }
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

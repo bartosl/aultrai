@@ -78,7 +78,8 @@ def main():
         rp = os.path.join(ref, s["name"] + ".f32")
         op = os.path.join(ours, s["name"] + ".f32")
         if not os.path.exists(rp):
-            print("%-28s SKIP (missing reference file)" % s["name"])
+            print("%-28s FAIL (missing reference file %s)" % (s["name"], rp))
+            ok = False
             continue
         if not os.path.exists(op):
             print("%-28s SKIP (missing engine dump %s)" % (s["name"], op))
