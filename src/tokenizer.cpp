@@ -672,10 +672,19 @@ std::string Tokenizer::decode(const std::vector<int32_t>& ids, bool skip_special
 
 std::string Tokenizer::decode_stream(int32_t id) const {
     if (id < 0 || id >= n_vocab) return {};
+    const std::string& s = tok_[(size_t)id];
+    if (inkling) {
+        // Inkling control tokens are delimiters: the payload is the following
+        // text tokens. Hide every structural/content marker even if a GGUF marks
+        // one as a normal token. content_text/content_thinking are hidden too;
+        // M1 emits the thinking payload inline (INK-040 may split it by id).
+        if (s.rfind("<|message_", 0) == 0 || s == "<|end_message|>" ||
+            s.rfind("<|content_", 0) == 0 || s.rfind("<|unused_", 0) == 0)
+            return {};
+    }
     if (token_type_[(size_t)id] == 3) {
         // CONTROL tokens are normally invisible, but LFM2's tool-call markers are
         // control tokens too and the server needs to see them to parse the call.
-        const std::string& s = tok_[(size_t)id];
         if (s != "<|tool_call_start|>" && s != "<|tool_call_end|>") return {};
     }
     return decode({id}, false);
