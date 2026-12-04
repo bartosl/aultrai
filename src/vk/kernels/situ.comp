@@ -1,0 +1,43 @@
+#version 450
+// SITU (Inkling-2 MoE activation), in-place on the gate rows:
+//   out = (beta * tanh(gate / beta) * sigmoid(gate)) * (linear_beta * tanh(up / linear_beta))
+// beta/linear_beta arrive as f32 bits in the push constants (4.0 / 25.0 for Inkling).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint gate_off;
+    uint up_off;
+    uint n;
+    uint beta_bits;
+    uint linear_beta_bits;
+    uint _pad0, _pad1, _pad2, _pad3, _pad4, _pad5, _pad6;
+} pc;
+
+// Stable tanh from exp (Mesa's native tanh is a fast approximation and misses
+// the 1e-5 parity budget). The small-|x| Taylor branch avoids the catastrophic
+// (1-exp(-2x)) cancellation; exp(-2|x|) <= 1 so the large branch cannot inf/inf.
+float tanh_stable(float x) {
+    float ax = abs(x);
+    float t;
+    if (ax < 0.0625) {
+        float x2 = ax * ax;
+        t = ax * (1.0 - x2 * (1.0 / 3.0 - x2 * (2.0 / 15.0)));
+    } else {
+        float e = exp(-2.0 * ax);
+        t = (1.0 - e) / (1.0 + e);
+    }
+    return x < 0.0 ? -t : t;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    float g = act[pc.gate_off + i];
+    float u = act[pc.up_off + i];
+    float beta = uintBitsToFloat(pc.beta_bits);
+    float lb = uintBitsToFloat(pc.linear_beta_bits);
+    float gate = beta * tanh_stable(g / beta) * (1.0 / (1.0 + exp(-g)));
+    float up = lb * tanh_stable(u / lb);
+    act[pc.gate_off + i] = gate * up;
+}
