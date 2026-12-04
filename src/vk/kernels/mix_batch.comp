@@ -1,0 +1,73 @@
+#version 450
+// Batched depth-wise mix: one workgroup covers a tile of TR=4 rows for one query;
+// each subgroup handles one row. The math is identical to mix.comp (same scores,
+// softmax and weighted sum); only the reduction order differs (subgroup vs
+// workgroup), so results match per-row mix to float rounding. Uses tiled reads:
+// lane `i` of a subgroup reads elements i, i+subgroupSize, ... of the row.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint states_off; // [S-1][M][E] block states (pre-normalized)
+    uint cur_off;    // [M][E] current state (pre-normalized)
+    uint query_off;  // [Q][E] learned queries
+    uint out_off;    // [Q][M][E]
+    uint S;          // total sources (1..6), cur is source S-1
+    uint Q;          // queries (1..4)
+    uint M;          // rows
+    uint E;          // embedding width
+    uint scale_bits; // float bits of 1/sqrt(E)
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+} pc;
+
+const uint TR = 4u; // rows per workgroup (one subgroup per row)
+
+void main() {
+    const uint sg = gl_SubgroupID;
+    if (sg >= TR) return;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint sz = gl_SubgroupSize;
+    const uint nrb = (pc.M + TR - 1u) / TR;
+    const uint gid = gl_WorkGroupID.x;
+    const uint rb = gid % nrb;
+    const uint q = gid / nrb;
+    const uint row = rb * TR + sg;
+    if (row >= pc.M || q >= pc.Q) return;
+
+    const uint qb = pc.query_off + q * pc.E;
+    const float scale = uintBitsToFloat(pc.scale_bits);
+
+    float sc[6];
+    for (uint s = 0u; s < pc.S; ++s) {
+        const uint base = (s + 1u == pc.S) ? (pc.cur_off + row * pc.E)
+                                           : (pc.states_off + (s * pc.M + row) * pc.E);
+        float a = 0.0;
+        for (uint e = lane; e < pc.E; e += sz) a += act[base + e] * act[qb + e];
+        sc[s] = subgroupAdd(a) * scale;
+    }
+
+    float mx = -1e30;
+    for (uint s = 0u; s < pc.S; ++s) mx = max(mx, sc[s]);
+    float sum = 0.0;
+    for (uint s = 0u; s < pc.S; ++s) {
+        sc[s] = exp(sc[s] - mx);
+        sum += sc[s];
+    }
+    const float inv = 1.0 / sum;
+
+    const uint ob = pc.out_off + (q * pc.M + row) * pc.E;
+    for (uint e = lane; e < pc.E; e += sz) {
+        float y = 0.0;
+        for (uint s = 0u; s < pc.S; ++s) {
+            const uint base = (s + 1u == pc.S) ? (pc.cur_off + row * pc.E)
+                                               : (pc.states_off + (s * pc.M + row) * pc.E);
+            y += sc[s] * act[base + e];
+        }
+        act[ob + e] = y * inv;
+    }
+}
