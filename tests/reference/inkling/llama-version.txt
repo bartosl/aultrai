@@ -1,0 +1,2 @@
+version: 1.1.1-dev (build 1, commit 017c3a7)
+built with MSVC 19.44.35229.0 for x64

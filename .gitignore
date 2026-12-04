@@ -59,3 +59,5 @@ state_*.bin
 bench/
 dist/
 models/
+.agents/
+.agens/

@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "kind": "inkling-tokenizer-prompts",
+  "note": "Input prompts for tests/reference/inkling/tokenizer-prompts.json. P1-P7 are from the analyst test matrix section 1.1; P8-P20 extend coverage. Do not edit without an architect-reviewed re-baseline.",
+  "prompts": [
+    {
+      "id": "P1",
+      "text": "The capital of France is",
+      "purpose": "English, short factual prompt"
+    },
+    {
+      "id": "P2",
+      "text": "def fib(n):\n    if n < 2: return n\n    return",
+      "purpose": "code, indentation, punctuation"
+    },
+    {
+      "id": "P3",
+      "text": "Príliš žltý kôň úpěl ďábelské ódy.",
+      "purpose": "Slovak diacritics, UTF-8"
+    },
+    {
+      "id": "P4",
+      "text": "A1 B2 C3 1234567890 !@#$%^&*()",
+      "purpose": "numbers, symbols, digit groups"
+    },
+    {
+      "id": "P5",
+      "text": "日本語のテスト 🙂",
+      "purpose": "CJK plus emoji, multi-byte characters"
+    },
+    {
+      "id": "P6",
+      "text": "It's John's book, isn't it?",
+      "purpose": "English contractions"
+    },
+    {
+      "id": "P7",
+      "text": "line1\nline2\n\nline3",
+      "purpose": "newline and whitespace rules"
+    },
+    {
+      "id": "P8",
+      "text": "Hello, Inkling!",
+      "purpose": "whole-word probe; this GGUF has no ' Inkling' token, so the reference splits ĠIn + kling"
+    },
+    {
+      "id": "P9",
+      "text": "Inkling",
+      "purpose": "ignore_merges probe; 'Inkling' is not a whole vocab token in this GGUF (In + kling)"
+    },
+    {
+      "id": "P10",
+      "text": "    indented\tcode  ",
+      "purpose": "leading, trailing and tab whitespace"
+    },
+    {
+      "id": "P11",
+      "text": "2026-12-04T10:30:00Z",
+      "purpose": "ISO timestamp, digit groups and punctuation"
+    },
+    {
+      "id": "P12",
+      "text": "https://example.com/path?q=1&x=2",
+      "purpose": "URL punctuation, slashes and digits"
+    },
+    {
+      "id": "P13",
+      "text": "naïve café résumé",
+      "purpose": "Latin diacritics"
+    },
+    {
+      "id": "P14",
+      "text": "Zürich — “quotes” …",
+      "purpose": "Unicode punctuation"
+    },
+    {
+      "id": "P15",
+      "text": "1 12 123 1234 12345",
+      "purpose": "digit grouping from 1 to 5 digits"
+    },
+    {
+      "id": "P16",
+      "text": "\n\n\n",
+      "purpose": "newlines only"
+    },
+    {
+      "id": "P17",
+      "text": "    ",
+      "purpose": "spaces only"
+    },
+    {
+      "id": "P18",
+      "text": "a_b-c.d/e\\f",
+      "purpose": "ASCII symbols and separators"
+    },
+    {
+      "id": "P19",
+      "text": "مرحبا بالعالم",
+      "purpose": "Arabic RTL text"
+    },
+    {
+      "id": "P20",
+      "text": "family 👨‍👩‍👧‍👦 emoji",
+      "purpose": "emoji ZWJ sequence"
+    }
+  ]
+}
