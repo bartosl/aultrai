@@ -298,6 +298,14 @@ docs/           kernel ABI, adding architectures, big models, testing
 3. Linux and macOS (MoltenVK) builds.
 4. More architectures and quantization formats.
 
+## Disclaimer
+
+Use at your own risk. The authors and [FORCECODE](https://forcecode.sk) accept
+**no liability** for hardware damage, data loss, power/thermal effects, model
+outputs, or any illegal or harmful use of the engine by third parties. You are
+solely responsible for how you use the software and any model you load.
+See [DISCLAIMER.md](DISCLAIMER.md).
+
 ## License
 
 MIT - see [LICENSE](LICENSE). Third-party components:

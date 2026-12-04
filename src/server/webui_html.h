@@ -354,24 +354,22 @@ body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff
 body.dark .tag{color:#6e7b8b}
 
 /* ---------------- FORCECODE branding ---------------- */
-.made-by{
-  display:flex;align-items:center;gap:10px;margin-top:10px;padding:9px 10px;
-  border:1px solid var(--line);border-radius:12px;text-decoration:none;
-  background:linear-gradient(135deg,rgba(29,78,216,.08),rgba(8,145,178,.08));
-  transition:background .16s,border-color .16s,transform .16s;
-}
-.made-by:hover{border-color:rgba(47,129,247,.5);transform:translateY(-1px)}
 .fc-mark{
   width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
   color:#fff;font-weight:900;font-size:14px;
   background:linear-gradient(135deg,#1d4ed8,#0891b2);
   box-shadow:0 6px 14px rgba(29,78,216,.35);
 }
-.fc-txt{min-width:0}
-.fc-txt b{display:block;font-size:11px;letter-spacing:.16em;color:var(--ink-2);line-height:1.2}
-.fc-txt em{display:block;font-style:normal;font-size:10px;color:var(--muted);line-height:1.3}
-body.dark .made-by{background:linear-gradient(135deg,rgba(47,129,247,.12),rgba(8,145,178,.10));border-color:#21262d}
-body.dark .fc-txt b{color:#c7d2e0}
+.fc-badge{
+  display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:4px 10px 4px 4px;
+  border:1px solid var(--line);border-radius:999px;text-decoration:none;
+  font-size:9px;font-weight:800;letter-spacing:.14em;color:var(--ink-2);
+  background:rgba(47,129,247,.08);transition:border-color .16s,background .16s;
+  width:max-content;
+}
+.fc-badge:hover{border-color:rgba(47,129,247,.55);background:rgba(47,129,247,.16)}
+.fc-badge .fc-mark{width:18px;height:18px;flex:0 0 18px;border-radius:5px;font-size:10px;box-shadow:none}
+body.dark .fc-badge{background:rgba(47,129,247,.12);border-color:#21262d}
 
 .empty-brand{
   display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
@@ -437,6 +435,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
           <span class="wm-a">A</span><span class="wm-ultra">ultra</span><span class="wm-ai">AI</span>
         </div>
         <div class="tag">ultra AI</div>
+        <a class="fc-badge" href="https://forcecode.sk" target="_blank" rel="noopener" title="FORCECODE"><span class="fc-mark">F</span>FORCECODE</a>
       </div>
     </div>
 
@@ -455,11 +454,6 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
       <div class="side-model" id="sideModel">…</div>
       <button id="settings" class="icon-btn" title="Nastavenia">⚙</button>
     </div>
-
-    <a class="made-by" href="https://forcecode.sk" target="_blank" rel="noopener">
-      <span class="fc-mark">F</span>
-      <span class="fc-txt"><b>FORCECODE</b><em>forcecode.sk</em></span>
-    </a>
   </aside>
 
   <div class="main">
@@ -561,12 +555,12 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
 
     <div class="models-dir-row">
-)HTML"
-R"HTML(      <label class="field grow">
+      <label class="field grow">
         <span data-i18n="modelsDir">Models folder</span>
         <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
       </label>
-      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+)HTML"
+R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
     </div>
 
     <div class="model-list" id="modelList"></div>
@@ -802,14 +796,14 @@ R"HTML(      <label class="field grow">
     const c = { id: uid(), msgs: [], updated: Date.now(), title: '' };
     chats.unshift(c);
     active = c.id;
-)HTML"
-R"HTML(    chatQuery = '';
+    chatQuery = '';
     const search = $('#chatSearch');
     if (search) search.value = '';
     saveChats(); renderList(); renderChat(); $('#input').focus();
   }
   function deleteChat(c) {
-    chats = chats.filter(k => k.id !== c.id);
+)HTML"
+R"HTML(    chats = chats.filter(k => k.id !== c.id);
     if (active === c.id) active = chats[0] ? chats[0].id : null;
     saveChats();
     if (!active) newChat(); else { renderList(); renderChat(); }
@@ -1075,8 +1069,7 @@ R"HTML(    chatQuery = '';
         }
       }
     } catch (e) {
-)HTML"
-R"HTML(      setLoading(false);
+      setLoading(false);
       toast(L().loadFailed + ' ' + e.message, true);
       await loadModels();
       return false;
@@ -1085,7 +1078,8 @@ R"HTML(      setLoading(false);
 
   async function fetchModels(dir) {
     try {
-      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
+)HTML"
+R"HTML(      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
       const r = await fetch(settings.api + '/api/models' + q, { cache: 'no-store' });
       const j = await r.json();
       models = j.models || [];
@@ -1341,9 +1335,9 @@ R"HTML(      setLoading(false);
   function enabledTools() {
     const t = settings.tools || {};
     return [
+      t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
 )HTML"
-R"HTML(      t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+R"HTML(      t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
       t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
@@ -1579,14 +1573,14 @@ R"HTML(      t.fetch && { type: 'function', function: { name: 'fetch_url', descr
     const el = $('#chat').lastElementChild;
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     ctrl = new AbortController();
-)HTML"
-R"HTML(    if (el) el.classList.add('streaming');
+    if (el) el.classList.add('streaming');
 
     try {
       if (settings.raw) await streamOnce(c, assistant, el);
       else await toolLoop(c, assistant, el);
     } catch (e) {
-      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + e.message; updateTurn(el, assistant); }
+)HTML"
+R"HTML(      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + e.message; updateTurn(el, assistant); }
     } finally {
       busy = false; $('#send').disabled = false; $('#stop').disabled = true; ctrl = null;
       if (el) el.classList.remove('streaming');
