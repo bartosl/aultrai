@@ -19,7 +19,7 @@ jobs:
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
-          $ver = '1.4.363.0'
+          $ver = '1.4.363.1'
           $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan_sdk.exe?Human=true"
           $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
           $sdk = Join-Path $env:RUNNER_TEMP 'VULKAN_SDK'
