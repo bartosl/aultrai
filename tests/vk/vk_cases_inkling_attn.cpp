@@ -41,9 +41,11 @@ static void dispatch48(H& h, VkPipeline p, uint32_t gx, const PC& pc) {
 bool c_rel_bias(H& h) {
     const int rows = 2, nh = 4, nrel = 16, extent = 8;
     const int rbuckets = extent + 1;
-    const uint32_t rel_off = 1024, table_off = rel_off + rows * nh * nrel;
-    const uint32_t sink_off = table_off + rbuckets * nrel, tau_off = A_G;
-    const uint32_t out_off = A_TMP;
+    const uint32_t rel_off = A_X;   // act: per-token R [rows][nh][nrel]
+    const uint32_t table_off = 1024; // wf: static table
+    const uint32_t sink_off = table_off + rbuckets * nrel; // wf: per-row sink
+    const uint32_t tau_off = A_G;   // act: per-row tau
+    const uint32_t out_off = A_TMP; // act: bias output
 
     std::vector<float> rel((size_t)rows * nh * nrel), table((size_t)rbuckets * nrel),
         sink((size_t)rows * nh), tau((size_t)rows);
@@ -53,7 +55,7 @@ bool c_rel_bias(H& h) {
     for (auto& v : sink) v = h.rndf() * 0.5f;
     tau[0] = 1.0f;
     tau[1] = 2.5f;
-    h.wr(h.wf, (size_t)rel_off * 4, rel.data(), rel.size() * 4);
+    h.set_act(rel_off, rel.data(), rel.size());
     h.wr(h.wf, (size_t)table_off * 4, table.data(), table.size() * 4);
     h.wr(h.wf, (size_t)sink_off * 4, sink.data(), sink.size() * 4);
     h.set_act(tau_off, tau.data(), tau.size());

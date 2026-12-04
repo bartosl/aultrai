@@ -13,7 +13,7 @@ layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 
 layout(push_constant) uniform PC {
-    uint rel_off;    // wf: Rcur [rows][n_heads][n_rel] (head-major, 16 values)
+    uint rel_off;    // act: Rcur [rows][n_heads][n_rel] (head-major, 16 values)
     uint table_off;  // wf: padded table [(extent+1)][n_rel], last row zero
     uint sink_off;   // wf: per-row sink [rows][n_heads]
     uint out_off;    // act: bias [rows][n_heads][extent+1]
@@ -43,6 +43,6 @@ void main() {
     const uint tbase = j * pc.n_rel;
     float d = 0.0;
     for (uint k = 0u; k < pc.n_rel; k++)
-        d = fma(wf[pc.table_off + tbase + k], wf[pc.rel_off + rbase + k] * tau, d);
+        d = fma(wf[pc.table_off + tbase + k], act[pc.rel_off + rbase + k] * tau, d);
     act[pc.out_off + idx] = d - wf[pc.sink_off + row * pc.n_heads + head];
 }
