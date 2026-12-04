@@ -5,10 +5,13 @@
 #include <psapi.h>
 #include "model.h"
 #include "model/internal.h"
+#include "model/inkling_layout.h"
 #include "vk/iq3s_grid.h"
 #include "vk/iq3xxs_tables.h"
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <string>
 
 namespace aul {
 
@@ -399,16 +402,58 @@ void Engine::alloc_buffers() {
         act_off_.LOGITS = dnp_end;
     }
     act_off_.total = act_off_.LOGITS + (uint32_t)cfg.n_vocab + 512; // + scratch for self-tests
-    // LFM2 shortconv state: (l_cache - 1) previous values per channel and conv layer
+    // LFM2 shortconv state: (l_cache - 1) previous values per channel and conv layer.
+    // Inkling reuses the same slot for [n_cache_slots][3][n_sconv_channels].
     const uint32_t sc_state_floats =
-        caps_.shortconv
-            ? (uint32_t)n_conv * (uint32_t)E * (uint32_t)std::max(0, cfg.shortconv - 1)
-            : 0u;
+        caps_.inkling
+            ? (uint32_t)cfg.ink.n_cache_slots * 3u * (uint32_t)cfg.ink.n_sconv_channels
+            : (caps_.shortconv
+                   ? (uint32_t)n_conv * (uint32_t)E * (uint32_t)std::max(0, cfg.shortconv - 1)
+                   : 0u);
     act_off_.SC_STATE = act_off_.total;
     act_off_.total += sc_state_floats;
+    if (caps_.inkling) {
+        auto push = [&](uint32_t& off, uint64_t elems) {
+            off = act_off_.total;
+            act_off_.total += (uint32_t)elems;
+        };
+        push(act_off_.KRAW, (uint64_t)M * kv_rows);
+        push(act_off_.VRAW, (uint64_t)M * kv_rows);
+        push(act_off_.KCONV, (uint64_t)M * kv_rows);
+        push(act_off_.VCONV, (uint64_t)M * kv_rows);
+        push(act_off_.REL, (uint64_t)M * cfg.n_heads * cfg.ink.n_rel);
+        push(act_off_.SINK, (uint64_t)M * cfg.n_heads);
+        push(act_off_.TAU, (uint64_t)M);
+        push(act_off_.NIN, 3ull * (uint64_t)M * E);
+        push(act_off_.CTRL, 4ull * (uint64_t)M * E);
+        push(act_off_.MIX, 3ull * (uint64_t)M * E);
+        push(act_off_.MIX_CUR, (uint64_t)M * E);
+        push(act_off_.BNK, 5ull * (uint64_t)M * E);
+        push(act_off_.MSGB, (uint64_t)M * E);
+        push(act_off_.MSGB_OUT, (uint64_t)M * E);
+        push(act_off_.MSG, 4ull * (uint64_t)M * E);
+        push(act_off_.BIAS, (uint64_t)M * cfg.n_heads * (uint64_t)(cfg.ink.n_rel_extent + 1));
+        push(act_off_.SAVE, (uint64_t)M * E);
+        push(act_off_.AOUT, (uint64_t)M * E);
+        push(act_off_.FOUT, (uint64_t)M * E);
+        logi("[act] inkling KRAW %u VRAW %u KCONV %u VCONV %u REL %u SINK %u TAU %u | "
+             "NIN %u CTRL %u MIX %u MIX_CUR %u BNK %u MSGB %u MSG %u BIAS %u | "
+             "SAVE %u AOUT %u FOUT %u SC_STATE %u total %u",
+             act_off_.KRAW, act_off_.VRAW, act_off_.KCONV, act_off_.VCONV, act_off_.REL,
+             act_off_.SINK, act_off_.TAU, act_off_.NIN, act_off_.CTRL, act_off_.MIX,
+             act_off_.MIX_CUR, act_off_.BNK, act_off_.MSGB, act_off_.MSG, act_off_.BIAS,
+             act_off_.SAVE, act_off_.AOUT, act_off_.FOUT, act_off_.SC_STATE, act_off_.total);
+    }
     if (getenv("AULTRAI_X_TRACE")) { // per-layer residual dump for prefill==decode checks
+        // Inkling visits the 12-layer core several times: the trace needs one row
+        // per visit (48 + 1), not one per physical layer (24 + 1).
+        const uint32_t trace_rows =
+            caps_.inkling ? (uint32_t)cfg.ink.n_layer_visits : (uint32_t)cfg.n_layers;
+        if (caps_.inkling && cfg.ink.n_layer_visits < cfg.n_layers)
+            fail("inkling: n_layer_visits=%d < n_layers=%d", cfg.ink.n_layer_visits,
+                 cfg.n_layers);
         act_off_.TRACE = act_off_.total;
-        act_off_.total += (uint32_t)(cfg.n_layers + 1) * (uint32_t)E;
+        act_off_.total += (trace_rows + 1u) * (uint32_t)E;
         act_off_.total += (uint32_t)cfg.n_expert + 64; // router logits of the last token
         if (getenv("AULTRAI_DBG_HC")) act_off_.total += 128 + (3u * (uint32_t)cfg.n_embd * 4u) + 2u * (uint32_t)cfg.n_embd +
                                                         2u * (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp +
@@ -435,13 +480,8 @@ void Engine::alloc_buffers() {
     // weight blob sizes: Q4_K may stay 4-bit (native kernels), everything else is Q8_0
     uint64_t q8_bytes = 0, s_bytes = 0;
     {
-        auto add = [&](const std::string& name, bool force_q8, uint32_t rows_mul = 1,
-                       bool compact = false) {
-            const GGUFTensor* tt = gguf.find(name);
-            if (!tt) return;
-            // 1-D tensors (e.g. ffn_gate_inp_shexp) have ne.size() == 1 -> one row
-            const uint64_t rows = (uint64_t)(tt->ne.size() > 1 ? tt->ne[1] : 1) * rows_mul,
-                           cols = tt->ne[0];
+        auto add_size = [&](const GGUFTensor* tt, uint64_t rows, uint64_t cols, bool force_q8,
+                            bool expert, bool compact) {
             if (compact && (tt->type == 18 || tt->type == 21)) {
                 const uint64_t nblk = cols / 256;
                 q8_bytes += rows * nblk * 96;
@@ -453,13 +493,32 @@ void Engine::alloc_buffers() {
                 // IQ4_XS GEMM is a 32-token kernel: keep the (bulky) expert tensors
                 // native (batched MoE kernels take any M) but expand the few dense
                 // ones to Q8_0 so prefill uses the fast multi-token GEMM.
-                (tt->type != 23 || rows_mul > 1)) {
+                (tt->type != 23 || expert)) {
                 q8_bytes += rows * (cols / 256) * native_row_bytes(tt->type);
                 if (tt->type == 14) s_bytes += rows * (cols / 256) * 2;
                 return;
             }
             q8_bytes += rows * cols;
             s_bytes += rows * (cols / 32) * 2;
+        };
+        auto add = [&](const std::string& name, bool force_q8, uint32_t rows_mul = 1,
+                       bool compact = false) {
+            const GGUFTensor* tt = gguf.find(name);
+            if (!tt) return;
+            // 1-D tensors (e.g. ffn_gate_inp_shexp) have ne.size() == 1 -> one row
+            add_size(tt, (uint64_t)(tt->ne.size() > 1 ? tt->ne[1] : 1) * rows_mul, tt->ne[0],
+                     force_q8, rows_mul > 1, compact);
+        };
+        // Fused Inkling experts: [cols, 2*gate_ff, experts] -> gate and up halves.
+        auto add_gate_up = [&](const std::string& name) {
+            const GGUFTensor* tt = gguf.find(name);
+            if (!tt) return;
+            if (tt->ne.size() != 3 || (tt->ne[1] % 2))
+                fail("Tensor %s: expected [cols, 2*gate_ff, experts]", name.c_str());
+            const bool force = getenv("AULTRAI_INK_FORCE_Q8_EXPS") != nullptr;
+            const uint64_t rows = (tt->ne[1] / 2) * tt->ne[2]; // every expert's gate/up half
+            add_size(tt, rows, tt->ne[0], force, true, true); // gate
+            add_size(tt, rows, tt->ne[0], force, true, true); // up
         };
         // Q6_K has no GEMM kernel yet, so a Q6_K tensor that the prefill graph runs
         // through a GEMM has to stay Q8_0 (see docs/ADD_QUANT_FORMAT.md)
@@ -478,7 +537,15 @@ void Engine::alloc_buffers() {
         for (int i = 0; i < layers_loaded_; i++) {
             std::string pr = "blk." + std::to_string(i) + ".";
             const bool is_moe_layer = i < (int)moe_.size() ? moe_[(size_t)i] != 0 : cfg.n_expert != 0;
-            if (kind_[(size_t)i] == LayerKind::SSM) {
+            if (caps_.inkling) {
+                // Inkling keeps q/k/v/gate/output separate; attn_v and the Q6_K
+                // GEMM tensors follow the same Q8_0 rule as the generic MoE path.
+                add(pr + "attn_q.weight", fq8(pr + "attn_q.weight"));
+                add(pr + "attn_k.weight", fq8(pr + "attn_k.weight"));
+                add(pr + "attn_v.weight", true);
+                add(pr + "attn_gate.weight", fq8(pr + "attn_gate.weight"));
+                add(pr + "attn_output.weight", force_wo_q8(pr));
+            } else if (kind_[(size_t)i] == LayerKind::SSM) {
                 add(pr + "attn_qkv.weight", fq8(pr + "attn_qkv.weight"));
                 add(pr + "attn_gate.weight", fq8(pr + "attn_gate.weight"));
                 // alpha/beta are tiny and feed softplus/exp: keep them 8-bit
@@ -519,17 +586,24 @@ void Engine::alloc_buffers() {
                 add(pr + "attn_output.weight", false);
             }
             if (is_moe_layer) {
-                // MoE layer: router (small, kept 8-bit) + packed expert tensors
-                add(pr + "ffn_gate_inp.weight", true);
-                add(pr + "ffn_gate_exps.weight", false, (uint32_t)cfg.n_expert, true);
-                add(pr + "ffn_up_exps.weight", false, (uint32_t)cfg.n_expert, true);
-                add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
-                if (cfg.n_expert_shared) {
-                    // DeepSeek-style shared expert: one dense FFN + a sigmoid gate
-                    add(pr + "ffn_gate_inp_shexp.weight", true);
-                    add(pr + "ffn_gate_shexp.weight", fq8(pr + "ffn_gate_shexp.weight"));
-                    add(pr + "ffn_up_shexp.weight", fq8(pr + "ffn_up_shexp.weight"));
-                    add(pr + "ffn_down_shexp.weight", fq8(pr + "ffn_down_shexp.weight"));
+                if (caps_.inkling) {
+                    // Router is F32 in wf_; experts are the fused gate+up split
+                    // plus a separate down tensor.
+                    add_gate_up(pr + "ffn_gate_up_exps.weight");
+                    add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
+                } else {
+                    // MoE layer: router (small, kept 8-bit) + packed expert tensors
+                    add(pr + "ffn_gate_inp.weight", true);
+                    add(pr + "ffn_gate_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                    add(pr + "ffn_up_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                    add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
+                    if (cfg.n_expert_shared) {
+                        // DeepSeek-style shared expert: one dense FFN + a sigmoid gate
+                        add(pr + "ffn_gate_inp_shexp.weight", true);
+                        add(pr + "ffn_gate_shexp.weight", fq8(pr + "ffn_gate_shexp.weight"));
+                        add(pr + "ffn_up_shexp.weight", fq8(pr + "ffn_up_shexp.weight"));
+                        add(pr + "ffn_down_shexp.weight", fq8(pr + "ffn_down_shexp.weight"));
+                    }
                 }
             } else {
                 add(pr + "ffn_gate.weight", false);
@@ -595,29 +669,53 @@ void Engine::alloc_buffers() {
 
     // float side: inv_freq + per-layer norms + SSM parameters + output_norm + test scratch
     uint64_t wf_floats = (uint64_t)(cfg.n_rot / 2);
-    for (int i = 0; i < layers_loaded_; i++) {
-        wf_floats += caps_.qwen4 ? 2ull * (uint64_t)E * (uint64_t)cfg.hc_count
-                                 : 2ull * (uint32_t)E;
-        if (kind_[(size_t)i] == LayerKind::SSM)
-            wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
-        else if (kind_[(size_t)i] == LayerKind::CONV)
-            wf_floats += 3ull * (uint64_t)E; // shortconv.conv
-        else
-            wf_floats += (uint64_t)(2 * HD);
-        if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
-            wf_floats += (uint64_t)cfg.n_heads;
-        if (i < (int)moe_.size() && moe_[(size_t)i]) wf_floats += (uint64_t)cfg.n_expert;
-        if (caps_.qwen4 && i == cfg.ple_layer)
-            wf_floats += 3ull * (uint64_t)E * (uint64_t)cfg.hc_count +
-                         (uint64_t)cfg.ple_conv * (uint64_t)cfg.hc_count * (uint64_t)E;
+    if (caps_.inkling) {
+        for (int i = 0; i < layers_loaded_; i++)
+            wf_floats += inkling_layer_wf(gguf, cfg, i).total;
+        const uint64_t out_norm_off = wf_floats;
+        wf_floats += inkling_global_wf(gguf, cfg);
+        test_wf_off_ = (uint32_t)wf_floats;
+        wf_floats += 256; // scratch for self-tests (rope tables)
+        invfreq_off_ = 0;
+        out_norm_ = (uint32_t)out_norm_off;
+    } else {
+        for (int i = 0; i < layers_loaded_; i++) {
+            wf_floats += caps_.qwen4 ? 2ull * (uint64_t)E * (uint64_t)cfg.hc_count
+                                     : 2ull * (uint32_t)E;
+            if (kind_[(size_t)i] == LayerKind::SSM)
+                wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
+            else if (kind_[(size_t)i] == LayerKind::CONV)
+                wf_floats += 3ull * (uint64_t)E; // shortconv.conv
+            else
+                wf_floats += (uint64_t)(2 * HD);
+            if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
+                wf_floats += (uint64_t)cfg.n_heads;
+            if (i < (int)moe_.size() && moe_[(size_t)i]) wf_floats += (uint64_t)cfg.n_expert;
+            if (caps_.qwen4 && i == cfg.ple_layer)
+                wf_floats += 3ull * (uint64_t)E * (uint64_t)cfg.hc_count +
+                             (uint64_t)cfg.ple_conv * (uint64_t)cfg.hc_count * (uint64_t)E;
+        }
+        const uint64_t out_norm_off = wf_floats;
+        wf_floats += caps_.qwen4 ? (uint64_t)E * (uint64_t)cfg.hc_count : (uint64_t)E;
+        if (has_mtp_) wf_floats += 5ull * (uint64_t)E + 2ull * (uint64_t)HD; // enorm/hnorm/head_norm + attn_norm/ffn_norm + q/k norms
+        test_wf_off_ = (uint32_t)wf_floats;
+        wf_floats += 256; // scratch for self-tests (rope tables)
+        invfreq_off_ = 0;
+        out_norm_ = (uint32_t)out_norm_off;
     }
-    const uint64_t out_norm_off = wf_floats;
-    wf_floats += caps_.qwen4 ? (uint64_t)E * (uint64_t)cfg.hc_count : (uint64_t)E;
-    if (has_mtp_) wf_floats += 5ull * (uint64_t)E + 2ull * (uint64_t)HD; // enorm/hnorm/head_norm + attn_norm/ffn_norm + q/k norms
-    test_wf_off_ = (uint32_t)wf_floats;
-    wf_floats += 256; // scratch for self-tests (rope tables)
-    invfreq_off_ = 0;
-    out_norm_ = (uint32_t)out_norm_off;
+
+    // Inkling expects every wf table to be consumed; prove it against the tensors.
+    if (caps_.inkling && layers_loaded_ == cfg.n_layers) {
+        std::set<std::string> want;
+        for (const auto& name : inkling_expected_tensors(gguf, cfg, arch_, cfg.n_layers)) {
+            if (!gguf.find(name)) fail("inkling: tensor %s is missing", name.c_str());
+            want.insert(name);
+        }
+        for (const auto& t : gguf.tensors)
+            if (!want.count(t.name)) fail("inkling: tensor %s is not mapped", t.name.c_str());
+        logi("[mem] inkling manifest: %zu/%zu tensors mapped", want.size(),
+             gguf.tensors.size());
+    }
 
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
          (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
