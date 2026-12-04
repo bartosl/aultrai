@@ -66,6 +66,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[7] = stride;
         VkPipeline pl = (fmt == 1)    ? p_gemv_q4k_moe_b_
                         : (fmt == 4)  ? p_gemv_q6k_moe_b_
+                        : (fmt == 2)  ? p_gemv_q5k_moe_b_
                         : (fmt == 20) ? p_gemv_iq3xxs_c_moe_b_
                         : (fmt == 22) ? p_gemv_iq3s_c_moe_b_
                         : (fmt == 7)  ? p_gemv_iq2xxs_moe_b_

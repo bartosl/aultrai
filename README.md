@@ -55,9 +55,9 @@ This one is designed around the opposite case:
 - **Partial loading.** `--layers N` loads only the first N layers.
 - **Per-layer GPU/CPU split.** Vulkan compute for the layers that fit,
   AVX-512 VNNI CPU kernels for the rest.
-- **Native quantized kernels.** Q8_0, Q4_K, Q6_K and IQ1/IQ2/IQ3
+- **Native quantized kernels.** Q8_0, Q4_K, Q5_K, Q6_K and IQ1/IQ2/IQ3
   variants have dedicated GEMV/GEMM shaders; F16 cooperative matrices and
-  DP4A are used where available. (Q5_K is not validated yet; prefer Q4_K or Q6_K.)
+  DP4A are used where available.
 - **One process.** OpenAI-compatible API, SSE streaming, `/metrics` and an
   embedded web chat UI ship in the same binary.
 

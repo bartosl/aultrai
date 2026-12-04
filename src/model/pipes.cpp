@@ -9,6 +9,7 @@ VkPipeline Engine::moe_pipe_batch(uint8_t fmt) const {
     switch (fmt) {
         case 1: return p_gemv_q4k_moe_b_;
         case 4: return p_gemv_q6k_moe_b_;
+        case 2: return p_gemv_q5k_moe_b_;      // Q5_K
         case 20: return p_gemv_iq3xxs_c_moe_b_;
         case 22: return p_gemv_iq3s_c_moe_b_;
         case 7: return p_gemv_iq2xxs_moe_b_;   // IQ2_XXS native (80 B blocks)
@@ -21,6 +22,7 @@ VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
     switch (fmt) {
         case 1: return p_gemv_q4k_moe_;    // Q4_K
         case 4: return p_gemv_q6k_moe_;    // Q6_K
+        case 2: return p_gemv_q5k_moe_;    // Q5_K
         case 6: return p_gemv_iq3xxs_moe_; // IQ3_XXS (128 B blocks)
         case 3: return p_gemv_iq3s_moe_;   // IQ3_S   (128 B blocks)
         case 20: return p_gemv_iq3xxs_c_moe_; // IQ3_XXS compact (96 B + side)
@@ -172,7 +174,9 @@ void Engine::create_pipelines() {
         p_moe_route_ = vk.make_pipeline("moe_route", 32);
         p_moe_reduce_ = vk.make_pipeline("moe_reduce", 32);
         p_gemv_q4k_moe_b_ = vk.make_pipeline("gemv_q4k_moe_b", 32);
+        p_gemv_q5k_moe_ = vk.make_pipeline("gemv_q5k_moe", 32);
         p_gemv_q6k_moe_b_ = vk.make_pipeline("gemv_q6k_moe_b", 32);
+        p_gemv_q5k_moe_b_ = vk.make_pipeline("gemv_q5k_moe_b", 32);
         p_gemv_q8_moe_b_ = vk.make_pipeline("gemv_q8_moe_b", 32);
         p_gemv_iq3xxs_c_moe_b_ = vk.make_pipeline("gemv_iq3xxs_c_moe_b", 32);
         p_gemv_iq3s_c_moe_b_ = vk.make_pipeline("gemv_iq3_s_c_moe_b", 32);
