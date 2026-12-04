@@ -207,6 +207,7 @@ public:
             float expert_weights_scale = 0;
             int vocab_padded = 0;      // 201024; cfg.n_vocab stays 200058
             uint32_t ones_off = UINT32_MAX, emb_norm_off = UINT32_MAX;
+            uint32_t out_res_q = UINT32_MAX; // output_res_query wf offset
         } ink;
     } cfg;
 
@@ -256,6 +257,14 @@ private:
     void repack_append(const std::string& name, uint64_t& qoff, uint64_t& soff, uint8_t* fmt,
                        bool force_q8, uint32_t rows_mul, bool compact, uint64_t& qcur,
                        uint64_t& scur);
+    // One contiguous [rows][cols] blob at explicit q/s offsets (used by the
+    // Inkling gate_up split, which writes per-expert halves into two regions).
+    void repack_blob_at(const std::string& name, const uint8_t* src, uint32_t rows, uint32_t cols,
+                        uint32_t type, uint64_t qdst, uint64_t sdst, uint8_t* fmt,
+                        bool force_q8, bool expert, bool compact, uint64_t& qbytes,
+                        uint64_t& sbytes);
+    // Inkling-2 loader (model/repack_inkling.cpp): manifest + gate_up split + wf tables.
+    void repack_inkling();
     void build_mtp_graph(bool with_head);
     VkCommandBuffer cmd_mtp_ = VK_NULL_HANDLE;
     // Draft-only variant: the same MTP layer without the lm_head GEMV. mtp_ingest()

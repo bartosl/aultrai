@@ -9,6 +9,10 @@
 
 namespace aul {
 void Engine::repack_weights() {
+    if (caps_.inkling) { // Inkling-2 has a dedicated manifest + gate_up split loader
+        repack_inkling();
+        return;
+    }
     const int E = cfg.n_embd, HD = cfg.head_dim;
     const bool q35 = caps_.hybrid;
     const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
