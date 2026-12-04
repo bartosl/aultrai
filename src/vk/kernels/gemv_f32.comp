@@ -1,0 +1,35 @@
+#version 450
+// gemv_f32 - M=1 F32 row-major matvec (router, attn_rel, attn_sink_proj).
+// One 64-lane warp per output row; lane strided over the columns.
+// W is row-major with an explicit row stride (floats), so padded tables work.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint wf_off;   // float offset of W[0]
+    uint x_off;    // float offset of x[0]
+    uint out_off;  // float offset of y[0]
+    uint rows;     // output rows
+    uint cols;     // K
+    uint stride;   // W row stride in floats (>= cols)
+    uint _a;
+    uint _b;
+} pc;
+
+void main() {
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    const uint lane = gl_LocalInvocationID.x;
+
+    float acc = 0.0;
+    const uint wrow = pc.wf_off + row * pc.stride;
+    for (uint c = lane; c < pc.cols; c += 64u)
+        acc += wf[wrow + c] * act[pc.x_off + c];
+    acc = subgroupAdd(acc);
+
+    if (lane == 0u) act[pc.out_off + row] = acc;
+}

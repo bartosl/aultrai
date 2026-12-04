@@ -1,0 +1,37 @@
+#version 450
+// gemm_f32 - batched F32 row-major matmul for M2 prefill: out[m][row] =
+// sum_c W[row][c] * X[m][c]. One 64-lane warp per (row, token) so the lane
+// reduction order is identical to gemv_f32 (M=1 exactness).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint wf_off;   // float offset of W[0]
+    uint x_off;    // float offset of X[0][0]
+    uint out_off;  // float offset of out[0][0]
+    uint rows;     // output rows
+    uint cols;     // K
+    uint m;        // token rows
+    uint ostride;  // floats between out token rows (>= rows)
+    uint _a;
+} pc;
+
+void main() {
+    const uint row = gl_WorkGroupID.x;
+    const uint t = gl_WorkGroupID.y;
+    if (row >= pc.rows || t >= pc.m) return;
+    const uint lane = gl_LocalInvocationID.x;
+
+    float acc = 0.0;
+    const uint wrow = pc.wf_off + row * pc.cols;
+    const uint xrow = pc.x_off + t * pc.cols;
+    for (uint c = lane; c < pc.cols; c += 64u)
+        acc += wf[wrow + c] * act[xrow + c];
+    acc = subgroupAdd(acc);
+
+    if (lane == 0u) act[pc.out_off + t * pc.ostride + row] = acc;
+}
