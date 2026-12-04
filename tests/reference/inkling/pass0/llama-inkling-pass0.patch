@@ -1,0 +1,95 @@
+diff --git a/examples/CMakeLists.txt b/examples/CMakeLists.txt
+index 39f802d..f10ecc2 100644
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -26,6 +26,7 @@ else()
+     add_subdirectory(lookup)
+     add_subdirectory(parallel)
+     add_subdirectory(passkey)
++    add_subdirectory(pass0-dump)
+     add_subdirectory(retrieval)
+     add_subdirectory(simple)
+     add_subdirectory(simple-chat)
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index 6d6732f..2b3ef0a 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include <cstdlib>
+ 
+ int llama_model_inkling2_loop::layer_phys(int il) const {
+     return il < n_phys ? il : core_start + (il - n_phys) % (core_end - core_start);
+@@ -15,8 +16,20 @@ void llama_model_inkling2_loop::load_arch_hparams(llama_model_loader & ml) {
+ 
+     n_phys = hparams.n_layer();
+     const uint32_t block = hparams.attn_res_block_size;
++    // INK-058: allow a single pass for reproducible pass-0 reference dumps. This
++    // only overrides the runtime loop count; the weights are untouched.
++    uint32_t min_passes = varying ? 1u : 2u;
++    if (const char * env_passes = getenv("LLAMA_INKLING_FORCE_PASSES")) {
++        const int forced = atoi(env_passes);
++        if (forced > 0) {
++            LLAMA_LOG_WARN("%s: forcing loop passes %u -> %d (LLAMA_INKLING_FORCE_PASSES)\n",
++                    __func__, n_passes, forced);
++            n_passes = (uint32_t) forced;
++            min_passes = 1u;
++        }
++    }
+     // a fixed loop needs at least 2 passes, a variable loop at least 1
+-    if (n_passes < (varying ? 1u : 2u) || !gate_rank || !core_start || core_start >= core_end || core_end > (uint32_t) n_phys ||
++    if (n_passes < min_passes || !gate_rank || !core_start || core_start >= core_end || core_end > (uint32_t) n_phys ||
+         core_start % block || core_end % block || hparams.n_layer_nextn) {
+         throw std::runtime_error(format("inkling2_loop: invalid loop core [%u, %u) with block size %u, %u passes or gate rank %u for %d layers",
+                 core_start, core_end, block, n_passes, gate_rank, n_phys));
+@@ -84,7 +97,18 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+     // DSpark target features are indexed by layer visit, not by cache slot
+     int visit = 0;
+ 
+-    for (int il = 0; il < start; ++il) {
++    // INK-058: optionally build only the first N layer visits, then run the
++    // output mix/norm/head. This yields the "X after layer N-1" reference that
++    // --cmp-acts --layers N produces, using the real loaded weights.
++    int stop_after = n_layer;
++    if (const char * env_stop = getenv("LLAMA_INKLING_STOP_AFTER")) {
++        const int v = atoi(env_stop);
++        if (v > 0 && v < stop_after) {
++            stop_after = v;
++        }
++    }
++
++    for (int il = 0; il < start && visit < stop_after; ++il) {
+         res->t_layer_inp[visit++] = cur;
+         cur = build_layer(il, il, cur, blocks);
+     }
+@@ -92,7 +116,7 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+     // every pass starts from the prelude output
+     auto * prelude = cur;
+     const auto prelude_blocks = blocks;
+-    for (uint32_t pass = 0; pass < m.n_passes; ++pass) {
++    for (uint32_t pass = 0; pass < m.n_passes && visit < stop_after; ++pass) {
+         // the bank of the previous pass: its blocks after the first core block, and its output
+         std::vector<ggml_tensor *> bank;
+         ggml_tensor * bank_out = nullptr;
+@@ -102,7 +126,7 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+             cur = prelude;
+             blocks = prelude_blocks;
+         }
+-        for (int ip = start; ip < end; ++ip) {
++        for (int ip = start; ip < end && visit < stop_after; ++ip) {
+             const int il = pass == 0 ? ip : m.n_phys + (pass - 1)*(end - start) + (ip - start);
+             res->t_layer_inp[visit++] = cur;
+             if (pass == 0) {
+@@ -114,10 +138,10 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+         }
+     }
+ 
+-    for (int il = end; il < m.n_phys; ++il) {
++    for (int il = end; il < m.n_phys && visit < stop_after; ++il) {
+         res->t_layer_inp[visit++] = cur;
+         cur = build_layer(il, il, cur, blocks);
+     }
+-    GGML_ASSERT(visit == n_layer);
++    GGML_ASSERT(visit == stop_after);
+     build_output(cur, blocks);
+ }
