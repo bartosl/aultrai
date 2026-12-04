@@ -55,6 +55,10 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     Engine& e = *app.engine;
     g = GenOut{};
     const bool lfm = e.tok.lfm2;
+    // Inkling's end-of-turn token is normally eos_id (200006), so the sampler
+    // already stops. Keep a second guard for a GGUF that omits it: never decode
+    // or emit it, and end generation with finish_reason=stop.
+    const int32_t inkling_model_end = e.tok.token_id("<|content_model_end_sampling|>");
     std::string buf; // decoded, not yet emitted/classified
     int n_calls = 0;
     size_t stop_hold = 0;
@@ -176,6 +180,10 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         }
     };
     auto on_token = [&](int32_t t, bool) {
+        if (t == inkling_model_end) {
+            g.aborted = true; // model ended the turn; no text after this token
+            return;
+        }
         g.n_out++;
         if (tools && getenv("AULTRAI_DBG_TOKENS"))
             logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
