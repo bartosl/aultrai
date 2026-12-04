@@ -178,6 +178,13 @@ bool Engine::moe_batch_ok() const {
 }
 
 void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
+    if (caps_.inkling) {
+        // Inkling has no batched prefill graph; the M=1 decode graph runs once
+        // per prompt token so the KV/conv state matches the reference.
+        for (size_t i = 0; i < tokens.size(); i++)
+            ingest(tokens[i], need_logits && i + 1 == tokens.size());
+        return;
+    }
     // The batched graph used to disagree with the decode path in the MoE router
     // (it picked different experts). Both graphs now compute the router with the
     // same GEMM kernel, and the per-layer X comparison matches, so the batched

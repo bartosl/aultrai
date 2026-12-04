@@ -358,14 +358,11 @@ void Engine::selftest_inkling() {
             memcpy(a + act_off_.BNK, src.data(), (size_t)(S - 1) * M * E * 4);
             memcpy(a + act_off_.MIX_CUR, src.data() + (size_t)(S - 1) * M * E,
                    (size_t)M * E * 4);
-            // mix.comp reads the learned query from the ACT buffer, not wf; stage it.
-            const uint32_t qoff = act_off_.MSG; // spare 4*M*E scratch (> Q*E)
-            memcpy(a + qoff, wf + L.attn_res_q, (size_t)Q * E * 4);
-            vk.flush(act_);
+            // mix.comp reads the learned query directly from WF.
             PC pc{};
             pc.u[0] = act_off_.BNK;
             pc.u[1] = act_off_.MIX_CUR;
-            pc.u[2] = qoff;
+            pc.u[2] = L.attn_res_q;
             pc.u[3] = act_off_.MIX;
             pc.u[4] = (uint32_t)S;
             pc.u[5] = (uint32_t)Q;
@@ -384,7 +381,7 @@ void Engine::selftest_inkling() {
                         double v = 0;
                         for (int e = 0; e < E; e++)
                             v += (double)src[((size_t)s * M + rr) * E + e] *
-                                 (double)a[qoff + (size_t)q * E + e];
+                                 (double)wf[L.attn_res_q + (size_t)q * E + e];
                         sc[s] = v * scale;
                         mx = std::max(mx, sc[s]);
                     }
@@ -555,11 +552,13 @@ void Engine::selftest_inkling() {
             memcpy(a + act_off_.REL, R.data(), R.size() * 4);
             float tau = 1.0f;
             memcpy(a + act_off_.TAU, &tau, 4);
+            // rel_bias reads the per-row sink projection from ACT.
+            for (int h = 0; h < nh; h++) a[act_off_.SINK + h] = wf[cfg.ink.ones_off + h];
             vk.flush(act_);
             PC pc{};
             pc.u[0] = act_off_.REL;
             pc.u[1] = L.attn_rel_bias;
-            pc.u[2] = cfg.ink.ones_off;
+            pc.u[2] = act_off_.SINK;
             pc.u[3] = act_off_.BIAS;
             pc.u[4] = (uint32_t)rows;
             pc.u[5] = (uint32_t)nh;

@@ -136,6 +136,11 @@ void Engine::init(const Options& opt) {
         vk.bind_all(bl);
     }
     create_pipelines();
+    if (caps_.inkling) {
+        // M1: one M=1 emitter; prefill() falls back to token-by-token ingest().
+        build_inkling_graph(true, -1);  // cmd_dec_
+        build_inkling_graph(false, -1); // cmd_dec_nohead_
+    } else {
     build_graph(true);
     build_graph(false);
     if (has_mtp_) {
@@ -154,6 +159,7 @@ void Engine::init(const Options& opt) {
     build_prefill_graph(false, -2);
     build_prefill_graph(true, -1);  // decode: M=1 grids, batched numerics
     build_prefill_graph(false, -1);
+    }
 
     start_ram_guard();
     trim_memory(1);
