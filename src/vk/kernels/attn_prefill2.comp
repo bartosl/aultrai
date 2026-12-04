@@ -31,6 +31,8 @@ layout(push_constant) uniform PC {
     uint _d;         // qstride for split-Q (qwen35); 0 = fused qkv rows
     uint sink_off;   // wf offset of this layer's per-head sinks (0xFFFFFFFF = none)
     uint window;     // sliding-attention window (0 = full causal)
+    uint rel_bias_off; // act offset of [rows][n_heads][extent+1] bias (0/NONE = off)
+    uint rel_extent;   // Inkling relative-bias far bucket (1024)
 } pc;
 
 #define GMAX 8
@@ -60,7 +62,11 @@ void main() {
 
     float qA0[GMAX], qA1[GMAX], qB0[GMAX], qB1[GMAX];
     float m_[GMAX], l_[GMAX], aA0[GMAX], aA1[GMAX], aB0[GMAX], aB1[GMAX];
-    const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
+    // Inkling: additive per-key bias (already includes the sink); no virtual
+    // softmax key is added. 0 / 0xFFFFFFFF keeps the legacy sink path.
+    const bool has_rel_bias = pc.rel_bias_off != 0xFFFFFFFFu && pc.rel_bias_off != 0u &&
+                              pc.rel_extent != 0u;
+    const bool has_sink = !has_rel_bias && pc.sink_off != 0xFFFFFFFFu;
     for (uint j = 0u; j < GMAX; j++) {
         if (j >= group) break;
         const uint qb = pc.q_off + row * qstride + (kvh * group + j) * hd;
@@ -90,6 +96,12 @@ void main() {
             if (j >= group) break;
             float s = qA0[j] * kA0 + qA1[j] * kA1 + qB0[j] * kB0 + qB1[j] * kB1;
             s = subgroupAdd(s) * scale;
+            if (has_rel_bias) {
+                const uint dist = pos - p; // p <= pos (causal); >= 0
+                const uint idx = dist < pc.rel_extent ? dist : pc.rel_extent;
+                const uint head = kvh * group + j;
+                s += act[pc.rel_bias_off + (row * pc.n_heads + head) * (pc.rel_extent + 1u) + idx];
+            }
             // online softmax: uniform across lanes (subgroupAdd broadcast), all
             // heads share this p's K/V loads (the whole point of the fusion).
             const float mn = max(m_[j], s);

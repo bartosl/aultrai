@@ -1,0 +1,48 @@
+#version 450
+// rel_bias - Inkling learned relative-position bias table (design §5.4).
+//
+// Produces one additive bias per (row, head, distance bucket):
+//   bias[row][head][j] = tau(row) * dot(table[j], R[row][head]) - sink[row][head]
+// j = 0..extent, where the padded table row `extent` is zero (far-distance
+// bucket) and the sink is subtracted from EVERY entry. Softmax still runs over
+// real keys only; this is not a virtual key.
+//
+// Grid: one invocation per output element (rows * n_heads * (extent+1)).
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint rel_off;    // wf: Rcur [rows][n_heads][n_rel] (head-major, 16 values)
+    uint table_off;  // wf: padded table [(extent+1)][n_rel], last row zero
+    uint sink_off;   // wf: per-row sink [rows][n_heads]
+    uint out_off;    // act: bias [rows][n_heads][extent+1]
+    uint rows;
+    uint n_heads;
+    uint n_rel;
+    uint extent;
+    uint tau_off;    // act: per-row tau (logscale); 0/0xFFFFFFFF = 1.0
+} pc;
+
+#define NONE 0xFFFFFFFFu
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    const uint buckets = pc.extent + 1u;
+    const uint total = pc.rows * pc.n_heads * buckets;
+    if (idx >= total) return;
+    const uint j = idx % buckets;
+    const uint t = idx / buckets;
+    const uint head = t % pc.n_heads;
+    const uint row = t / pc.n_heads;
+
+    float tau = 1.0;
+    if (pc.tau_off != NONE && pc.tau_off != 0u) tau = act[pc.tau_off + row];
+
+    const uint rbase = (row * pc.n_heads + head) * pc.n_rel;
+    const uint tbase = j * pc.n_rel;
+    float d = 0.0;
+    for (uint k = 0u; k < pc.n_rel; k++)
+        d = fma(wf[pc.table_off + tbase + k], wf[pc.rel_off + rbase + k] * tau, d);
+    act[pc.out_off + idx] = d - wf[pc.sink_off + row * pc.n_heads + head];
+}
