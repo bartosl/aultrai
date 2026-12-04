@@ -14,5 +14,12 @@
   "  leading and trailing  ",
   "line1\nline2\n\nline3\n",
   "/path/to/file_v2.0.1.tar.gz",
-  "A1B2C3d4e5!@#$%^&*()_+-=[]{};':\",./<>?"
+  "A1B2C3d4e5!@#$%^&*()_+-=[]{};':\",./<>?",
+  "The capital of France is",
+  "def fib(n):\n    if n < 2: return n\n    return",
+  "Príliš žltý kôň úpěl ďábelské ódy.",
+  "A1 B2 C3 1234567890 !@#$%^&*()",
+  "日本語のテスト 🙂",
+  "It's John's book, isn't it?",
+  "line1\nline2\n\nline3"
 ]
