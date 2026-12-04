@@ -445,8 +445,15 @@ void Engine::alloc_buffers() {
              act_off_.SAVE, act_off_.AOUT, act_off_.FOUT, act_off_.SC_STATE, act_off_.total);
     }
     if (getenv("AULTRAI_X_TRACE")) { // per-layer residual dump for prefill==decode checks
+        // Inkling visits the 12-layer core several times: the trace needs one row
+        // per visit (48 + 1), not one per physical layer (24 + 1).
+        const uint32_t trace_rows =
+            caps_.inkling ? (uint32_t)cfg.ink.n_layer_visits : (uint32_t)cfg.n_layers;
+        if (caps_.inkling && cfg.ink.n_layer_visits < cfg.n_layers)
+            fail("inkling: n_layer_visits=%d < n_layers=%d", cfg.ink.n_layer_visits,
+                 cfg.n_layers);
         act_off_.TRACE = act_off_.total;
-        act_off_.total += (uint32_t)(cfg.n_layers + 1) * (uint32_t)E;
+        act_off_.total += (trace_rows + 1u) * (uint32_t)E;
         act_off_.total += (uint32_t)cfg.n_expert + 64; // router logits of the last token
         if (getenv("AULTRAI_DBG_HC")) act_off_.total += 128 + (3u * (uint32_t)cfg.n_embd * 4u) + 2u * (uint32_t)cfg.n_embd +
                                                         2u * (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp +
