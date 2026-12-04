@@ -1,0 +1,82 @@
+#version 450
+// Inkling-2 depth-wise mix (llama.cpp graph::mix): softmax attention over the
+// normalized block states plus the normalized current state, with learned queries.
+//   scores[s][q][row] = dot(states[s][row], query[q]) / sqrt(E)
+//   out[q][row] = sum_s softmax(scores)[s] * states[s][row]
+// States and cur are pre-normalized by the caller (rmsnorm with ones); the mix
+// output is the weighted sum, with no residual. The set order is irrelevant.
+//
+// Source layout: S total sources (1..6); sources 0..S-2 are the block states,
+// source S-1 is `cur`. One workgroup per (row, query); 256 threads cooperate
+// on the E reduction and the output row.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint states_off; // [S-1][M][E] block states (pre-normalized)
+    uint cur_off;    // [M][E] current state (pre-normalized)
+    uint query_off;  // [Q][E] learned queries
+    uint out_off;    // [Q][M][E]
+    uint S;          // total sources (1..6), cur is source S-1
+    uint Q;          // queries (1..4)
+    uint M;          // rows
+    uint E;          // embedding width
+    uint scale_bits; // float bits of 1/sqrt(E)
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+} pc;
+
+shared float part[6][8];
+
+void main() {
+    const uint gid = gl_WorkGroupID.x;
+    const uint row = gid % pc.M;
+    const uint q = gid / pc.M;
+    if (row >= pc.M || q >= pc.Q) return;
+
+    const uint lane = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;
+    const uint nsg = gl_NumSubgroups;
+    const uint qb = pc.query_off + q * pc.E;
+    const float scale = uintBitsToFloat(pc.scale_bits);
+
+    for (uint s = 0u; s < pc.S; ++s) {
+        const uint base = (s + 1u == pc.S) ? (pc.cur_off + row * pc.E)
+                                           : (pc.states_off + (s * pc.M + row) * pc.E);
+        float a = 0.0;
+        for (uint e = lane; e < pc.E; e += 256u) a += act[base + e] * act[qb + e];
+        const float sub = subgroupAdd(a);
+        if (gl_SubgroupInvocationID == 0u) part[s][sg] = sub;
+    }
+    barrier();
+
+    float sc[6];
+    float mx = -1e30;
+    for (uint s = 0u; s < pc.S; ++s) {
+        float total = 0.0;
+        for (uint j = 0u; j < nsg; ++j) total += part[s][j];
+        sc[s] = total * scale;
+        mx = max(mx, sc[s]);
+    }
+    float sum = 0.0;
+    for (uint s = 0u; s < pc.S; ++s) {
+        sc[s] = exp(sc[s] - mx);
+        sum += sc[s];
+    }
+    const float inv = 1.0 / sum;
+
+    const uint ob = pc.out_off + (q * pc.M + row) * pc.E;
+    for (uint e = lane; e < pc.E; e += 256u) {
+        float y = 0.0;
+        for (uint s = 0u; s < pc.S; ++s) {
+            const uint base = (s + 1u == pc.S) ? (pc.cur_off + row * pc.E)
+                                               : (pc.states_off + (s * pc.M + row) * pc.E);
+            y += sc[s] * act[base + e];
+        }
+        act[ob + e] = y * inv;
+    }
+}
