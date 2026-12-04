@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #include <winhttp.h>
 
 #if defined(_MSC_VER)
@@ -96,6 +97,41 @@ static std::string read_small(const fs::path& p) {
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
+// Remember the last successfully loaded model so a plain `aultrai.exe`
+// (double-click) can boot straight into the UI next time.
+static std::string last_model_file() {
+    const char* base = getenv("LOCALAPPDATA");
+    if (!base || !*base) return "";
+    std::error_code ec;
+    fs::path dir = fs::path(base) / "aultrai";
+    fs::create_directories(dir, ec);
+    return (dir / "last_model.txt").string();
+}
+
+static std::string read_last_model() {
+    std::string f = last_model_file();
+    if (f.empty()) return "";
+    std::string s = read_small(f);
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+
+static void write_last_model(const std::string& path) {
+    std::string f = last_model_file();
+    if (f.empty()) return;
+    std::ofstream o(f, std::ios::binary);
+    if (o) o << path;
+}
+
+static void open_in_browser(const std::string& url) {
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+static std::string serve_url(const ServeOptions& o) {
+    std::string host = (o.host == "0.0.0.0" || o.host == "::") ? "127.0.0.1" : o.host;
+    return "http://" + host + ":" + std::to_string(o.port) + "/";
+}
+
 static std::string ext_version(const std::string& dir) {
     if (dir.empty()) return "";
     JV j;
@@ -121,8 +157,33 @@ int serve(const ServeOptions& opt_in) {
     app.opt = opt_in;
     app.models_dir_set(opt_in.models_dir);
 
-    // pick the model: explicit path, else the best supported one in models/
+    const std::string url = serve_url(opt_in);
+    // Double-clicking the exe while the server is already up should just show
+    // the running UI instead of loading a second copy of the model.
+    if (opt_in.open_browser) {
+        std::string host = (opt_in.host == "0.0.0.0" || opt_in.host == "::") ? "127.0.0.1" : opt_in.host;
+        httplib::Client probe(host, opt_in.port);
+        probe.set_connection_timeout(1, 0);
+        probe.set_read_timeout(1, 0);
+        auto r = probe.Get("/health");
+        if (r && r->status == 200) {
+            logi("[serve] already running at %s - opening it", url.c_str());
+            open_in_browser(url);
+            return 0;
+        }
+    }
+
+    // pick the model: explicit path, else the last one used, else the best
+    // supported model in models/
     std::string path = opt_in.model;
+    if (path.empty()) {
+        std::string last = read_last_model();
+        std::error_code lec;
+        if (!last.empty() && fs::exists(last, lec)) {
+            path = last;
+            logi("[serve] using last model: %s", path.c_str());
+        }
+    }
     if (path.empty()) {
         auto models = list_models(app.models_dir);
         double best = -1;
@@ -142,6 +203,7 @@ int serve(const ServeOptions& opt_in) {
     }
     std::string err;
     if (!app.load(path, &err)) fail("cannot load model '%s': %s", path.c_str(), err.c_str());
+    write_last_model(path);
 
     // If the default models/ folder is empty, aim the picker at the folder the
     // running model came from so the UI immediately shows its siblings.
@@ -447,8 +509,20 @@ int serve(const ServeOptions& opt_in) {
     logi("[serve] prefill_chunk=%d ctx=%d", app.opt.prefill_chunk, app.opt.ctx);
     logi("[tok] xml_tools=%d qwen35moe=%d", (int)app.engine->tok.xml_tools,
          (int)app.engine->tok.qwen35moe);
-    logi("[serve] http://%s:%d/  (model: %s)", opt_in.host.c_str(), opt_in.port, app.model_name.c_str());
+    logi("[serve] %s  (model: %s)", url.c_str(), app.model_name.c_str());
+    if (opt_in.open_browser) {
+        logi("[serve] opening %s", url.c_str());
+        std::thread([url] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+            open_in_browser(url);
+        }).detach();
+    }
     if (!svr.listen(opt_in.host.c_str(), opt_in.port)) {
+        if (opt_in.open_browser) {
+            logi("[serve] port busy - opening the running UI at %s", url.c_str());
+            open_in_browser(url);
+            return 0;
+        }
         fail("cannot listen on %s:%d", opt_in.host.c_str(), opt_in.port);
     }
     {

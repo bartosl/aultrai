@@ -17,6 +17,7 @@ struct ServeOptions {
     bool stream_weights = false; // force the packed weights onto disk (testing)
     int weight_cache_gb = 0;     // RAM kept for them; 0 = half of physical RAM
     bool auto_memory = false;    // let the engine decide: RAM if it fits, else stream
+    bool open_browser = false;   // open the web UI after the server starts
 };
 
 // Blocks until the server is stopped (Ctrl+C).

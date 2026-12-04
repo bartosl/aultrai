@@ -33,6 +33,7 @@ int real_main(int argc, char** argv) {
     bool opt_stream = getenv("AULTRAI_STREAM_WEIGHTS") != nullptr;
     bool opt_auto = getenv("AULTRAI_AUTO_MEMORY") != nullptr;
     int opt_cache_gb = 0;
+    bool opt_open = false;
     std::string dump_x_path;
     std::string logits_bin; // --logits-bin: dump the full logits vector as f32
 
@@ -50,6 +51,8 @@ int real_main(int argc, char** argv) {
         else if (a == "--bench") cmd = "bench";
         else if (a == "--bench-prefill") cmd = "benchprefill";
         else if (a == "--serve") cmd = "serve";
+        else if (a == "--open") opt_open = true;
+        else if (a == "--no-open") opt_open = false;
         else if (a == "--list-models") cmd = "listmodels";
         else if (a == "--native-q4k") native_q4k = true;
         else if (a == "--no-native-q4k") native_q4k = false;
@@ -101,7 +104,8 @@ int real_main(int argc, char** argv) {
         else if (a == "--help" || a == "-h") { cli::usage(); return 0; }
         else { fprintf(stderr, "Unknown argument: %s\n", a.c_str()); cli::usage(); return 1; }
     }
-    if (cmd.empty()) { cli::usage(); return 1; }
+    // No command: behave like a desktop app - serve the UI and open the browser.
+    if (cmd.empty()) { cmd = "serve"; opt_open = true; }
     if (cmd == "listmodels") { cli::print_models(stdout); return 0; }
 
     // --model N: 1-based order number from --list-models (ui.bat uses it).
@@ -132,6 +136,7 @@ int real_main(int argc, char** argv) {
             so.stream_weights = opt_stream;
             so.weight_cache_gb = opt_cache_gb;
             so.auto_memory = opt_auto || (opt_cache_gb > 0 && !opt_stream);
+            so.open_browser = opt_open;
             return serve(so);
         }
         if (cmd == "coopmatbench") {

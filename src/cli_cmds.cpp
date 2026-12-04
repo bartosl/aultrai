@@ -16,6 +16,8 @@ void usage() {
     fprintf(stderr,
         "aultrai - fast local LLM inference engine (Vulkan)\n"
         "\n"
+        "Run with no arguments to start the server and open the web UI.\n"
+        "\n"
         "Commands:\n"
         "  --info                     model + tokenizer info\n"
         "  --dump-tensors             list GGUF tensors\n"
@@ -29,6 +31,7 @@ void usage() {
         "  --coopmat-bench            fp16 cooperative-matrix throughput probe\n"
         "  --q6k-block-test IN OUT    dequantize one Q6_K block and dump 256 floats\n"
         "  --serve                    HTTP server + web UI (chat, SSE, /metrics)\n"
+        "  --open / --no-open         open the UI in the browser when serving\n"
         "  --list-models              models/*.gguf s cislami (pre --model N)\n"
         "  --test-prefill \"text\"      compare batched prefill vs token-by-token decode\n"
         "  --logits \"msg\"             top-10 logits per generated step\n"
