@@ -162,6 +162,11 @@ body.no-anim #bg,body.no-anim::before,body.no-anim::after{display:none}
 #lang:hover{background:#e7e4ff}
 .spacer{flex:1}
 .metrics{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-api{display:flex;align-items:center;gap:7px;width:100%;min-width:0;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:11px;text-align:left;cursor:pointer}
+.side-api:hover{background:rgba(127,127,127,.08);color:var(--ink-2)}
+.side-api .api-tag{font-size:9px;font-weight:800;letter-spacing:.06em;opacity:.6}
+.side-api .api-url{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-api .api-copy{opacity:.5;font-size:12px}
 
 .chat{flex:1;overflow:auto;padding:26px 22px 10px;scroll-behavior:smooth}
 .chat-inner{max-width:860px;margin:0 auto}
@@ -187,14 +192,14 @@ body.no-anim #bg,body.no-anim::before,body.no-anim::after{display:none}
 .think summary::before{content:"▸";color:#a6abc4;transition:transform .15s}
 .think[open] summary::before{transform:rotate(90deg)}
 .think pre{margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 var(--mono);color:#6f7488}
-.trace{margin:0 0 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);padding:8px 10px;font-size:12px;color:var(--muted)}
+)HTML"
+R"HTML(.trace{margin:0 0 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);padding:8px 10px;font-size:12px;color:var(--muted)}
 .trace summary{cursor:pointer;font-weight:600;color:var(--ink-2);font-size:12px}
 .trace .t-row{margin:6px 0 0;padding-top:6px;border-top:1px dashed var(--line)}
 .trace code{font-family:var(--mono);color:var(--accent);background:transparent;border:0;padding:0}
 .trace .args{color:var(--ink-2);word-break:break-all}
 .trace pre{margin:4px 0 0;padding:0;white-space:pre-wrap;font:11.5px/1.45 var(--mono);color:var(--muted);max-height:160px;overflow:auto;border:0;background:transparent}
-)HTML"
-R"HTML(.meta-line{margin-top:10px;font-size:11.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:var(--panel-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.meta-line{margin-top:10px;font-size:11.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:var(--panel-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .meta-line:empty{display:none}
 body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 .empty{height:100%;display:grid;place-items:center;text-align:center;color:var(--muted)}
@@ -331,7 +336,8 @@ body.dark .item.pinned.active{background:#1b2531}
 body.dark .search{background:#0e141b;border-color:#222b36;color:#e6edf3}
 body.dark .search::placeholder{color:#7d8794}
 body.dark .search:focus{border-color:#2f81f7;box-shadow:0 0 0 3px rgba(47,129,247,.16)}
-body.dark .list-empty{color:#7d8794}
+)HTML"
+R"HTML(body.dark .list-empty{color:#7d8794}
 body.dark .chip{background:#12233d;color:#79b8ff}
 body.dark .chip.ghost{background:#161b22;color:#8b949e}
 body.dark .tool{background:#161b22;color:#c2ccd6}
@@ -341,8 +347,7 @@ body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
 body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
-)HTML"
-R"HTML(body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
+body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
 body.dark .think{background:#0d131a;border-color:#1b222b}
 body.dark .think pre{color:#9aa7b5}
 body.dark .sheet{background:#0f151c}
@@ -449,6 +454,12 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
 
     <div class="list" id="chats"></div>
 
+    <button id="apiChip" class="side-api" title="OpenAI-compatible base URL – click to copy">
+      <span class="api-tag">API</span>
+      <span class="api-url">…</span>
+      <span class="api-copy">⧉</span>
+    </button>
+
     <div class="side-foot">
       <div class="status-dot" id="dot"></div>
       <div class="side-model" id="sideModel">…</div>
@@ -535,7 +546,8 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
     <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
-    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
+)HTML"
+R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
 
     <div class="sheet-actions">
       <button class="ghost" id="resetSettings" data-i18n="reset">Obnoviť predvolené</button>
@@ -559,8 +571,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
         <span data-i18n="modelsDir">Models folder</span>
         <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
       </label>
-)HTML"
-R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
     </div>
 
     <div class="model-list" id="modelList"></div>
@@ -659,6 +670,7 @@ R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
       copy: 'Copy', copied: 'Copied',
+      apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-compatible',
       snippetCurl: 'cURL / OpenAI SDK',
@@ -687,6 +699,7 @@ R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       copy: 'Kopírovať', copied: 'Skopírované',
+      apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
@@ -716,6 +729,7 @@ R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
     });
+    renderApiChip();
   }
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
@@ -770,7 +784,8 @@ R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button
         out += '<pre><code>' + esc(body.replace(/\n$/, '')) + '</code></pre>';
       } else {
         let t = esc(parts[i]);
-        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+)HTML"
+R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
         t = t.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
         t = t.replace(/^### (.+)$/gm, '<h3>$1</h3>');
         t = t.replace(/^## (.+)$/gm, '<h2>$1</h2>');
@@ -802,8 +817,7 @@ R"HTML(      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button
     saveChats(); renderList(); renderChat(); $('#input').focus();
   }
   function deleteChat(c) {
-)HTML"
-R"HTML(    chats = chats.filter(k => k.id !== c.id);
+    chats = chats.filter(k => k.id !== c.id);
     if (active === c.id) active = chats[0] ? chats[0].id : null;
     saveChats();
     if (!active) newChat(); else { renderList(); renderChat(); }
@@ -969,6 +983,7 @@ R"HTML(    chats = chats.filter(k => k.id !== c.id);
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
     updateLoadBanner(j.load);
+    renderApiChip();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
   }
 
@@ -1044,7 +1059,8 @@ R"HTML(    chats = chats.filter(k => k.id !== c.id);
     try {
       const r = await fetch(settings.api + '/api/load', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
+)HTML"
+R"HTML(        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {
@@ -1078,8 +1094,7 @@ R"HTML(    chats = chats.filter(k => k.id !== c.id);
 
   async function fetchModels(dir) {
     try {
-)HTML"
-R"HTML(      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
+      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
       const r = await fetch(settings.api + '/api/models' + q, { cache: 'no-store' });
       const j = await r.json();
       models = j.models || [];
@@ -1139,6 +1154,22 @@ R"HTML(      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
     });
     const cur = models.find(m => m.path === selectedPath);
     if ($('#loadModel')) $('#loadModel').disabled = loading || !cur || !cur.supported;
+  }
+
+  function apiBase() {
+    const raw = (settings.api || location.origin || '').replace(/\/+$/, '');
+    const root = raw.replace(/\/v1$/, '');
+    return root ? root + '/v1' : '';
+  }
+
+  function renderApiChip() {
+    const el = $('#apiChip');
+    if (!el) return;
+    const url = apiBase();
+    const span = el.querySelector('.api-url');
+    if (span) span.textContent = url || '—';
+    el.dataset.url = url;
+    el.title = L().apiChipTitle || 'OpenAI-compatible base URL';
   }
 
   function syncConn(info) {
@@ -1302,7 +1333,8 @@ R"HTML(      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
       if (sum) {
         c.msgs = [
           { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
-          { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
+)HTML"
+R"HTML(          { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
         saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
@@ -1336,8 +1368,7 @@ R"HTML(      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
     const t = settings.tools || {};
     return [
       t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-)HTML"
-R"HTML(      t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
       t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
@@ -1539,7 +1570,8 @@ R"HTML(      t.search && { type: 'function', function: { name: 'web_search', des
         } else if (ev === 'done') {
           el.querySelector('.meta-line').textContent =
             `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
-          updateCtx(j);
+)HTML"
+R"HTML(          updateCtx(j);
         } else if (ev === 'error') {
           assistant.content += '\n[error] ' + j.error; updateTurn(el, assistant);
         }
@@ -1579,8 +1611,7 @@ R"HTML(      t.search && { type: 'function', function: { name: 'web_search', des
       if (settings.raw) await streamOnce(c, assistant, el);
       else await toolLoop(c, assistant, el);
     } catch (e) {
-)HTML"
-R"HTML(      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + e.message; updateTurn(el, assistant); }
+      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + e.message; updateTurn(el, assistant); }
     } finally {
       busy = false; $('#send').disabled = false; $('#stop').disabled = true; ctrl = null;
       if (el) el.classList.remove('streaming');
@@ -1675,6 +1706,21 @@ R"HTML(      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + 
     b.textContent = L().copied;
     setTimeout(() => { b.textContent = old; }, 1200);
   });
+
+  const apiChipEl = $('#apiChip');
+  if (apiChipEl) apiChipEl.onclick = async () => {
+    const url = apiChipEl.dataset.url || '';
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); }
+    catch {
+      const ta = document.createElement('textarea');
+      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch {}
+      ta.remove();
+    }
+    toast(L().copied + ': ' + url);
+  };
 
   /* ---------------------------------------------------------------- misc */
   function autoGrow() {

@@ -38,6 +38,7 @@
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
       copy: 'Copy', copied: 'Copied',
+      apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-compatible',
       snippetCurl: 'cURL / OpenAI SDK',
@@ -66,6 +67,7 @@
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       copy: 'Kopírovať', copied: 'Skopírované',
+      apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
@@ -95,6 +97,7 @@
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
     });
+    renderApiChip();
   }
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
@@ -347,6 +350,7 @@
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
     updateLoadBanner(j.load);
+    renderApiChip();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
   }
 
@@ -516,6 +520,22 @@
     });
     const cur = models.find(m => m.path === selectedPath);
     if ($('#loadModel')) $('#loadModel').disabled = loading || !cur || !cur.supported;
+  }
+
+  function apiBase() {
+    const raw = (settings.api || location.origin || '').replace(/\/+$/, '');
+    const root = raw.replace(/\/v1$/, '');
+    return root ? root + '/v1' : '';
+  }
+
+  function renderApiChip() {
+    const el = $('#apiChip');
+    if (!el) return;
+    const url = apiBase();
+    const span = el.querySelector('.api-url');
+    if (span) span.textContent = url || '—';
+    el.dataset.url = url;
+    el.title = L().apiChipTitle || 'OpenAI-compatible base URL';
   }
 
   function syncConn(info) {
@@ -1050,6 +1070,21 @@
     b.textContent = L().copied;
     setTimeout(() => { b.textContent = old; }, 1200);
   });
+
+  const apiChipEl = $('#apiChip');
+  if (apiChipEl) apiChipEl.onclick = async () => {
+    const url = apiChipEl.dataset.url || '';
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); }
+    catch {
+      const ta = document.createElement('textarea');
+      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch {}
+      ta.remove();
+    }
+    toast(L().copied + ': ' + url);
+  };
 
   /* ---------------------------------------------------------------- misc */
   function autoGrow() {

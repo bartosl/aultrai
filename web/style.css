@@ -150,6 +150,11 @@ body.no-anim #bg,body.no-anim::before,body.no-anim::after{display:none}
 #lang:hover{background:#e7e4ff}
 .spacer{flex:1}
 .metrics{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-api{display:flex;align-items:center;gap:7px;width:100%;min-width:0;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:11px;text-align:left;cursor:pointer}
+.side-api:hover{background:rgba(127,127,127,.08);color:var(--ink-2)}
+.side-api .api-tag{font-size:9px;font-weight:800;letter-spacing:.06em;opacity:.6}
+.side-api .api-url{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-api .api-copy{opacity:.5;font-size:12px}
 
 .chat{flex:1;overflow:auto;padding:26px 22px 10px;scroll-behavior:smooth}
 .chat-inner{max-width:860px;margin:0 auto}
