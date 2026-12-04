@@ -21,6 +21,7 @@ Tested families:
 | LFM2.5 | `lfm2moe` | shortconv + attention, sigmoid router |
 | Flint / Ornith-like | `flint` | dense + MoE, 256 experts |
 
-Quantization: Q8_0, Q4_K/Q6_K family, IQ1/IQ2 variants (native kernels), F16.
+Quantization: Q8_0, Q4_K, Q6_K, IQ1/IQ2 variants (native kernels), F16.
+Q5_K files are currently experimental and not validated — prefer Q4_K or Q6_K.
 If a model fails to load, run `--info` first; it prints architecture, layers,
 head dims and quantization before allocating weights.

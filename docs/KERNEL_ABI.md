@@ -95,7 +95,6 @@ fmt_row_uvec(fmt)        // uvec4 per block (offsets in tests)
 | type | name | fmt | block before | block after | scales |
 |---|---|---:|---:|---:|---|
 | 12 | Q4_K | 1 | 144 | 144 | in block |
-| 13 | Q5_K | 2 | 176 | 176 | in block |
 | 14 | Q6_K | 4 | 210 | 208 | outside (f16 in `ws_`) |
 | 8 | Q8_0 | 8 | 34 | 32 | outside |
 | 16..23 | IQ2/IQ3/IQ4 | varies | - | padded to 16 B | varies |

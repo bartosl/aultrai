@@ -20,8 +20,8 @@ On the reference machine (Ryzen 9 7940HS, Radeon 780M, 48 GB DDR5):
 - **Weight chunking.** Weights live in 2 GiB buffers (`kWqChunks = 16`), indexed
   by a uvec4 offset with `chunk = off >> 27`. This works around the 2 GB
   `maxMemoryAllocationSize` limit.
-- **Native quantized GEMM/GEMV.** Q4_K/Q5_K/Q6_K and IQ formats have dedicated
-  kernels instead of dequantizing to F16 first.
+- **Native quantized GEMM/GEMV.** Q4_K/Q6_K and IQ formats have dedicated
+  kernels instead of dequantizing to F16 first. (Q5_K needs more work.)
 - **Cooperative matrices.** F16 GEMM uses `VK_KHR_cooperative_matrix` where the
   device reports it.
 - **DP4A.** Integer dot product for int8 activations on devices that accelerate
