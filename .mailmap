@@ -1,0 +1,6 @@
+# Unify author identities for the Aultrai Engine repository.
+# Proper Name <proper@email> Commit Name <commit@email>
+Lubos Bartos <bartos@forcecode.sk> Bartos <bartos@users.noreply.github.com>
+Lubos Bartos <bartos@forcecode.sk> bartosl <bartosl@users.noreply.github.com>
+Lubos Bartos <bartos@forcecode.sk> dev-2 <dev-2@aultrai.local>
+Lubos Bartos <bartos@forcecode.sk> Bartoš Ľuboš <lubos.bartos+agel@msy.agel.cz>
