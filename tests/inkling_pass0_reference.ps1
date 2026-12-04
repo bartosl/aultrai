@@ -108,13 +108,20 @@ if (-not (Test-Path -LiteralPath $bin)) { Fail "binary not found: $bin" }
 $modelSha = Sha256 $Model
 } # -Generate
 
-function Invoke-Dump($text, $dest, $stop) {
+function Invoke-Dump($text, $dest, $stop, $dumpDir = $null) {
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     $env:LLAMA_INKLING_FORCE_PASSES = "1"
     if ($stop -gt 0) { $env:LLAMA_INKLING_STOP_AFTER = "$stop" }
     else { Remove-Item Env:LLAMA_INKLING_STOP_AFTER -ErrorAction SilentlyContinue }
+    if ($dumpDir) {
+        New-Item -ItemType Directory -Force -Path $dumpDir | Out-Null
+        $env:LLAMA_INKLING_DUMP_DIR = $dumpDir
+    } else {
+        Remove-Item Env:LLAMA_INKLING_DUMP_DIR -ErrorAction SilentlyContinue
+    }
     & $bin -m $Model -p $text -o $dest *> $null
     if ($LASTEXITCODE -ne 0) { Fail "dump failed (stop=$stop) for '$text'" }
+    Remove-Item Env:LLAMA_INKLING_DUMP_DIR -ErrorAction SilentlyContinue
 }
 
 function Build-Dir($root) {
@@ -126,7 +133,13 @@ function Build-Dir($root) {
         $full = Join-Path $work "$id-full"
         $s1 = Join-Path $work "$id-s1"
         $s2 = Join-Path $work "$id-s2"
-        Invoke-Dump $p.text $full 0
+        # INK-059: layer-0 substages are captured for P1 only (small f32 set).
+        $l0 = $null
+        if ($id -eq "P1") {
+            $l0 = Join-Path $work "$id-l0"
+            New-Item -ItemType Directory -Force -Path $l0 | Out-Null
+        }
+        Invoke-Dump $p.text $full 0 $l0
         Invoke-Dump $p.text $s1 1
         Invoke-Dump $p.text $s2 2
 
@@ -143,6 +156,11 @@ function Build-Dir($root) {
         Copy-Item (Join-Path $full "logits_pre.f32") (Join-Path $dst "ref_logits_pre.f32") -Force
         Copy-Item (Join-Path $full "logits_post.f32") (Join-Path $dst "ref_logits_post.f32") -Force
         Copy-Item (Join-Path $full "dump.json") (Join-Path $dst "dump.json") -Force
+        if ($l0) {
+            $l0dst = Join-Path $dst "layer0"
+            New-Item -ItemType Directory -Force -Path $l0dst | Out-Null
+            Copy-Item (Join-Path $l0 "*") $l0dst -Force
+        }
     }
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -152,11 +170,21 @@ function Make-Manifest($root) {
     foreach ($p in $Prompts) {
         $dir = Join-Path $root $p.id
         $files = @()
-        $names = @("ref_x_l1.f32", "ref_x_l2.f32", "ref_out_norm.f32",
-                   "ref_logits_pre.f32", "ref_logits_post.f32", "dump.json")
-        for ($i = 0; $i -lt $NLayer; $i++) { $names += ("ref_layer_{0:D2}.f32" -f $i) }
-        foreach ($n in ($names | Sort-Object)) {
-            $fp = Join-Path $dir $n
+        $rels = @("ref_x_l1.f32", "ref_x_l2.f32", "ref_out_norm.f32",
+                  "ref_logits_pre.f32", "ref_logits_post.f32", "dump.json")
+        for ($i = 0; $i -lt $NLayer; $i++) { $rels += ("ref_layer_{0:D2}.f32" -f $i) }
+        $l0 = Join-Path $dir "layer0"
+        $stages = @()
+        if (Test-Path -LiteralPath (Join-Path $l0 "index.txt")) {
+            foreach ($line in (Get-Content -LiteralPath (Join-Path $l0 "index.txt"))) {
+                if ($line.Trim()) { $stages += (($line -split '\s+')[0]) }
+            }
+            foreach ($f in (Get-ChildItem -LiteralPath $l0 -File | Sort-Object Name)) {
+                $rels += ("layer0/" + $f.Name)
+            }
+        }
+        foreach ($n in ($rels | Sort-Object)) {
+            $fp = Join-Path $dir ($n -replace '/', '\')
             if (-not (Test-Path -LiteralPath $fp)) { Fail "missing generated file $fp" }
             $files += [ordered]@{
                 path = $n
@@ -173,6 +201,7 @@ function Make-Manifest($root) {
             ids = @($dump.ids)
             n_tokens = [int]$dump.n_tokens
             bank_files = $bank
+            layer0_stages = $stages
             files = $files
         }
     }
@@ -222,6 +251,15 @@ if ($Twice) {
             $a = Join-Path (Join-Path $Out $p.id) $n
             $b = Join-Path (Join-Path $again $p.id) $n
             if ((Sha256 $a) -ne (Sha256 $b)) { Fail "non-deterministic: $($p.id)/$n" }
+        }
+    }
+    $l0a = Join-Path (Join-Path $Out "P1") "layer0"
+    $l0b = Join-Path (Join-Path $again "P1") "layer0"
+    if (Test-Path -LiteralPath $l0a) {
+        foreach ($f in (Get-ChildItem -LiteralPath $l0a -Filter *.f32)) {
+            if ((Sha256 $f.FullName) -ne (Sha256 (Join-Path $l0b $f.Name))) {
+                Fail "non-deterministic: P1/layer0/$($f.Name)"
+            }
         }
     }
     Remove-Item $again -Recurse -Force -ErrorAction SilentlyContinue
