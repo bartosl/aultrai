@@ -35,6 +35,7 @@ static bool c_attn_decode(H& h) {
     PC pc{};
     pc.u[0] = A_Q; pc.u[1] = A_ATT; pc.u[2] = layer; pc.u[3] = nh; pc.u[4] = nkv;
     pc.u[5] = hd; pc.u[6] = ctx;
+    pc.u[8] = 0xFFFFFFFFu;  // no learned sink: legacy path is a pure softmax
     VkPipeline p = h.pipe("attn_decode");
     h.dispatch(p, nh, 1, 1, pc);
     auto got = h.get_act(A_ATT, (size_t)nh * hd);
@@ -85,6 +86,7 @@ static bool prefill_attn_case(H& h, const char* spv, const char* name, int nh, i
     PC pc{};
     pc.u[0] = A_Q; pc.u[1] = A_ATT; pc.u[2] = layer; pc.u[3] = nh; pc.u[4] = nkv;
     pc.u[5] = hd; pc.u[6] = ctx; pc.u[7] = 0;  // _d=0 -> fused stride
+    pc.u[8] = 0xFFFFFFFFu;  // no learned sink: legacy path is a pure softmax
     VkPipeline p = h.pipe(spv);
     uint32_t gx = (uint32_t)M * nh;  // prefill rows×heads
     if (std::string(spv) == "attn_prefill2") gx = (uint32_t)M * nkv;  // rows×kvh
