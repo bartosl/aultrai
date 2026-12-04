@@ -1,7 +1,9 @@
 #include "tokenizer.h"
 #include "lfm_sysprompt.h"
+#include "server/json.h"
 #include "unicode_tables.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <unordered_set>
 
@@ -98,7 +100,7 @@ inline bool is_mark(uint32_t cp) { return in_ranges(cp, kMarkRanges, kMarkRanges
 inline uint32_t lower(uint32_t c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 
 // Jinja's `trim` filter (whitespace only, used by the chat templates)
-inline std::string trim_ws(const std::string& s) {
+inline std::string trim_ws_tok(const std::string& s) {
     size_t b = 0, e = s.size();
     while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) b++;
     while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) e--;
@@ -262,6 +264,7 @@ void Tokenizer::load(const GGUF& g) {
         qwen35moe = (arch == "qwen35moe");
         lfm2 = (pre_type == "lfm2");
         flint = (pre_type == "flint");
+        inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
     }
     eos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eos_token_id", -1);
     bos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.bos_token_id", -1);
@@ -687,10 +690,10 @@ static std::string chat_prompt_qwen35moe(const std::vector<ChatMsg>& msgs, bool 
     size_t start = 0;
     std::string merged;
     if (!msgs.empty() && (msgs[0].role == "system" || msgs[0].role == "developer")) {
-        merged = trim_ws(msgs[0].content);
+        merged = trim_ws_tok(msgs[0].content);
         start = 1;
         if (msgs.size() > 1 && (msgs[1].role == "system" || msgs[1].role == "developer")) {
-            merged += "\n" + trim_ws(msgs[1].content);
+            merged += "\n" + trim_ws_tok(msgs[1].content);
             start = 2;
         }
     }
@@ -703,7 +706,7 @@ static std::string chat_prompt_qwen35moe(const std::vector<ChatMsg>& msgs, bool 
         const ChatMsg& m = msgs[i];
         if (m.role == "system" || m.role == "developer") continue;
         if (m.role == "user") {
-            out += "<|im_start|>user\n" + trim_ws(m.content) + "<|im_end|>\n";
+            out += "<|im_start|>user\n" + trim_ws_tok(m.content) + "<|im_end|>\n";
         } else if (m.role == "assistant") {
             std::string content = m.content, reasoning;
             size_t p = content.find("</think>");
@@ -711,8 +714,8 @@ static std::string chat_prompt_qwen35moe(const std::vector<ChatMsg>& msgs, bool 
                 reasoning = content.substr(0, p);
                 size_t q = reasoning.find("<think>");
                 if (q != std::string::npos) reasoning.erase(0, q + 7);
-                reasoning = trim_ws(reasoning);
-                content = trim_ws(content.substr(p + 8));
+                reasoning = trim_ws_tok(reasoning);
+                content = trim_ws_tok(content.substr(p + 8));
             }
             out += "<|im_start|>assistant\n<think>\n" + reasoning + "\n</think>\n\n" + content;
             out += m.tool_calls;
@@ -741,10 +744,10 @@ static std::string chat_prompt_lfm(const std::vector<ChatMsg>& msgs, bool gen, b
     size_t start = 0;
     std::string sys;
     if (!msgs.empty() && (msgs[0].role == "system" || msgs[0].role == "developer")) {
-        sys = trim_ws(msgs[0].content);
+        sys = trim_ws_tok(msgs[0].content);
         start = 1;
         if (msgs.size() > 1 && (msgs[1].role == "system" || msgs[1].role == "developer")) {
-            sys += "\n" + trim_ws(msgs[1].content);
+            sys += "\n" + trim_ws_tok(msgs[1].content);
             start = 2;
         }
     }
@@ -774,7 +777,7 @@ static std::string chat_prompt_lfm(const std::vector<ChatMsg>& msgs, bool gen, b
             // the template keeps  thinking only on the final assistant message
             if ((long)i != last_asst) {
                 size_t p = content.rfind("</think>");
-                if (p != std::string::npos) content = trim_ws(content.substr(p + 8));
+                if (p != std::string::npos) content = trim_ws_tok(content.substr(p + 8));
             }
             out += "<|im_start|>assistant\n" + content + m.tool_calls + "<|im_end|>\n";
         } else {
@@ -821,8 +824,200 @@ static std::string chat_prompt_flint(const std::vector<ChatMsg>& msgs, bool gen,
     return out;
 }
 
+// ---- Inkling (`inkling2_loop`) chat template ----
+// Hardcoded port of the GGUF `tokenizer.chat_template` (design Q7: no Jinja).
+// Keys in tool declarations are sorted recursively and separators are compact,
+// matching `tojson(sort_keys=true, separators=(",", ":"))`; tool-call argument
+// values keep their object key order, matching `value | tojson(separators=(",", ":"))`.
+static void inkling_json_canon(const JV& v, std::string& o) {
+    switch (v.type) {
+        case JV::NUL: o += "null"; break;
+        case JV::BOOL: o += v.b ? "true" : "false"; break;
+        case JV::NUM: {
+            char b[40];
+            snprintf(b, sizeof(b), "%.15g", v.num);
+            o += b;
+            break;
+        }
+        case JV::STR: o += jstr(v.str); break;
+        case JV::ARR:
+            o += '[';
+            for (size_t i = 0; i < v.arr.size(); i++) {
+                if (i) o += ',';
+                inkling_json_canon(v.arr[i], o);
+            }
+            o += ']';
+            break;
+        case JV::OBJ: {
+            std::vector<size_t> idx(v.obj.size());
+            for (size_t i = 0; i < idx.size(); i++) idx[i] = i;
+            std::sort(idx.begin(), idx.end(),
+                      [&](size_t a, size_t b) { return v.obj[a].first < v.obj[b].first; });
+            o += '{';
+            for (size_t i = 0; i < idx.size(); i++) {
+                if (i) o += ',';
+                o += jstr(v.obj[idx[i]].first);
+                o += ':';
+                inkling_json_canon(v.obj[idx[i]].second, o);
+            }
+            o += '}';
+            break;
+        }
+    }
+}
+
+static std::string inkling_canon_json(const std::string& text, const char* what) {
+    if (text.empty()) return "{}";
+    JV v;
+    if (!json_parse_full(text, v)) fail("Inkling %s is not valid JSON", what);
+    std::string o;
+    inkling_json_canon(v, o);
+    return o;
+}
+
+static std::string inkling_compact_json(const std::string& text, const char* what) {
+    JV v;
+    if (!json_parse_full(text, v)) fail("Inkling %s is not valid JSON", what);
+    return jv_json(v); // compact, preserves object key order
+}
+
+static double inkling_effort(const std::string& effort) {
+    static const struct { const char* name; double value; } kMap[] = {
+        {"none", 0.0}, {"minimal", 0.1}, {"low", 0.2}, {"medium", 0.7},
+        {"high", 0.9}, {"xhigh", 0.99}, {"max", 0.99},
+    };
+    const std::string s = trim_ws(effort);
+    if (s.empty()) return 0.9;
+    for (const auto& m : kMap)
+        if (s == m.name) return m.value;
+    char* end = nullptr;
+    const double v = strtod(s.c_str(), &end);
+    if (!end || end == s.c_str() || *end != '\0') fail("Unknown reasoning_effort: %s", effort.c_str());
+    if (v < 0.0 || v > 0.99) fail("reasoning_effort must be in [0.0, 0.99]");
+    return v;
+}
+
+static std::string inkling_effort_block(const std::string& effort) {
+    const double v = inkling_effort(effort);
+    std::string num;
+    if (v == 0.0) {
+        num = "0";
+    } else {
+        char b[40];
+        snprintf(b, sizeof(b), "%.15g", v);
+        num = b;
+    }
+    return "<|message_system|><|content_text|>Thinking effort level: " + num + "<|end_message|>";
+}
+
+static const char* inkling_role_token(const std::string& role) {
+    if (role == "user") return "<|message_user|>";
+    if (role == "assistant") return "<|message_model|>";
+    if (role == "system") return "<|message_system|>";
+    if (role == "tool") return "<|message_tool|>";
+    return nullptr;
+}
+
+static std::string inkling_tool_call_name(const std::vector<ChatMsg>& msgs, const std::string& id) {
+    if (id.empty()) return {};
+    for (const ChatMsg& m : msgs) {
+        if (m.role != "assistant") continue;
+        for (const ChatToolCall& c : m.calls)
+            if (c.id == id) return c.name;
+    }
+    return {};
+}
+
+static std::string chat_prompt_inkling(const std::vector<ChatMsg>& msgs,
+                                       const std::vector<ChatTool>& tools,
+                                       const std::string& reasoning_effort) {
+    std::string out;
+    if (!tools.empty()) {
+        out += "<|message_system|>tool_declare<|content_xml|>[";
+        for (size_t i = 0; i < tools.size(); i++) {
+            const ChatTool& t = tools[i];
+            if (i) out += ',';
+            out += "{\"description\":" + jstr(t.description) +
+                   ",\"name\":" + jstr(t.name) +
+                   ",\"parameters\":" + inkling_canon_json(t.parameters_json, "tool parameters") +
+                   ",\"type\":" + jstr(t.type.empty() ? "function" : t.type) + "}";
+        }
+        out += "]<|end_message|>";
+    }
+
+    bool effort_emitted = false;
+    for (const ChatMsg& m : msgs) {
+        const char* role = inkling_role_token(m.role);
+        if (!role) fail("Unknown message role: %s", m.role.c_str());
+        if (!effort_emitted && m.role != "system") {
+            out += inkling_effort_block(reasoning_effort);
+            effort_emitted = true;
+        }
+
+        std::string header = role;
+        if (m.role == "tool") {
+            if (!m.name.empty()) header += m.name;
+            else header += inkling_tool_call_name(msgs, m.tool_call_id);
+        } else if (m.role == "assistant" && !m.name.empty()) {
+            header += m.name;
+        }
+
+        if (m.role == "assistant" && !m.reasoning_content.empty())
+            out += header + "<|content_thinking|>" + m.reasoning_content + "<|end_message|>";
+
+        if (!m.parts.empty()) {
+            for (const ChatPart& p : m.parts) {
+                if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+                    out += header + "<|content_text|>" + p.text + "<|end_message|>";
+                } else if (p.type == "image" || p.type == "input_image" || p.type == "image_url") {
+                    if (m.role != "user" && m.role != "tool")
+                        fail("Image content is only supported for user and tool messages");
+                    out += header + "<|content_image|><|unused_200054|><|end_message|>";
+                } else if (p.type == "audio" || p.type == "input_audio" || p.type == "audio_url") {
+                    fail("Inkling 2 does not accept audio input");
+                } else {
+                    fail("Unsupported content part type: %s", p.type.c_str());
+                }
+            }
+        } else if (m.role != "assistant" ||
+                   !m.content.empty() || (m.calls.empty() && m.reasoning_content.empty())) {
+            out += header + "<|content_text|>" + m.content + "<|end_message|>";
+        }
+
+        if (m.role == "assistant" && !m.calls.empty()) {
+            for (const ChatToolCall& c : m.calls) {
+                if (!m.name.empty() && m.name != c.name)
+                    fail("assistant name %s does not match its tool call %s",
+                         m.name.c_str(), c.name.c_str());
+                std::vector<const ChatToolArg*> args;
+                for (const ChatToolArg& a : c.args) args.push_back(&a);
+                std::stable_sort(args.begin(), args.end(),
+                                 [](const ChatToolArg* a, const ChatToolArg* b) { return a->key < b->key; });
+                out += "<|message_model|>" + c.name + "<|content_invoke_tool_json|>{\"name\":" +
+                       jstr(c.name) + ",\"args\":{";
+                for (size_t k = 0; k < args.size(); k++) {
+                    if (k) out += ',';
+                    out += jstr(args[k]->key) + ":" +
+                           inkling_compact_json(args[k]->value_json, "tool call argument");
+                }
+                out += "}}<|end_message|>";
+            }
+        }
+
+        if (m.role == "assistant") out += "<|content_model_end_sampling|>";
+    }
+
+    // All-system conversations (or no messages) still carry exactly one effort block.
+    if (!effort_emitted) out += inkling_effort_block(reasoning_effort);
+    return out;
+}
+
 std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_generation_prompt,
-                                  bool enable_thinking, const std::string& system_block) const {
+                                  bool enable_thinking, const std::string& system_block,
+                                  const std::vector<ChatTool>& tools,
+                                  const std::string& reasoning_effort) const {
+    if (inkling)
+        return chat_prompt_inkling(msgs, tools, reasoning_effort);
     if (flint)
         return chat_prompt_flint(msgs, add_generation_prompt, system_block);
     if (lfm2)
@@ -857,7 +1052,7 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
         const auto& m = msgs[i];
         if (m.role == "assistant" && !m.tool_calls.empty()) {
             out += "<|im_start|>assistant";
-            const std::string c = trim_ws(m.content);
+            const std::string c = trim_ws_tok(m.content);
             if (!c.empty()) out += "\n" + c + "\n";
             out += m.tool_calls;
             out += "<|im_end|>\n";
