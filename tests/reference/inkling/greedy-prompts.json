@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "kind": "inkling-greedy-reference",
+  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
+  "model": {
+    "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "path": "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "size_bytes": 11425259648,
+    "sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
+  },
+  "source": "llama.cpp/llama-server /completion",
+  "settings": {
+    "n_predict": 16,
+    "temperature": 0.0,
+    "top_k": 1,
+    "top_p": 1.0,
+    "seed": 0,
+    "n_probs": 10
+  },
+  "note": "Greedy (temperature 0) continuation for the first three prompts.",
+  "results": [
+    {
+      "id": "P1",
+      "prompt": "The capital of France is",
+      "prompt_ids": [
+        371,
+        151451,
+        149879,
+        151194,
+        149884
+      ],
+      "tokens": [
+        152717,
+        13,
+        68014,
+        371,
+        151451,
+        149879,
+        151194,
+        149884,
+        152717,
+        13,
+        68014,
+        20206,
+        6647,
+        112258,
+        68014,
+        143814
+      ],
+      "text": " Paris.\n\nThe capital of France is Paris.\n\n答：正确\n\n下列"
+    },
+    {
+      "id": "P2",
+      "prompt": "def fib(n):\n    if n < 2: return n\n    return",
+      "prompt_ids": [
+        1719,
+        172281,
+        7,
+        77,
+        8,
+        25,
+        198,
+        149862,
+        150003,
+        149934,
+        196982,
+        220,
+        17,
+        25,
+        150583,
+        149934,
+        198,
+        149862,
+        150583
+      ],
+      "tokens": [
+        172281,
+        7,
+        77,
+        12,
+        16,
+        8,
+        196986,
+        172281,
+        7,
+        77,
+        12,
+        17,
+        8,
+        68014,
+        1160,
+        7
+      ],
+      "text": " fib(n-1) + fib(n-2)\n\nprint("
+    },
+    {
+      "id": "P3",
+      "prompt": "Príliš žltý kôň úpěl ďábelské ódy.",
+      "prompt_ids": [
+        1925,
+        5219,
+        88154,
+        151270,
+        927,
+        5183,
+        149970,
+        5174,
+        5322,
+        220,
+        72375,
+        78461,
+        220,
+        5265,
+        5156,
+        1232,
+        77623,
+        152707,
+        1971,
+        13
+      ],
+      "tokens": [
+        68014,
+        90837,
+        75104,
+        149878,
+        183940,
+        68014,
+        1925,
+        5219,
+        88154,
+        151270,
+        927,
+        5183,
+        149970,
+        5174,
+        5322,
+        220
+      ],
+      "text": "\n\nVýznam a Kontext\n\nPríliš žltý kôň "
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# Local llama.cpp binaries and build worktrees are never committed.
+bin/
+.llama/
+.work/
+*.exe
+*.dll
+*.so
+*.dylib
+__pycache__/
+*.pyc

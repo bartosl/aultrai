@@ -1,0 +1,593 @@
+{
+  "schema_version": 1,
+  "kind": "inkling-tokenizer-reference",
+  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
+  "model": {
+    "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "path": "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "size_bytes": 11425259648,
+    "sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
+  },
+  "source": "llama.cpp",
+  "pre_tokenizer": "inkling2",
+  "add_bos": false,
+  "add_special": false,
+  "ignore_merges": true,
+  "note": "Generated from llama-server /tokenize on the pinned build.",
+  "prompts": [
+    {
+      "id": "P1",
+      "text": "The capital of France is",
+      "purpose": "English, short factual prompt",
+      "count": 5,
+      "ids": [
+        371,
+        151451,
+        149879,
+        151194,
+        149884
+      ],
+      "tokens": [
+        "The",
+        "Ġcapital",
+        "Ġof",
+        "ĠFrance",
+        "Ġis"
+      ]
+    },
+    {
+      "id": "P2",
+      "text": "def fib(n):\n    if n < 2: return n\n    return",
+      "purpose": "code, indentation, punctuation",
+      "count": 19,
+      "ids": [
+        1719,
+        172281,
+        7,
+        77,
+        8,
+        25,
+        198,
+        149862,
+        150003,
+        149934,
+        196982,
+        220,
+        17,
+        25,
+        150583,
+        149934,
+        198,
+        149862,
+        150583
+      ],
+      "tokens": [
+        "def",
+        "Ġfib",
+        "(",
+        "n",
+        ")",
+        ":",
+        "Ċ",
+        "ĠĠĠ",
+        "Ġif",
+        "Ġn",
+        "Ġ<",
+        "Ġ",
+        "2",
+        ":",
+        "Ġreturn",
+        "Ġn",
+        "Ċ",
+        "ĠĠĠ",
+        "Ġreturn"
+      ]
+    },
+    {
+      "id": "P3",
+      "text": "Príliš žltý kôň úpěl ďábelské ódy.",
+      "purpose": "Slovak diacritics, UTF-8",
+      "count": 20,
+      "ids": [
+        1925,
+        5219,
+        88154,
+        151270,
+        927,
+        5183,
+        149970,
+        5174,
+        5322,
+        220,
+        72375,
+        78461,
+        220,
+        5265,
+        5156,
+        1232,
+        77623,
+        152707,
+        1971,
+        13
+      ],
+      "tokens": [
+        "Pr",
+        "ÃŃ",
+        "liÅ¡",
+        "ĠÅ¾",
+        "lt",
+        "Ã½",
+        "Ġk",
+        "Ã´",
+        "ÅĪ",
+        "Ġ",
+        "Ãºp",
+        "ÄĽl",
+        "Ġ",
+        "Äı",
+        "Ã¡",
+        "bel",
+        "skÃ©",
+        "ĠÃ³",
+        "dy",
+        "."
+      ]
+    },
+    {
+      "id": "P4",
+      "text": "A1 B2 C3 1234567890 !@#$%^&*()",
+      "purpose": "numbers, symbols, digit groups",
+      "count": 20,
+      "ids": [
+        32,
+        16,
+        149939,
+        17,
+        149929,
+        18,
+        220,
+        70904,
+        81554,
+        91927,
+        15,
+        196999,
+        31,
+        2,
+        3,
+        4,
+        61,
+        5,
+        9,
+        68078
+      ],
+      "tokens": [
+        "A",
+        "1",
+        "ĠB",
+        "2",
+        "ĠC",
+        "3",
+        "Ġ",
+        "123",
+        "456",
+        "789",
+        "0",
+        "Ġ!",
+        "@",
+        "#",
+        "$",
+        "%",
+        "^",
+        "&",
+        "*",
+        "()"
+      ]
+    },
+    {
+      "id": "P5",
+      "text": "日本語のテスト 🙂",
+      "purpose": "CJK plus emoji, multi-byte characters",
+      "count": 8,
+      "ids": [
+        90626,
+        22912,
+        6084,
+        2804,
+        3527,
+        3529,
+        220,
+        104523
+      ],
+      "tokens": [
+        "æĹ¥æľ¬",
+        "èªŀ",
+        "ãģ®",
+        "ãĥĨ",
+        "ãĤ¹",
+        "ãĥĪ",
+        "Ġ",
+        "ðŁĻĤ"
+      ]
+    },
+    {
+      "id": "P6",
+      "text": "It's John's book, isn't it?",
+      "purpose": "English contractions",
+      "count": 13,
+      "ids": [
+        1256,
+        6,
+        82,
+        151754,
+        6,
+        82,
+        151052,
+        11,
+        155674,
+        6,
+        83,
+        149921,
+        30
+      ],
+      "tokens": [
+        "It",
+        "'",
+        "s",
+        "ĠJohn",
+        "'",
+        "s",
+        "Ġbook",
+        ",",
+        "Ġisn",
+        "'",
+        "t",
+        "Ġit",
+        "?"
+      ]
+    },
+    {
+      "id": "P7",
+      "text": "line1\nline2\n\nline3",
+      "purpose": "newline and whitespace rules",
+      "count": 8,
+      "ids": [
+        909,
+        16,
+        198,
+        909,
+        17,
+        68014,
+        909,
+        18
+      ],
+      "tokens": [
+        "line",
+        "1",
+        "Ċ",
+        "line",
+        "2",
+        "ĊĊ",
+        "line",
+        "3"
+      ]
+    },
+    {
+      "id": "P8",
+      "text": "Hello, Inkling!",
+      "purpose": "whole-word probe; this GGUF has no ' Inkling' token, so the reference splits ĠIn + kling",
+      "count": 5,
+      "ids": [
+        32269,
+        11,
+        149954,
+        38297,
+        0
+      ],
+      "tokens": [
+        "Hello",
+        ",",
+        "ĠIn",
+        "kling",
+        "!"
+      ]
+    },
+    {
+      "id": "P9",
+      "text": "Inkling",
+      "purpose": "ignore_merges probe; 'Inkling' is not a whole vocab token in this GGUF (In + kling)",
+      "count": 2,
+      "ids": [
+        368,
+        38297
+      ],
+      "tokens": [
+        "In",
+        "kling"
+      ]
+    },
+    {
+      "id": "P10",
+      "text": "    indented\tcode  ",
+      "purpose": "leading, trailing and tab whitespace",
+      "count": 6,
+      "ids": [
+        149862,
+        181070,
+        302,
+        197,
+        1339,
+        149859
+      ],
+      "tokens": [
+        "ĠĠĠ",
+        "Ġindent",
+        "ed",
+        "ĉ",
+        "code",
+        "ĠĠ"
+      ]
+    },
+    {
+      "id": "P11",
+      "text": "2026-12-04T10:30:00Z",
+      "purpose": "ISO timestamp, digit groups and punctuation",
+      "count": 13,
+      "ids": [
+        68111,
+        21,
+        12,
+        68040,
+        12,
+        68486,
+        51,
+        68026,
+        25,
+        68120,
+        25,
+        68018,
+        57
+      ],
+      "tokens": [
+        "202",
+        "6",
+        "-",
+        "12",
+        "-",
+        "04",
+        "T",
+        "10",
+        ":",
+        "30",
+        ":",
+        "00",
+        "Z"
+      ]
+    },
+    {
+      "id": "P12",
+      "text": "https://example.com/path?q=1&x=2",
+      "purpose": "URL punctuation, slashes and digits",
+      "count": 16,
+      "ids": [
+        68713,
+        25,
+        145055,
+        1805,
+        13,
+        376,
+        14,
+        1448,
+        30,
+        80,
+        28,
+        16,
+        5,
+        87,
+        28,
+        17
+      ],
+      "tokens": [
+        "https",
+        ":",
+        "//",
+        "example",
+        ".",
+        "com",
+        "/",
+        "path",
+        "?",
+        "q",
+        "=",
+        "1",
+        "&",
+        "x",
+        "=",
+        "2"
+      ]
+    },
+    {
+      "id": "P13",
+      "text": "naïve café résumé",
+      "purpose": "Latin diacritics",
+      "count": 6,
+      "ids": [
+        1364,
+        5169,
+        290,
+        162389,
+        150182,
+        118188
+      ],
+      "tokens": [
+        "na",
+        "Ã¯",
+        "ve",
+        "ĠcafÃ©",
+        "ĠrÃ©",
+        "sumÃ©"
+      ]
+    },
+    {
+      "id": "P14",
+      "text": "Zürich — “quotes” …",
+      "purpose": "Unicode punctuation",
+      "count": 8,
+      "ids": [
+        107609,
+        2692,
+        150220,
+        150060,
+        31000,
+        82,
+        23068,
+        151105
+      ],
+      "tokens": [
+        "ZÃ¼",
+        "rich",
+        "ĠâĢĶ",
+        "ĠâĢľ",
+        "quote",
+        "s",
+        "âĢĿ",
+        "ĠâĢ¦"
+      ]
+    },
+    {
+      "id": "P15",
+      "text": "1 12 123 1234 12345",
+      "purpose": "digit grouping from 1 to 5 digits",
+      "count": 11,
+      "ids": [
+        16,
+        220,
+        68040,
+        220,
+        70904,
+        220,
+        70904,
+        19,
+        220,
+        70904,
+        68358
+      ],
+      "tokens": [
+        "1",
+        "Ġ",
+        "12",
+        "Ġ",
+        "123",
+        "Ġ",
+        "123",
+        "4",
+        "Ġ",
+        "123",
+        "45"
+      ]
+    },
+    {
+      "id": "P16",
+      "text": "\n\n\n",
+      "purpose": "newlines only",
+      "count": 1,
+      "ids": [
+        68019
+      ],
+      "tokens": [
+        "ĊĊĊ"
+      ]
+    },
+    {
+      "id": "P17",
+      "text": "    ",
+      "purpose": "spaces only",
+      "count": 1,
+      "ids": [
+        149860
+      ],
+      "tokens": [
+        "ĠĠĠĠ"
+      ]
+    },
+    {
+      "id": "P18",
+      "text": "a_b-c.d/e\\f",
+      "purpose": "ASCII symbols and separators",
+      "count": 11,
+      "ids": [
+        64,
+        62,
+        65,
+        12,
+        66,
+        13,
+        67,
+        14,
+        68,
+        59,
+        69
+      ],
+      "tokens": [
+        "a",
+        "_",
+        "b",
+        "-",
+        "c",
+        ".",
+        "d",
+        "/",
+        "e",
+        "\\",
+        "f"
+      ]
+    },
+    {
+      "id": "P19",
+      "text": "مرحبا بالعالم",
+      "purpose": "Arabic RTL text",
+      "count": 3,
+      "ids": [
+        80401,
+        150701,
+        72897
+      ],
+      "tokens": [
+        "ÙħØ±ØŃØ¨Ø§",
+        "ĠØ¨Ø§ÙĦ",
+        "Ø¹Ø§ÙĦÙħ"
+      ]
+    },
+    {
+      "id": "P20",
+      "text": "family 👨‍👩‍👧‍👦 emoji",
+      "purpose": "emoji ZWJ sequence",
+      "count": 11,
+      "ids": [
+        58276,
+        220,
+        75157,
+        70363,
+        74269,
+        70363,
+        87292,
+        70363,
+        87862,
+        220,
+        40688
+      ],
+      "tokens": [
+        "family",
+        "Ġ",
+        "ðŁĳ¨",
+        "âĢį",
+        "ðŁĳ©",
+        "âĢį",
+        "ðŁĳ§",
+        "âĢį",
+        "ðŁĳ¦",
+        "Ġ",
+        "emoji"
+      ]
+    }
+  ]
+}
