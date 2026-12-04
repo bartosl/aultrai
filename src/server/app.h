@@ -22,6 +22,87 @@ struct App {
     std::string models_dir = "models";
     ServeOptions opt;
 
+    // Model (re)load state. Loading a multi-GB GGUF takes tens of seconds, so
+    // the HTTP request returns immediately and the UI polls /api/info.
+    std::mutex cfg_mu;
+    std::mutex load_mu;
+    std::atomic<int> load_state{0}; // 0 idle, 1 loading, 2 error
+    std::string load_target, load_error, load_current, load_path;
+    double load_started = 0;
+    int load_ctx = 0;
+    std::thread load_thread;
+
+    std::string models_dir_get() {
+        std::lock_guard<std::mutex> lk(cfg_mu);
+        return models_dir;
+    }
+    void models_dir_set(const std::string& d) {
+        std::lock_guard<std::mutex> lk(cfg_mu);
+        models_dir = d;
+    }
+    std::string current_model() {
+        std::lock_guard<std::mutex> lk(load_mu);
+        return load_current.empty() ? model_name : load_current;
+    }
+
+    bool start_load(const std::string& path, int want_ctx) {
+        if (load_state.load() == 1) return false;
+        if (load_thread.joinable()) load_thread.join();
+        {
+            std::lock_guard<std::mutex> lk(load_mu);
+            load_target = fs::path(path).filename().string();
+            load_current = model_name;
+            load_path = path;
+            load_error.clear();
+            load_started = now_ms();
+            load_ctx = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : opt.ctx;
+        }
+        load_state.store(1);
+        load_thread = std::thread([this, path, want_ctx]() {
+            std::string err;
+            bool ok = false;
+            {
+                std::lock_guard<std::timed_mutex> lk(eng);
+                if (g_stop.load()) {
+                    std::lock_guard<std::mutex> lk2(load_mu);
+                    load_error = "server stopping";
+                    load_state.store(0);
+                    return;
+                }
+                if (want_ctx >= 1024 && want_ctx <= 131072) opt.ctx = want_ctx;
+                ok = load(path, &err);
+            }
+            {
+                std::lock_guard<std::mutex> lk(load_mu);
+                load_error = ok ? "" : (err.empty() ? "load failed" : err);
+                load_current = model_name;
+                load_path = model_path;
+                load_ctx = opt.ctx;
+            }
+            load_state.store(ok ? 0 : 2);
+        });
+        return true;
+    }
+    void join_load() {
+        if (load_thread.joinable()) load_thread.join();
+    }
+    ~App() {
+        if (load_thread.joinable()) load_thread.join();
+    }
+    std::string load_status_json() {
+        const int state = load_state.load();
+        std::lock_guard<std::mutex> lk(load_mu);
+        char buf[768];
+        const double elapsed = state == 1 ? (now_ms() - load_started) : 0.0;
+        snprintf(buf, sizeof(buf),
+                 "{\"state\":\"%s\",\"target\":%s,\"error\":%s,\"elapsed_ms\":%.0f,"
+                 "\"current\":%s,\"ctx\":%d}",
+                 state == 1 ? "loading" : (state == 2 ? "error" : "idle"),
+                 jstr(load_target).c_str(), jstr(load_error).c_str(), elapsed,
+                 jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx);
+        return buf;
+    }
+
     std::mutex st_mu;
     struct Stats {
         long long requests = 0;
@@ -79,6 +160,7 @@ struct App {
 
     std::string metrics_json() {
         std::lock_guard<std::mutex> lk(st_mu);
+        const std::string mname = current_model();
         char buf[1024];
         snprintf(buf, sizeof(buf),
                  "{\"model\":%s,\"uptime_s\":%.1f,\"kv_pos\":%d,"
@@ -87,7 +169,7 @@ struct App {
                  "\"total_ms\":%.1f},"
                  "\"total\":{\"requests\":%lld,\"tokens_in\":%lld,\"tokens_out\":%lld,"
                  "\"avg_ttft_ms\":%.1f,\"avg_prefill_tps\":%.1f,\"avg_decode_tps\":%.1f}}",
-                 jstr(model_name).c_str(), (now_ms() - t_start) / 1000.0, st.kv_pos, st.last_prompt,
+                 jstr(mname).c_str(), (now_ms() - t_start) / 1000.0, st.kv_pos, st.last_prompt,
                  st.last_gen, st.last_ttft, st.last_pre, st.last_pre_tps, st.last_dec, st.last_dec_tps,
                  st.last_total, st.requests, st.tokens_in, st.tokens_out,
                  st.requests ? st.sum_ttft / st.requests : 0.0,

@@ -6,7 +6,7 @@
 #include <cstdlib>
 
 namespace aul {
-// Repeat penalty (the baseline semantics: positive logits are divided, negative ones
+// Repeat penalty (llama.cpp semantics: positive logits are divided, negative ones
 // multiplied) over the recently generated tokens, applied in place to one row of
 // logits. Shared with the speculative path, which needs it per verify row.
 void Engine::apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent, float pen) {
@@ -105,7 +105,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     double gpu_sum = 0;
     double td0 = now_ms();
     if (has_mtp_ && !prompt.empty()) {
-        // MTP speculative decoding. Unlike the baseline's default (--spec-type none) this
+        // MTP speculative decoding. Unlike llama.cpp's default (--spec-type none) this
         // runs at any temperature: the drafts are greedy guesses from the nextn block,
         // but every row of the verify pass is decided by the target's own sampler, so
         // the accepted sequence is exactly what the target would have produced.

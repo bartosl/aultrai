@@ -13,6 +13,31 @@
 
 namespace aul {
 
+// qwen4exp fuses some projections that the engine keeps separate. Register row
+// aliases up front; the normal qwen35 loader then sees the names it expects.
+static void add_qwen4_aliases(GGUF& g) {
+    if (g.get<std::string>("general.architecture", "") != "qwen4exp") return;
+    const int n = g.get<int64_t>("qwen4exp.block_count", 0);
+    const int group = g.get<int64_t>("qwen4exp.ssm.group_count", 0);
+    const int state = g.get<int64_t>("qwen4exp.ssm.state_size", 0);
+    const int dt = g.get<int64_t>("qwen4exp.ssm.time_step_rank", 0);
+    const int qkv_rows = 2 * group * state + dt * state;
+    for (int i = 0; i < n; i++) {
+        std::string p = "blk." + std::to_string(i) + ".";
+        if (const GGUFTensor* ba = g.find(p + "ssm_beta_alpha.weight"); ba && ba->ne.size() > 1) {
+            const uint64_t half = ba->ne[1] / 2;
+            g.add_row_alias(p + "ssm_beta_alpha.weight", p + "ssm_beta.weight", 0, half);
+            g.add_row_alias(p + "ssm_beta_alpha.weight", p + "ssm_alpha.weight", half, half);
+        }
+        if (const GGUFTensor* ag = g.find(p + "attn_qkv_gate.weight");
+            ag && ag->ne.size() > 1 && (int64_t)ag->ne[1] > qkv_rows) {
+            g.add_row_alias(p + "attn_qkv_gate.weight", p + "attn_qkv.weight", 0, (uint64_t)qkv_rows);
+            g.add_row_alias(p + "attn_qkv_gate.weight", p + "attn_gate.weight", (uint64_t)qkv_rows,
+                            ag->ne[1] - (uint64_t)qkv_rows);
+        }
+    }
+}
+
 // Runtime caches go to cache/ so a checkout's root stays clean (logs -> log/,
 // temporary dumps -> tmp/). Failure is harmless: the pipeline cache is optional.
 static const char* pcache_path() {
@@ -33,6 +58,7 @@ void Engine::init(const Options& opt) {
     model_path_ = opt.model;
     cfg.ctx = opt.ctx;
     gguf.open(opt.model);
+    add_qwen4_aliases(gguf);
     tok.load(gguf);
     load_config();
     if (opt.verbose) {
@@ -53,7 +79,7 @@ void Engine::init(const Options& opt) {
     // GPU the win comes from reading the weights once for several tokens.
     spec_n_draft_ = std::max(1, std::min(kMaxDraft, opt.mtp_n));
     spec_vm_ = spec_n_draft_ + 1;
-    // Big-model mode (an expert-streaming engine-style): weights stay in the packed file, the page
+    // Big-model mode (Janas-style): weights stay in the packed file, the page
     // cache keeps at most the budget. Env aliases keep old scripts working.
     stream_weights_ = opt.stream_weights || getenv("AULTRAI_STREAM_WEIGHTS") ||
                       getenv("AULTRAI_WEIGHT_CACHE") != nullptr;
@@ -89,8 +115,11 @@ void Engine::init(const Options& opt) {
         wq_import_chunks();
     }
     if (!opt.keep_gguf) {
-        gguf.release_data();
-        logi("[mem] GGUF mmap released (metadata kept)");
+        if (caps_.qwen4) logi("[mem] GGUF mmap kept for the PLE n-gram table");
+        else {
+            gguf.release_data();
+            logi("[mem] GGUF mmap released (metadata kept)");
+        }
     }
     {
         std::vector<GpuBuffer*> bl = {&wq_, &ws_, &wf_, &act_, &aq_, &asc_, &dyn_, &kc_, &vc_};

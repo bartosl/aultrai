@@ -91,6 +91,15 @@ ModelInfo inspect_model(const std::string& path) {
             return mi;
         }
     }
+    // A standalone MTP/draft block (blk.40.* only) matches the tensor-name
+    // patterns above but cannot serve as a full model.
+    bool has_layer0 = false;
+    for (auto& t : g.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0) { has_layer0 = true; break; }
+    if (!has_layer0) {
+        mi.reason = "no decoder layer 0 (single-block / MTP-only file?)";
+        return mi;
+    }
     mi.supported = true;
     return mi;
 }

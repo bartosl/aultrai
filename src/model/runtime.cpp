@@ -41,9 +41,68 @@ void Engine::embed_row(int32_t token, int row) {
     embed_to(token, act_off_.X + (uint32_t)row * (uint32_t)cfg.n_embd);
 }
 
+// qwen4exp PLE: hash the last n-gram of tokens, gather ple_n_heads rows of
+// 128 values from the shared table, and flatten head-major into [E] floats.
+// The hash runs on the CPU because it is int64 xor; only 16 x 128 values/token.
+void Engine::ple_row(int32_t token, uint32_t out_off) {
+    if (!caps_.qwen4 || !ple_table_ || ple_type_ != 2 || cfg.ple_n_heads <= 0) return;
+    const int ngram = cfg.ple_ngram, per = cfg.ple_heads_per_ngram, nh = cfg.ple_n_heads;
+    const int eos = cfg.ple_eos;
+    std::vector<int64_t> ctx((size_t)ngram);
+    ctx[0] = token;
+    bool cut = false;
+    for (int s = 1; s < ngram; s++) {
+        int32_t t = (ple_tok_.size() >= (size_t)s) ? ple_tok_[ple_tok_.size() - (size_t)s] : -1;
+        cut = cut || t < 0 || t == eos;
+        ctx[(size_t)s] = cut ? eos : t;
+    }
+    float* out = (float*)act_.ptr + out_off;
+    for (int h = 0; h < nh; h++) {
+        // head h belongs to n-gram size n = 2 + h/per
+        const int n = 2 + h / per;
+        uint64_t mixed = (uint64_t)ctx[0] * (uint64_t)cfg.ple_mult[0];
+        for (int j = 1; j < n; j++)
+            mixed ^= (uint64_t)ctx[(size_t)j] * (uint64_t)cfg.ple_mult[(size_t)j];
+        const uint64_t row = mixed % (uint64_t)cfg.ple_vocab[(size_t)h] + cfg.ple_off[(size_t)h];
+        if (row >= ple_rows_) continue;
+        const uint8_t* p = ple_table_ + row * ple_row_bytes_;
+        float* o = out + (size_t)h * (size_t)cfg.ple_head_dim;
+        const int nblk = cfg.ple_head_dim / 32;
+        for (int b = 0; b < nblk; b++) {
+            uint16_t dh;
+            memcpy(&dh, p + (size_t)b * 18, 2);
+            const float d = half_to_float(dh);
+            const uint8_t* q = p + (size_t)b * 18 + 2;
+            for (int j = 0; j < 16; j++) {
+                o[b * 32 + j] = (float)((int)(q[j] & 0x0F) - 8) * d;
+                o[b * 32 + j + 16] = (float)((int)(q[j] >> 4) - 8) * d;
+            }
+        }
+    }
+    if (getenv("AULTRAI_DBG_PLE")) { // validate the real table rows against the reference hash
+        for (int h = 0; h < nh; h++) {
+            const int n = 2 + h / per;
+            uint64_t mixed = (uint64_t)ctx[0] * (uint64_t)cfg.ple_mult[0];
+            for (int j = 1; j < n; j++)
+                mixed ^= (uint64_t)ctx[(size_t)j] * (uint64_t)cfg.ple_mult[(size_t)j];
+            const uint64_t row = mixed % (uint64_t)cfg.ple_vocab[(size_t)h] + cfg.ple_off[(size_t)h];
+            logi("[ple] tok=%d h=%d n=%d row=%llu v=%g %g %g %g", token, h, n,
+                 (unsigned long long)row, out[h * cfg.ple_head_dim], out[h * cfg.ple_head_dim + 1],
+                 out[h * cfg.ple_head_dim + 2], out[h * cfg.ple_head_dim + 3]);
+        }
+    }
+    if (token == eos) {
+        ple_tok_.clear();
+    } else {
+        ple_tok_.push_back(token);
+        if ((int)ple_tok_.size() > ngram - 1) ple_tok_.erase(ple_tok_.begin());
+    }
+}
+
 void Engine::run_token(int32_t token, bool need_logits) {
     double t0 = now_ms();
     embed_row(token);
+    if (caps_.qwen4) ple_row(token, act_off_.PLE_EMB);
     vk.flush(act_);
     if (getenv("AULTRAI_DBG_X")) {
         const float* a = (const float*)act_.ptr;
@@ -61,7 +120,7 @@ void Engine::run_token(int32_t token, bool need_logits) {
     vk.flush(dyn_);
     double t2 = now_ms();
     // Decode runs through the M=1 batched graph: bit-consistent with prefill,
-    // which teacher-forced parity proved to match baseline (the seq MoE gemv
+    // which teacher-forced parity proved to match llama (the seq MoE gemv
     // path drifted ~0.06 residual/layer and caused early-EOS truncation).
     const bool dec_batch = cmd_dec_ != VK_NULL_HANDLE && !getenv("AULTRAI_DECODE_SEQ");
     vk.submit(dec_batch ? (need_logits ? cmd_dec_ : cmd_dec_nohead_)
@@ -101,14 +160,14 @@ void Engine::ingest(int32_t token, bool need_logits) { run_token(token, need_log
 bool Engine::moe_batch_ok() const {
     if (!cfg.n_expert || layers_.empty()) return true;
     if (getenv("AULTRAI_MOE_NO_BATCH")) return false;
-    // Default ON (2026-10-31): teacher-forced baseline parity proved the batched
+    // Default ON (2026-10-31): teacher-forced llama parity proved the batched
     // grouped MoE graph is the ACCURATE one; the per-token gemv path drifts
     // ~0.06/layer and truncated chat with an early EOS. AULTRAI_MOE_NO_BATCH=1
     // restores the old path for A/B.
     for (const auto& L : layers_) {
         if (!L.rt_q && !L.ge_q) continue; // no experts in this layer
         for (uint8_t f : {L.fmt_ge, L.fmt_ue, L.fmt_de})
-            if (f != 0 && f != 1 && f != 4 && f != 5 && f != 7 && f != 20 && f != 22) {
+            if (f != 0 && f != 1 && f != 2 && f != 4 && f != 5 && f != 7 && f != 13 && f != 20 && f != 22) {
                 if (getenv("AULTRAI_MOE_B_DEBUG")) logi("[moe] batch disabled: fmt %u", (unsigned)f);
                 return false;
             }
@@ -152,6 +211,9 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         const bool last = (off + (size_t)m == use.size());
         double tA = ph ? now_ms() : 0.0;
         for (int r = 0; r < m; r++) embed_row(use[off + (size_t)r], r);
+        if (caps_.qwen4)
+            for (int r = 0; r < m; r++)
+                ple_row(use[off + (size_t)r], act_off_.PLE_EMB + (uint32_t)r * (uint32_t)cfg.n_embd);
         double tB = ph ? now_ms() : 0.0;
         vk.flush(act_);
         double tC = ph ? now_ms() : 0.0;
@@ -214,6 +276,13 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
 
 void Engine::reset() {
     pos_ = 0;
+    if (caps_.qwen4) {
+        const uint32_t hist_n = (uint32_t)((cfg.ple_conv - 1) * cfg.ple_ngram) *
+                                (uint32_t)cfg.hc_count * (uint32_t)cfg.n_embd;
+        memset((float*)act_.ptr + act_off_.PLE_HIST, 0, (size_t)hist_n * 4);
+        vk.flush(act_);
+    }
+    ple_tok_.clear();
     // qwen35 recurrent state must start from zero for every sequence
     if (ssm_state_.buf) {
         memset(ssm_state_.ptr, 0, (size_t)ssm_state_.size);

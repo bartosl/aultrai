@@ -50,7 +50,10 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[5] = flags;
         pc.u[6] = (uint32_t)cfg.n_expert_used;
         pc.u[7] = stride;
-        VkPipeline pl = (fmt == 1) ? p_gemm_q4k_moe_g_ : p_gemm_iq2xxs_moe_g_;
+        VkPipeline pl = (fmt == 1) ? p_gemm_q4k_moe_g_
+                        : (fmt == 2) ? p_gemm_q5k_moe_g_
+                        : (fmt == 13) ? p_gemm_q3k_moe_g_
+                                     : p_gemm_iq2xxs_moe_g_;
         dispatch2(pl, egrid, (rows + 3) / 4, pc, "pre moe grouped");
     };
     auto moe_gemv_b = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols, uint32_t out,
@@ -67,6 +70,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         VkPipeline pl = (fmt == 1)    ? p_gemv_q4k_moe_b_
                         : (fmt == 4)  ? p_gemv_q6k_moe_b_
                         : (fmt == 2)  ? p_gemv_q5k_moe_b_
+                        : (fmt == 13) ? p_gemv_q3k_moe_b_
                         : (fmt == 20) ? p_gemv_iq3xxs_c_moe_b_
                         : (fmt == 22) ? p_gemv_iq3s_c_moe_b_
                         : (fmt == 7)  ? p_gemv_iq2xxs_moe_b_
@@ -118,7 +122,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // weights once for all of its tokens instead of once per token.
             // Grouped prefill kernels exist for IQ2_XXS and native Q4_K (Ornith).
             const bool grouped_gu =
-                (L.fmt_ge == L.fmt_ue) && (L.fmt_ge == 7 || L.fmt_ge == 1) &&
+                (L.fmt_ge == L.fmt_ue) && (L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 || L.fmt_ge == 13) &&
                 getenv("AULTRAI_MOE_NO_GROUP") == nullptr;
             const bool grouped_dn = grouped_gu && L.fmt_de == L.fmt_ge &&
                                     getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
@@ -277,7 +281,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                          "pre moe dn sum");
             } else if (cm_dn) {
                 // grouped coopmat down: the expert matrix is read once for all
-                // routed entries (the baseline mul_mat_id shape), partials per entry
+                // routed entries (llama.cpp mul_mat_id shape), partials per entry
                 // are summed with the routing weights already applied
                 if (L.fmt_de == 1) {
                     // Q4_K down on the gate/up kernel + bit1 (activation row per

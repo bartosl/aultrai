@@ -60,6 +60,10 @@ public:
     const GGUFValue* find_kv(const std::string& key) const;
 
     const GGUFTensor* find(const std::string& name) const;
+    // Register a row-range view of an existing tensor under another name. Used
+    // for checkpoints that fuse tensors the engine keeps separate (qwen4exp).
+    const GGUFTensor* add_row_alias(const std::string& src, const std::string& alias,
+                                    uint64_t row_start, uint64_t rows);
     const uint8_t* tensor_data(const GGUFTensor& t) const { return data_ + t.offset; }
     // Unmap the file data (metadata stays usable). Call after repack_weights():
     // a 27B GGUF otherwise keeps ~17.5 GB of the address space/page cache alive.

@@ -119,12 +119,14 @@ void Tokenizer::load(const GGUF& g) {
         if (skipped) logi("[tok] %d merges skipped (not in vocab)", skipped);
     }
 
-    qwen35_template = g.get<std::string>("general.architecture", "") == "qwen35";
+    qwen35_template = (g.get<std::string>("general.architecture", "") == "qwen35" ||
+                       g.get<std::string>("general.architecture", "") == "qwen4exp");
     {
         const std::string arch = g.get<std::string>("general.architecture", "");
         // Qwen3-Coder-Next (and Qwen3.5) emit <tool_call><function=..><parameter=..>,
         // Qwen3 dense emits a JSON object inside <tool_call>.
-        xml_tools = (arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe");
+        xml_tools = (arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe" ||
+                     arch == "qwen4exp");
         qwen35moe = (arch == "qwen35moe");
         lfm2 = (pre_type == "lfm2");
         flint = (pre_type == "flint");
@@ -192,7 +194,7 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
         bool matched = false;
 
         if (flint) {
-            // Recursive Flint pre-tokenizer ("flint" in the baseline):
+            // Recursive Flint pre-tokenizer ("flint" in llama.cpp):
             //   \p{N}{1,3} | [CJK]+ | [^\r\n\p{L}\p{N}]?\p{Lu}*\p{Ll}+(contraction)? |
             //   [^\r\n\p{L}\p{N}]?\p{Lu}+\p{Ll}*(contraction)? |
             //   ' ?[^\s\p{L}\p{N}]+[\r\n]*' | \s*[\r\n]+ | \s+(?!\S) | \s+
@@ -298,7 +300,7 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
             }
         }
 
-        // 3) \p{N}{1,3} (LFM2 / LFM2) or a single digit (Qwen2)
+        // 3) \p{N}{1,3} (llama3 / LFM2) or a single digit (Qwen2)
         if (!matched && is_number(c0)) {
             i++;
             if (lfm2) {

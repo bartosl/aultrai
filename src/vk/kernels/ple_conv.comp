@@ -1,0 +1,40 @@
+#version 450
+// qwen4exp PLE depthwise causal conv: out[t,c] = silu(sum_k w[c,k] * x[t-(K-1-k)*dil, c]).
+// The first (K-1)*dil positions come from the per-sequence history buffer.
+// The conv weight is GGUF ne0=kern fastest, so its flat index is c*kern + k.
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(push_constant) uniform PC {
+    uint x_off;
+    uint hist_off; // float offset in ACT
+    uint out_off;
+    uint w_off;    // float offset in WF
+    uint ch;
+    uint rows;
+    uint kern;
+    uint dil;
+    uint hist_len;
+} pc;
+
+void main() {
+    uint t = gl_WorkGroupID.x;
+    if (t >= dyn[4]) return; // actual token rows in this pass
+    uint lane = gl_LocalInvocationID.x;
+    for (uint c = lane; c < pc.ch; c += 256u) {
+        float sum = 0.0;
+        for (uint k = 0u; k < pc.kern; k++) {
+            int lag = int((pc.kern - 1u - k) * pc.dil);
+            int pos = int(t) - lag;
+            float v;
+            if (pos >= 0) v = act[pc.x_off + uint(pos) * pc.ch + c];
+            else {
+                int hi = int(pc.hist_len) + pos;
+                v = (hi >= 0) ? act[pc.hist_off + uint(hi) * pc.ch + c] : 0.0;
+            }
+            sum += wf[pc.w_off + c * pc.kern + k] * v;
+        }
+        act[pc.out_off + t * pc.ch + c] = sum / (1.0 + exp(-sum));
+    }
+}

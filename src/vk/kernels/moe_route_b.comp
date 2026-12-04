@@ -3,7 +3,7 @@
 //   flags bit0: sigmoid gating (else softmax over all experts)
 //   flags bit1: add the expert-selection bias (wf[bias_off + e]) before top-k
 //               (the bias never enters the routing weight itself)
-// Top-k, renormalise (sum clamped at 6.1e-5 like the baseline) and apply the routed
+// Top-k, renormalise (sum clamped at 6.1e-5 like llama.cpp) and apply the routed
 // scale. Result goes to the interleaved dyn layout
 //   dyn[16 + 2*(tok*nslot+slot)] = expert, [+1] = routing weight (bits)
 layout(local_size_x = 128) in;

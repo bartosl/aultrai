@@ -1,0 +1,24 @@
+#version 450
+// Debug: dequantize the Q8_0 activation scratch (aq + asc) into act so the CPU
+// can see exactly what the MoE kernels read.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(push_constant) uniform PC {
+    uint dst;
+    uint n;
+    uint _a, _b, _c, _d, _e, _f;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    uvec4 v = aq[i / 16u];
+    uint w = (i % 16u) < 4u ? v.x : ((i % 16u) < 8u ? v.y : ((i % 16u) < 12u ? v.z : v.w));
+    int q = int((w >> ((i % 4u) * 8u)) & 0xFFu);
+    if (q >= 128) q -= 256;
+    act[pc.dst + i] = float(q) * float(asc[i / 32u]);
+}

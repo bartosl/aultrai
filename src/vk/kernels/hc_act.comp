@@ -1,0 +1,30 @@
+#version 450
+// qwen4exp hyper-connection down+inject post-pass:
+//   low = matmul(xn, down_inject) / hc;  low[:rank] = silu(low[:rank]);
+//   inject = low[rank:rank+hc] / hc (kept linear).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(push_constant) uniform PC {
+    uint low_off;
+    uint inj_off;
+    uint rank;
+    uint hc;
+    uint rows;
+    float inv_hc;
+    uint lowc_off; // compact silu(low) rows [rows, rank]
+    uint _c;
+} pc;
+
+void main() {
+    uint t = gl_WorkGroupID.x;
+    if (t >= pc.rows) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint stride = pc.rank + pc.hc;
+    uint base = pc.low_off + t * stride;
+    if (tid < pc.hc)
+        act[pc.inj_off + t * pc.hc + tid] = act[base + pc.rank + tid] * pc.inv_hc;
+    for (uint i = tid; i < pc.rank; i += 256u) {
+        float v = act[base + i] * pc.inv_hc;
+        act[pc.lowc_off + t * pc.rank + i] = v / (1.0 + exp(-v));
+    }
+}

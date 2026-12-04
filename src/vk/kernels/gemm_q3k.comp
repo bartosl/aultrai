@@ -62,7 +62,8 @@ layout(push_constant) uniform PC {
     uint cols;
     uint rows;
     uint ostride;
-    uint _a, _b, _c;
+    uint t_off;    // first token of this 32-token block
+    uint _b, _c;
 } pc;
 
 shared uvec4 s_aq[TGROUP * 64];
@@ -86,7 +87,7 @@ uint bget(uint ub, uint bi) {
 #define OUT(t)                                                                                 \
     if (uint(t) < ntok) {                                                                      \
         float v = subgroupAdd(ACC##t);                                                         \
-        if (lane == 0u) act[pc.out_off + uint(t) * pc.ostride + row] = v;                      \
+        if (lane == 0u) act[pc.out_off + (pc.t_off + uint(t)) * pc.ostride + row] = v;           \
     }
 
 #define TOKS                                                                                   \
@@ -106,7 +107,9 @@ void main() {
     uint wave = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
     uint row = gl_WorkGroupID.x * uint(WARPS) + wave;
-    uint ntok = min(dyn[4], uint(TMAX));
+    uint total = dyn[4];
+    if (pc.t_off >= total) return;
+    uint ntok = min(total - pc.t_off, uint(TMAX));
     if (ntok == 0u) return;
 
     uint qstride = pc.cols / 16u;
@@ -122,7 +125,7 @@ void main() {
     uint al = rel / 32u;
     uint qoff = 32u * (s / 8u) + 16u * (s % 2u);
     uint shift = 2u * ((s % 8u) / 2u);
-    uint hbit = 1u << ((s % 8u) / 2u);
+    uint hbit = 1u << (((s % 8u) / 2u) + 4u * (s / 8u));
 
     float ACC0 = 0.0, ACC1 = 0.0, ACC2 = 0.0, ACC3 = 0.0, ACC4 = 0.0, ACC5 = 0.0, ACC6 = 0.0, ACC7 = 0.0,
           ACC8 = 0.0, ACC9 = 0.0, ACC10 = 0.0, ACC11 = 0.0, ACC12 = 0.0, ACC13 = 0.0, ACC14 = 0.0, ACC15 = 0.0,
@@ -175,14 +178,14 @@ void main() {
             uint t0 = g * 8u;
             for (uint i = tid; i < TGROUP * 64u; i += 512u) {
                 uint tt = i >> 6u, o = i & 63u;
-                uint st = t0 + tt;
-                bool ok = (st < ntok) && (qbase + o < qstride);
+                uint st = pc.t_off + t0 + tt;
+                bool ok = (st < total) && (qbase + o < qstride);
                 s_aq[i] = ok ? aq[st * qstride + qbase + o] : uvec4(0u);
             }
             for (uint i = tid; i < TGROUP * 32u; i += 512u) {
                 uint tt = i >> 5u, o = i & 31u;
-                uint st = t0 + tt;
-                bool ok = (st < ntok) && (sbase + o < sstride);
+                uint st = pc.t_off + t0 + tt;
+                bool ok = (st < total) && (sbase + o < sstride);
                 s_asc[i] = ok ? float(asc[st * sstride + sbase + o]) : 0.0;
             }
             barrier();
@@ -200,3 +203,4 @@ void main() {
         OUTS
     }
 }
+

@@ -119,7 +119,7 @@ static bool is_hedgehog_dir(const std::string& dir) {
 int serve(const ServeOptions& opt_in) {
     App app;
     app.opt = opt_in;
-    app.models_dir = opt_in.models_dir;
+    app.models_dir_set(opt_in.models_dir);
 
     // pick the model: explicit path, else the best supported one in models/
     std::string path = opt_in.model;
@@ -142,6 +142,20 @@ int serve(const ServeOptions& opt_in) {
     }
     std::string err;
     if (!app.load(path, &err)) fail("cannot load model '%s': %s", path.c_str(), err.c_str());
+
+    // If the default models/ folder is empty, aim the picker at the folder the
+    // running model came from so the UI immediately shows its siblings.
+    if (app.models_dir_get() == "models" && list_models("models").empty()) {
+        std::error_code pec;
+        auto parent = fs::path(path).parent_path();
+        if (!parent.empty() && fs::is_directory(parent, pec)) app.models_dir_set(parent.string());
+    }
+    {
+        std::lock_guard<std::mutex> lk(app.load_mu);
+        app.load_current = app.model_name;
+        app.load_path = app.model_path;
+        app.load_ctx = app.opt.ctx;
+    }
 
     httplib::Server svr;
     // The standalone web/ UI runs from file:// or another port.
@@ -178,7 +192,7 @@ int serve(const ServeOptions& opt_in) {
     });
 
     svr.Get("/health", [&app](const httplib::Request&, httplib::Response& res) {
-        res.set_content("{\"ok\":true,\"model\":" + jstr(app.model_name) + "}", "application/json");
+        res.set_content("{\"ok\":true,\"model\":" + jstr(app.current_model()) + "}", "application/json");
     });
 
     svr.Get("/metrics", [&app](const httplib::Request&, httplib::Response& res) {
@@ -217,21 +231,45 @@ int serve(const ServeOptions& opt_in) {
         res.set_content(body, "text/plain; charset=utf-8");
     });
 
-    svr.Get("/api/models", [&app](const httplib::Request&, httplib::Response& res) {
-        auto models = list_models(app.models_dir);
-        std::string out = "{\"current\":" + jstr(app.model_name) + ",\"ctx\":" +
-                          std::to_string(app.opt.ctx) + ",\"models\":[";
+    svr.Get("/api/models", [&app](const httplib::Request& req, httplib::Response& res) {
+        std::string dir = app.models_dir_get();
+        if (req.has_param("dir")) {
+            std::string want = req.get_param_value("dir");
+            std::error_code ec;
+            if (!want.empty() && fs::is_directory(want, ec)) {
+                dir = want;
+                app.models_dir_set(dir);
+            }
+        }
+        auto models = list_models(dir);
+        std::string cur_name, cur_path;
+        int cur_ctx = 0;
+        {
+            std::lock_guard<std::mutex> lk(app.load_mu);
+            cur_name = app.load_current;
+            cur_ctx = app.load_ctx;
+        }
+        if (cur_name.empty()) cur_name = app.model_name;
+        if (cur_ctx == 0) cur_ctx = app.opt.ctx;
+        for (auto& m : models)
+            if (m.name == cur_name) cur_path = m.path;
+        std::string out = "{\"current\":" + jstr(cur_name) + ",\"current_path\":" +
+                          jstr(cur_path) + ",\"dir\":" + jstr(dir) + ",\"ctx\":" +
+                          std::to_string(cur_ctx) + ",\"models\":[";
         for (size_t i = 0; i < models.size(); i++) {
             auto& m = models[i];
             char gb[32];
             snprintf(gb, sizeof(gb), "%.2f", m.gb);
             if (i) out += ",";
-            out += "{\"name\":" + jstr(m.name) + ",\"arch\":" + jstr(m.arch) + ",\"quant\":" +
-                   jstr(m.quant) + ",\"mixed\":" + (m.mixed ? "true" : "false") + ",\"mix\":" +
-                   jstr(m.mix) + ",\"gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
-                   ",\"reason\":" + jstr(m.reason) + "}";
+            out += "{\"name\":" + jstr(m.name) + ",\"path\":" + jstr(m.path) + ",\"arch\":" +
+                   jstr(m.arch) + ",\"quant\":" + jstr(m.quant) + ",\"mixed\":" +
+                   (m.mixed ? "true" : "false") + ",\"mix\":" + jstr(m.mix) + ",\"gb\":" + gb +
+                   ",\"supported\":" + (m.supported ? "true" : "false") + ",\"loaded\":" +
+                   (m.name == cur_name ? "true" : "false") + ",\"reason\":" + jstr(m.reason) +
+                   "}";
         }
         out += "]}";
+        res.set_header("Cache-Control", "no-cache");
         res.set_content(out, "application/json");
     });
 
@@ -310,20 +348,66 @@ int serve(const ServeOptions& opt_in) {
             if (auto* c = j.get("ctx")) want_ctx = (int)c->n(0);
         }
         if (name.empty()) {
+            res.status = 400;
             res.set_content("{\"ok\":false,\"error\":\"missing model\"}", "application/json");
             return;
         }
-        std::string path = (fs::path(name).is_absolute()) ? name
-                                                          : (fs::path(app.models_dir) / name).string();
-        std::string err;
-        std::lock_guard<std::timed_mutex> lk(app.eng);
+        std::string path = (fs::path(name).is_absolute())
+                               ? name
+                               : (fs::path(app.models_dir_get()) / name).string();
+        std::error_code ec;
+        if (!fs::is_regular_file(path, ec)) {
+            res.status = 404;
+            res.set_content("{\"ok\":false,\"error\":" + jstr("model not found: " + path) + "}",
+                            "application/json");
+            return;
+        }
         // A bigger context only takes effect on reload (the KV/SSM buffers are
-        // sized at init), so ctx is applied before load().
-        if (want_ctx >= 1024 && want_ctx <= 131072) app.opt.ctx = want_ctx;
-        bool ok = app.load(path, &err);
-        res.set_content(std::string("{\"ok\":") + (ok ? "true" : "false") + ",\"ctx\":" +
-                            std::to_string(app.opt.ctx) + ",\"error\":" + jstr(err) + "}",
+        // sized at init). Loading runs on a worker thread; the UI polls
+        // /api/info or /api/load/status for the loader state.
+        if (!app.start_load(path, want_ctx)) {
+            res.status = 409;
+            res.set_content(
+                "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
+                "application/json");
+            return;
+        }
+        const int applied = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : app.opt.ctx;
+        res.set_content("{\"ok\":true,\"state\":\"loading\",\"model\":" +
+                            jstr(fs::path(path).filename().string()) + ",\"ctx\":" +
+                            std::to_string(applied) + "}",
                         "application/json");
+    });
+
+    svr.Get("/api/load/status", [&app](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Cache-Control", "no-cache");
+        res.set_content(app.load_status_json(), "application/json");
+    });
+
+    // One call for the UI (and for other tools): where the OpenAI-compatible
+    // endpoint lives, which model is loaded, context size and loader state.
+    svr.Get("/api/info", [&app](const httplib::Request&, httplib::Response& res) {
+        std::string host = app.opt.host;
+        if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]") host = "127.0.0.1";
+        if (host.find(':') != std::string::npos && host.front() != '[') host = "[" + host + "]";
+        const std::string root = "http://" + host + ":" + std::to_string(app.opt.port);
+        std::string cur, path;
+        int ctx = 0;
+        {
+            std::lock_guard<std::mutex> lk(app.load_mu);
+            cur = app.load_current;
+            path = app.load_path;
+            ctx = app.load_ctx;
+        }
+        if (cur.empty()) cur = app.model_name;
+        if (ctx == 0) ctx = app.opt.ctx;
+        std::string out = "{\"root_url\":" + jstr(root) + ",\"base_url\":" + jstr(root + "/v1") +
+                          ",\"model\":" + jstr(cur) + ",\"model_path\":" + jstr(path) +
+                          ",\"ctx\":" + std::to_string(ctx) +
+                          ",\"api_key_required\":false,\"models_dir\":" +
+                          jstr(app.models_dir_get()) + ",\"load\":" + app.load_status_json() + "}";
+        res.set_header("Cache-Control", "no-cache");
+        res.set_content(out, "application/json");
     });
 
     svr.Post("/api/chat", [&app](const httplib::Request& req, httplib::Response& res) { route_api_chat(app, req, res); });
@@ -371,6 +455,7 @@ int serve(const ServeOptions& opt_in) {
         std::lock_guard<std::timed_mutex> lk(app.eng);
         if (app.engine) app.engine->shutdown();
     }
+    app.join_load();
     return 0;
 }
 

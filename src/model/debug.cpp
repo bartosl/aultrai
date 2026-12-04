@@ -420,6 +420,19 @@ void Engine::dump_x(const std::string& path) {
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) fail("cannot write %s", path.c_str());
     fwrite((const float*)act_.ptr + act_off_.X + (size_t)row * cfg.n_embd, 4, (size_t)cfg.n_embd, f);
+    if (act_off_.TRACE) { // per-layer HC mean trace (AULTRAI_X_TRACE), one row per layer
+        const float* a = (const float*)act_.ptr;
+        for (int i = 0; i <= cfg.n_layers; i++)
+            fwrite(a + act_off_.TRACE + (uint32_t)i * (uint32_t)cfg.n_embd, 4,
+                   (size_t)cfg.n_embd, f);
+        if (getenv("AULTRAI_DBG_HC"))
+            fwrite(a + act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)cfg.n_embd +
+                       (uint32_t)cfg.n_expert + 64u, 4,
+                   128u + 3u * (size_t)cfg.n_embd * 4u + 2u * (size_t)cfg.n_embd +
+                       2u * (size_t)cfg.n_expert_used * (size_t)cfg.n_ff_exp +
+                       2u * (size_t)cfg.n_embd +
+                       2u * (size_t)cfg.n_expert_used * (size_t)cfg.n_ff_exp, f);
+    }
     if (arch_ == "qwen35") {
         const int ch = 2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state;
         fwrite((const float*)act_.ptr + act_off_.SQKV + (size_t)row * ch, 4, (size_t)ch, f);

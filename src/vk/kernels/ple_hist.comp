@@ -1,0 +1,36 @@
+#version 450
+// qwen4exp PLE conv history: keep the last hist_len rows of (old history + x).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(push_constant) uniform PC {
+    uint x_off;
+    uint hist_off;
+    uint ch;
+    uint rows;
+    uint hist_len;
+    uint _a, _b, _c;
+} pc;
+
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    if (c >= pc.ch) return;
+    const uint rows = dyn[4]; // actual token rows in this pass
+    for (uint j = 0u; j < pc.hist_len; j++) {
+        uint src_row;
+        bool from_x;
+        if (rows >= pc.hist_len) {
+            from_x = true;
+            src_row = rows - pc.hist_len + j;
+        } else if (j < pc.hist_len - rows) {
+            from_x = false;
+            src_row = rows + j; // old history row
+        } else {
+            from_x = true;
+            src_row = j - (pc.hist_len - rows);
+        }
+        float v = from_x ? act[pc.x_off + src_row * pc.ch + c]
+                         : act[pc.hist_off + src_row * pc.ch + c];
+        act[pc.hist_off + j * pc.ch + c] = v;
+    }
+}

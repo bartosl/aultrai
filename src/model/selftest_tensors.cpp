@@ -20,7 +20,15 @@ void Engine::selftest_q4k_layer(int li, int embd) {
                     {"attn_gate.weight", L.fmt_ag, L.ag_q, L.ag_s, embd},
                     {"attn_qkv.weight", L.fmt_qkv, L.qkv_q, L.qkv_s, embd},
                     {"attn_k.weight", L.fmt_k, L.k_q, L.k_s, embd},
-                    {"attn_v.weight", L.fmt_v, L.v_q, L.v_s, embd}};
+                    {"attn_v.weight", L.fmt_v, L.v_q, L.v_s, embd},
+                    {"hc_attn_up.weight", L.fmt_hca_up, L.hca_up_q, L.hca_up_s, cfg.hc_low_rank},
+                    {"hc_attn_down_inject.weight", L.fmt_hca_dn, L.hca_dn_q, L.hca_dn_s,
+                     cfg.n_embd * cfg.hc_count},
+                    {"hc_ffn_up.weight", L.fmt_hcf_up, L.hcf_up_q, L.hcf_up_s, cfg.hc_low_rank},
+                    {"hc_ffn_down_inject.weight", L.fmt_hcf_dn, L.hcf_dn_q, L.hcf_dn_s,
+                     cfg.n_embd * cfg.hc_count},
+                    {"ple_key.weight", L.fmt_ple_key, L.ple_key_q, L.ple_key_s, cfg.n_embd},
+                    {"ple_value.weight", L.fmt_ple_value, L.ple_value_q, L.ple_value_s, cfg.n_embd}};
     std::string pre = "blk." + std::to_string(li) + ".";
     for (auto& c : cands) {
         std::string full = pre + c.n;
@@ -250,7 +258,13 @@ void Engine::selftest_full_tensor(const std::string& name) {
                       {"ffn_down.weight", L.wd_q, L.wd_s, L.fmt_wd},
                       {"ssm_out.weight", L.so_q, L.so_s, L.fmt_so},
                       {"ssm_alpha.weight", L.al_q, L.al_s, L.fmt_al},
-                      {"ssm_beta.weight", L.be_q, L.be_s, L.fmt_be}};
+                      {"ssm_beta.weight", L.be_q, L.be_s, L.fmt_be},
+                      {"hc_attn_up.weight", L.hca_up_q, L.hca_up_s, L.fmt_hca_up},
+                      {"hc_attn_down_inject.weight", L.hca_dn_q, L.hca_dn_s, L.fmt_hca_dn},
+                      {"hc_ffn_up.weight", L.hcf_up_q, L.hcf_up_s, L.fmt_hcf_up},
+                      {"hc_ffn_down_inject.weight", L.hcf_dn_q, L.hcf_dn_s, L.fmt_hcf_dn},
+                      {"ple_key.weight", L.ple_key_q, L.ple_key_s, L.fmt_ple_key},
+                      {"ple_value.weight", L.ple_value_q, L.ple_value_s, L.fmt_ple_value}};
             for (auto& e : es)
                 if (n == pre + e.n) {
                     off = e.q;
@@ -355,7 +369,13 @@ void Engine::selftest_full_tensor(const std::string& name) {
             uint32_t* d2 = (uint32_t*)dyn_.ptr;
             d2[4] = 1;
             d2[16] = expert;
+            uint32_t nsl = 1, fl = 0;
+            if (const char* s = getenv("AULTRAI_VERIFY_MOE_N")) nsl = (uint32_t)atoi(s);
+            if (const char* s = getenv("AULTRAI_VERIFY_MOE_F")) fl = (uint32_t)atoi(s);
+            for (uint32_t j = 1; j < nsl; j++) d2[16 + 2 * j] = expert;
             vk.flush(dyn_);
+            m.u[5] = fl;
+            m.u[6] = nsl;
         }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                           use_moe_b ? moe_pipe_batch((uint8_t)fmt)

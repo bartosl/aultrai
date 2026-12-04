@@ -133,7 +133,7 @@ void VkCtx::init(bool enable_validation) {
             if (strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) use_host_mem = true;
             if (strcmp(e.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0) use_coopmat = true;
         }
-        // fp16 cooperative matrices are the prefill lever: the baseline uses them,
+        // fp16 cooperative matrices are the prefill lever: llama.cpp uses them,
         // our GEMMs use int8 DP4A. Only enable when the driver reports both the
         // extension and a 16x16x16 f16->f32 config.
         if (use_coopmat && cmf.cooperativeMatrix) {

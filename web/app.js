@@ -12,6 +12,7 @@
       : 'http://127.0.0.1:1234',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120,
     nothink: false, raw: false, lang: 'en', anim: true, theme: 'dark',
+    modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
 
@@ -25,7 +26,24 @@
       attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
-      delConfirm: 'Click again to delete', noResults: 'No matching conversations'
+      delConfirm: 'Click again to delete', noResults: 'No matching conversations',
+      modelsShort: 'Models', modelsTitle: 'Models',
+      modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
+      modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
+      manageModels: 'Manage models',
+      loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
+      noModels: 'No .gguf files found in this folder. Point the folder above at your models.',
+      active: 'active', unsupported: 'unsupported',
+      connectTitle: 'Use it from your editor',
+      connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
+      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
+      copy: 'Copy', copied: 'Copied',
+      snippetContinue: 'Continue (VS Code / JetBrains)',
+      snippetCline: 'Cline / Roo Code / OpenAI-compatible',
+      snippetCurl: 'cURL / OpenAI SDK',
+      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
+      phaseGraphs: 'Building Vulkan graphs...', phaseWarm: 'Warming up...', phaseAlmost: 'Almost there...',
+      loadingBanner: 'Loading'
     },
     sk: {
       new: 'Nová konverzácia', ph: 'Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok',
@@ -36,7 +54,24 @@
       attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
-      delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie'
+      delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
+      modelsShort: 'Modely', modelsTitle: 'Modely',
+      modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
+      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
+      manageModels: 'Spravovať modely',
+      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
+      active: 'aktívny', unsupported: 'nepodporovaný',
+      connectTitle: 'Použitie z editora',
+      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
+      baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
+      copy: 'Kopírovať', copied: 'Skopírované',
+      snippetContinue: 'Continue (VS Code / JetBrains)',
+      snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
+      snippetCurl: 'cURL / OpenAI SDK',
+      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
+      phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
+      loadingBanner: 'Načítavam'
     }
   };
   const L = () => I18N[settings.lang] || I18N.en;
@@ -91,7 +126,9 @@
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
-  let ctxLimit = 8192, modelId = '';
+  let ctxLimit = 8192, modelId = '', modelPath = '';
+  let models = [], modelsDir = '', selectedPath = '';
+  let loadInfo = null, loading = false;
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -281,24 +318,236 @@
   }
 
   /* ---------------------------------------------------------------- models */
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  function toast(msg, bad) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('bad', !!bad);
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  async function getInfo() {
+    const r = await fetch(settings.api + '/api/info', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  }
+
+  function applyInfo(j) {
+    if (!j) return;
+    modelId = j.model || modelId;
+    modelPath = j.model_path || modelPath;
+    if (j.ctx) ctxLimit = j.ctx;
+    if (j.models_dir) modelsDir = j.models_dir;
+    $('#modelName').textContent = j.model || 'no model';
+    $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
+    $('#sideModel').textContent = j.model || 'no model';
+    $('#dot').classList.remove('bad');
+    updateLoadBanner(j.load);
+    if ($('#modelsModal').classList.contains('open')) syncConn(j);
+  }
+
   async function loadModels() {
     try {
-      const r = await fetch(settings.api + '/api/models');
-      const j = await r.json();
-      modelId = j.current || '';
-      if (j.ctx) ctxLimit = j.ctx;
-      $('#modelName').textContent = j.current || 'no model';
-      $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
-      $('#sideModel').textContent = j.current || 'no model';
-      $('#dot').classList.remove('bad');
-      const cur = (j.models || []).find(m => m.name === j.current);
-      if (cur && cur.reason) $('#modelName').textContent += ' · ' + cur.reason;
+      applyInfo(await getInfo());
     } catch (e) {
       $('#dot').classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
-      $('#modelName').textContent = '—';
+      $('#modelName').textContent = '-';
     }
   }
+
+  function setLoading(on, target) {
+    loading = !!on;
+    const banner = $('#loadBanner'), loader = $('#loader');
+    if (banner) banner.hidden = !on;
+    if (loader) loader.hidden = !on;
+    if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
+    if ($('#scanModels')) $('#scanModels').disabled = on;
+    document.body.classList.toggle('model-loading', on);
+    if (on) {
+      const t = L();
+      const label = target || modelId || '';
+      if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label;
+      if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
+      if ($('#loaderTime')) $('#loaderTime').textContent = '';
+      if ($('#loaderPhase')) $('#loaderPhase').textContent = t.phaseRead;
+      if ($('#sideModel')) $('#sideModel').textContent = t.loadingModel + ' ' + label;
+    }
+  }
+
+  function phaseFor(ms) {
+    const t = L(), s = (ms || 0) / 1000;
+    if (s < 5) return t.phaseRead;
+    if (s < 18) return t.phaseWeights;
+    if (s < 32) return t.phaseGraphs;
+    if (s < 60) return t.phaseWarm;
+    return t.phaseAlmost;
+  }
+
+  function updateLoadBanner(st) {
+    if (!st) return;
+    loadInfo = st;
+    const on = st.state === 'loading';
+    if (!on) {
+      if (loading) setLoading(false);
+      else {
+        if ($('#loadBanner')) $('#loadBanner').hidden = true;
+        if ($('#loader')) $('#loader').hidden = true;
+      }
+      return;
+    }
+    loading = true;
+    const t = L();
+    const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+    const label = st.target || '';
+    if ($('#loadBanner')) $('#loadBanner').hidden = false;
+    if ($('#loader')) $('#loader').hidden = false;
+    if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label + ' · ' + secs + ' ' + t.seconds;
+    if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
+    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
+    if ($('#loaderPhase')) $('#loaderPhase').textContent = phaseFor(st.elapsed_ms || 0);
+    $('#modelName').textContent = t.loadingModel + '…';
+    $('#sideModel').textContent = t.loadingModel + ' ' + label;
+    if ($('#loadModel')) $('#loadModel').disabled = true;
+    if ($('#scanModels')) $('#scanModels').disabled = true;
+  }
+
+  async function startLoad(path, wantCtx) {
+    if (!path || loading) return false;
+    setLoading(true, path.split(/[\\/]/).pop());
+    try {
+      const r = await fetch(settings.api + '/api/load', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        setLoading(false);
+        toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
+        await loadModels();
+        return false;
+      }
+      for (;;) {
+        await sleep(700);
+        let info;
+        try { info = await getInfo(); } catch { continue; }
+        applyInfo(info);
+        if (!info.load || info.load.state !== 'loading') {
+          setLoading(false);
+          const failed = !!(info.load && info.load.state === 'error');
+          if (failed) toast(L().loadFailed + ' ' + (info.load.error || ''), true);
+          else toast(L().modelReady);
+          await loadModels();
+          if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
+          return !failed;
+        }
+      }
+    } catch (e) {
+      setLoading(false);
+      toast(L().loadFailed + ' ' + e.message, true);
+      await loadModels();
+      return false;
+    }
+  }
+
+  async function fetchModels(dir) {
+    try {
+      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
+      const r = await fetch(settings.api + '/api/models' + q, { cache: 'no-store' });
+      const j = await r.json();
+      models = j.models || [];
+      modelsDir = j.dir || dir || modelsDir;
+      if (j.current) modelId = j.current;
+      if (j.current_path) modelPath = j.current_path;
+      if (j.ctx) ctxLimit = j.ctx;
+      const cur = models.find(m => m.name === modelId);
+      if (!selectedPath || !models.some(m => m.path === selectedPath))
+        selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
+      renderModels();
+      syncConn();
+      return j;
+    } catch (e) {
+      models = [];
+      renderModels(true);
+      return null;
+    }
+  }
+
+  function renderModels(err) {
+    const box = $('#modelList');
+    if (!box) return;
+    const t = L();
+    if (err) { box.innerHTML = '<div class="muted-note">' + esc(t.serverDown) + '</div>'; return; }
+    if (!models.length) { box.innerHTML = '<div class="muted-note">' + esc(t.noModels) + '</div>'; return; }
+    const sorted = models.slice().sort((a, b) =>
+      (Number(b.loaded) - Number(a.loaded)) ||
+      (Number(b.supported) - Number(a.supported)) ||
+      String(a.name).localeCompare(String(b.name)));
+    box.innerHTML = sorted.map(m => {
+      const sel = m.path === selectedPath ? ' selected' : '';
+      const badges = [];
+      if (m.loaded) badges.push('<span class="badge active">' + esc(t.active) + '</span>');
+      if (!m.supported) badges.push('<span class="badge bad">' + esc(t.unsupported) + '</span>');
+      const meta = [m.arch, m.quant, (m.gb || 0).toFixed(2) + ' GB'].filter(Boolean).join(' · ');
+      return '<button class="model-card' + sel + '" data-path="' + esc(m.path || '') + '">' +
+        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
+        '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' + esc(m.mix) : '') + '</div>' +
+        (m.reason ? '<div class="mc-reason">' + esc(m.reason) + '</div>' : '') +
+        '</div><div class="mc-badges">' + badges.join(' ') + '</div></button>';
+    }).join('');
+    const hint = $('#modelHint');
+    if (hint) hint.textContent = '';
+    box.querySelectorAll('.model-card').forEach(el => {
+      el.onclick = () => {
+        selectedPath = el.dataset.path || '';
+        box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
+        const m = models.find(x => x.path === selectedPath);
+        if ($('#loadModel')) $('#loadModel').disabled = loading || !m || !m.supported;
+        if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
+      };
+      el.ondblclick = () => {
+        const m = models.find(x => x.path === el.dataset.path);
+        if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
+      };
+    });
+    const cur = models.find(m => m.path === selectedPath);
+    if ($('#loadModel')) $('#loadModel').disabled = loading || !cur || !cur.supported;
+  }
+
+  function syncConn(info) {
+    const j = info || {};
+    const root = (settings.api || j.root_url || '').replace(/\/+$/, '').replace(/\/v1$/, '');
+    const base = root ? root + '/v1' : (j.base_url || '');
+    const model = j.model || modelId || '';
+    const ctx = j.ctx || ctxLimit || 0;
+    if ($('#connBase')) $('#connBase').value = base;
+    if ($('#connModel')) $('#connModel').value = model;
+    if ($('#connCtx')) $('#connCtx').value = ctx ? String(ctx) : '-';
+    if ($('#snipContinue')) $('#snipContinue').textContent =
+      'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
+      '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
+      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
+      '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 8192);
+    if ($('#snipCline')) $('#snipCline').textContent =
+      'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
+    if ($('#snipCurl')) $('#snipCurl').textContent =
+      'curl ' + base + '/chat/completions \\\n  -H "Content-Type: application/json" \\\n' +
+      '  -d \'{"model":"' + model + '","messages":[{"role":"user","content":"Hello"}]}\'';
+  }
+
+  function openModels() {
+    const inp = $('#modelsDir');
+    if (inp) inp.value = settings.modelsDir || modelsDir || '';
+    $('#modal').classList.remove('open');
+    $('#modelsModal').classList.add('open');
+    fetchModels(inp ? inp.value : '');
+    updateLoadBanner(loadInfo);
+  }
+
 
   async function pollMetrics() {
     try {
@@ -391,31 +640,20 @@
   }
 
   async function growCtx() {
-    const next = Math.min(262144, Math.max(16384, ctxLimit * 2));
+    if (loading) return;
+    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
-    btn.textContent = 'nacitavam ' + Math.round(next / 1024) + 'k…';
-    let ok = false;
-    try {
-      const r = await fetch(settings.api + '/api/load', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: modelId, ctx: next })
-      });
-      const j = await r.json();
-      if (j.ok) {
-        ctxLimit = j.ctx || next;
-        ok = true;
-        $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
-        showCtxBar(false);
-      } else {
-        btn.textContent = 'zlyhalo: ' + (j.error || '');
-      }
-    } catch (e) {
-      btn.textContent = 'zlyhalo';
-    }
+    btn.textContent = L().loadingModel + '…';
+    const path = modelPath || ((models.find(m => m.name === modelId) || {}).path || '');
+    const ok = await startLoad(path, next);
     btn.disabled = false;
-    if (ok) btn.textContent = label;
+    btn.textContent = label;
+    if (ok) {
+      showCtxBar(false);
+      toast(L().modelReady);
+    }
   }
   async function compactChat() {
     const c = current();
@@ -729,7 +967,6 @@
 
   /* ---------------------------------------------------------------- settings */
   function openSettings() {
-    fillModels();
     $('#api').value = settings.api;
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
@@ -759,6 +996,7 @@
       lang: settings.lang,
       anim: $('#anim').checked,
       theme: $('#dark').checked ? 'dark' : 'light',
+      modelsDir: settings.modelsDir || '',
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
@@ -773,7 +1011,45 @@
   $('#lang').onclick = () => {
     settings.lang = settings.lang === 'sk' ? 'en' : 'sk';
     saveSettings(); applyI18n(); renderList(); renderChat();
+    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
+    updateLoadBanner(loadInfo);
   };
+
+  /* ---------------------------------------------------------------- models UI */
+  $('#openModels').onclick = openModels;
+  $('#modelsBtn').onclick = openModels;
+  $('#modelName').onclick = openModels;
+  $('#sideModel').onclick = openModels;
+  $('#closeModels').onclick = () => $('#modelsModal').classList.remove('open');
+  $('#modelsModal').onclick = (e) => { if (e.target.id === 'modelsModal') $('#modelsModal').classList.remove('open'); };
+  $('#scanModels').onclick = () => {
+    const d = ($('#modelsDir').value || '').trim();
+    settings.modelsDir = d; saveSettings();
+    fetchModels(d);
+  };
+  $('#modelsDir').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('#scanModels').click(); }
+  });
+  $('#refreshModels').onclick = () => fetchModels(($('#modelsDir').value || '').trim());
+  $('#loadModel').onclick = () => {
+    const m = models.find(x => x.path === selectedPath);
+    if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
+  };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('.copy');
+    if (!b) return;
+    const input = document.getElementById(b.dataset.copy || '');
+    if (!input) return;
+    const text = input.value;
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      input.select();
+      try { document.execCommand('copy'); } catch {}
+    }
+    const old = b.textContent;
+    b.textContent = L().copied;
+    setTimeout(() => { b.textContent = old; }, 1200);
+  });
 
   /* ---------------------------------------------------------------- misc */
   function autoGrow() {
@@ -811,7 +1087,8 @@
   document.body.classList.toggle('no-anim', settings.anim === false);
   document.body.classList.toggle('dark', settings.theme !== 'light');
   loadModels(); pollMetrics(); setInterval(pollMetrics, 2500);
-  setInterval(loadModels, 15000);
+  setInterval(loadModels, 5000);
+  if (qs.get('models') === '1') setTimeout(openModels, 400);
 
   /* soft floating particles behind the chat */
   (function background() {

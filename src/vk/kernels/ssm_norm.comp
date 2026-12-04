@@ -1,6 +1,6 @@
 #version 450
 // qwen35 linear-attention output: per-head RMSNorm of the delta-net output,
-// gated elementwise by silu(z) from attn_gate (build_norm_gated in the baseline).
+// gated elementwise by silu(z) from attn_gate (build_norm_gated in llama.cpp).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
@@ -17,7 +17,7 @@ layout(push_constant) uniform PC {
     uint heads;
     uint hd;
     uint eps_bits;
-    uint _d;
+    uint mode; // 0 = silu(z), 1 = sigmoid(z) (qwen4exp)
 } pc;
 
 void main() {
@@ -39,7 +39,7 @@ void main() {
     float rstd = inversesqrt(ss / float(pc.hd) + eps);
     for (uint i = lane; i < pc.hd; i += 64u) {
         float z = act[zbase + i];
-        float g = z / (1.0 + exp(-z));
+        float g = ((pc.mode & 1u) != 0u) ? 1.0 / (1.0 + exp(-z)) : z / (1.0 + exp(-z));
         act[base + i] = act[base + i] * rstd * wf[pc.w_off + i] * g;
     }
 }

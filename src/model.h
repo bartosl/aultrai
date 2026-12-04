@@ -41,7 +41,7 @@ public:
         int prefill_chunk = 512; // tokens per batched GEMM pass (<= kPrefillMax; 512 measured +6% pp512, cap bug fixed 2026-10-30)
         bool native_q4k = true; // keep Q4_K weights 4-bit (dp4a); --no-native-q4k dequantizes to Q8_0
         bool keep_gguf = false; // keep the mmap (needed by --selftest's CPU reference)
-        // MTP (nextn) speculative decoding, the baseline style: the model's own MTP
+        // MTP (nextn) speculative decoding, llama.cpp style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
         // Default OFF on purpose: measured on the 780M it is currently a large
         // regression (decode 3.6 t/s vs 20.0 t/s with --no-mtp; greedy acceptance only
@@ -50,7 +50,7 @@ public:
         // for experiments; a switch that makes it 5x slower must not ship as default.
         bool mtp = false;
         int mtp_n = 1;          // draft tokens per round (1..kMaxDraft)
-        // an expert-streaming engine-style big-model mode: keep the packed weights on disk (mmap'd
+        // Janas-style big-model mode: keep the packed weights on disk (mmap'd
         // cache next to the .gguf, imported into Vulkan as host memory) and let
         // the page cache hold only `weight_cache_gb` of them. 0 = half of RAM.
         bool stream_weights = false;
@@ -84,7 +84,7 @@ public:
 
     void build_spec_graph();
     // One MTP speculative round: draft n tokens with the nextn block, verify them with
-    // a single batched trunk pass and accept with the baseline's sample-and-match, i.e. the
+    // a single batched trunk pass and accept with llama.cpp's sample-and-match, i.e. the
     // target's own sampler decides every row - so this is correct at any temperature.
     // Returns the number of tokens written to out[]; *next_tok is the pending token for
     // the following round (already sampled from the target, not yet fed to the trunk).
@@ -97,7 +97,7 @@ public:
     VkCommandBuffer cmd_verify_ = VK_NULL_HANDLE;
     // Sample next token from the logits produced by the last ingest().
     int32_t sample(float temp, int top_k, float top_p, uint64_t& rng);
-    // the baseline-style repetition penalty over `recent`, applied in place to one row of
+    // llama.cpp-style repetition penalty over `recent`, applied in place to one row of
     // logits (positive divided, negative multiplied). Shared by the plain and the
     // speculative sampler so the two paths can never disagree.
     static void apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent,
@@ -109,7 +109,7 @@ public:
         if (recent_.size() > 64) recent_.erase(recent_.begin());
     }
     float repeat_penalty_ = 1.0f;          // OFF by default: our windowed apply (recent_ 64)
-                                           // at baseline's 1.1 destroys short answers (Mie...) —
+                                           // at llama's 1.1 destroys short answers (Mie...) —
                                            // measured 2026-10-30; AULTRAI_REPEAT_PENALTY to tune
     std::vector<int32_t> recent_;          // last N sampled tokens
     int32_t argmax_last();
@@ -184,6 +184,11 @@ public:
         int n_dense_lead = 0; // LFM2: first N layers use the dense FFN
         int shortconv = 0;    // LFM2: shortconv kernel width (l_cache)
         int sliding_window = 0; // flint: sliding-attention window (0 = no sliding layers)
+        int hc_count = 0, hc_low_rank = 0; // qwen4exp hyper-connections
+        int ple_layer = -1, ple_ngram = 0, ple_heads_per_ngram = 0, ple_conv = 0;
+        int ple_head_dim = 0, ple_n_heads = 0, ple_eos = 0, ple_image = 0;
+        std::vector<int64_t> ple_mult;
+        std::vector<uint32_t> ple_off, ple_vocab;
         int n_layers_all = 0; // block_count including MTP blocks
         float rms_eps = 1e-6f, rope_theta = 1e6f;
     } cfg;
@@ -201,6 +206,7 @@ public:
         bool sigmoid_route = false; // sigmoid gating (+ expert bias, normalised top-k)
         bool dense_lead = false;    // first cfg.n_dense_lead layers have a dense FFN
         bool shexp_add = false;     // shared expert is an ungated FFN added to the MoE out
+        bool qwen4 = false;         // qwen4exp: hyper-connections + PLE n-gram embeddings
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };
@@ -233,6 +239,7 @@ private:
     void embed_to(int32_t token, uint32_t off);
     void dump_profile(VkCommandBuffer cb);
     void embed_row(int32_t token, int row = 0);
+    void ple_row(int32_t token, uint32_t out_off); // qwen4exp n-gram PLE gather
     void run_token(int32_t token, bool need_logits);
 
     VkCtx vk;
@@ -293,6 +300,9 @@ private:
 VkPipeline p_gemv_q4k_m_ = VK_NULL_HANDLE; // Q4_K GEMV for a 1..5-row verify batch
 VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify batch
     VkPipeline p_gemv_q5k_ = VK_NULL_HANDLE, p_gemm_q5k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q3k_ = VK_NULL_HANDLE, p_gemm_q3k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q3k_moe_b_ = VK_NULL_HANDLE, p_gemv_q3k_moe_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_q3k_moe_g_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q6k_ = VK_NULL_HANDLE, p_gemv_q6k_moe_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_q6k_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_q6k_cm_ = VK_NULL_HANDLE, p_cvt_q8_f16_ = VK_NULL_HANDLE;
@@ -319,6 +329,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq3xxs_c_moe_b_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,
+               p_gemm_q5k_moe_g_ = VK_NULL_HANDLE,
                p_moe_sort_b_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q4k_cm_ = VK_NULL_HANDLE;
     VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;
@@ -361,6 +372,12 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // Decode GEMV arm: 2 rows per subgroup (AULTRAI_GEMV_R8=1).
     VkPipeline p_gemv_q4k_r8_ = VK_NULL_HANDLE;
     VkPipeline p_shortconv_ = VK_NULL_HANDLE;
+    VkPipeline p_hc_init_ = VK_NULL_HANDLE, p_hc_act_ = VK_NULL_HANDLE,
+               p_hc_mix_ = VK_NULL_HANDLE, p_hc_combine_ = VK_NULL_HANDLE,
+               p_hc_mean_ = VK_NULL_HANDLE, p_dbg_aq_ = VK_NULL_HANDLE,
+               p_zero_ = VK_NULL_HANDLE, p_copy_row_ = VK_NULL_HANDLE;
+    VkPipeline p_ple_gate_ = VK_NULL_HANDLE, p_ple_conv_ = VK_NULL_HANDLE,
+               p_ple_hist_ = VK_NULL_HANDLE, p_ple_apply_ = VK_NULL_HANDLE;
 
     // per-layer weight offsets (bytes in wq_/ws_)
     struct Layer {
@@ -378,6 +395,15 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint64_t so_q = 0, so_s = 0;    // ssm_out
         uint8_t fmt_qkv = 0, fmt_wo = 0, fmt_gu = 0, fmt_gu2 = 0, fmt_wd = 0; // 0 = Q8_0, 1 = Q4_K
         uint8_t fmt_ag = 0, fmt_al = 0, fmt_be = 0, fmt_so = 0;
+        // qwen4exp hyper-connections: up 256 -> E*hc, down+inject E*hc -> 256+hc
+        uint64_t hca_up_q = 0, hca_up_s = 0, hca_dn_q = 0, hca_dn_s = 0;
+        uint64_t hcf_up_q = 0, hcf_up_s = 0, hcf_dn_q = 0, hcf_dn_s = 0;
+        uint8_t fmt_hca_up = 0, fmt_hca_dn = 0, fmt_hcf_up = 0, fmt_hcf_dn = 0;
+        uint32_t hca_norm = 0, hcf_norm = 0; // wf offsets (E*hc floats)
+        // qwen4exp PLE (only on the configured PLE layer)
+        uint64_t ple_key_q = 0, ple_key_s = 0, ple_value_q = 0, ple_value_s = 0;
+        uint8_t fmt_ple_key = 0, fmt_ple_value = 0;
+        uint32_t ple_norm_key = 0, ple_norm_query = 0, ple_norm_conv = 0, ple_conv_w = 0;
         uint32_t attn_norm = 0, ffn_norm = 0, q_norm = 0, k_norm = 0; // wf offsets (floats)
         uint32_t attn_sinks = UINT32_MAX; // wf offset of per-head attention sinks (flint)
         bool sliding = false;             // flint sliding-attention layer (window mask)
@@ -420,7 +446,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     bool mtp_on_ = false;       // opt-in at runtime (--mtp)
     int spec_n_draft_ = 1;      // draft tokens per round (Options::mtp_n, clamped)
     int spec_vm_ = 2;           // rows in the batched verify pass = spec_n_draft_ + 1
-    bool mtp_h_raw_ = true;     // feed the MTP block the raw final hidden state (HF/the baseline)
+    bool mtp_h_raw_ = true;     // feed the MTP block the raw final hidden state (HF/llama.cpp)
 
     struct ActOff {
         uint32_t X = 0, XB = 0, QKV = 0, ATTN = 0, RES = 0, GU = 0, UP = 0, LOGITS = 0;
@@ -433,6 +459,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t MOE_DN = 0; // per-slot expert down output [n_expert_used][E]
         uint32_t MOE_DBG = 0;                        // debug capture of the first MoE layer
     uint32_t MOE_DNP = 0; // grouped down partials [M][n_expert_used][E]
+    // qwen4exp hyper-connection scratch (only allocated for caps_.qwen4)
+    uint32_t HC = 0, HC_XN = 0, HC_GATE = 0, HC_LOW = 0, HC_LOWC = 0, HC_INJA = 0, HC_INJF = 0;
+    uint32_t PLE_EMB = 0, PLE_KEY = 0, PLE_VAL = 0, PLE_GATED = 0, PLE_NORM = 0, PLE_CONV = 0, PLE_HIST = 0;
         uint32_t MTP_IN = 0, MTP_EMB = 0, MTP_LOGITS = 0; // MTP draft buffers
         uint32_t SPEC_LOGITS = 0;                          // 2 rows for the verify batch
         uint32_t MTP_H = 0, MTP_X = 0, MTP_HB = 0;        // pending h, MTP stream, chunk h rows
@@ -448,6 +477,16 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint8_t emb_type_ = 0;               // GGML type of the raw token_embd
     uint32_t emb_rowbytes_ = 0;          // bytes per embedding row (raw)
     uint32_t out_norm_ = 0;               // wf offset (floats)
+    // qwen4exp final hyper-connection mixer (replaces output_norm)
+    uint64_t ohc_up_q_ = 0, ohc_dn_q_ = 0, ohc_up_s_ = 0, ohc_dn_s_ = 0;
+    uint8_t fmt_ohc_up_ = 0, fmt_ohc_dn_ = 0;
+    uint32_t ohc_norm_ = 0;
+    // qwen4exp PLE raw table (kept in the GGUF mapping) + token n-gram history
+    const uint8_t* ple_table_ = nullptr;
+    uint64_t ple_row_bytes_ = 0, ple_rows_ = 0;
+    uint32_t ple_type_ = 0;
+    std::vector<int32_t> ple_tok_;
+    GpuBuffer ple_hist_; // [ple_conv-1 * ple_ngram, hc*E] per sequence
     uint32_t invfreq_off_ = 0;
     uint32_t test_wf_off_ = 0;
 

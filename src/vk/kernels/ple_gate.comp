@@ -1,0 +1,49 @@
+#version 450
+// qwen4exp PLE gate: s = <key,query>/sqrt(E); gate = sigmoid(sign(s)*sqrt(|s|));
+// gated = value * gate (value broadcast across the hc streams).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(push_constant) uniform PC {
+    uint key_off;
+    uint query_off;
+    uint value_off;
+    uint out_off;
+    uint n;
+    uint hc;
+    uint rows;
+    uint _d;
+} pc;
+
+shared float red[256];
+
+void main() {
+    uint gid = gl_WorkGroupID.x;
+    uint t = gid / pc.hc, h = gid - t * pc.hc;
+    if (t >= dyn[4]) return;
+    uint lane = gl_LocalInvocationID.x;
+    uint kb = pc.key_off + (t * pc.hc + h) * pc.n;
+    uint qb = pc.query_off + (t * pc.hc + h) * pc.n;
+    float s = 0.0;
+    for (uint i = lane; i < pc.n; i += 256u) s += act[kb + i] * act[qb + i];
+    red[lane] = s;
+    barrier();
+    for (uint step = 128u; step > 0u; step >>= 1u) {
+        if (lane < step) red[lane] += red[lane + step];
+        barrier();
+    }
+    float gate = 0.0;
+    if (lane == 0u) {
+        float v = red[0] * inversesqrt(float(pc.n));
+        float mag = sqrt(max(abs(v), 1e-6));
+        float sg = (v > 0.0) ? mag : ((v < 0.0) ? -mag : 0.0);
+        gate = 1.0 / (1.0 + exp(-sg));
+        red[0] = gate;
+    }
+    barrier();
+    gate = red[0];
+    uint vb = pc.value_off + t * pc.n;
+    uint ob = pc.out_off + (t * pc.hc + h) * pc.n;
+    for (uint i = lane; i < pc.n; i += 256u)
+        act[ob + i] = act[vb + i] * gate;
+}

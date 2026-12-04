@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace aul {
-// Verifies the lm_head GEMV (native format) against the baseline's dequant reference.
+// Verifies the lm_head GEMV (native format) against llama.cpp's dequant reference.
 void Engine::selftest_head() {
     const GGUFTensor* t = gguf.find("output.weight");
     if (!t || !head_fmt_) return;
@@ -70,7 +70,7 @@ void Engine::selftest_head() {
     }
 }
 
-// Compares the CPU embedding lookup against the baseline's dequantization of the
+// Compares the CPU embedding lookup against llama.cpp's dequantization of the
 // same token row. Catches layout/format errors in the Q8 fallback embed table.
 void Engine::selftest_embed() {
     const GGUFTensor* t = gguf.find("token_embd.weight");

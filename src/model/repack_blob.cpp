@@ -183,6 +183,16 @@ void Engine::repack_append(const std::string& name, uint64_t& qoff, uint64_t& so
                         memcpy(tmp.data() + (size_t)k * 96, sr + (size_t)k * 84, 84);
                     wq_write(qcur + (uint64_t)r * row_bytes, tmp.data(), (size_t)row_bytes);
                 }
+            } else if (t->type == 11) {
+                // Q3_K: 110 B -> 112 B, raw block copy + zero pad
+                const uint32_t nblk = cols / 256;
+                std::vector<uint8_t> tmp((size_t)row_bytes, 0);
+                for (uint32_t r = 0; r < rows; r++) {
+                    const uint8_t* sr = src + (size_t)r * (size_t)nblk * 110;
+                    for (uint32_t k = 0; k < nblk; k++)
+                        memcpy(tmp.data() + (size_t)k * 112, sr + (size_t)k * 110, 110);
+                    wq_write(qcur + (uint64_t)r * row_bytes, tmp.data(), (size_t)row_bytes);
+                }
             } else if (t->type == 22) {
                 // IQ2_S: 82 B -> 96 B = 8 records of 12 B:
                 //   [0..3] qs index, [4..7] qs2 sign, [8] qh, [9] scale, [10..11] d

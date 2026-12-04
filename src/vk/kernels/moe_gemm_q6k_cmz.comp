@@ -2,7 +2,7 @@
 // Expert-grouped cooperative-matrix MoE down projection (native Q6_K weights).
 //
 // Same organisation as moe_gemm_q4k_cm: one workgroup = 4 subgroups = 16 routed
-// entries x 64 output rows. This is the shape the baseline uses for mul_mat_id: the
+// entries x 64 output rows. This is the shape llama.cpp uses for mul_mat_id: the
 // expert's weight matrix is streamed ONCE for all tokens that were routed to it
 // (the per-slot GEMV path re-read it for every token/slot pair, i.e. 8x more
 // traffic for top-8 routing).

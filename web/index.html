@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 </head>
 <body class="dark">
 <canvas id="bg"></canvas>
@@ -42,13 +42,22 @@
     <header class="top">
       <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
       <div class="crumb">
-        <span class="chip" id="modelName">—</span>
-        <span class="chip ghost" id="ctxChip">ctx —</span>
+        <span class="chip clickable" id="modelName" title="Models">-</span>
+        <span class="chip ghost" id="ctxChip">ctx -</span>
       </div>
+      <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
       <button id="lang" class="chip" title="Language">EN</button>
       <div class="spacer"></div>
       <div class="metrics" id="metrics">—</div>
     </header>
+
+    <div class="load-banner" id="loadBanner" hidden>
+      <div class="lb-spin"></div>
+      <div class="lb-body">
+        <div class="lb-title" id="loadBannerText">Loading model…</div>
+        <div class="lb-bar"><i></i></div>
+      </div>
+    </div>
 
     <main class="chat" id="chat"></main>
 
@@ -88,13 +97,7 @@
       <input id="api" type="text" placeholder="http://127.0.0.1:1234">
     </label>
 
-    <label class="field">
-      <span data-i18n="model">model</span>
-      <select id="modelSel"></select>
-    </label>
-    <div class="sheet-actions" style="margin:-6px 0 12px">
-      <button class="ghost" id="loadModel" data-i18n="load">Načítať model</button>
-    </div>
+    <button class="ghost wide-btn" id="openModels" data-i18n="manageModels">Manage models</button>
 
     <div class="grid">
       <label class="field"><span>temperature</span><input id="temp" type="number" step="0.05" value="0.7"></label>
@@ -123,10 +126,80 @@
   </div>
 </div>
 
+<div class="modal" id="modelsModal">
+  <div class="sheet wide">
+    <div class="sheet-head">
+      <div>
+        <h2 data-i18n="modelsTitle">Models</h2>
+        <p data-i18n="modelsNote">Pick a GGUF file on this machine and load it into the engine.</p>
+      </div>
+      <button class="icon-btn" id="closeModels">x</button>
+    </div>
+
+    <div class="models-dir-row">
+      <label class="field grow">
+        <span data-i18n="modelsDir">Models folder</span>
+        <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
+      </label>
+      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+    </div>
+
+    <div class="model-list" id="modelList"></div>
+    <div class="muted-note" id="modelHint"></div>
+
+    <div class="loader" id="loader" hidden>
+      <div class="loader-head">
+        <span class="loader-title" id="loaderTitle">Loading model…</span>
+        <span class="loader-time" id="loaderTime"></span>
+      </div>
+      <div class="loader-bar"><i></i></div>
+      <div class="loader-phase" id="loaderPhase"></div>
+    </div>
+
+    <div class="sheet-actions">
+      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
+      <button id="loadModel" data-i18n="load">Load model</button>
+    </div>
+
+    <div class="conn">
+      <div class="tools-head">
+        <b data-i18n="connectTitle">Use it from your editor</b>
+        <span data-i18n="connectNote">OpenAI-compatible API. No API key required.</span>
+      </div>
+      <div class="conn-grid">
+        <label class="field"><span data-i18n="baseUrl">Base URL</span>
+          <div class="copy-row"><input id="connBase" readonly><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
+        </label>
+        <label class="field"><span data-i18n="modelId">Model</span>
+          <div class="copy-row"><input id="connModel" readonly><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
+        </label>
+        <label class="field"><span data-i18n="apiKey">API key</span>
+          <div class="copy-row"><input id="connKey" readonly value="not-needed"><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
+        </label>
+        <label class="field"><span data-i18n="context">Context</span><input id="connCtx" readonly></label>
+      </div>
+      <details class="snippet" open>
+        <summary data-i18n="snippetContinue">Continue (VS Code / JetBrains)</summary>
+        <pre><code id="snipContinue"></code></pre>
+      </details>
+      <details class="snippet">
+        <summary data-i18n="snippetCline">Cline / Roo Code / OpenAI-compatible</summary>
+        <pre><code id="snipCline"></code></pre>
+      </details>
+      <details class="snippet">
+        <summary data-i18n="snippetCurl">cURL / OpenAI SDK</summary>
+        <pre><code id="snipCurl"></code></pre>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
 <div class="drop-overlay" id="dropOverlay"><div class="dov-inner">Pusti súbory sem<br><span>priložia sa k správe</span></div></div>
 
 <input type="file" id="file" accept="image/*,.pdf,.txt,.md,.json,.csv,.log" multiple hidden>
-<script src="app.js?v=28"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>
 

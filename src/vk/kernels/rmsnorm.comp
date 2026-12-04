@@ -14,7 +14,8 @@ layout(push_constant) uniform PC {
     uint n;
     uint rows;
     uint eps_bits;
-    uint _c, _d;
+    uint stride; // 0 = n (contiguous rows)
+    uint _d;
 } pc;
 
 void main() {
@@ -22,7 +23,8 @@ void main() {
     if (row >= pc.rows) return;
     uint lane = gl_LocalInvocationID.x;
     float eps = uintBitsToFloat(pc.eps_bits);
-    uint base = pc.in_off + row * pc.n;
+    uint st = (pc.stride == 0u) ? pc.n : pc.stride;
+    uint base = pc.in_off + row * st;
 
     float ss = 0.0;
     for (uint i = lane; i < pc.n; i += 64u) {
@@ -32,7 +34,7 @@ void main() {
     ss = subgroupAdd(ss);
     float rstd = inversesqrt(ss / float(pc.n) + eps);
 
-    uint obase = pc.out_off + row * pc.n;
+    uint obase = pc.out_off + row * st;
     for (uint i = lane; i < pc.n; i += 64u) {
         act[obase + i] = act[base + i] * rstd * wf[pc.w_off + i];
     }

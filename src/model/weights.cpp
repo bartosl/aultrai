@@ -373,8 +373,31 @@ void Engine::alloc_buffers() {
                        (uint32_t)n_moe / 4u + (uint32_t)n_moe / 64u + 64u;
     // grouped down projection writes one partial per (token,slot); a reduce pass
     // sums the k slots into the residual
-    act_off_.LOGITS = act_off_.MOE_DNP +
-                      (uint32_t)M * (uint32_t)cfg.n_expert_used * (uint32_t)E;
+    const uint32_t dnp_end = act_off_.MOE_DNP +
+                             (uint32_t)M * (uint32_t)cfg.n_expert_used * (uint32_t)E;
+    if (caps_.qwen4) {
+        const uint32_t hc = (uint32_t)cfg.hc_count;
+        act_off_.HC = dnp_end;
+        act_off_.HC_XN = act_off_.HC + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.HC_GATE = act_off_.HC_XN + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.HC_LOW = act_off_.HC_GATE + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.HC_LOWC = act_off_.HC_LOW +
+                           (uint32_t)M * (uint32_t)(cfg.hc_low_rank + cfg.hc_count);
+        act_off_.HC_INJA = act_off_.HC_LOWC + (uint32_t)M * (uint32_t)cfg.hc_low_rank;
+        act_off_.HC_INJF = act_off_.HC_INJA + (uint32_t)M * hc;
+        act_off_.PLE_EMB = act_off_.HC_INJF + (uint32_t)M * hc;
+        act_off_.PLE_KEY = act_off_.PLE_EMB + (uint32_t)M * (uint32_t)E;
+        act_off_.PLE_VAL = act_off_.PLE_KEY + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.PLE_GATED = act_off_.PLE_VAL + (uint32_t)M * (uint32_t)E;
+        act_off_.PLE_NORM = act_off_.PLE_GATED + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.PLE_CONV = act_off_.PLE_NORM + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.PLE_HIST = act_off_.PLE_CONV + (uint32_t)M * (uint32_t)E * hc;
+        act_off_.LOGITS = act_off_.PLE_HIST +
+                          (uint32_t)((cfg.ple_conv - 1) * cfg.ple_ngram) *
+                              (uint32_t)E * hc;
+    } else {
+        act_off_.LOGITS = dnp_end;
+    }
     act_off_.total = act_off_.LOGITS + (uint32_t)cfg.n_vocab + 512; // + scratch for self-tests
     // LFM2 shortconv state: (l_cache - 1) previous values per channel and conv layer
     const uint32_t sc_state_floats =
@@ -387,6 +410,10 @@ void Engine::alloc_buffers() {
         act_off_.TRACE = act_off_.total;
         act_off_.total += (uint32_t)(cfg.n_layers + 1) * (uint32_t)E;
         act_off_.total += (uint32_t)cfg.n_expert + 64; // router logits of the last token
+        if (getenv("AULTRAI_DBG_HC")) act_off_.total += 128 + (3u * (uint32_t)cfg.n_embd * 4u) + 2u * (uint32_t)cfg.n_embd +
+                                                        2u * (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp +
+                                                        2u * (uint32_t)cfg.n_embd +
+                                                        2u * (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp; // HC dumps + aq + moe
     }
     logi("[act] X %u XB %u QKV %u Q %u GATE %u ATTN %u RES %u | SQKV %u SGATE %u SAB %u SCONV %u "
          "SOUT %u | MOE_LOG %u GU %u UP %u total %u",
@@ -509,6 +536,16 @@ void Engine::alloc_buffers() {
                 add(pr + "ffn_up.weight", false);
                 add(pr + "ffn_down.weight", false);
             }
+            if (caps_.qwen4) {
+                add(pr + "hc_attn_up.weight", false);
+                add(pr + "hc_attn_down_inject.weight", false);
+                add(pr + "hc_ffn_up.weight", false);
+                add(pr + "hc_ffn_down_inject.weight", false);
+                if (i == cfg.ple_layer) {
+                    add(pr + "ple_key.weight", false);
+                    add(pr + "ple_value.weight", false);
+                }
+            }
         }
         // The CPU embedding lookup only reads one row per token, so keep token_embd
         // in its ORIGINAL quantized format (any type) when the lm_head is untied:
@@ -550,12 +587,17 @@ void Engine::alloc_buffers() {
             add(p + "nextn.eh_proj.weight", true);
         }
         add("output.weight", getenv("AULTRAI_HEAD_Q8") != nullptr); // native when we have a kernel (raw copy, no requant)
+        if (caps_.qwen4) {
+            add("output_hc_up.weight", false);
+            add("output_hc_down.weight", false);
+        }
     }
 
     // float side: inv_freq + per-layer norms + SSM parameters + output_norm + test scratch
     uint64_t wf_floats = (uint64_t)(cfg.n_rot / 2);
     for (int i = 0; i < layers_loaded_; i++) {
-        wf_floats += 2ull * (uint32_t)E;
+        wf_floats += caps_.qwen4 ? 2ull * (uint64_t)E * (uint64_t)cfg.hc_count
+                                 : 2ull * (uint32_t)E;
         if (kind_[(size_t)i] == LayerKind::SSM)
             wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
         else if (kind_[(size_t)i] == LayerKind::CONV)
@@ -565,9 +607,12 @@ void Engine::alloc_buffers() {
         if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
             wf_floats += (uint64_t)cfg.n_heads;
         if (i < (int)moe_.size() && moe_[(size_t)i]) wf_floats += (uint64_t)cfg.n_expert;
+        if (caps_.qwen4 && i == cfg.ple_layer)
+            wf_floats += 3ull * (uint64_t)E * (uint64_t)cfg.hc_count +
+                         (uint64_t)cfg.ple_conv * (uint64_t)cfg.hc_count * (uint64_t)E;
     }
     const uint64_t out_norm_off = wf_floats;
-    wf_floats += (uint64_t)E;
+    wf_floats += caps_.qwen4 ? (uint64_t)E * (uint64_t)cfg.hc_count : (uint64_t)E;
     if (has_mtp_) wf_floats += 5ull * (uint64_t)E + 2ull * (uint64_t)HD; // enorm/hnorm/head_norm + attn_norm/ffn_norm + q/k norms
     test_wf_off_ = (uint32_t)wf_floats;
     wf_floats += 256; // scratch for self-tests (rope tables)
@@ -708,6 +753,13 @@ void Engine::alloc_buffers() {
         ssm_conv_ = vk.alloc(conv_floats * 4ull * hist_slots, "ssmc");
         memset(ssm_conv_.ptr, 0, (size_t)ssm_conv_.size);
         vk.flush(ssm_conv_);
+    }
+    if (caps_.qwen4) {
+        const uint64_t n = (uint64_t)(cfg.ple_conv - 1) * (uint64_t)cfg.ple_ngram *
+                           (uint64_t)cfg.hc_count * (uint64_t)E;
+        ple_hist_ = vk.alloc(std::max<uint64_t>(n, 16) * 4ull, "pleh");
+        memset(ple_hist_.ptr, 0, (size_t)ple_hist_.size);
+        vk.flush(ple_hist_);
     }
 }
 

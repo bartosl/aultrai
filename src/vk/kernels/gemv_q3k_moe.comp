@@ -1,0 +1,147 @@
+#version 450
+// Native Q3_K expert mat-vec (M=1), one or more rows per warp.
+// Native Q3_K block: 112 B = hmask[32] + qs[64] + 12 B scales + f16 d;
+// 16 lanes per superblock, one 16-value sub-block per lane.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint _ws;
+    uint cols;
+    uint out_off;
+    uint rows;
+    uint accumulate;
+    uint nslot;
+    uint stride;
+} pc;
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+
+    uint sb_row = pc.cols / 256u;
+    uint lpr = min(64u, sb_row * 16u);
+    uint rpw = 64u / lpr;
+    uint sub = lane / lpr;
+    uint li = lane - sub * lpr;
+    uint sb = li / 16u;
+    uint s = li % 16u;
+    uint row = (gl_WorkGroupID.x * 4u + wave) * rpw + sub;
+    if (row >= pc.rows) return;
+
+    float tot = 0.0;
+    const uint nslot_run = ((pc.accumulate & 16u) != 0u) ? 1u : pc.nslot;
+    for (uint it = 0u; it < nslot_run; it++) {
+        uint slot = ((pc.accumulate & 16u) != 0u) ? gl_WorkGroupID.y : it;
+        uint row_off = pc.wq_off + dyn[16u + 2u * slot] * pc.stride + row * sb_row * 7u;
+        uint aqo = ((pc.accumulate & 2u) != 0u) ? slot * (pc.cols / 16u) : 0u;
+        float acc = 0.0;
+        for (uint base = 0u; base < pc.cols; base += 1024u) {
+            uint vbase = base + sb * 256u + s * 16u;
+            if (vbase < pc.cols) {
+                uint ub = row_off + (base / 256u + sb) * 7u;
+                uvec4 w6 = wq_load(ub + 6u);
+                float d = unpackHalf2x16(w6.w & 0xFFFFu).x;
+                uint a0 = w6.x, a1 = w6.y, a2 = w6.z;
+                const uint km1 = 0x03030303u, km2 = 0x0F0F0F0Fu;
+                uint b0 = (a0 & km2) | (((a2 >> 0u) & km1) << 4u);
+                uint b1 = (a1 & km2) | (((a2 >> 2u) & km1) << 4u);
+                uint b2 = ((a0 >> 4u) & km2) | (((a2 >> 4u) & km1) << 4u);
+                uint a3 = ((a1 >> 4u) & km2) | (((a2 >> 6u) & km1) << 4u);
+                uint sw = (s < 4u) ? b0 : ((s < 8u) ? b1 : ((s < 12u) ? b2 : a3));
+                uint scb = (sw >> ((s & 3u) * 8u)) & 0xFFu;
+                float dscale = d * (float(int(scb) - 32));
+
+                uint qoff = 32u * (s / 8u) + 16u * (s % 2u);
+                uvec4 qv = wq_load(ub + 2u + qoff / 16u);
+                uvec4 hv = wq_load(ub + (s % 2u));
+                uint shift = 2u * ((s % 8u) / 2u);
+                uint hbit = 1u << (((s % 8u) / 2u) + 4u * (s / 8u));
+                uint p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u;
+                for (int l = 0; l < 16; l++) {
+                    uint idx = uint(l);
+                    uint w = (idx < 4u) ? qv.x : ((idx < 8u) ? qv.y : ((idx < 12u) ? qv.z : qv.w));
+                    uint wh = (idx < 4u) ? hv.x : ((idx < 8u) ? hv.y : ((idx < 12u) ? hv.z : hv.w));
+                    uint qb = (w >> ((idx & 3u) * 8u)) & 0xFFu;
+                    uint hb = (wh >> ((idx & 3u) * 8u)) & 0xFFu;
+                    int q2 = int((qb >> shift) & 3u);
+                    int v = q2 - ((hb & hbit) != 0u ? 0 : 4);
+                    if (l < 4) p0 |= (uint(v) & 0xFFu) << (l * 8);
+                    else if (l < 8) p1 |= (uint(v) & 0xFFu) << ((l - 4) * 8);
+                    else if (l < 12) p2 |= (uint(v) & 0xFFu) << ((l - 8) * 8);
+                    else p3 |= (uint(v) & 0xFFu) << ((l - 12) * 8);
+                }
+                uint ab = aqo + vbase / 16u;
+                uvec4 av = aq[ab];
+                int dot = dotPacked4x8EXT(int(p0), int(av.x)) +
+                          dotPacked4x8EXT(int(p1), int(av.y)) +
+                          dotPacked4x8EXT(int(p2), int(av.z)) +
+                          dotPacked4x8EXT(int(p3), int(av.w));
+                acc += float(dot) * dscale * float(asc[ab >> 1u]);
+            }
+        }
+        float rw = ((pc.accumulate & 8u) != 0u)
+                       ? uintBitsToFloat(dyn[16u + 2u * slot + 1u])
+                       : 1.0;
+        for (uint off = 1u; off < lpr; off <<= 1u) acc += subgroupShuffleXor(acc, off);
+        float contrib = acc * rw;
+        if ((pc.accumulate & 4u) != 0u || (pc.accumulate & 16u) != 0u) {
+            if (li == 0u) act[pc.out_off + slot * pc.rows + row] = contrib;
+        } else {
+            tot += contrib;
+        }
+    }
+    if ((pc.accumulate & 4u) == 0u && (pc.accumulate & 16u) == 0u && li == 0u) {
+        if ((pc.accumulate & 1u) != 0u) act[pc.out_off + row] += tot;
+        else act[pc.out_off + row] = tot;
+    }
+}
+

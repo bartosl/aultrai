@@ -18,7 +18,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
     narrow_gemm_ = (mrows == 2);
     logi("[dbg] build_prefill_graph with_head=%d mrows=%d M=%d", (int)with_head, mrows, M);
     // Debug bisection gates (timing only - the output is garbage while set). The
-    // prefill gap vs the baseline needs a cost split by subsystem before anyone
+    // prefill gap vs llama.cpp needs a cost split by subsystem before anyone
     // touches a kernel. Pairs with the existing AULTRAI_SKIP_MOE.
     const bool skip_ssm = getenv("AULTRAI_SKIP_SSM") != nullptr;
     const bool skip_attn = getenv("AULTRAI_SKIP_ATTN") != nullptr;
@@ -297,13 +297,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
             pc.u[2] = cols;
             pc.u[3] = n_rows;
             pc.u[4] = ostride;
-            if (fmt == 1) {
+            if (fmt == 1 || fmt == 2 || fmt == 13) {
                 // The int8 kernels unroll TMAX=32 tokens; larger chunks are split
                 // into 32-token passes (the weight block is re-read per pass, which
                 // only matters for the small odd-row matrices that land here).
                 for (uint32_t t0 = 0; t0 < (uint32_t)M; t0 += 32) {
                     pc.u[5] = t0;
-                    dispatch(gemm_pipe(1), (n_rows + 7) / 8, pc, label);
+                    dispatch(gemm_pipe((uint8_t)fmt), (n_rows + 7) / 8, pc, label);
                 }
                 return;
             }
@@ -388,6 +388,197 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
         pc.u[2] = n;
         dispatch(p_attn_gate_, (n + 255) / 256, pc, "pre attn gate");
     };
+    // ---- qwen4exp hyper-connections -------------------------------------
+    auto zero_f = [&](uint32_t off, uint32_t n) {
+        PC pc{};
+        pc.u[0] = off;
+        pc.u[1] = n;
+        dispatch(p_zero_, (n + 255) / 256, pc, "hc zero");
+    };
+    auto rmsnorm_s = [&](uint32_t in, uint32_t out, uint32_t w, uint32_t n, uint32_t stride) {
+        PC pc{};
+        pc.u[0] = in;
+        pc.u[1] = out;
+        pc.u[2] = w;
+        pc.u[3] = n;
+        pc.u[4] = (uint32_t)M;
+        memcpy(&pc.u[5], &cfg.rms_eps, 4);
+        pc.u[6] = stride;
+        dispatch(p_rms_, (uint32_t)M, pc, "pre hc norm");
+    };
+    auto hc_mix_step = [&](uint64_t up_q, uint64_t dn_q, uint8_t fup, uint8_t fdn,
+                           uint32_t norm_off, uint32_t inj_off) {
+        const int hc = cfg.hc_count;
+        const int rank = cfg.hc_low_rank;
+        for (int s = 0; s < hc; s++)
+            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
+                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
+                      norm_off + (uint32_t)s * (uint32_t)E, (uint32_t)E,
+                      (uint32_t)(hc * E));
+        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
+        gemm(dn_q, 0, (uint32_t)(rank + hc), (uint32_t)(hc * E), act_off_.HC_LOW,
+             (uint32_t)(rank + hc), "pre hc down", fdn);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC_LOW;
+            pc.u[1] = inj_off;
+            pc.u[2] = (uint32_t)rank;
+            pc.u[3] = (uint32_t)hc;
+            pc.u[4] = (uint32_t)M;
+            const float inv = 1.0f / (float)hc;
+            memcpy(&pc.u[5], &inv, 4);
+            pc.u[6] = act_off_.HC_LOWC;
+            dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc act");
+        }
+        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
+        gemm(up_q, 0, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
+             (uint32_t)(hc * E), "pre hc up", fup);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC_XN;
+            pc.u[1] = act_off_.HC_GATE;
+            pc.u[2] = act_off_.XB;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = (uint32_t)hc;
+            pc.u[5] = (uint32_t)M;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc mix");
+        }
+        quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
+    };
+    auto hc_combine = [&](uint32_t inj_off, uint32_t block_off) {
+        const int hc = cfg.hc_count;
+        PC pc{};
+        pc.u[0] = act_off_.HC;
+        pc.u[1] = block_off;
+        pc.u[2] = inj_off;
+        pc.u[3] = (uint32_t)E;
+        pc.u[4] = (uint32_t)hc;
+        pc.u[5] = (uint32_t)M;
+        dispatch(p_hc_combine_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc combine");
+    };
+    // DEBUG (AULTRAI_DBG_HC): copy a few values of the layer-0 HC mix stages into
+    // the trace area so they can be checked against a CPU replay of the weights.
+    auto dbg_copy = [&](uint32_t src, uint32_t slot, uint32_t n) {
+        if (!act_off_.TRACE || !getenv("AULTRAI_DBG_HC")) return;
+        PC pc{};
+        pc.u[0] = src;
+        pc.u[1] = act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)E +
+                  (uint32_t)cfg.n_expert + 64u + slot;
+        pc.u[2] = n;
+        dispatch(p_copyf_, (n + 255) / 256, pc, "dbg hc copy");
+    };
+    auto hc_head_step = [&]() {
+        const int hc = cfg.hc_count;
+        const int rank = cfg.hc_low_rank;
+        if (act_off_.TRACE) { // final HC mean before the output mixer
+            PC pc{};
+            pc.u[0] = act_off_.HC;
+            pc.u[1] = act_off_.TRACE + (uint32_t)cfg.n_layers * (uint32_t)E;
+            pc.u[2] = (uint32_t)E;
+            pc.u[3] = (uint32_t)hc;
+            pc.u[4] = 1;
+            dispatch(p_hc_mean_, ((uint32_t)E + 255) / 256, pc, "pre trace hc head");
+        }
+        for (int s = 0; s < hc; s++)
+            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
+                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
+                      ohc_norm_ + (uint32_t)s * (uint32_t)E, (uint32_t)E,
+                      (uint32_t)(hc * E));
+        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
+        gemm(ohc_dn_q_, 0, (uint32_t)rank, (uint32_t)(hc * E), act_off_.HC_LOW,
+             (uint32_t)rank, "pre hc head down", fmt_ohc_dn_);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC_LOW;
+            pc.u[1] = 0;
+            pc.u[2] = (uint32_t)rank;
+            pc.u[3] = 0; // no inject rows
+            pc.u[4] = (uint32_t)M;
+            const float inv = 1.0f / (float)hc;
+            memcpy(&pc.u[5], &inv, 4);
+            pc.u[6] = act_off_.HC_LOWC;
+            dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc head act");
+        }
+        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
+        gemm(ohc_up_q_, 0, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
+             (uint32_t)(hc * E), "pre hc head up", fmt_ohc_up_);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC_XN;
+            pc.u[1] = act_off_.HC_GATE;
+            pc.u[2] = act_off_.XB;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = (uint32_t)hc;
+            pc.u[5] = (uint32_t)M;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc head mix");
+        }
+    };
+    auto ple_step = [&](const Layer& L) {
+        const int hc = cfg.hc_count;
+        const int C = hc * E;
+        const int hist_len = (cfg.ple_conv - 1) * cfg.ple_ngram;
+        quantize(act_off_.PLE_EMB, (uint32_t)M * (uint32_t)E);
+        gemm(L.ple_key_q, 0, (uint32_t)C, (uint32_t)E, act_off_.PLE_KEY, (uint32_t)C,
+             "pre ple key", L.fmt_ple_key);
+        gemm(L.ple_value_q, 0, (uint32_t)E, (uint32_t)E, act_off_.PLE_VAL, (uint32_t)E,
+             "pre ple value", L.fmt_ple_value);
+        for (int s = 0; s < hc; s++)
+            rmsnorm_s(act_off_.PLE_KEY + (uint32_t)s * (uint32_t)E,
+                      act_off_.PLE_KEY + (uint32_t)s * (uint32_t)E,
+                      L.ple_norm_key + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        for (int s = 0; s < hc; s++)
+            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
+                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
+                      L.ple_norm_query + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.PLE_KEY;
+            pc.u[1] = act_off_.HC_XN;
+            pc.u[2] = act_off_.PLE_VAL;
+            pc.u[3] = act_off_.PLE_GATED;
+            pc.u[4] = (uint32_t)E;
+            pc.u[5] = (uint32_t)hc;
+            pc.u[6] = (uint32_t)M;
+            dispatch(p_ple_gate_, (uint32_t)M * hc, pc, "pre ple gate");
+        }
+        for (int s = 0; s < hc; s++)
+            rmsnorm_s(act_off_.PLE_GATED + (uint32_t)s * (uint32_t)E,
+                      act_off_.PLE_NORM + (uint32_t)s * (uint32_t)E,
+                      L.ple_norm_conv + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.PLE_NORM;
+            pc.u[1] = act_off_.PLE_HIST;
+            pc.u[2] = act_off_.PLE_CONV;
+            pc.u[3] = L.ple_conv_w;
+            pc.u[4] = (uint32_t)C;
+            pc.u[5] = (uint32_t)M;
+            pc.u[6] = (uint32_t)cfg.ple_conv;
+            pc.u[7] = (uint32_t)cfg.ple_ngram;
+            pc.u[8] = (uint32_t)hist_len;
+            dispatch(p_ple_conv_, (uint32_t)M, pc, "pre ple conv");
+        }
+        {
+            PC pc{};
+            pc.u[0] = act_off_.PLE_GATED;
+            pc.u[1] = act_off_.PLE_HIST;
+            pc.u[2] = (uint32_t)C;
+            pc.u[3] = (uint32_t)M;
+            pc.u[4] = (uint32_t)hist_len;
+            dispatch(p_ple_hist_, ((uint32_t)C + 255) / 256, pc, "pre ple hist");
+        }
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC;
+            pc.u[1] = act_off_.PLE_GATED;
+            pc.u[2] = act_off_.PLE_CONV;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = (uint32_t)hc;
+            pc.u[5] = (uint32_t)M;
+            dispatch(p_ple_apply_, ((uint32_t)M * hc * (uint32_t)E + 255) / 256, pc,
+                     "pre ple apply");
+        }
+    };
     auto ssm_prep = [&](const Layer& L) {
         PC pc{};
         pc.u[0] = act_off_.SAB;
@@ -469,6 +660,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
         pc.u[4] = (uint32_t)cfg.ssm_dt_rank;
         pc.u[5] = (uint32_t)cfg.ssm_state;
         memcpy(&pc.u[6], &cfg.rms_eps, 4);
+        pc.u[7] = caps_.qwen4 ? 1u : 0u; // sigmoid output gate instead of silu
         dispatch(p_ssm_norm_, (uint32_t)M * cfg.ssm_dt_rank, pc, "pre ssm norm");
     };
     // LFM2 shortconv (conv layers): depthwise causal conv over the token axis
@@ -486,13 +678,41 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
 
     int n_layers = layers_loaded_;
     if (const char* ml = getenv("AULTRAI_MAXL")) n_layers = std::min(n_layers, atoi(ml)); // debug
+    if (caps_.qwen4) {
+        PC pc{};
+        pc.u[0] = act_off_.X;
+        pc.u[1] = act_off_.HC;
+        pc.u[2] = (uint32_t)E;
+        pc.u[3] = (uint32_t)cfg.hc_count;
+        pc.u[4] = (uint32_t)M;
+        dispatch(p_hc_init_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc init");
+    }
     for (int i = 0; i < n_layers; i++) {
         // record layer 0 AND the first attention layer: layer 0 of qwen35moe is SSM,
         // and the MoE cost of attn layers (skewed token counts) was invisible to the
         // old 1.8 s vs 1.06 s accounting gap
         prof_l0 = profile_; // full per-dispatch table (pool holds ~4000)
         const Layer& L = layers_[(size_t)i];
-        rms_q8(act_off_.X, act_off_.XB, L.attn_norm, (uint32_t)E, UINT32_MAX);
+        if (caps_.qwen4 && i == cfg.ple_layer && !getenv("AULTRAI_Q4_NO_PLE")) ple_step(L);
+        if (caps_.qwen4 && i == cfg.ple_layer) dbg_copy(act_off_.HC, 128 + 8192, 8192); // HC after PLE
+        if (caps_.qwen4)
+            hc_mix_step(L.hca_up_q, L.hca_dn_q, L.fmt_hca_up, L.fmt_hca_dn, L.hca_norm,
+                        act_off_.HC_INJA);
+        else
+            rms_q8(act_off_.X, act_off_.XB, L.attn_norm, (uint32_t)E, UINT32_MAX);
+        if (i == 0) { // DEBUG: layer-0 HC mix values (AULTRAI_DBG_HC)
+            dbg_copy(act_off_.HC_XN, 0, 8);
+            for (int s = 0; s < cfg.hc_count; s++) dbg_copy(act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
+                                                           76 + 8 * (uint32_t)s, 8);
+            dbg_copy(act_off_.HC_INJA, 8, 4);
+            dbg_copy(act_off_.HC_LOWC, 12, 8);
+            dbg_copy(act_off_.HC_GATE, 20, 1);
+            dbg_copy(act_off_.HC_GATE + 2048, 21, 1);
+            dbg_copy(act_off_.HC_GATE + 4096, 22, 1);
+            dbg_copy(act_off_.HC_GATE + 6144, 23, 1);
+            dbg_copy(act_off_.XB, 24, 8);
+            dbg_copy(act_off_.HC_LOW, 68, 8);
+        }
         if (L.is_ssm) {
             if (!skip_ssm) {
             if (!skip_ssm_gemm) {
@@ -648,10 +868,33 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
             gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
                  "pre gemm wo", L.fmt_wo);
         }
-        rms_q8(act_off_.X, act_off_.XB, L.ffn_norm, (uint32_t)E, act_off_.RES);
+        if (caps_.qwen4) {
+            hc_combine(act_off_.HC_INJA, act_off_.RES);
+            if (i == 0) { dbg_copy(act_off_.RES, 32, 8); dbg_copy(act_off_.HC, 40, 8);
+                          dbg_copy(act_off_.HC, 128 + 2 * 8192, 8192); }
+            zero_f(act_off_.X, (uint32_t)M * (uint32_t)E);
+            hc_mix_step(L.hcf_up_q, L.hcf_dn_q, L.fmt_hcf_up, L.fmt_hcf_dn, L.hcf_norm,
+                        act_off_.HC_INJF);
+            if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // quantized FFN activation
+                PC pc{};
+                pc.u[0] = act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)E +
+                          (uint32_t)cfg.n_expert + 64u + 28800u +
+                          2u * (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp;
+                pc.u[1] = (uint32_t)E;
+                dispatch(p_dbg_aq_, ((uint32_t)E + 255) / 256, pc, "dbg aq");
+            }
+            if (i == 0) { dbg_copy(act_off_.XB, 104, 8); dbg_copy(act_off_.XB, 128 + 3 * 8192, 2048); } // FFN mixed
+        } else {
+            rms_q8(act_off_.X, act_off_.XB, L.ffn_norm, (uint32_t)E, act_off_.RES);
+        }
         if (L.is_moe) {
             PreDispatch pd{dispatch, dispatch2, dispatch3, gemm, quantize};
             emit_pre_moe(cb, L, M, pd);
+            if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // MoE swiglu + up
+                const uint32_t na = (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp;
+                dbg_copy(act_off_.MOE_GU, 28800, na);
+                dbg_copy(act_off_.MOE_UP, 28800 + na, na);
+            }
         } else {
         gemm(L.gu_q, L.gu_s, (uint32_t)F, (uint32_t)E, act_off_.GU, (uint32_t)F, "pre gemm gate",
              L.fmt_gu);
@@ -669,9 +912,26 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
         quantize(act_off_.GU, (uint32_t)M * F);
         gemm(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.RES, (uint32_t)E, "pre gemm down",
              L.fmt_wd);
-        residual((uint32_t)E);
+        if (!caps_.qwen4) residual((uint32_t)E);
         }
-        if (act_off_.TRACE) { // per-layer X, row 0: prefill-vs-decode comparison
+        if (caps_.qwen4) hc_combine(act_off_.HC_INJF, act_off_.X);
+        if (caps_.qwen4 && i == 0) { // DEBUG: FFN block output and final residual
+            dbg_copy(act_off_.X, 48, 8);
+            dbg_copy(act_off_.HC, 56, 8);
+            dbg_copy(act_off_.HC_INJF, 64, 4);
+            dbg_copy(act_off_.HC, 128, 8192); // full HC after layer 0 (PLE input)
+            dbg_copy(act_off_.X, 128 + 3 * 8192 + 2048, 2048); // MoE block output
+        }
+        if (caps_.qwen4 && act_off_.TRACE) { // per-layer HC mean: matches llama's layer input
+            PC pc{};
+            pc.u[0] = act_off_.HC;
+            pc.u[1] = act_off_.TRACE + (uint32_t)i * (uint32_t)E;
+            pc.u[2] = (uint32_t)E;
+            pc.u[3] = (uint32_t)cfg.hc_count;
+            pc.u[4] = 1;
+            dispatch(p_hc_mean_, ((uint32_t)E + 255) / 256, pc, "pre trace hc mean");
+        }
+        if (act_off_.TRACE && getenv("AULTRAI_X_TRACE_OLD")) { // legacy per-layer X trace
             PC pc{};
             pc.u[0] = act_off_.X;
             pc.u[1] = act_off_.TRACE + (uint32_t)i * (uint32_t)E;
@@ -682,16 +942,29 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
     prof_l0 = profile_;
 
     if (with_head && !getenv("AULTRAI_SKIP_HEAD")) { // timing gate: logits stay stale,
-        // decode budget per part (docs/PERF_VS_baseline.md); output is garbage by design.
-        PC pc{};
-        pc.u[0] = act_off_.X;
-        pc.u[1] = act_off_.XB;
-        pc.u[2] = out_norm_;
-        pc.u[3] = (uint32_t)E;
-        pc.u[4] = 3; // dyn[3] = row of the last token in the chunk
-        memcpy(&pc.u[5], &cfg.rms_eps, 4);
-        dispatch(p_rms_last_, 1, pc, "pre out_norm");
-        quantize(act_off_.XB, (uint32_t)E);
+        // decode budget per part (docs/PERF_VS_LLAMA.md); output is garbage by design.
+        if (caps_.qwen4) {
+            hc_head_step();
+            PC c{};
+            c.u[0] = act_off_.XB;
+            c.u[1] = act_off_.RES;
+            c.u[2] = (uint32_t)E;
+            c.u[3] = (uint32_t)E;
+            c.u[4] = (uint32_t)M;
+            c.u[5] = 0xFFFFFFFFu; // dyn[3]
+            dispatch(p_copy_row_, ((uint32_t)E + 255) / 256, c, "pre hc head row");
+            quantize(act_off_.RES, (uint32_t)E);
+        } else {
+            PC pc{};
+            pc.u[0] = act_off_.X;
+            pc.u[1] = act_off_.XB;
+            pc.u[2] = out_norm_;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = 3; // dyn[3] = row of the last token in the chunk
+            memcpy(&pc.u[5], &cfg.rms_eps, 4);
+            dispatch(p_rms_last_, 1, pc, "pre out_norm");
+            quantize(act_off_.XB, (uint32_t)E);
+        }
         if (head_fmt_) {
             PC g{};
             g.u[0] = (uint32_t)(head_q_ / 16);

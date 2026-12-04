@@ -36,3 +36,26 @@ models/*.jns
 log/
 cache/
 tmp/
+
+# private / workspace-only data (never commit)
+*.bin
+*.pdf
+*.csv
+*.xlsx
+*.docx
+*.zip
+*.7z
+*.rar
+*.safetensors
+*.onnx
+*.pt
+*.pth
+state_*.bin
+.env
+*.local
+*.key
+*.pem
+
+bench/
+dist/
+models/

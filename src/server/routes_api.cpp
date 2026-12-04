@@ -92,7 +92,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 logi("[api] chat: prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx, req_ptr->n_predict);
                 sse(sink, "meta",
                     "{\"prompt_tokens\":" + std::to_string(ids.size()) + ",\"model\":" +
-                        jstr(app.model_name) + "}");
+                        jstr(app.current_model()) + "}");
 
                 std::vector<int32_t> out_ids;
                 std::string all, pend;
@@ -202,3 +202,4 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
 }
 
 } // namespace aul
+

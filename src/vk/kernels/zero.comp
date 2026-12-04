@@ -1,0 +1,14 @@
+#version 450
+// Fill a float range with zero (qwen4exp clears the FFN accumulator).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(push_constant) uniform PC {
+    uint off;
+    uint n;
+    uint _a, _b, _c, _d, _e, _f;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < pc.n) act[pc.off + i] = 0.0;
+}

@@ -7,7 +7,7 @@
 // attn_prefill.comp allocated shared float scores[4096] (16KB/wg), which capped
 // occupancy at ~4 wgs/CU and re-read K/V once per q head.
 // measured 2026-10-31 (Qwen3-0.6B pp4032): old kernel = 96% of prefill wall,
-// 145 t/s vs the baseline 2587 t/s. Same push-constant layout as attn_prefill.comp.
+// 145 t/s vs llama.cpp 2587 t/s. Same push-constant layout as attn_prefill.comp.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -69,7 +69,7 @@ void main() {
         qB0[j] = wide ? act[qb + dB] : 0.0;
         qB1[j] = wide ? act[qb + dB + 1u] : 0.0;
         // Learned attention sink: a virtual first key whose value is zero. It only
-        // contributes softmax mass, exactly like the baseline's attn_sinks.
+        // contributes softmax mass, exactly like llama.cpp's attn_sinks.
         const float sink = has_sink ? wf[pc.sink_off + kvh * group + j] : 0.0;
         m_[j] = has_sink ? sink : NEG_INF;
         l_[j] = has_sink ? 1.0 : 0.0;

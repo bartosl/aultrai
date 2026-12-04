@@ -10,6 +10,7 @@ VkPipeline Engine::moe_pipe_batch(uint8_t fmt) const {
         case 1: return p_gemv_q4k_moe_b_;
         case 4: return p_gemv_q6k_moe_b_;
         case 2: return p_gemv_q5k_moe_b_;      // Q5_K
+        case 13: return p_gemv_q3k_moe_b_;     // Q3_K
         case 20: return p_gemv_iq3xxs_c_moe_b_;
         case 22: return p_gemv_iq3s_c_moe_b_;
         case 7: return p_gemv_iq2xxs_moe_b_;   // IQ2_XXS native (80 B blocks)
@@ -23,6 +24,7 @@ VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
         case 1: return p_gemv_q4k_moe_;    // Q4_K
         case 4: return p_gemv_q6k_moe_;    // Q6_K
         case 2: return p_gemv_q5k_moe_;    // Q5_K
+        case 13: return p_gemv_q3k_moe_;   // Q3_K
         case 6: return p_gemv_iq3xxs_moe_; // IQ3_XXS (128 B blocks)
         case 3: return p_gemv_iq3s_moe_;   // IQ3_S   (128 B blocks)
         case 20: return p_gemv_iq3xxs_c_moe_; // IQ3_XXS compact (96 B + side)
@@ -45,6 +47,7 @@ VkPipeline Engine::gemv_pipe(uint8_t fmt) const {
         case 4: return p_gemv_q6k_;
         case 3: return p_gemv_iq3_;
         case 2: return p_gemv_q5k_;
+        case 13: return p_gemv_q3k_;
         case 1: return p_gemv_q4k_;
         default: return p_gemv_;
     }
@@ -65,6 +68,7 @@ VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
         case 5: return p_gemm_iq4xs_;
         case 3: return p_gemm_iq3_;
         case 2: return p_gemm_q5k_;
+        case 13: return p_gemm_q3k_;
         case 4: return p_gemm_q6k_;
         default: return p_gemm_q4k_;
     }
@@ -84,6 +88,8 @@ void Engine::create_pipelines() {
     p_argmax_ = vk.make_pipeline("argmax", 32);
     p_gemm_ = vk.make_pipeline("gemm_q8_0", 32);
     p_gemv_q4k_ = vk.make_pipeline("gemv_q4k", 32);
+    p_gemv_q3k_ = vk.make_pipeline("gemv_q3k", 32);
+    p_gemm_q3k_ = vk.make_pipeline("gemm_q3k", 32);
     p_gemv_q4k_m_ = vk.make_pipeline("gemv_q4k_m", 32);
     p_gemv_q6k_m_ = vk.make_pipeline("gemv_q6k_m", 32);
     p_gemv_q6k_ = vk.make_pipeline("gemv_q6k", 32);
@@ -174,6 +180,8 @@ void Engine::create_pipelines() {
         p_moe_route_ = vk.make_pipeline("moe_route", 32);
         p_moe_reduce_ = vk.make_pipeline("moe_reduce", 32);
         p_gemv_q4k_moe_b_ = vk.make_pipeline("gemv_q4k_moe_b", 32);
+        p_gemv_q3k_moe_ = vk.make_pipeline("gemv_q3k_moe", 32);
+        p_gemv_q3k_moe_b_ = vk.make_pipeline("gemv_q3k_moe_b", 32);
         p_gemv_q5k_moe_ = vk.make_pipeline("gemv_q5k_moe", 32);
         p_gemv_q6k_moe_b_ = vk.make_pipeline("gemv_q6k_moe_b", 32);
         p_gemv_q5k_moe_b_ = vk.make_pipeline("gemv_q5k_moe_b", 32);
@@ -186,6 +194,8 @@ void Engine::create_pipelines() {
         p_gemm_q6k_ = vk.make_pipeline("gemm_q6k", 32);
         p_gemm_iq2xxs_moe_g_ = vk.make_pipeline("gemm_iq2xxs_moe_g", 32);
         p_gemm_q4k_moe_g_ = vk.make_pipeline("gemm_q4k_moe_g", 32);
+        p_gemm_q3k_moe_g_ = vk.make_pipeline("gemm_q3k_moe_g", 32);
+        p_gemm_q5k_moe_g_ = vk.make_pipeline("gemm_q5k_moe_g", 32);
         if (coopmat_) p_moe_q4k_cm_ = vk.make_pipeline("moe_gemm_q4k_cm", 32);
         if (coopmat_) p_moe_q6k_cm_ = vk.make_pipeline("moe_gemm_q6k_cm", 32);
         // skew-split (z-dim chunks of 16 entries): default ON since 2026-10-31 —
@@ -258,6 +268,18 @@ void Engine::create_pipelines() {
         p_ssm_norm_ = vk.make_pipeline("ssm_norm", 32);
     }
     if (caps_.shortconv) p_shortconv_ = vk.make_pipeline("shortconv", 32);
+    p_hc_init_ = vk.make_pipeline("hc_init", 32);
+    p_hc_act_ = vk.make_pipeline("hc_act", 32);
+    p_hc_mix_ = vk.make_pipeline("hc_mix", 32);
+    p_hc_combine_ = vk.make_pipeline("hc_combine", 32);
+    p_hc_mean_ = vk.make_pipeline("hc_mean", 32);
+    p_dbg_aq_ = vk.make_pipeline("dbg_aq", 32);
+    p_zero_ = vk.make_pipeline("zero", 32);
+    p_copy_row_ = vk.make_pipeline("copy_row", 32);
+    p_ple_gate_ = vk.make_pipeline("ple_gate", 32);
+    p_ple_conv_ = vk.make_pipeline("ple_conv", 32);
+    p_ple_hist_ = vk.make_pipeline("ple_hist", 32);
+    p_ple_apply_ = vk.make_pipeline("ple_apply", 32);
 }
 
 } // namespace aul

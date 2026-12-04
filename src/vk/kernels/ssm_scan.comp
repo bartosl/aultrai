@@ -31,7 +31,7 @@ float reduce32(float v) {
     return v;
 }
 
-// qwen3next repeats the n_k_heads q/k heads up to n_v_heads in the baseline:
+// qwen3next repeats the n_k_heads q/k heads up to n_v_heads in llama.cpp:
 //   v-head v = (v / rep) * rep + j  ->  k-head = v / rep
 // other hybrid archs (qwen35) cycle them: k-head = v % nk.
 
@@ -62,7 +62,7 @@ void main() {
     if (col >= pc.hd) return;
 
     uint hd = pc.hd;
-    // qwen3next repeats the n_k_heads q/k heads up to n_v_heads in the baseline:
+    // qwen3next repeats the n_k_heads q/k heads up to n_v_heads in llama.cpp:
     //   v-head v = (v / rep) * rep + j  ->  k-head = v / rep
     // other hybrid archs (qwen35) cycle them: k-head = v % nk.
     uint nkv = pc.nk & 0xFFFFu;

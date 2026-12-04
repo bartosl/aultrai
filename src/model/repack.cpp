@@ -56,7 +56,7 @@ void Engine::repack_weights() {
     };
 
     // Reorder Q8_0 rows of an already-stored tensor (used for qwen3next's ssm_ba,
-    // which the baseline stores interleaved per key head).
+    // which llama.cpp stores interleaved per key head).
     auto permute_q8_rows = [&](uint64_t qoff, uint64_t soff, uint32_t cols, uint32_t rows,
                                const std::function<uint32_t(uint32_t)>& map) {
         const uint32_t blocks = cols / 32u;
@@ -85,6 +85,18 @@ void Engine::repack_weights() {
                  (unsigned long long)t->n_elements);
         off = (uint32_t)wfcur;
         memcpy(wf + wfcur, gguf.tensor_data(*t), (size_t)count * 4);
+        wfcur += (uint64_t)count;
+    };
+    auto copy_f16 = [&](const std::string& name, uint32_t& off, int count) {
+        const GGUFTensor* t = gguf.find(name);
+        if (!t) fail("Missing tensor %s", name.c_str());
+        if ((int)t->n_elements != count)
+            fail("Tensor %s: expected %d values, got %llu", name.c_str(), count,
+                 (unsigned long long)t->n_elements);
+        if (t->type != 1) fail("Tensor %s: expected F16", name.c_str());
+        off = (uint32_t)wfcur;
+        const uint16_t* h = (const uint16_t*)gguf.tensor_data(*t);
+        for (int i = 0; i < count; i++) wf[wfcur + (uint64_t)i] = half_to_float(h[i]);
         wfcur += (uint64_t)count;
     };
 
@@ -202,8 +214,13 @@ void Engine::repack_weights() {
                 append_q8(p + "ssm_beta.weight", L.be_q, L.be_s, &L.fmt_be, true);
             }
             append_q8(p + "ssm_out.weight", L.so_q, L.so_s, &L.fmt_so, fq8(p + "ssm_out.weight"));
-            copy_float(p + "attn_norm.weight", L.attn_norm, E);
-            copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+            if (caps_.qwen4) {
+                copy_float(p + "hc_attn_norm.weight", L.hca_norm, E * cfg.hc_count);
+                copy_float(p + "hc_ffn_norm.weight", L.hcf_norm, E * cfg.hc_count);
+            } else {
+                copy_float(p + "attn_norm.weight", L.attn_norm, E);
+                copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+            }
             copy_float(p + "ssm_norm.weight", L.ssm_norm, cfg.ssm_state);
             copy_float(p + "ssm_a", L.ssm_a, cfg.ssm_dt_rank);
             if (gguf.find(p + "ssm_dt.bias"))
@@ -241,16 +258,36 @@ void Engine::repack_weights() {
                 append_q8(p + "attn_output.weight", L.wo_q, L.wo_s, &L.fmt_wo,
                           !caps_.q6k_gemm && wo && wo->type == 14);
             }
-            copy_float(p + "attn_norm.weight", L.attn_norm, E);
-            // qwen3 names the pre-FFN norm `ffn_norm`, qwen35 names it `post_attention_norm`
-            if (gguf.find(p + "ffn_norm.weight"))
-                copy_float(p + "ffn_norm.weight", L.ffn_norm, E);
-            else
-                copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+            if (caps_.qwen4) {
+                copy_float(p + "hc_attn_norm.weight", L.hca_norm, E * cfg.hc_count);
+                copy_float(p + "hc_ffn_norm.weight", L.hcf_norm, E * cfg.hc_count);
+            } else {
+                copy_float(p + "attn_norm.weight", L.attn_norm, E);
+                // qwen3 names the pre-FFN norm `ffn_norm`, qwen35 names it `post_attention_norm`
+                if (gguf.find(p + "ffn_norm.weight"))
+                    copy_float(p + "ffn_norm.weight", L.ffn_norm, E);
+                else
+                    copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
+            }
             copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
             copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
             if (gguf.find(p + "attn_sinks.weight"))
                 copy_float(p + "attn_sinks.weight", L.attn_sinks, cfg.n_heads);
+        }
+        if (caps_.qwen4) {
+            append_q8(p + "hc_attn_up.weight", L.hca_up_q, L.hca_up_s, &L.fmt_hca_up);
+            append_q8(p + "hc_attn_down_inject.weight", L.hca_dn_q, L.hca_dn_s, &L.fmt_hca_dn);
+            append_q8(p + "hc_ffn_up.weight", L.hcf_up_q, L.hcf_up_s, &L.fmt_hcf_up);
+            append_q8(p + "hc_ffn_down_inject.weight", L.hcf_dn_q, L.hcf_dn_s, &L.fmt_hcf_dn);
+            if (i == cfg.ple_layer) {
+                append_q8(p + "ple_key.weight", L.ple_key_q, L.ple_key_s, &L.fmt_ple_key);
+                append_q8(p + "ple_value.weight", L.ple_value_q, L.ple_value_s, &L.fmt_ple_value);
+                copy_float(p + "ple_norm_key.weight", L.ple_norm_key, E * cfg.hc_count);
+                copy_float(p + "ple_norm_query.weight", L.ple_norm_query, E * cfg.hc_count);
+                copy_float(p + "ple_norm_conv.weight", L.ple_norm_conv, E * cfg.hc_count);
+                copy_f16(p + "ple_conv1d.weight", L.ple_conv_w,
+                         cfg.ple_conv * cfg.hc_count * E);
+            }
         }
         if (L.is_moe) {
             append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
@@ -387,13 +424,20 @@ void Engine::repack_weights() {
         head_s_ = emb_s_;
     }
     {
-        // LFM2 calls the final norm `token_embd_norm`; every other arch uses
-        // `output_norm`.
-        const GGUFTensor* t = gguf.find("output_norm.weight");
-        if (!t) t = gguf.find("token_embd_norm.weight");
-        if (!t) fail("Missing tensor output_norm.weight");
-        memcpy(wf + out_norm_, gguf.tensor_data(*t), (size_t)E * 4);
-        wfcur += (uint64_t)E;
+        // qwen4exp has no output_norm: the final hyper-connection mixer carries it.
+        if (caps_.qwen4) {
+            copy_float("output_hc_norm.weight", ohc_norm_, E * cfg.hc_count);
+            append_q8("output_hc_up.weight", ohc_up_q_, ohc_up_s_, &fmt_ohc_up_);
+            append_q8("output_hc_down.weight", ohc_dn_q_, ohc_dn_s_, &fmt_ohc_dn_);
+        } else {
+            // LFM2 calls the final norm `token_embd_norm`; every other arch uses
+            // `output_norm`.
+            const GGUFTensor* t = gguf.find("output_norm.weight");
+            if (!t) t = gguf.find("token_embd_norm.weight");
+            if (!t) fail("Missing tensor output_norm.weight");
+            memcpy(wf + out_norm_, gguf.tensor_data(*t), (size_t)E * 4);
+            wfcur += (uint64_t)E;
+        }
     }
     (void)E;
     wq_flush();

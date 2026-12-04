@@ -239,10 +239,11 @@ Details and tunables: [docs/BIG_MODELS.md](docs/BIG_MODELS.md).
 | Qwen3-Next | `qwen3next` | hybrid SSM + attention |
 | Qwen3.5 | `qwen35` | SSM layers, partial support |
 | Qwen3.5 MoE | `qwen35moe` | hybrid, separate alpha/beta |
+| Qwen3.8-Flash-Next | `qwen4exp` | hybrid GDN + full attention, 4 hyper-connection streams, PLE n-gram embeddings, 256-expert MoE |
 | LFM2.5 | `lfm2moe` | shortconv + attention |
 | Flint-style | `flint` | dense + 256-expert MoE |
 
-Quantization: Q8_0, Q4_K/Q6_K family, IQ1/IQ2/IQ3 variants, F16.
+Quantization: Q8_0, Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
 Run `aultrai.exe --info --model file.gguf` to see what the engine read before
 any weights are allocated. More in [models/README.md](models/README.md).
 

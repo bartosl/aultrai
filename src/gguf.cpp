@@ -100,6 +100,26 @@ const GGUFTensor* GGUF::find(const std::string& name) const {
     return &tensors[it->second];
 }
 
+const GGUFTensor* GGUF::add_row_alias(const std::string& src, const std::string& alias,
+                                      uint64_t row_start, uint64_t rows) {
+    if (find(alias)) return find(alias);
+    const GGUFTensor* s = find(src);
+    if (!s || s->ne.size() < 2) return nullptr;
+    const size_t be = ggml_type_block_elems(s->type);
+    const size_t bb = ggml_type_block_bytes(s->type);
+    if (!be || !bb || (s->ne[0] % be) || row_start + rows > s->ne[1]) return nullptr;
+    const uint64_t row_bytes = (s->ne[0] / be) * bb;
+    GGUFTensor t = *s;
+    t.name = alias;
+    t.offset = s->offset + row_start * row_bytes;
+    t.ne[1] = rows;
+    t.n_elements = s->ne[0] * rows;
+    t.nbytes = rows * row_bytes;
+    tensors.push_back(std::move(t));
+    index_[alias] = tensors.size() - 1;
+    return &tensors.back();
+}
+
 GGUF::~GGUF() { close(); }
 
 void GGUF::close() {
@@ -221,7 +241,7 @@ void GGUF::open(const std::string& path_in, bool quiet) {
     }
 
     alignment = (uint64_t)get<int64_t>("general.alignment", 32);
-    // the baseline writes split models as -00001-of-0000N.gguf; this engine reads a
+    // llama.cpp writes split models as -00001-of-0000N.gguf; this engine reads a
     // single file, so fail early with an actionable message instead of loading
     // the first shard and producing garbage.
     const int64_t split_count = get<int64_t>("split.count", 1);
@@ -244,8 +264,13 @@ void GGUF::open(const std::string& path_in, bool quiet) {
         t.n_elements = elems;
         size_t be = ggml_type_block_elems(t.type);
         size_t bb = ggml_type_block_bytes(t.type);
-        if (be == 0) fail("GGUF: unsupported tensor type %u (%s) in %s", t.type,
-                          ggml_type_name(t.type), t.name.c_str());
+        if (be == 0) {
+            char msg[512];
+            snprintf(msg, sizeof msg, "GGUF: unsupported tensor type %u (%s) in %s", t.type,
+                     ggml_type_name(t.type), t.name.c_str());
+            if (quiet) throw std::runtime_error(msg);
+            fail("%s", msg);
+        }
         t.nbytes = (elems / be) * bb;
         index_[t.name] = tensors.size();
         tensors.push_back(std::move(t));

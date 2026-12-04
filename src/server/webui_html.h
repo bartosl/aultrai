@@ -146,7 +146,7 @@ body.no-anim #bg,body.no-anim::before,body.no-anim::after{display:none}
 .side-foot{display:flex;align-items:center;gap:8px;padding:12px 6px 2px;border-top:1px solid var(--line);margin-top:8px}
 .status-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(23,178,106,.14)}
 .status-dot.bad{background:var(--danger);box-shadow:0 0 0 3px rgba(239,91,107,.14)}
-.side-model{flex:1;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-model{flex:1;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .icon-btn{border:0;background:#eef2f7;color:var(--ink-2);width:30px;height:30px;border-radius:10px;cursor:pointer;font-size:15px}
 .icon-btn:hover{background:#e3e9f2}
 #menu{display:none}
@@ -242,6 +242,59 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .sheet-actions button{border:0;border-radius:11px;padding:10px 16px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
 .sheet-actions .ghost{background:#f2f3fb;color:var(--ink-2)}
 
+/* ---------------- models / connection ---------------- */
+.chip.clickable{cursor:pointer}
+.chip.clickable:hover{filter:brightness(1.06)}
+.wide-btn{width:100%;margin:-2px 0 12px;border:1px solid var(--line-2);border-radius:11px;padding:10px 12px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
+.wide-btn:hover{border-color:var(--accent);color:var(--accent)}
+.sheet.wide{width:min(860px,96vw);max-height:92vh;overflow:auto}
+.models-dir-row{display:flex;gap:10px;align-items:flex-start}
+.models-dir-row .grow{flex:1}
+.models-dir-row .ghost{align-self:center;border:0;border-radius:11px;padding:10px 14px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
+.models-dir-row .ghost:hover{background:var(--line)}
+.model-list{display:flex;flex-direction:column;gap:8px;max-height:38vh;overflow:auto;padding:6px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2)}
+.model-card{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:10px 12px;cursor:pointer;color:var(--ink);font:inherit}
+.model-card:hover{border-color:var(--line-2)}
+.model-card.selected{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,129,247,.14)}
+.model-card .mc-main{flex:1;min-width:0}
+.model-card .mc-name{font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-card .mc-meta{font-size:11.5px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-card .mc-reason{font-size:11px;color:var(--danger);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.badge{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:3px 7px;border-radius:999px;background:var(--panel-2);color:var(--muted);white-space:nowrap}
+.badge.ok{background:rgba(23,178,106,.14);color:var(--ok)}
+.badge.bad{background:rgba(239,91,107,.14);color:var(--danger)}
+.badge.active{background:rgba(47,129,247,.16);color:var(--accent)}
+.muted-note{font-size:12px;color:var(--muted);padding:8px 2px 0;min-height:18px}
+.loader{margin:14px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2)}
+.loader[hidden]{display:none}
+.loader-head{display:flex;justify-content:space-between;gap:12px;font-size:12.5px}
+.loader-title{font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loader-time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.loader-bar{height:8px;margin:9px 0 6px;border-radius:999px;background:var(--line);overflow:hidden}
+.loader-bar i{display:block;width:36%;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent-2));animation:loadslide 1.15s ease-in-out infinite}
+@keyframes loadslide{0%{transform:translateX(-110%)}100%{transform:translateX(320%)}}
+.loader-phase{font-size:11.5px;color:var(--muted)}
+.load-banner{display:flex;align-items:center;gap:12px;margin:10px 18px 0;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2)}
+.load-banner[hidden]{display:none}
+.lb-spin{width:18px;height:18px;border-radius:50%;border:2px solid var(--line-2);border-top-color:var(--accent);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.lb-body{flex:1;min-width:0}
+.lb-title{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-bar{height:5px;margin-top:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.lb-bar i{display:block;width:36%;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2));animation:loadslide 1.15s ease-in-out infinite}
+.conn{margin-top:16px;padding-top:4px;border-top:1px solid var(--line)}
+.conn-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.copy-row{display:flex;gap:8px}
+.copy-row input{flex:1;min-width:0}
+.copy-row .copy{border:1px solid var(--line-2);border-radius:11px;padding:0 12px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer;white-space:nowrap}
+.copy-row .copy:hover{border-color:var(--accent);color:var(--accent)}
+.snippet{margin-top:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);overflow:hidden}
+.snippet summary{cursor:pointer;padding:9px 12px;font-size:12.5px;font-weight:600;color:var(--ink-2);user-select:none}
+.snippet pre{margin:0;padding:0 12px 12px;overflow:auto;font:11.5px/1.55 var(--mono);color:var(--ink-2);white-space:pre-wrap}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;z-index:40;max-width:min(560px,92vw);padding:10px 16px;border-radius:12px;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;box-shadow:var(--shadow);transition:opacity .18s,transform .18s}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+@media (max-width:700px){.conn-grid{grid-template-columns:1fr}.models-dir-row{flex-wrap:wrap}.models-dir-row .ghost{width:100%}}
+
 @media (max-width:900px){
   .app{padding:8px;gap:8px}
   .side{position:fixed;left:8px;top:8px;bottom:8px;z-index:10;transform:translateX(-110%);transition:transform .2s}
@@ -288,7 +341,8 @@ body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
 body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
-body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
+)HTML"
+R"HTML(body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
 body.dark .think{background:#0d131a;border-color:#1b222b}
 body.dark .think pre{color:#9aa7b5}
 body.dark .sheet{background:#0f151c}
@@ -356,8 +410,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
 
     <button id="newchat" class="new">
-)HTML"
-R"HTML(      <span class="plus">+</span> Nová konverzácia
+      <span class="plus">+</span> Nová konverzácia
     </button>
 
     <div class="search-wrap">
@@ -377,13 +430,22 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
     <header class="top">
       <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
       <div class="crumb">
-        <span class="chip" id="modelName">—</span>
-        <span class="chip ghost" id="ctxChip">ctx —</span>
+        <span class="chip clickable" id="modelName" title="Models">-</span>
+        <span class="chip ghost" id="ctxChip">ctx -</span>
       </div>
+      <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
       <button id="lang" class="chip" title="Language">EN</button>
       <div class="spacer"></div>
       <div class="metrics" id="metrics">—</div>
     </header>
+
+    <div class="load-banner" id="loadBanner" hidden>
+      <div class="lb-spin"></div>
+      <div class="lb-body">
+        <div class="lb-title" id="loadBannerText">Loading model…</div>
+        <div class="lb-bar"><i></i></div>
+      </div>
+    </div>
 
     <main class="chat" id="chat"></main>
 
@@ -423,13 +485,7 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
       <input id="api" type="text" placeholder="http://127.0.0.1:1234">
     </label>
 
-    <label class="field">
-      <span data-i18n="model">model</span>
-      <select id="modelSel"></select>
-    </label>
-    <div class="sheet-actions" style="margin:-6px 0 12px">
-      <button class="ghost" id="loadModel" data-i18n="load">Načítať model</button>
-    </div>
+    <button class="ghost wide-btn" id="openModels" data-i18n="manageModels">Manage models</button>
 
     <div class="grid">
       <label class="field"><span>temperature</span><input id="temp" type="number" step="0.05" value="0.7"></label>
@@ -458,6 +514,77 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
   </div>
 </div>
 
+<div class="modal" id="modelsModal">
+  <div class="sheet wide">
+    <div class="sheet-head">
+      <div>
+        <h2 data-i18n="modelsTitle">Models</h2>
+        <p data-i18n="modelsNote">Pick a GGUF file on this machine and load it into the engine.</p>
+      </div>
+      <button class="icon-btn" id="closeModels">x</button>
+    </div>
+
+    <div class="models-dir-row">
+      <label class="field grow">
+        <span data-i18n="modelsDir">Models folder</span>
+        <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
+      </label>
+      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+    </div>
+
+    <div class="model-list" id="modelList"></div>
+    <div class="muted-note" id="modelHint"></div>
+
+    <div class="loader" id="loader" hidden>
+      <div class="loader-head">
+        <span class="loader-title" id="loaderTitle">Loading model…</span>
+        <span class="loader-time" id="loaderTime"></span>
+      </div>
+      <div class="loader-bar"><i></i></div>
+      <div class="loader-phase" id="loaderPhase"></div>
+    </div>
+
+    <div class="sheet-actions">
+      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
+      <button id="loadModel" data-i18n="load">Load model</button>
+    </div>
+
+    <div class="conn">
+      <div class="tools-head">
+        <b data-i18n="connectTitle">Use it from your editor</b>
+        <span data-i18n="connectNote">OpenAI-compatible API. No API key required.</span>
+      </div>
+      <div class="conn-grid">
+        <label class="field"><span data-i18n="baseUrl">Base URL</span>
+          <div class="copy-row"><input id="connBase" readonly><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
+        </label>
+        <label class="field"><span data-i18n="modelId">Model</span>
+          <div class="copy-row"><input id="connModel" readonly><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
+        </label>
+        <label class="field"><span data-i18n="apiKey">API key</span>
+          <div class="copy-row"><input id="connKey" readonly value="not-needed"><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
+        </label>
+        <label class="field"><span data-i18n="context">Context</span><input id="connCtx" readonly></label>
+      </div>
+)HTML"
+R"HTML(      <details class="snippet" open>
+        <summary data-i18n="snippetContinue">Continue (VS Code / JetBrains)</summary>
+        <pre><code id="snipContinue"></code></pre>
+      </details>
+      <details class="snippet">
+        <summary data-i18n="snippetCline">Cline / Roo Code / OpenAI-compatible</summary>
+        <pre><code id="snipCline"></code></pre>
+      </details>
+      <details class="snippet">
+        <summary data-i18n="snippetCurl">cURL / OpenAI SDK</summary>
+        <pre><code id="snipCurl"></code></pre>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
 <div class="drop-overlay" id="dropOverlay"><div class="dov-inner">Pusti súbory sem<br><span>priložia sa k správe</span></div></div>
 
 <input type="file" id="file" accept="image/*,.pdf,.txt,.md,.json,.csv,.log" multiple hidden>
@@ -476,6 +603,7 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
       : 'http://127.0.0.1:1234',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120,
     nothink: false, raw: false, lang: 'en', anim: true, theme: 'dark',
+    modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
 
@@ -489,7 +617,24 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
       attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
-      delConfirm: 'Click again to delete', noResults: 'No matching conversations'
+      delConfirm: 'Click again to delete', noResults: 'No matching conversations',
+      modelsShort: 'Models', modelsTitle: 'Models',
+      modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
+      modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
+      manageModels: 'Manage models',
+      loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
+      noModels: 'No .gguf files found in this folder. Point the folder above at your models.',
+      active: 'active', unsupported: 'unsupported',
+      connectTitle: 'Use it from your editor',
+      connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
+      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
+      copy: 'Copy', copied: 'Copied',
+      snippetContinue: 'Continue (VS Code / JetBrains)',
+      snippetCline: 'Cline / Roo Code / OpenAI-compatible',
+      snippetCurl: 'cURL / OpenAI SDK',
+      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
+      phaseGraphs: 'Building Vulkan graphs...', phaseWarm: 'Warming up...', phaseAlmost: 'Almost there...',
+      loadingBanner: 'Loading'
     },
     sk: {
       new: 'Nová konverzácia', ph: 'Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok',
@@ -500,7 +645,24 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
       attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
-      delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie'
+      delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
+      modelsShort: 'Modely', modelsTitle: 'Modely',
+      modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
+      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
+      manageModels: 'Spravovať modely',
+      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
+      active: 'aktívny', unsupported: 'nepodporovaný',
+      connectTitle: 'Použitie z editora',
+      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
+      baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
+      copy: 'Kopírovať', copied: 'Skopírované',
+      snippetContinue: 'Continue (VS Code / JetBrains)',
+      snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
+      snippetCurl: 'cURL / OpenAI SDK',
+      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
+      phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
+      loadingBanner: 'Načítavam'
     }
   };
   const L = () => I18N[settings.lang] || I18N.en;
@@ -555,7 +717,9 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
-  let ctxLimit = 8192, modelId = '';
+  let ctxLimit = 8192, modelId = '', modelPath = '';
+  let models = [], modelsDir = '', selectedPath = '';
+  let loadInfo = null, loading = false;
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -626,8 +790,7 @@ R"HTML(      <span class="plus">+</span> Nová konverzácia
 
     if (!shown.length) {
       if (q) {
-)HTML"
-R"HTML(        const empty = document.createElement('div');
+        const empty = document.createElement('div');
         empty.className = 'list-empty';
         empty.textContent = L().noResults;
         box.appendChild(empty);
@@ -657,7 +820,8 @@ R"HTML(        const empty = document.createElement('div');
       t.className = 't';
       t.textContent = chatLabel(c);
 
-      // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
+)HTML"
+R"HTML(      // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'del';
@@ -746,24 +910,237 @@ R"HTML(        const empty = document.createElement('div');
   }
 
   /* ---------------------------------------------------------------- models */
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  function toast(msg, bad) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('bad', !!bad);
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  async function getInfo() {
+    const r = await fetch(settings.api + '/api/info', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  }
+
+  function applyInfo(j) {
+    if (!j) return;
+    modelId = j.model || modelId;
+    modelPath = j.model_path || modelPath;
+    if (j.ctx) ctxLimit = j.ctx;
+    if (j.models_dir) modelsDir = j.models_dir;
+    $('#modelName').textContent = j.model || 'no model';
+    $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
+    $('#sideModel').textContent = j.model || 'no model';
+    $('#dot').classList.remove('bad');
+    updateLoadBanner(j.load);
+    if ($('#modelsModal').classList.contains('open')) syncConn(j);
+  }
+
   async function loadModels() {
     try {
-      const r = await fetch(settings.api + '/api/models');
-      const j = await r.json();
-      modelId = j.current || '';
-      if (j.ctx) ctxLimit = j.ctx;
-      $('#modelName').textContent = j.current || 'no model';
-      $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
-      $('#sideModel').textContent = j.current || 'no model';
-      $('#dot').classList.remove('bad');
-      const cur = (j.models || []).find(m => m.name === j.current);
-      if (cur && cur.reason) $('#modelName').textContent += ' · ' + cur.reason;
+      applyInfo(await getInfo());
     } catch (e) {
       $('#dot').classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
-      $('#modelName').textContent = '—';
+      $('#modelName').textContent = '-';
     }
   }
+
+  function setLoading(on, target) {
+    loading = !!on;
+    const banner = $('#loadBanner'), loader = $('#loader');
+    if (banner) banner.hidden = !on;
+    if (loader) loader.hidden = !on;
+    if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
+    if ($('#scanModels')) $('#scanModels').disabled = on;
+    document.body.classList.toggle('model-loading', on);
+    if (on) {
+      const t = L();
+      const label = target || modelId || '';
+      if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label;
+      if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
+      if ($('#loaderTime')) $('#loaderTime').textContent = '';
+      if ($('#loaderPhase')) $('#loaderPhase').textContent = t.phaseRead;
+      if ($('#sideModel')) $('#sideModel').textContent = t.loadingModel + ' ' + label;
+    }
+  }
+
+  function phaseFor(ms) {
+    const t = L(), s = (ms || 0) / 1000;
+    if (s < 5) return t.phaseRead;
+    if (s < 18) return t.phaseWeights;
+    if (s < 32) return t.phaseGraphs;
+    if (s < 60) return t.phaseWarm;
+    return t.phaseAlmost;
+  }
+
+  function updateLoadBanner(st) {
+    if (!st) return;
+    loadInfo = st;
+    const on = st.state === 'loading';
+    if (!on) {
+      if (loading) setLoading(false);
+      else {
+        if ($('#loadBanner')) $('#loadBanner').hidden = true;
+        if ($('#loader')) $('#loader').hidden = true;
+      }
+      return;
+    }
+    loading = true;
+    const t = L();
+    const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+    const label = st.target || '';
+    if ($('#loadBanner')) $('#loadBanner').hidden = false;
+    if ($('#loader')) $('#loader').hidden = false;
+    if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label + ' · ' + secs + ' ' + t.seconds;
+    if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
+    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
+    if ($('#loaderPhase')) $('#loaderPhase').textContent = phaseFor(st.elapsed_ms || 0);
+    $('#modelName').textContent = t.loadingModel + '…';
+    $('#sideModel').textContent = t.loadingModel + ' ' + label;
+    if ($('#loadModel')) $('#loadModel').disabled = true;
+    if ($('#scanModels')) $('#scanModels').disabled = true;
+  }
+
+  async function startLoad(path, wantCtx) {
+    if (!path || loading) return false;
+    setLoading(true, path.split(/[\\/]/).pop());
+    try {
+      const r = await fetch(settings.api + '/api/load', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        setLoading(false);
+        toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
+        await loadModels();
+        return false;
+      }
+      for (;;) {
+        await sleep(700);
+        let info;
+        try { info = await getInfo(); } catch { continue; }
+        applyInfo(info);
+        if (!info.load || info.load.state !== 'loading') {
+          setLoading(false);
+          const failed = !!(info.load && info.load.state === 'error');
+          if (failed) toast(L().loadFailed + ' ' + (info.load.error || ''), true);
+          else toast(L().modelReady);
+          await loadModels();
+          if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
+          return !failed;
+        }
+      }
+    } catch (e) {
+      setLoading(false);
+      toast(L().loadFailed + ' ' + e.message, true);
+      await loadModels();
+      return false;
+    }
+  }
+
+  async function fetchModels(dir) {
+    try {
+      const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
+      const r = await fetch(settings.api + '/api/models' + q, { cache: 'no-store' });
+      const j = await r.json();
+      models = j.models || [];
+      modelsDir = j.dir || dir || modelsDir;
+      if (j.current) modelId = j.current;
+      if (j.current_path) modelPath = j.current_path;
+      if (j.ctx) ctxLimit = j.ctx;
+      const cur = models.find(m => m.name === modelId);
+      if (!selectedPath || !models.some(m => m.path === selectedPath))
+        selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
+      renderModels();
+      syncConn();
+      return j;
+    } catch (e) {
+      models = [];
+      renderModels(true);
+      return null;
+    }
+  }
+
+  function renderModels(err) {
+    const box = $('#modelList');
+    if (!box) return;
+    const t = L();
+    if (err) { box.innerHTML = '<div class="muted-note">' + esc(t.serverDown) + '</div>'; return; }
+    if (!models.length) { box.innerHTML = '<div class="muted-note">' + esc(t.noModels) + '</div>'; return; }
+    const sorted = models.slice().sort((a, b) =>
+      (Number(b.loaded) - Number(a.loaded)) ||
+      (Number(b.supported) - Number(a.supported)) ||
+      String(a.name).localeCompare(String(b.name)));
+    box.innerHTML = sorted.map(m => {
+      const sel = m.path === selectedPath ? ' selected' : '';
+      const badges = [];
+      if (m.loaded) badges.push('<span class="badge active">' + esc(t.active) + '</span>');
+      if (!m.supported) badges.push('<span class="badge bad">' + esc(t.unsupported) + '</span>');
+      const meta = [m.arch, m.quant, (m.gb || 0).toFixed(2) + ' GB'].filter(Boolean).join(' · ');
+      return '<button class="model-card' + sel + '" data-path="' + esc(m.path || '') + '">' +
+        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
+)HTML"
+R"HTML(        '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' + esc(m.mix) : '') + '</div>' +
+        (m.reason ? '<div class="mc-reason">' + esc(m.reason) + '</div>' : '') +
+        '</div><div class="mc-badges">' + badges.join(' ') + '</div></button>';
+    }).join('');
+    const hint = $('#modelHint');
+    if (hint) hint.textContent = '';
+    box.querySelectorAll('.model-card').forEach(el => {
+      el.onclick = () => {
+        selectedPath = el.dataset.path || '';
+        box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
+        const m = models.find(x => x.path === selectedPath);
+        if ($('#loadModel')) $('#loadModel').disabled = loading || !m || !m.supported;
+        if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
+      };
+      el.ondblclick = () => {
+        const m = models.find(x => x.path === el.dataset.path);
+        if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
+      };
+    });
+    const cur = models.find(m => m.path === selectedPath);
+    if ($('#loadModel')) $('#loadModel').disabled = loading || !cur || !cur.supported;
+  }
+
+  function syncConn(info) {
+    const j = info || {};
+    const root = (settings.api || j.root_url || '').replace(/\/+$/, '').replace(/\/v1$/, '');
+    const base = root ? root + '/v1' : (j.base_url || '');
+    const model = j.model || modelId || '';
+    const ctx = j.ctx || ctxLimit || 0;
+    if ($('#connBase')) $('#connBase').value = base;
+    if ($('#connModel')) $('#connModel').value = model;
+    if ($('#connCtx')) $('#connCtx').value = ctx ? String(ctx) : '-';
+    if ($('#snipContinue')) $('#snipContinue').textContent =
+      'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
+      '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
+      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
+      '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 8192);
+    if ($('#snipCline')) $('#snipCline').textContent =
+      'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
+    if ($('#snipCurl')) $('#snipCurl').textContent =
+      'curl ' + base + '/chat/completions \\\n  -H "Content-Type: application/json" \\\n' +
+      '  -d \'{"model":"' + model + '","messages":[{"role":"user","content":"Hello"}]}\'';
+  }
+
+  function openModels() {
+    const inp = $('#modelsDir');
+    if (inp) inp.value = settings.modelsDir || modelsDir || '';
+    $('#modal').classList.remove('open');
+    $('#modelsModal').classList.add('open');
+    fetchModels(inp ? inp.value : '');
+    updateLoadBanner(loadInfo);
+  }
+
 
   async function pollMetrics() {
     try {
@@ -856,37 +1233,25 @@ R"HTML(        const empty = document.createElement('div');
   }
 
   async function growCtx() {
-    const next = Math.min(262144, Math.max(16384, ctxLimit * 2));
+    if (loading) return;
+    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
-    btn.textContent = 'nacitavam ' + Math.round(next / 1024) + 'k…';
-    let ok = false;
-    try {
-      const r = await fetch(settings.api + '/api/load', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: modelId, ctx: next })
-      });
-      const j = await r.json();
-      if (j.ok) {
-        ctxLimit = j.ctx || next;
-        ok = true;
-        $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
-        showCtxBar(false);
-      } else {
-        btn.textContent = 'zlyhalo: ' + (j.error || '');
-      }
-    } catch (e) {
-      btn.textContent = 'zlyhalo';
-    }
+    btn.textContent = L().loadingModel + '…';
+    const path = modelPath || ((models.find(m => m.name === modelId) || {}).path || '');
+    const ok = await startLoad(path, next);
     btn.disabled = false;
-    if (ok) btn.textContent = label;
+    btn.textContent = label;
+    if (ok) {
+      showCtxBar(false);
+      toast(L().modelReady);
+    }
   }
   async function compactChat() {
     const c = current();
     if (!c || !c.msgs.length) return;
-)HTML"
-R"HTML(    const txt = c.msgs.map(m => (m.role === 'user' ? 'Pouzivatel: ' : 'Asistent: ') +
+    const txt = c.msgs.map(m => (m.role === 'user' ? 'Pouzivatel: ' : 'Asistent: ') +
       ((m.content || '') + (m.reasoning ? ' (' + m.reasoning + ')' : ''))).join('\n').slice(-14000);
     const btn = $('#ctxCompact');
     btn.disabled = true;
@@ -975,7 +1340,8 @@ R"HTML(    const txt = c.msgs.map(m => (m.role === 'user' ? 'Pouzivatel: ' : 'As
   }
 
   // A tool result (a whole web page) must not be poured into the context: it is
-  // condensed into a short summary first. The full text stays in the trace panel.
+)HTML"
+R"HTML(  // condensed into a short summary first. The full text stays in the trace panel.
   async function condenseToolResult(name, text) {
     if (!text || text.length < 1200) return text;
     try {
@@ -1125,8 +1491,7 @@ R"HTML(    const txt = c.msgs.map(m => (m.role === 'user' ? 'Pouzivatel: ' : 'As
       buf += dec.decode(value, { stream: true });
       let i;
       while ((i = buf.indexOf('\n\n')) >= 0) {
-)HTML"
-R"HTML(        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
         let ev = 'message', data = '';
         for (const line of block.split('\n')) {
           if (line.startsWith('event:')) ev = line.slice(6).trim();
@@ -1196,7 +1561,6 @@ R"HTML(        const block = buf.slice(0, i); buf = buf.slice(i + 2);
 
   /* ---------------------------------------------------------------- settings */
   function openSettings() {
-    fillModels();
     $('#api').value = settings.api;
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
@@ -1226,9 +1590,11 @@ R"HTML(        const block = buf.slice(0, i); buf = buf.slice(i + 2);
       lang: settings.lang,
       anim: $('#anim').checked,
       theme: $('#dark').checked ? 'dark' : 'light',
+      modelsDir: settings.modelsDir || '',
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
     };
-    document.body.classList.toggle('no-anim', settings.anim === false);
+)HTML"
+R"HTML(    document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
     saveSettings();
     $('#modal').classList.remove('open');
@@ -1240,7 +1606,45 @@ R"HTML(        const block = buf.slice(0, i); buf = buf.slice(i + 2);
   $('#lang').onclick = () => {
     settings.lang = settings.lang === 'sk' ? 'en' : 'sk';
     saveSettings(); applyI18n(); renderList(); renderChat();
+    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
+    updateLoadBanner(loadInfo);
   };
+
+  /* ---------------------------------------------------------------- models UI */
+  $('#openModels').onclick = openModels;
+  $('#modelsBtn').onclick = openModels;
+  $('#modelName').onclick = openModels;
+  $('#sideModel').onclick = openModels;
+  $('#closeModels').onclick = () => $('#modelsModal').classList.remove('open');
+  $('#modelsModal').onclick = (e) => { if (e.target.id === 'modelsModal') $('#modelsModal').classList.remove('open'); };
+  $('#scanModels').onclick = () => {
+    const d = ($('#modelsDir').value || '').trim();
+    settings.modelsDir = d; saveSettings();
+    fetchModels(d);
+  };
+  $('#modelsDir').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('#scanModels').click(); }
+  });
+  $('#refreshModels').onclick = () => fetchModels(($('#modelsDir').value || '').trim());
+  $('#loadModel').onclick = () => {
+    const m = models.find(x => x.path === selectedPath);
+    if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
+  };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('.copy');
+    if (!b) return;
+    const input = document.getElementById(b.dataset.copy || '');
+    if (!input) return;
+    const text = input.value;
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      input.select();
+      try { document.execCommand('copy'); } catch {}
+    }
+    const old = b.textContent;
+    b.textContent = L().copied;
+    setTimeout(() => { b.textContent = old; }, 1200);
+  });
 
   /* ---------------------------------------------------------------- misc */
   function autoGrow() {
@@ -1278,7 +1682,8 @@ R"HTML(        const block = buf.slice(0, i); buf = buf.slice(i + 2);
   document.body.classList.toggle('no-anim', settings.anim === false);
   document.body.classList.toggle('dark', settings.theme !== 'light');
   loadModels(); pollMetrics(); setInterval(pollMetrics, 2500);
-  setInterval(loadModels, 15000);
+  setInterval(loadModels, 5000);
+  if (qs.get('models') === '1') setTimeout(openModels, 400);
 
   /* soft floating particles behind the chat */
   (function background() {

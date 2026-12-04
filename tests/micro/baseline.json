@@ -1,0 +1,130 @@
+{
+    "quant.q8_row":  {
+                         "ns":  10570.48,
+                         "ops":  94603.1,
+                         "mbps":  0.000,
+                         "trips_per_op":  2048.00,
+                         "trips_s":  193747114.6
+                     },
+    "tools.parse_call":  {
+                             "ns":  284.29,
+                             "ops":  3517504.0,
+                             "mbps":  0.000,
+                             "trips_per_op":  1.00,
+                             "trips_s":  3517504.0
+                         },
+    "quant.dq_q4_k":  {
+                          "ns":  604.87,
+                          "ops":  1653247.8,
+                          "mbps":  0.000,
+                          "trips_per_op":  2048.00,
+                          "trips_s":  3385851505.3
+                      },
+    "quant.half_to_float":  {
+                                "ns":  2499.24,
+                                "ops":  400121.6,
+                                "mbps":  0.000,
+                                "trips_per_op":  2048.00,
+                                "trips_s":  819449112.5
+                            },
+    "quant.dq_q6_k":  {
+                          "ns":  1438.55,
+                          "ops":  695144.4,
+                          "mbps":  0.000,
+                          "trips_per_op":  2048.00,
+                          "trips_s":  1423655764.5
+                      },
+    "utf8.safe_len":  {
+                          "ns":  802.93,
+                          "ops":  1245436.0,
+                          "mbps":  0.000,
+                          "trips_per_op":  1.00,
+                          "trips_s":  1245436.0
+                      },
+    "json.parse":  {
+                       "ns":  13643.08,
+                       "ops":  73297.3,
+                       "mbps":  0.000,
+                       "trips_per_op":  1.00,
+                       "trips_s":  73297.3
+                   },
+    "json.get_root":  {
+                          "ns":  1.40,
+                          "ops":  712758374.9,
+                          "mbps":  0.000,
+                          "trips_per_op":  1.00,
+                          "trips_s":  712758374.9
+                      },
+    "trace.frame_on":  {
+                           "ns":  9424.58,
+                           "ops":  106105.5,
+                           "mbps":  0.000,
+                           "trips_per_op":  1.00,
+                           "trips_s":  106105.5
+                       },
+    "rss_final_kb":  {
+                         "value":  3772
+                     },
+    "quant.dq_q8_0":  {
+                          "ns":  678.01,
+                          "ops":  1474904.5,
+                          "mbps":  0.000,
+                          "trips_per_op":  2048.00,
+                          "trips_s":  3020604415.9
+                      },
+    "trace.request_on":  {
+                             "ns":  28636.65,
+                             "ops":  34920.3,
+                             "mbps":  0.000,
+                             "trips_per_op":  1.00,
+                             "trips_s":  34920.3
+                         },
+    "tools.render_xml":  {
+                             "ns":  5604.48,
+                             "ops":  178428.8,
+                             "mbps":  0.000,
+                             "trips_per_op":  1.00,
+                             "trips_s":  178428.8
+                         },
+    "trace.frame_off":  {
+                            "ns":  4.50,
+                            "ops":  222111166.6,
+                            "mbps":  0.000,
+                            "trips_per_op":  1.00,
+                            "trips_s":  222111166.6
+                        },
+    "tools.render_json":  {
+                              "ns":  1691.42,
+                              "ops":  591217.5,
+                              "mbps":  0.000,
+                              "trips_per_op":  1.00,
+                              "trips_s":  591217.5
+                          },
+    "tools.render_q35moe":  {
+                                "ns":  522.26,
+                                "ops":  1914745.9,
+                                "mbps":  0.000,
+                                "trips_per_op":  1.00,
+                                "trips_s":  1914745.9
+                            },
+    "json.jstr":  {
+                      "ns":  2002.31,
+                      "ops":  499423.6,
+                      "mbps":  0.000,
+                      "trips_per_op":  1.00,
+                      "trips_s":  499423.6
+                  },
+    "json.traverse":  {
+                          "ns":  295.06,
+                          "ops":  3389169.9,
+                          "mbps":  0.000,
+                          "trips_per_op":  323.00,
+                          "trips_s":  1094701880.1
+                      },
+    "json.nodes":  {
+                       "value":  323
+                   },
+    "trace.env_on":  {
+                         "value":  1
+                     }
+}

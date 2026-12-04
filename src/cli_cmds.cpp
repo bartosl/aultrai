@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -52,6 +53,7 @@ void usage() {
         "  --pp N          number of prompt tokens for --bench-prefill (default 512)\n"
         "  --port N        port for --serve (default 8080)\n"
         "  --host ADDR     bind address for --serve (default 127.0.0.1)\n"
+        "  --models-dir D  folder the UI model picker scans (default models)\n"
         "  --no-think      disable Qwen3 thinking prefill\n"
         "  --validation    enable Vulkan validation layers\n");
 }
@@ -408,6 +410,7 @@ int cmd_logits(Engine& engine, const std::string& text, int n_predict, bool no_t
                     }
                 }
             }
+            if (const char* tp = getenv("AULTRAI_TRACE_OUT")) engine.dump_x(tp);
             finish();
     return 0;
 }

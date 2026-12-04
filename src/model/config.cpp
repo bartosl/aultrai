@@ -19,6 +19,7 @@ struct ArchDesc {
     bool sigmoid_route; // router uses sigmoid gating (+ expert bias, normalised top-k)
     bool dense_lead;    // the first `leading_dense_block_count` layers use a dense FFN
     bool shexp_add;     // shared expert has no gate: its FFN output is added directly
+    bool qwen4;         // qwen4exp: hyper-connections, PLE, fused qkv/gate layouts
 };
 
 static const ArchDesc kArchs[] = {
@@ -37,7 +38,11 @@ static const ArchDesc kArchs[] = {
     // one ungated 1024-wide shared FFN. Sliding attention layers use RoPE with a
     // 513-token window; the full-attention layers have no positional encoding
     // (rope_pattern == 0) and use learned attention sinks.
-    {"flint", false, true, true, false, false, false, true, true, true},
+    {"flint", false, true, true, false, false, false, true, true, true, false},
+    // Qwen3.8-Flash-Next / Qwen4-Exp (`qwen4exp`): hybrid GDN + full attention,
+    // hyper-connections (4 residual streams), PLE n-gram embeddings, fused
+    // qkv+gate and beta+alpha tensors, sigmoid SSM output gate.
+    {"qwen4exp", true, true, true, false, false, false, false, false, false, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -71,6 +76,7 @@ void Engine::load_config() {
     caps_.sigmoid_route = ad->sigmoid_route;
     caps_.dense_lead = ad->dense_lead;
     caps_.shexp_add = ad->shexp_add;
+    caps_.qwen4 = ad->qwen4;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name
@@ -164,6 +170,69 @@ void Engine::load_config() {
         if (!cfg.ssm_inner || !cfg.ssm_state || !cfg.ssm_dt_rank || !cfg.ssm_group || !cfg.ssm_conv)
             fail("Bad hybrid SSM metadata (inner=%d state=%d dt_rank=%d group=%d conv=%d)",
                  cfg.ssm_inner, cfg.ssm_state, cfg.ssm_dt_rank, cfg.ssm_group, cfg.ssm_conv);
+    }
+    if (caps_.qwen4) {
+        cfg.hc_count = gi("hyper_connection.count", 0);
+        cfg.hc_low_rank = gi("hyper_connection.low_rank", 0);
+        if (cfg.hc_count < 2 || cfg.hc_low_rank <= 0)
+            fail("qwen4exp: bad hyper-connection metadata (count=%d low_rank=%d)",
+                 cfg.hc_count, cfg.hc_low_rank);
+        const GGUFValue* pl = gguf.find_kv(arch_ + ".ple.layers");
+        if (!pl || pl->type != GGUF_ARRAY || pl->as_a().empty()) {
+            // A truncated/debug model may omit PLE; the rest of qwen4exp still runs.
+            cfg.ple_layer = -1;
+            logi("[model] qwen4exp: no PLE layer in this file");
+        } else {
+        cfg.ple_layer = (int)pl->as_a()[0].as_i();
+        cfg.ple_ngram = gi("ple.ngram_size", 0);
+        cfg.ple_heads_per_ngram = gi("ple.heads_per_ngram", 0);
+        cfg.ple_conv = gi("ple.conv_kernel", 0);
+        cfg.ple_head_dim = gi("embedding_length_per_layer_input", 0);
+        cfg.ple_eos = gi("ple.eos_token_id", 0);
+        cfg.ple_image = gi("ple.image_token_id", 0);
+        cfg.ple_n_heads = (cfg.ple_ngram - 1) * cfg.ple_heads_per_ngram;
+        if (cfg.ple_ngram < 2 || cfg.ple_n_heads <= 0 || cfg.ple_conv <= 0 ||
+            cfg.ple_head_dim <= 0 || cfg.ple_layer < 0 || cfg.ple_layer >= cfg.n_layers)
+            fail("qwen4exp: bad PLE metadata (layer=%d ngram=%d heads=%d conv=%d dim=%d)",
+                 cfg.ple_layer, cfg.ple_ngram, cfg.ple_n_heads, cfg.ple_conv, cfg.ple_head_dim);
+        auto read_arr = [&](const char* suf, std::vector<int64_t>& out, size_t need) {
+            const GGUFValue* v = gguf.find_kv(arch_ + "." + suf);
+            if (!v || v->type != GGUF_ARRAY || v->as_a().size() < need)
+                fail("qwen4exp: PLE array '%s' missing or short", suf);
+            out.resize(need);
+            for (size_t i = 0; i < need; i++) out[i] = v->as_a()[i].as_i();
+        };
+        read_arr("ple.layer_multipliers", cfg.ple_mult, (size_t)cfg.ple_ngram);
+        std::vector<int64_t> off, voc;
+        read_arr("ple.head_offsets", off, (size_t)cfg.ple_n_heads);
+        read_arr("ple.head_vocab_sizes", voc, (size_t)cfg.ple_n_heads);
+        cfg.ple_off.resize((size_t)cfg.ple_n_heads);
+        cfg.ple_vocab.resize((size_t)cfg.ple_n_heads);
+        for (int h = 0; h < cfg.ple_n_heads; h++) {
+            cfg.ple_off[(size_t)h] = (uint32_t)off[(size_t)h];
+            cfg.ple_vocab[(size_t)h] = (uint32_t)voc[(size_t)h];
+        }
+        logi("[model] qwen4exp: HC %d streams x %d low-rank, PLE layer %d (%d heads, ngram %d)",
+             cfg.hc_count, cfg.hc_low_rank, cfg.ple_layer, cfg.ple_n_heads, cfg.ple_ngram);
+        }
+    }
+    if (caps_.qwen4 && cfg.ple_layer >= 0) {
+        const GGUFTensor* pt = gguf.find("per_layer_token_embd.weight");
+        if (!pt || pt->ne.size() < 2)
+            fail("qwen4exp: per_layer_token_embd.weight missing");
+        const size_t be = ggml_type_block_elems(pt->type);
+        const size_t bb = ggml_type_block_bytes(pt->type);
+        if (!be || !bb || (pt->ne[0] % be))
+            fail("qwen4exp: bad PLE embedding type %s", ggml_type_name(pt->type));
+        ple_table_ = gguf.tensor_data(*pt);
+        ple_rows_ = pt->ne[1];
+        ple_type_ = pt->type;
+        ple_row_bytes_ = (pt->ne[0] / be) * bb;
+        ple_tok_.clear();
+        logi("[model] qwen4exp PLE table: %llu rows x %llu (%s, %.1f MB, row %llu B)",
+             (unsigned long long)ple_rows_, (unsigned long long)pt->ne[0],
+             ggml_type_name(pt->type), (double)ple_rows_ * ple_row_bytes_ / 1048576.0,
+             (unsigned long long)ple_row_bytes_);
     }
     if (!cfg.n_layers || !cfg.n_embd || !cfg.n_heads || !cfg.head_dim || !cfg.n_kv_heads)
         fail("Bad %s metadata", arch_.c_str());

@@ -12,7 +12,7 @@
 namespace aul {
 
 void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
-        auto models = list_models(app.models_dir);
+        auto models = list_models(app.models_dir_get());
         std::string out = "{\"object\":\"list\",\"data\":[";
         bool first = true, have_current = false;
         auto emit = [&](const ModelInfo& m) {
@@ -25,17 +25,17 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
-                   ",\"loaded\":" + (m.name == app.model_name ? "true" : "false") + "}";
-            have_current = have_current || m.name == app.model_name;
+                   ",\"loaded\":" + (m.name == app.current_model() ? "true" : "false") + "}";
+            have_current = have_current || m.name == app.current_model();
         };
         for (auto& m : models)
-            if (m.name == app.model_name) emit(m);
+            if (m.name == app.current_model()) emit(m);
         for (auto& m : models)
-            if (m.name != app.model_name) emit(m);
-        if (!have_current && !app.model_name.empty()) {
+            if (m.name != app.current_model()) emit(m);
+        if (!have_current && !app.current_model().empty()) {
             // started with --model outside models/ - still advertise it
             ModelInfo cur;
-            cur.name = app.model_name;
+            cur.name = app.current_model();
             cur.supported = true;
             emit(cur);
         }
@@ -44,7 +44,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
 }
 
 void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
-        auto models = list_models(app.models_dir);
+        auto models = list_models(app.models_dir_get());
         const bool reasoning = app.engine && app.engine->tok.qwen35_template;
         std::string out = "{\"models\":[";
         bool first = true;
@@ -76,7 +76,7 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
             uint64_t bytes = 0;
             auto sz = fs::file_size(m.path, ec);
             if (!ec) bytes = (uint64_t)sz;
-            emit(m, m.name == app.model_name, bytes);
+            emit(m, m.name == app.current_model(), bytes);
         }
         out += "]}";
         res.set_content(out, "application/json");
@@ -227,7 +227,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             std::string out =
                 "{\"id\":\"chatcmpl-" + std::to_string(tid) +
                 "\",\"object\":\"chat.completion\",\"created\":" + std::to_string(ts) +
-                ",\"model\":" + jstr(app.model_name) + ",\"choices\":[{\"index\":0,\"message\":" + msg +
+                ",\"model\":" + jstr(app.current_model()) + ",\"choices\":[{\"index\":0,\"message\":" + msg +
                 ",\"finish_reason\":" + fin + "}],\"usage\":{\"prompt_tokens\":" + std::to_string(ids.size()) +
                 ",\"completion_tokens\":" + std::to_string(g.n_out) + ",\"total_tokens\":" +
                 std::to_string(ids.size() + (size_t)g.n_out) + "},\"aultrai\":" + metrics_json(g) + "}";
@@ -238,7 +238,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         auto st = std::make_shared<std::vector<ChatMsg>>(msgs);
         auto stops_p = std::make_shared<std::vector<std::string>>(stops);
         const std::string rid = "chatcmpl-" + std::to_string((long long)now_ms());
-        const std::string mdl = app.model_name;
+        const std::string mdl = app.current_model();
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         res.set_chunked_content_provider(
@@ -436,7 +436,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
             std::string out =
                 "{\"id\":\"cmpl-" + std::to_string((long long)now_ms()) +
                 "\",\"object\":\"text_completion\",\"created\":" + std::to_string(ts) +
-                ",\"model\":" + jstr(app.model_name) +
+                ",\"model\":" + jstr(app.current_model()) +
                 ",\"choices\":[{\"index\":0,\"text\":" + jstr(g.text) +
                 ",\"logprobs\":null,\"finish_reason\":" +
                 (g.hit_limit ? "\"length\"" : "\"stop\"") +
@@ -449,7 +449,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         auto prompt_p = std::make_shared<std::string>(prompt);
         auto stops_p = std::make_shared<std::vector<std::string>>(stops);
         const std::string rid = "cmpl-" + std::to_string((long long)now_ms());
-        const std::string mdl = app.model_name;
+        const std::string mdl = app.current_model();
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         res.set_chunked_content_provider(
@@ -502,3 +502,4 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
 }
 
 } // namespace aul
+

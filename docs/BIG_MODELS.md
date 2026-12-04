@@ -1,53 +1,88 @@
-# Big models: weights on disk
+# Veľké modely (váhy na disku, RAM cache)
 
-The engine can run a model that does **not** fit in RAM. The packed weights stay
-in a file on disk and pages are streamed on demand through the GPU.
+Pre modely, ktoré sa nezmestia do RAM. Engine ich vie prevádzkovať tak, že
+**packed váhy zostanú v súbore na disku** a do RAM sa načítava len to, čo si
+vyžiada výpočet — s voliteľným stropom `RAM cache`.
 
-## How it works
+## Ako to funguje
 
-1. On the first start in this mode, the engine writes `<model>.gguf.aultrai`
-   next to the GGUF. It contains the packed (repacked) weights and is roughly
-   the size of the model. The header has a `ready` flag, so an interrupted write
-   is never treated as valid on the next start.
-2. The file is memory-mapped (`CreateFileMapping` + `MapViewOfFile`) and
-   imported into Vulkan in 2 GiB windows through
-   `VK_EXT_external_memory_host`. The GPU reads page-cache pages directly;
-   nothing is copied into VRAM.
-3. Windows keeps resident only the pages that are touched. The engine sets a
-   low memory priority and trims its working set when the budget is exceeded.
-   Evicted pages are read back from disk on the next use.
+1. Prvý štart v tomto režime zapíše vedľa modelu súbor
+   `<model>.gguf.aultrai` (packed váhy, približne veľkosť modelu). Je to
+   jednorazové; ďalšie štarty ho len použijú (hlavička má `ready` flag, takže
+   prerušený zápis sa nikdy nepovažuje za platný cache).
+2. Súbor sa namapuje (`CreateFileMapping` + `MapViewOfFile`) a po 2 GiB
+   oknách sa importuje do Vulkanu cez `VK_EXT_external_memory_host`. GPU číta
+   priamo stránky page cache; nič sa nekopíruje do VRAM.
+3. Windows drží v RAM len stránky, ktoré sa používajú. Engine nastaví
+   **memory priority = very low** a vlákno každú sekundu skontroluje pracovnú
+   sadu; ak prekročí budget, zavolá `SetProcessWorkingSetSize(-1,-1)`, čím
+   uvoľní málo použité (váhové) stránky do standby/pagefile. Tie sa pri ďalšom
+   použití načítajú z disku.
 
-This is a page-cache strategy, not an expert-aware cache: there is no
-prefetch, no LRU over experts and no routing skip. The first pass and every
-cache miss are therefore slower, but the model runs.
+## Ovládanie
 
-## Controls
+**UI (Windows launcher):** Engine karta → *Limit RAM for AI (auto)* + *RAM
+budget* v GB. `0` = polovica fyzickej RAM. Engine sa rozhodne sám:
 
-```bat
-aultrai.exe --serve --auto-memory --cache-gb 24 --ctx 32768 --model big.gguf
+- ak sa **packed váhy + KV + SSM stav + aktivačná aréna + scales** vmestia do
+  budgetu → normálne načítanie do RAM (rýchla cesta),
+- ak nie → váhy zostanú na disku a streamujú sa (pomalé, ale beží).
+
+Zmena sa prejaví pri najbližšom štarte AI. Tlačidlo `1/2` vyplní polovicu RAM.
+
+**CLI / server:**
+
+```
+aultrai.exe --serve --auto-memory --cache-gb 24 --model big.gguf --ctx 32768
 ```
 
-| Flag / env | Meaning |
-|---|---|
-| `--auto-memory` (`AULTRAI_AUTO_MEMORY=1`) | decide between in-memory and streaming from the budget |
-| `--cache-gb N` (`AULTRAI_WEIGHT_CACHE_GB=N`) | RAM budget in GiB; `0`/omitted = half of physical RAM |
-| `--stream-weights` / `--weights-on-disk` | force streaming even if the model would fit |
-| `--ram-budget N` | hard budget in GB |
+- `--auto-memory` = vyššie uvedené automatické rozhodnutie.
+- `--cache-gb N` budget; `0`/vynechané = polovica RAM. Samotné `--cache-gb`
+  auto režim zapne (ak nie je zadané `--stream-weights`).
+- `--stream-weights` (alias `--weights-on-disk`) **vynúti** streaming aj keď
+  sa model vmestí — len na testovanie.
+- Env: `AULTRAI_AUTO_MEMORY=1`, `AULTRAI_WEIGHT_CACHE_GB=N`
+  (`AULTRAI_WEIGHT_CACHE=1` je starý spôsob, vynúti cache bez budgetu).
 
-With `--auto-memory` the engine checks whether packed weights + KV cache +
-recurrent state + activation arena + scales fit the budget:
+## Ako to robí Janas (a v čom sa líšime)
 
-- they fit -> normal load, fast path;
-- they do not fit -> weights stay on disk and stream.
+Janas drží **trvalé (dense) váhy v RAM** a **expertov streamuje z NVMe** do
+explicitnej expert cache s LRU; navyše robí **read-ahead** (router ďalšej
+vrstvy vyberie expertov ešte počas výpočtu aktuálnej vrstvy) a
+**cache-conditional routing** (expert s nízkou váhou, ktorý by musel ísť na
+disk, sa vynechá). Na 32 GB notebooku tak rozbehne 80B model.
 
-The decision is made at startup. Changing the budget takes effect on the next
-start.
+Náš engine je jednoduchší: stránkuje **celý packed blob** a cache robí OS page
+cache s budgetom. Nemáme explicitný LRU ani prefetch ani vynechávanie
+expertov, takže:
 
-## What to expect
+- funguje to pre modely, ktoré sa do RAM nezmestia, ale **bez prefetchu** je
+  prvý prechod (a každý miss) pomalý;
+- kvalita výstupu sa nemení (žiadne vynechávanie expertov);
+- strop je **32 GiB packed váh** (16 × 2 GiB okno; viac by vyžadovalo
+  buffer_device_address alebo viac bindings v kerneloch).
 
-- Cold start includes writing/reusing the packed blob and warming the page
-  cache. A 20 GB model can take tens of seconds.
-- Decode speed depends on storage and page-cache hit rate; the first token
-  after a miss is slow.
-- KV cache and activations must still fit in memory. If they do not, reduce
-  `--ctx` first, then use `--layers N`.
+Pre modely > 32 GiB by ďalší krok bol expert cache na úrovni vrstiev
+(explicitné LRU + read-ahead), ako to má Janas — to je samostatná, väčšia
+práca.
+
+## Požiadavky a očakávania
+
+- **Disk:** voľných ≈ veľkosť packed modelu (jednorazový zápis). NVMe je
+  prakticky nutné; na SATA to pobeží, ale bude to veľmi pomalé.
+- **RAM:** budget drží pracovnú sadu; zvyšok zostáva pre iné aplikácie.
+- **Rýchlosť:** rátať so sekundami na token pri veľkých modeloch a malom
+  budgete. Čím väčší `--cache-gb`, tým viac váh ostane v RAM a tým rýchlejšie.
+- **Diagnostika:** `AULTRAI_TRIM_LOG=1` loguje, ako trim znižuje working set.
+  Ak driver importované stránky pinuje, engine vypíše varovanie, že budget je
+  len odporúčanie (v takom prípade treba windowed cache — ďalší krok).
+
+## Overenie
+
+1. Zastav bežiaci engine (dva 20 GB engine-y súčasne sú zakázané).
+2. `aultrai.exe --auto-memory --cache-gb 24 --model <big>.gguf --ctx 4096 -n 8 --temp 0`
+   — log musí povedať buď `auto: ... fit ... normal RAM load`, alebo
+   `auto: ... exceed ... streaming from disk`.
+3. Pri streamovaní prvý štart vypíše `big-model cache: creating …` a po
+   dokončení `committed`; druhý štart `weight cache: reusing … (mmap)`.
+4. `AULTRAI_TRIM_LOG=1` overí, že working set klesá pod budget.

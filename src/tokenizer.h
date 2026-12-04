@@ -46,9 +46,9 @@ public:
     bool xml_tools = false;       // Qwen3-Coder-Next tool syntax (<function=x><parameter=y>)
     bool qwen35moe = false;       // Ornith / Qwen3.5-MoE: native GGUF chat template
     bool lfm2 = false;            // LiquidAI LFM2/LFM2.5: ChatML + <|tool_call_start|>
-                                // and the LFM2 tokenizer pre-rules (\p{N}{1,3})
+                                // and the llama3 tokenizer pre-rules (\p{N}{1,3})
     bool flint = false;           // Recursive Flint: gpt2 BPE with the "flint" pre-rules
-    std::vector<int32_t> eog_ids_; // every token that ends generation (the baseline eog list)
+    std::vector<int32_t> eog_ids_; // every token that ends generation (llama.cpp eog list)
 
 private:
     std::vector<std::string> tok_;                       // id -> token string

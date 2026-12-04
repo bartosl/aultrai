@@ -32,4 +32,10 @@ The API base URL can be changed in the UI settings (default
 - conversation list with search, rename, delete and export,
 - streaming responses with a stop button,
 - attachments and code blocks,
-- settings for API URL, model, temperature, top-k/top-p and system prompt.
+- **model picker**: scan any folder for `.gguf` files, see architecture,
+  quantization, size and support status, then load a model with a progress
+  loader (the server reloads asynchronously; chat resumes when it is ready),
+- **editor connection panel**: the OpenAI-compatible base URL, model id and
+  context size, with copy buttons and ready-made snippets for Continue
+  (VS Code / JetBrains), Cline / Roo Code and cURL,
+- settings for API URL, temperature, top-k/top-p and system prompt.

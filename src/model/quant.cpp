@@ -92,13 +92,41 @@ void k_scale_min(int j, const uint8_t* q, uint8_t* d, uint8_t* m) {
     }
 }
 
-// External dequant helpers are not loaded; unsupported formats fail with a clear message below.
-bool dll_dequant(int, const uint8_t*, int, float*) { return false; }
+// Optional fallback: use llama.cpp's ggml-base.dll to dequantize any GGML type
+// (IQ2/IQ3/IQ4/Q2_K/...). Only used when the engine has no native implementation.
+struct GgmlTraitsLite {
+    const char* name;
+    int64_t blck;
+    int64_t blck_i;
+    size_t tsize;
+    bool quant;
+    void (*to_float)(const void*, float*, int64_t);
+    void (*from_float)(const float*, void*, int64_t);
+};
+using GetTraitsFn = const GgmlTraitsLite* (*)(int);
+GetTraitsFn g_get_traits = nullptr;
+bool dll_dequant(int type, const uint8_t* src, int n, float* out) {
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        SetDllDirectoryA("bench\\llamacpp");
+        HMODULE h = LoadLibraryA("ggml-base.dll");
+        if (!h) h = LoadLibraryA("C:\\aultrai\\bench\\llamacpp\\ggml-base.dll");
+        if (h) g_get_traits = (GetTraitsFn)GetProcAddress(h, "ggml_get_type_traits");
+    }
+    if (!g_get_traits) return false;
+    const GgmlTraitsLite* tr = g_get_traits(type);
+    if (!tr || !tr->to_float) return false;
+    if ((size_t)tr->blck != ggml_type_block_elems(type)) return false;
+    tr->to_float(src, out, n);
+    return true;
+}
 
 // Native (repacked) formats: bytes per 256-value block, fmt code, and uvec4 stride.
 uint32_t native_row_bytes(uint32_t type) {
     switch (type) {
         case 10: return 96;  // Q2_K   (84 B pad)
+        case 11: return 112; // Q3_K   (110 B padded to 16 B)
         case 12: return 144; // Q4_K
         case 14: return 208; // Q6_K   (210 B -> ql|qh|scales, d in the scale array)
         case 13: return 176; // Q5_K
@@ -116,7 +144,7 @@ uint32_t native_row_bytes(uint32_t type) {
 uint8_t native_fmt_of(uint32_t type) {
     switch (type) {
         case 10: return 10; case 19: return 11; case 29: return 12; case 12: return 1; case 13: return 2; case 18: return 6; case 21: return 3;
-        case 22: return 9; case 23: return 5; case 16: return 7; case 17: return 8; case 14: return 4;
+        case 22: return 9; case 23: return 5; case 16: return 7; case 17: return 8; case 14: return 4; case 11: return 13;
         default: return 0;
     }
 }
@@ -131,6 +159,7 @@ uint32_t fmt_row_uvec(uint8_t fmt) {
         case 10: return 6;
         case 11: return 4;
         case 12: return 5;
+        case 13: return 7; // Q3_K: 112 B = 7 uvec4
         default: return 9; // Q4_K / IQ4_XS
     }
 }
@@ -176,6 +205,44 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
                 int hi = (p[2 + i] >> 4) - 8;
                 out[b * 32 + i] = (float)lo * d;
                 out[b * 32 + i + 16] = (float)hi * d;
+            }
+        }
+        return;
+    }
+    if (type == 11) { // Q3_K: 110 B = hmask[32] + qs[64] + scales[12] + f16 d
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 110;
+            const uint8_t* hm = p;
+            const uint8_t* qs = p + 32;
+            const uint8_t* sc = p + 96;
+            const float d = half_to_float(*(const uint16_t*)(p + 108));
+            uint32_t a0, a1, a2;
+            memcpy(&a0, sc + 0, 4);
+            memcpy(&a1, sc + 4, 4);
+            memcpy(&a2, sc + 8, 4);
+            const uint32_t km1 = 0x03030303u, km2 = 0x0F0F0F0Fu;
+            const uint32_t sw[4] = {
+                (a0 & km2) | (((a2 >> 0u) & km1) << 4u),
+                (a1 & km2) | (((a2 >> 2u) & km1) << 4u),
+                ((a0 >> 4u) & km2) | (((a2 >> 4u) & km1) << 4u),
+                ((a1 >> 4u) & km2) | (((a2 >> 6u) & km1) << 4u),
+            };
+            float* y = out + b * 256;
+            for (int s = 0; s < 16; s++) {
+                const uint32_t word = sw[s / 4];
+                const int scb = (int)((word >> ((s & 3) * 8)) & 0xFFu);
+                const float dl = d * (float)(scb - 32);
+                const uint8_t* q = qs + 32 * (s / 8) + 16 * (s & 1);
+                const uint8_t* h = hm + 16 * (s & 1);
+                const int shift = 2 * ((s & 7) / 2);
+                const uint8_t hbit = (uint8_t)(1u << (((s & 7) / 2) + 4 * (s / 8)));
+                float* yy = y + s * 16;
+                for (int l = 0; l < 16; l++) {
+                    const int q2 = (q[l] >> shift) & 3;
+                    const int v = q2 - ((h[l] & hbit) ? 0 : 4);
+                    yy[l] = dl * (float)v;
+                }
             }
         }
         return;

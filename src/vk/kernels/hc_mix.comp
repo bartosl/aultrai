@@ -1,0 +1,26 @@
+#version 450
+// qwen4exp hyper-connection mix: mixed[d] = mean_s xn[s,d] * sigmoid(gate[s,d]).
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(push_constant) uniform PC {
+    uint xn_off;
+    uint gate_off;
+    uint out_off;
+    uint n;
+    uint hc;
+    uint rows;
+    uint _b, _c;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.rows * pc.n) return;
+    uint t = i / pc.n, d = i - t * pc.n;
+    float sum = 0.0;
+    for (uint s = 0u; s < pc.hc; s++) {
+        uint o = (t * pc.hc + s) * pc.n + d;
+        float g = act[pc.gate_off + o];
+        sum += act[pc.xn_off + o] / (1.0 + exp(-g));
+    }
+    act[pc.out_off + i] = sum / float(pc.hc);
+}
