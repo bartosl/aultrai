@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "kind": "inkling-pass0-dump",
+  "ids": [371, 151451, 149879, 151194, 149884],
+  "n_tokens": 5,
+  "n_embd": 2304,
+  "n_layer": 24,
+  "stop_after": 24,
+  "n_vocab": 200058,
+  "softcap": 30
+}
