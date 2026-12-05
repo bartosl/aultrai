@@ -18,7 +18,7 @@ in RAM: weights can stay **on disk and stream through the GPU**, layers can be
 split between GPU and CPU, and the whole runtime is **one native executable**
 with no Python, no framework and no external inference library.
 
-**Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV/ANV).
+**Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV, AMD).
 
 **New:** native Inkling 2 Mini (`inkling2_loop`) and Qwen3.8-Flash-Next /
 Qwen4-class (`qwen4exp`) support.
@@ -108,7 +108,7 @@ conversations locally in the browser.
 | Requirement | Notes |
 |---|---|
 | Windows 10/11 x64 | Current build target. |
-| Linux / Xubuntu 24.04+ | Next milestone: platform layer + CMake, Vulkan 1.4 (RADV/ANV). |
+| Linux / Xubuntu 24.04+ | Next milestone: platform layer + CMake, Vulkan 1.4 (Mesa RADV, AMD). |
 | Visual Studio 2022 Build Tools | Current Windows build: C++ workload, `cl.exe`, Windows SDK |
 | Vulkan SDK 1.4+ | `glslc`, `vulkan-1.lib` / `libvulkan.so`, headers. Set `VULKAN_SDK`. |
 | Python 3.10+ | Build time only: shader embedding + web UI bundling |
@@ -303,7 +303,7 @@ docs/           kernel ABI, adding architectures, big models, testing
 **Shipped:** native Inkling 2 Mini (`inkling2_loop`) support (M1, q8-validated).
 Exact f16/f32 parity remains planned as INK-061 (M2).
 
-1. **Linux / Xubuntu port** with Vulkan 1.4, Mesa RADV (AMD) and ANV (Intel).
+1. **Linux / Xubuntu port** with Vulkan 1.4 and Mesa RADV (AMD).
 2. Cooperative-matrix flash-attention prefill; faster cold start.
 3. More architectures and quantization formats.
 4. macOS / MoltenVK builds.
