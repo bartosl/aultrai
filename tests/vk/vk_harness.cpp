@@ -1,6 +1,6 @@
 // VK microtest harness implementation - see vk_harness.h.
 #include "vk_harness.h"
-#include <psapi.h>
+#include "platform.h"
 
 namespace aul {
 
@@ -20,9 +20,7 @@ const std::vector<Case>& registered_cases() {
 }
 
 static size_t rss_kb() {
-    PROCESS_MEMORY_COUNTERS pmc{};
-    GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
-    return pmc.WorkingSetSize / 1024;
+    return (size_t)(plat::process_rss_bytes() / 1024);
 }
 
 VkPipeline H::pipe(const char* name) {

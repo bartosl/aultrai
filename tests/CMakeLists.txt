@@ -29,10 +29,16 @@ function(aul_add_test_target name)
     endif()
     set_target_properties(${name} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-    if(NOT AULTRAI_PORTABLE_TESTS)
-        set_target_properties(${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    endif()
 endfunction()
+
+# --- platform layer contract (no GGUF/GPU) ---------------------------------
+aul_add_test_target(aultrai_platform_test
+    "${CMAKE_SOURCE_DIR}/tests/platform/test_platform.cpp")
+
+# --- GGUF reader (synthetic fixtures; optional real model via argv[1]) ------
+aul_add_test_target(aultrai_gguf
+    "${CMAKE_SOURCE_DIR}/tests/gguf/test_gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
 
 # --- chat template rendering (tokenizer + GGUF + JSON/tools) ----------------
 aul_add_test_target(aultrai_chat
@@ -47,6 +53,12 @@ aul_add_test_target(aultrai_quant
     "${CMAKE_SOURCE_DIR}/tests/quant/quant_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/model/quant.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
+if(NOT WIN32)
+    # The existing quant test uses _putenv_s; provide the POSIX equivalent
+    # without forking the test source (tests/platform/posix_env_compat.h).
+    target_compile_options(aultrai_quant PRIVATE
+        -include "${CMAKE_SOURCE_DIR}/tests/platform/posix_env_compat.h")
+endif()
 
 # --- deterministic decode_stream policy -------------------------------------
 aul_add_test_target(aultrai_stream_policy
@@ -55,14 +67,16 @@ aul_add_test_target(aultrai_stream_policy
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 
-# --- CPU microbenchmarks ----------------------------------------------------
-aul_add_test_target(aultrai_micro
-    "${CMAKE_SOURCE_DIR}/tests/micro/micro.cpp"
-    "${CMAKE_SOURCE_DIR}/src/server/json.cpp"
-    "${CMAKE_SOURCE_DIR}/src/server/tools.cpp"
-    "${CMAKE_SOURCE_DIR}/src/server/v1_trace.cpp"
-    "${CMAKE_SOURCE_DIR}/src/model/quant.cpp"
-    "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
+# --- CPU microbenchmarks (Win32 timing/psapi; not part of the Linux gate) ---
+if(WIN32)
+    aul_add_test_target(aultrai_micro
+        "${CMAKE_SOURCE_DIR}/tests/micro/micro.cpp"
+        "${CMAKE_SOURCE_DIR}/src/server/json.cpp"
+        "${CMAKE_SOURCE_DIR}/src/server/tools.cpp"
+        "${CMAKE_SOURCE_DIR}/src/server/v1_trace.cpp"
+        "${CMAKE_SOURCE_DIR}/src/model/quant.cpp"
+        "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
+endif()
 
 # --- server chat/SSE chunk rendering ----------------------------------------
 aul_add_test_target(aultrai_server_chat
@@ -93,15 +107,17 @@ if(AULTRAI_ENABLE_VULKAN)
         "${CMAKE_SOURCE_DIR}/src/model/quant.cpp"
         "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
     target_link_libraries(aultrai_vk_tests PRIVATE Vulkan::Vulkan)
+    if(NOT WIN32)
+        # tests/vk/cpu_gemv_q4k.h uses AVX2/FMA intrinsics; GCC/Clang need the
+        # target flags (MSVC emits them from the intrinsics themselves).
+        target_compile_options(aultrai_vk_tests PRIVATE -mavx2 -mfma)
+    endif()
     target_include_directories(aultrai_vk_tests PRIVATE
         "${CMAKE_SOURCE_DIR}/tests/vk"
         "${CMAKE_BINARY_DIR}")
     # vk_ctx.cpp includes "shaders_spv.h"; make the clean target build compile
     # the kernels and embed the header before any test object is built.
     add_dependencies(aultrai_vk_tests ${AULTRAI_SHADER_TARGET})
-    if(NOT AULTRAI_PORTABLE_TESTS)
-        set_target_properties(aultrai_vk_tests PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -120,24 +136,41 @@ if(AULTRAI_ENABLE_VULKAN)
     set_tests_properties(build_artifacts PROPERTIES LABELS portable)
 endif()
 
+# All test sources are platform-neutral now (LIN-003/004); AULTRAI_PORTABLE_TESTS
+# is legacy state from the pre-port tree and no longer excludes targets.
 if(NOT AULTRAI_PORTABLE_TESTS)
     message(STATUS
-        "aultrai: test targets defined but excluded from ALL: portable test "
-        "sources need the POSIX GGUF/quant backends (LIN-003/LIN-004).")
-    return()
+        "aultrai: AULTRAI_PORTABLE_TESTS=OFF ignored; test sources are portable.")
 endif()
+
+# --- portable (no model) ----------------------------------------------------
+add_test(NAME platform COMMAND aultrai_platform_test)
+set_tests_properties(platform PROPERTIES
+    LABELS portable WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+set(_aultrai_gguf_cmd aultrai_gguf)
+set(_aultrai_gguf_labels portable)
+if(AULTRAI_TEST_MODEL)
+    list(APPEND _aultrai_gguf_cmd "${AULTRAI_TEST_MODEL}")
+    list(APPEND _aultrai_gguf_labels model slow)
+endif()
+add_test(NAME gguf COMMAND ${_aultrai_gguf_cmd})
+set_tests_properties(gguf PROPERTIES
+    LABELS "${_aultrai_gguf_labels}"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    SKIP_RETURN_CODE 2)
 
 set(_aultrai_quant_cmd aultrai_quant)
 if(AULTRAI_TEST_MODEL)
     list(APPEND _aultrai_quant_cmd "${AULTRAI_TEST_MODEL}")
 endif()
-add_test(NAME quant
-    COMMAND ${_aultrai_quant_cmd})
+add_test(NAME quant COMMAND ${_aultrai_quant_cmd})
 set_tests_properties(quant PROPERTIES
     LABELS portable
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     SKIP_RETURN_CODE 2)
 
+# --- model-gated (AULTRAI_TEST_MODEL) --------------------------------------
 if(AULTRAI_TEST_MODEL)
     if(NOT EXISTS "${AULTRAI_TEST_MODEL}")
         message(WARNING "AULTRAI_TEST_MODEL does not exist: ${AULTRAI_TEST_MODEL}")
@@ -147,32 +180,41 @@ if(AULTRAI_TEST_MODEL)
         COMMAND aultrai_chat "${AULTRAI_TEST_MODEL}"
                 "${CMAKE_SOURCE_DIR}/tests/reference/inkling/chat-cases.json")
     set_tests_properties(chat PROPERTIES
-        LABELS portable WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 
     add_test(NAME stream_policy
         COMMAND aultrai_stream_policy "${AULTRAI_TEST_MODEL}")
     set_tests_properties(stream_policy PROPERTIES
-        LABELS portable WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 
     add_test(NAME server_chat
         COMMAND aultrai_server_chat "${AULTRAI_TEST_MODEL}"
                 "${CMAKE_SOURCE_DIR}/tests/reference/inkling/chat-cases.json")
     set_tests_properties(server_chat PROPERTIES
-        LABELS portable WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 
     add_test(NAME loader_check
         COMMAND aultrai_loader_check "${AULTRAI_TEST_MODEL}")
     set_tests_properties(loader_check PROPERTIES
-        LABELS portable WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 endif()
 
+# --- GPU (skip unsupported setups: vk_main returns 2 on setup failure) ------
 if(TARGET aultrai_vk_tests)
-    add_test(NAME vk
-        COMMAND aultrai_vk_tests)
+    if(WIN32)
+        add_test(NAME vk COMMAND aultrai_vk_tests)
+    else()
+        add_test(NAME vk
+            COMMAND bash "${CMAKE_SOURCE_DIR}/tests/linux/run_vk.sh"
+                    "$<TARGET_FILE:aultrai_vk_tests>")
+    endif()
     set_tests_properties(vk PROPERTIES
-        LABELS gpu WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        LABELS "gpu;slow"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2
+        TIMEOUT 900)
 endif()
