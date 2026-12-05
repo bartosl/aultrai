@@ -42,6 +42,7 @@ struct App {
     }
     std::string current_model() {
         std::lock_guard<std::mutex> lk(load_mu);
+        if (load_state.load() == 1) return load_current; // load may be replacing model_name
         return load_current.empty() ? model_name : load_current;
     }
 

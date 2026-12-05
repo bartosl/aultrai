@@ -153,6 +153,14 @@ aultrai.exe --serve --port 8080 --model C:\models\Qwen3-8B-Q4_K_M.gguf
 - OpenAI base URL: `http://127.0.0.1:8080/v1`
 - Metrics: `http://127.0.0.1:8080/metrics`
 
+Only one engine instance runs at a time (Windows `Local\AultraiEngineServer`
+mutex, POSIX `server.lock`). A second launch opens the existing UI and exits.
+The chosen host/port/URL is stored in `server.json` in the platform config
+directory; when the requested port is busy the server takes the nearest free
+port in 8080..8100. With no arguments and a display, the UI opens immediately
+with a model chooser (`--defer-load` does the same for an explicit
+`--serve`); chat is gated until the model finishes loading.
+
 ### One-shot commands
 
 ```bat

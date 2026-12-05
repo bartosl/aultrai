@@ -11,6 +11,20 @@
 
 namespace aul {
 
+static bool reject_loading_or_unloaded(App& app, httplib::Response& res) {
+    if (app.load_state.load() == 1) {
+        res.status = 503;
+        res.set_content("{\"error\":{\"message\":\"model is loading\"}}", "application/json");
+        return true;
+    }
+    if (!app.engine) {
+        res.status = 503;
+        res.set_content("{\"error\":{\"message\":\"no model loaded\"}}", "application/json");
+        return true;
+    }
+    return false;
+}
+
 void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
         auto models = list_models(app.models_dir_get());
         std::string out = "{\"object\":\"list\",\"data\":[";
@@ -48,7 +62,8 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
 
 void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
         auto models = list_models(app.models_dir_get());
-        const bool reasoning = app.engine && app.engine->tok.qwen35_template;
+        const bool reasoning = app.load_state.load() == 0 && app.engine &&
+                               app.engine->tok.qwen35_template;
         std::string out = "{\"models\":[";
         bool first = true;
         auto emit = [&](const ModelInfo& m, bool loaded, uint64_t bytes) {
@@ -86,6 +101,7 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
 }
 
 void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res) {
+        if (reject_loading_or_unloaded(app, res)) return;
         JV j;
         if (!json_parse(req.body, j)) {
             res.status = 400;
@@ -93,9 +109,24 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             return;
         }
         std::vector<ChatMsg> msgs;
-        const bool xml_tools = app.engine->tok.xml_tools;
-        const bool lfm_tools = app.engine->tok.lfm2;
-        const bool inkling = app.engine->tok.inkling;
+        bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false;
+        {
+            // Parsing needs the tokenizer flags, but a concurrent /api/load
+            // resets app.engine. Hold the engine briefly (try-lock: never wait
+            // for a multi-GB load) and copy the flags.
+            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+            if (!lk.try_lock_for(std::chrono::milliseconds(0)) || !app.engine) {
+                res.status = 503;
+                res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
+                                "application/json");
+                return;
+            }
+            xml_tools = app.engine->tok.xml_tools;
+            lfm_tools = app.engine->tok.lfm2;
+            inkling = app.engine->tok.inkling;
+            lfm2 = app.engine->tok.lfm2;
+            qwen35moe = app.engine->tok.qwen35moe;
+        }
         parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
@@ -168,19 +199,33 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         if (tools_enabled && !inkling) {
             std::string sys;
             if (!msgs.empty() && msgs[0].role == "system") sys = msgs[0].content;
-            if (app.engine->tok.lfm2)
+            if (lfm2) {
+                std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+                if (!lk.try_lock_for(std::chrono::milliseconds(0)) || !app.engine) {
+                    res.status = 503;
+                    res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
+                                    "application/json");
+                    return;
+                }
                 system_block = system_block_lfm(sys, tools,
                                                  app.engine->tok.lfm_instructions(!no_think));
-            else if (app.engine->tok.qwen35moe)
+            } else if (qwen35moe) {
                 system_block = system_block_qwen35moe(sys, tools);
-            else
+            } else {
                 system_block = system_block_with_tools(sys, tools, xml_tools);
+            }
         }
         if (!stream) {
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::minutes(30));
             if (!lk.owns_lock()) {
                 res.status = 429;
                 res.set_content("{\"error\":{\"message\":\"engine busy\"}}", "application/json");
+                return;
+            }
+            if (app.load_state.load() != 0 || !app.engine) {
+                res.status = 503;
+                res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
+                                "application/json");
                 return;
             }
             Engine& e = *app.engine;
@@ -295,6 +340,10 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     chunk("{\"content\":\"engine busy\"}", "stop");
                     return finish_stream(sink);
                 }
+                if (app.load_state.load() != 0 || !app.engine) {
+                    chunk("{\"content\":\"model is not ready\"}", "stop");
+                    return finish_stream(sink);
+                }
                 Engine& e = *app.engine;
                 std::string pr =
                     inkling ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
@@ -393,6 +442,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
 }
 
 void route_v1_completions(App& app, const httplib::Request& req, httplib::Response& res) {
+        if (reject_loading_or_unloaded(app, res)) return;
         JV j;
         if (!json_parse(req.body, j)) {
             res.status = 400;
@@ -428,6 +478,12 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
             if (!lk.owns_lock()) {
                 res.status = 429;
                 res.set_content("{\"error\":{\"message\":\"engine busy\"}}", "application/json");
+                return;
+            }
+            if (app.load_state.load() != 0 || !app.engine) {
+                res.status = 503;
+                res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
+                                "application/json");
                 return;
             }
             Engine& e = *app.engine;
@@ -482,6 +538,10 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                 std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::minutes(30));
                 if (!lk.owns_lock()) {
                     chunk("engine busy", "stop");
+                    return finish_stream(sink);
+                }
+                if (app.load_state.load() != 0 || !app.engine) {
+                    chunk("model is not ready", "stop");
                     return finish_stream(sink);
                 }
                 Engine& e = *app.engine;
