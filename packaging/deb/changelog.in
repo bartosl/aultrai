@@ -1,0 +1,5 @@
+aultrai (@VERSION@) unstable; urgency=medium
+
+  * Release @VERSION@ for Ubuntu/Xubuntu x86-64 (Mesa RADV/AMD).
+
+ -- FORCECODE <support@forcecode.sk>  @DATE@
