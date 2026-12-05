@@ -503,7 +503,11 @@ int real_main(int argc, char** argv) {
             bool printed = false;
             auto cb = [&](int32_t t, bool first) {
                 out.push_back(t);
-                std::string s = engine.tok.decode({t});
+                // Inkling control tokens are delimiters; decode_stream hides
+                // them and keeps only the payload. Other models keep the old
+                // decode() path byte-for-byte.
+                std::string s = engine.tok.inkling ? engine.tok.decode_stream(t)
+                                                   : engine.tok.decode({t});
                 fwrite(s.data(), 1, s.size(), stdout);
                 if (first) {
                     fflush(stdout);
