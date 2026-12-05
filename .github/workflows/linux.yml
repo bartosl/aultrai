@@ -1,0 +1,131 @@
+name: build-linux
+
+# LIN-008: Ubuntu 24.04 CI. Portability gate is ctest -L portable; GPU
+# correctness runs on Mesa lavapipe (software) only. RADV/AMD hardware coverage
+# is LIN-009 on a self-hosted runner - never claim RADV results from this job.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VULKAN_SDK_VERSION: "1.4.363.1"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: "1500M"
+  CMAKE_BUILD_PARALLEL_LEVEL: "4"
+
+jobs:
+  build-linux:
+    name: Ubuntu 24.04 x86_64 (lavapipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libvulkan-dev vulkan-tools \
+            mesa-vulkan-drivers python3 xvfb ccache
+          echo "--- tool versions ---"
+          cmake --version | head -1
+          ninja --version
+          g++ --version | head -1
+          ccache --version | head -1
+          python3 --version
+          vulkaninfo --summary | sed -n '1,30p'
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'src/**', 'tests/CMakeLists.txt') }}
+          restore-keys: |
+            ccache-linux-${{ runner.os }}-
+
+      - name: Cache Vulkan SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/VULKAN_SDK
+          key: vulkan-sdk-linux-${{ env.VULKAN_SDK_VERSION }}
+
+      - name: Install Vulkan SDK
+        run: bash scripts/ci/install_vulkan_sdk.sh
+
+      - name: Select lavapipe ICD
+        run: |
+          icd=""
+          for candidate in \
+            /usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+            /usr/share/vulkan/icd.d/lvp_icd.json; do
+            if [[ -f "$candidate" ]]; then icd="$candidate"; break; fi
+          done
+          if [[ -z "$icd" ]]; then
+            echo "lavapipe ICD not found (mesa-vulkan-drivers missing?)" >&2
+            exit 1
+          fi
+          echo "lavapipe ICD: $icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          cmake --preset linux-release \
+            -DAULTRAI_BUILD_RUNTIME=ON \
+            -DAULTRAI_BUILD_TESTS=ON \
+            -DAULTRAI_ENABLE_VULKAN=ON \
+            -DAULTRAI_HTTP_BACKEND=curl \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: |
+          cmake --build --preset linux-release
+          ccache --show-stats
+
+      - name: Portable tests (mandatory gate)
+        run: ctest --test-dir build/linux-release -L portable --output-on-failure --timeout 300
+
+      - name: GPU tests on lavapipe
+        env:
+          AULTRAI_VK_TIMEOUT: "900"
+        run: |
+          # tests/linux/run_vk.sh refuses software rasterizers by default:
+          # the kernels assume hardware subgroup sizes, so llvmpipe reports
+          # CTest SKIP (exit 2) instead of false kernel failures. This step
+          # still exercises loader/ICD wiring; RADV correctness is LIN-009.
+          xvfb-run -a ctest --test-dir build/linux-release -L gpu --output-on-failure --timeout 900
+
+      - name: Package Linux tarball
+        run: scripts/package_linux.sh --skip-build --binary build/linux-release/aultrai --no-deb
+
+      - name: Verify package
+        run: |
+          cd dist
+          sha256sum -c aultrai-linux-x86_64.tar.gz.sha256
+          if tar -tzf aultrai-linux-x86_64.tar.gz | grep -qE '\.(gguf|jns|aultrai)$'; then
+            echo "model/cache file leaked into the tarball" >&2
+            exit 1
+          fi
+          ls -lh aultrai-linux-x86_64.tar.gz aultrai-linux-x86_64.tar.gz.sha256
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aultrai-linux-x86_64
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/aultrai-linux-x86_64.tar.gz
+            dist/aultrai-linux-x86_64.tar.gz.sha256
