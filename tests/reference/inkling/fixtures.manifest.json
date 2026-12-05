@@ -17,8 +17,8 @@
     },
     {
       "path": "llama-version.txt",
-      "size_bytes": 84,
-      "sha256": "5fa4a89c5c189a513455b11da40247b6eac16b2eecb689e1e03bffe92e273582"
+      "size_bytes": 83,
+      "sha256": "f9f24ac084fb630a236ad0a1de50443cd09680e7eba6d84de70aff95c3a43033"
     },
     {
       "path": "llama-binary.sha256",
