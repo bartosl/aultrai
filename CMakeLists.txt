@@ -1,0 +1,169 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(aultrai VERSION 0.1.0 LANGUAGES CXX)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+include(AultraiOptions)
+include(Shaders)
+include(WebUi)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+find_package(Threads REQUIRED)
+
+# ---------------------------------------------------------------------------
+# Compiler/link flags (design 3.2). No -march=native: the hot path is the GPU.
+# ---------------------------------------------------------------------------
+if(MSVC)
+    add_compile_options(/utf-8 /EHsc /W3 /MP)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    add_compile_options(
+        $<$<CONFIG:Release>:/O2>
+        $<$<CONFIG:Release>:/Ob3>
+        $<$<CONFIG:Release>:/Oi>
+        $<$<CONFIG:Release>:/Ot>)
+    add_link_options($<$<CONFIG:Release>:/LTCG>)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+else()
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    add_compile_options(
+        $<$<CONFIG:Release>:-O3>
+        $<$<CONFIG:Release>:-DNDEBUG>
+        $<$<CONFIG:Release>:-flto>
+        $<$<CONFIG:Release>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.>)
+    add_link_options($<$<CONFIG:Release>:-flto>)
+endif()
+
+if(AULTRAI_BENCH_LLAMA)
+    add_compile_definitions(AULTRAI_BENCH_LLAMA=1)
+else()
+    add_compile_definitions(AULTRAI_BENCH_LLAMA=0)
+endif()
+
+# ---------------------------------------------------------------------------
+# Vulkan
+# ---------------------------------------------------------------------------
+if(AULTRAI_ENABLE_VULKAN)
+    find_package(Vulkan QUIET)
+
+    if(NOT Vulkan_FOUND AND WIN32)
+        # FindVulkan can miss a registry-less SDK install. Prefer $VULKAN_SDK,
+        # then the highest C:/VulkanSDK/* directory.
+        set(_aultrai_vulkan_sdk "")
+        if(DEFINED ENV{VULKAN_SDK} AND EXISTS "$ENV{VULKAN_SDK}/Include/vulkan/vulkan.h")
+            set(_aultrai_vulkan_sdk "$ENV{VULKAN_SDK}")
+        else()
+            file(GLOB _aultrai_vulkan_candidates LIST_DIRECTORIES true
+                "C:/VulkanSDK/*")
+            list(SORT _aultrai_vulkan_candidates COMPARE NATURAL ORDER DESCENDING)
+            foreach(_cand IN LISTS _aultrai_vulkan_candidates)
+                if(EXISTS "${_cand}/Include/vulkan/vulkan.h")
+                    set(_aultrai_vulkan_sdk "${_cand}")
+                    break()
+                endif()
+            endforeach()
+        endif()
+
+        if(_aultrai_vulkan_sdk)
+            add_library(Vulkan::Vulkan UNKNOWN IMPORTED)
+            set_target_properties(Vulkan::Vulkan PROPERTIES
+                IMPORTED_LOCATION "${_aultrai_vulkan_sdk}/Lib/vulkan-1.lib"
+                INTERFACE_INCLUDE_DIRECTORIES "${_aultrai_vulkan_sdk}/Include")
+            set(Vulkan_INCLUDE_DIR "${_aultrai_vulkan_sdk}/Include")
+            set(Vulkan_FOUND TRUE)
+            message(STATUS "aultrai: Vulkan SDK = ${_aultrai_vulkan_sdk}")
+        endif()
+    endif()
+
+    if(NOT Vulkan_FOUND)
+        message(FATAL_ERROR
+            "Vulkan not found. Install the Vulkan SDK (set VULKAN_SDK) or "
+            "configure with -DAULTRAI_ENABLE_VULKAN=OFF.")
+    endif()
+    message(STATUS "aultrai: Vulkan headers = ${Vulkan_INCLUDE_DIR}")
+else()
+    message(STATUS "aultrai: Vulkan disabled (AULTRAI_ENABLE_VULKAN=OFF)")
+endif()
+
+# ---------------------------------------------------------------------------
+# Outbound HTTP backend (used by server/web.cpp once LIN-005 lands)
+# ---------------------------------------------------------------------------
+set(AULTRAI_HTTP_LIBS "")
+if(AULTRAI_HTTP_BACKEND STREQUAL "winhttp")
+    if(NOT WIN32)
+        message(FATAL_ERROR "AULTRAI_HTTP_BACKEND=winhttp is Windows-only")
+    endif()
+    list(APPEND AULTRAI_HTTP_LIBS winhttp ws2_32)
+    add_compile_definitions(AULTRAI_HTTP_BACKEND_WINHTTP=1)
+else()
+    find_package(CURL REQUIRED)
+    list(APPEND AULTRAI_HTTP_LIBS CURL::libcurl)
+    add_compile_definitions(AULTRAI_HTTP_BACKEND_CURL=1)
+endif()
+
+# ---------------------------------------------------------------------------
+# Sources: mirrors build.bat globs so new files need no CMake edit.
+# ---------------------------------------------------------------------------
+file(GLOB AULTRAI_CORE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_SOURCE_DIR}/src/model/*.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/*.cpp"
+    "${CMAKE_SOURCE_DIR}/src/vk/*.cpp")
+
+list(FILTER AULTRAI_CORE_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
+
+set(AULTRAI_INCLUDE_DIRS
+    "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/third_party"
+    "${CMAKE_BINARY_DIR}")
+
+# ---------------------------------------------------------------------------
+# aultrai_core (static) + aultrai (executable)
+# ---------------------------------------------------------------------------
+add_library(aultrai_core STATIC ${AULTRAI_CORE_SOURCES})
+target_include_directories(aultrai_core PUBLIC ${AULTRAI_INCLUDE_DIRS})
+target_link_libraries(aultrai_core PUBLIC Threads::Threads)
+add_dependencies(aultrai_core ${AULTRAI_SHADER_TARGET} ${AULTRAI_WEBUI_TARGET})
+
+if(AULTRAI_ENABLE_VULKAN)
+    target_link_libraries(aultrai_core PUBLIC Vulkan::Vulkan)
+endif()
+
+if(AULTRAI_HTTP_BACKEND STREQUAL "winhttp")
+    target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} psapi shell32)
+else()
+    target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} ${CMAKE_DL_LIBS})
+endif()
+
+if(WIN32)
+    target_link_libraries(aultrai_core PUBLIC psapi shell32)
+endif()
+
+add_executable(aultrai "${CMAKE_SOURCE_DIR}/src/main.cpp")
+target_link_libraries(aultrai PRIVATE aultrai_core)
+
+source_group(TREE "${CMAKE_SOURCE_DIR}/src" FILES ${AULTRAI_CORE_SOURCES})
+
+if(NOT AULTRAI_BUILD_RUNTIME)
+    set_target_properties(aultrai_core aultrai PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    message(STATUS
+        "aultrai: runtime targets excluded from ALL (non-Windows; LIN-003..006 "
+        "must port gguf/weights/server/main). Use -DAULTRAI_BUILD_RUNTIME=ON "
+        "to try the full build.")
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(AULTRAI_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

@@ -1,0 +1,139 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows x64 (MSVC)",
+      "description": "Visual Studio 2022 generator; Release via the build preset",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build/windows-msvc",
+      "cacheVariables": {
+        "AULTRAI_ENABLE_VULKAN": "ON",
+        "AULTRAI_BUILD_TESTS": "ON",
+        "AULTRAI_HTTP_BACKEND": "winhttp",
+        "AULTRAI_BENCH_LLAMA": "ON"
+      }
+    },
+    {
+      "name": "linux-gcc",
+      "displayName": "Linux x86-64 (GCC, RelWithDebInfo)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-gcc",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "g++",
+        "AULTRAI_ENABLE_VULKAN": "ON",
+        "AULTRAI_BUILD_TESTS": "ON",
+        "AULTRAI_HTTP_BACKEND": "curl",
+        "AULTRAI_BENCH_LLAMA": "OFF"
+      }
+    },
+    {
+      "name": "linux-clang",
+      "displayName": "Linux x86-64 (Clang, RelWithDebInfo)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "AULTRAI_ENABLE_VULKAN": "ON",
+        "AULTRAI_BUILD_TESTS": "ON",
+        "AULTRAI_HTTP_BACKEND": "curl",
+        "AULTRAI_BENCH_LLAMA": "OFF"
+      }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux x86-64 release (GCC, -O3 -flto)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "g++",
+        "AULTRAI_ENABLE_VULKAN": "ON",
+        "AULTRAI_BUILD_TESTS": "ON",
+        "AULTRAI_HTTP_BACKEND": "curl",
+        "AULTRAI_BENCH_LLAMA": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release"
+    },
+    {
+      "name": "linux-gcc",
+      "configurePreset": "linux-gcc"
+    },
+    {
+      "name": "linux-clang",
+      "configurePreset": "linux-clang"
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "portable"
+        }
+      }
+    },
+    {
+      "name": "linux-gcc",
+      "configurePreset": "linux-gcc",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "portable"
+        }
+      }
+    },
+    {
+      "name": "linux-clang",
+      "configurePreset": "linux-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "portable"
+        }
+      }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "portable"
+        }
+      }
+    }
+  ]
+}
