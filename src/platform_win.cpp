@@ -2,6 +2,7 @@
 //
 // This is the only translation unit allowed to include <windows.h>, <psapi.h>,
 // <shellapi.h> and <winhttp.h>.
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -553,3 +554,4 @@ std::string http_get(const std::string& raw_url, size_t max_bytes) {
 }
 
 } // namespace aul::plat
+#endif // defined(_WIN32)

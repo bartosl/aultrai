@@ -2,6 +2,7 @@
 //
 // Only POSIX headers here; no <windows.h>. Linux/x86-64 is the target, but the
 // code sticks to POSIX.1-2008 + /proc where noted.
+#if !defined(_WIN32)
 #include "platform.h"
 
 #include <cerrno>
@@ -465,3 +466,4 @@ std::string http_get(const std::string& url, size_t /*max_bytes*/) {
 }
 
 } // namespace aul::plat
+#endif // !defined(_WIN32)
