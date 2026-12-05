@@ -612,6 +612,36 @@ void maybe_offer_desktop_shortcut() {
     if (m) m << "1\n"; // asked once; do not nag even if the user said No
 }
 
+namespace {
+HANDLE g_instance_mutex = nullptr;
+}
+
+bool acquire_single_instance_lock(std::string& err) {
+    err.clear();
+    if (g_instance_mutex) return true;
+    HANDLE m = ::CreateMutexW(nullptr, TRUE, L"Local\\AultraiEngineServer");
+    if (!m) {
+        err = "cannot create the Aultrai instance mutex: " + win_err(::GetLastError());
+        return false;
+    }
+    if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+        // The mutex already exists: another process owns the singleton. We did
+        // not get ownership (bInitialOwner is ignored for an existing object).
+        ::CloseHandle(m);
+        err = "another Aultrai Engine server is already running";
+        return false;
+    }
+    g_instance_mutex = m;
+    return true;
+}
+
+void release_single_instance_lock() {
+    if (!g_instance_mutex) return;
+    ::ReleaseMutex(g_instance_mutex);
+    ::CloseHandle(g_instance_mutex);
+    g_instance_mutex = nullptr;
+}
+
 std::string http_get(const std::string& raw_url, size_t max_bytes) {
     std::string url = raw_url;
     if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) url = "https://" + url;

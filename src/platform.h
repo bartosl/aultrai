@@ -68,6 +68,13 @@ bool pick_file(const std::string& title, const std::string& filter,
 // AULTRAI_NO_SHORTCUT_PROMPT=1.
 void maybe_offer_desktop_shortcut();
 
+// Process-wide singleton: Windows named mutex `Local\AultraiEngineServer`,
+// POSIX flock on config_dir()/server.lock. Acquire before binding/loading;
+// hold for the server lifetime (OS releases on crash). Returns false with err
+// when another instance holds it.
+bool acquire_single_instance_lock(std::string& err);
+void release_single_instance_lock();
+
 // GET `url`, capped at `max_bytes`. Empty string on failure. The POSIX
 // implementation is an intentional stub until LIN-005 adds libcurl.
 std::string http_get(const std::string& url, size_t max_bytes);

@@ -231,73 +231,83 @@ int serve(const ServeOptions& opt_in) {
     app.opt = opt_in;
     app.models_dir_set(opt_in.models_dir);
 
-    // Double-clicking the exe while Aultrai is already up should just show the
-    // running UI instead of loading a second copy. Only trust a /health body
-    // that matches Aultrai's signature; stale state files are ignored.
-    if (opt_in.open_browser) {
-        std::string saved = read_server_state_url();
-        if (!saved.empty() && probe_aultrai_url(saved)) {
-            logi("[serve] already running at %s - opening it", saved.c_str());
-            open_in_browser(saved);
-            return 0;
+    // Process-wide singleton, acquired before binding/loading. A second launch
+    // must never bind a port or start a second engine: probe the existing
+    // state/ports (retry while it is still loading) and open/print its URL.
+    std::string lock_err;
+    if (!plat::acquire_single_instance_lock(lock_err)) {
+        logi("[serve] %s", lock_err.c_str());
+        std::string target;
+        for (int attempt = 0; attempt < 30 && target.empty(); ++attempt) {
+            std::string saved = read_server_state_url();
+            if (!saved.empty() && probe_aultrai_url(saved)) {
+                target = saved;
+                break;
+            }
+            for (int p = 8080; p <= 8099; ++p) {
+                if (!probe_aultrai_health("127.0.0.1", p)) continue;
+                target = "http://127.0.0.1:" + std::to_string(p) + "/";
+                break;
+            }
+            if (target.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
         }
-        for (int p = 8080; p <= 8099; ++p) {
-            if (!probe_aultrai_health("127.0.0.1", p)) continue;
-            std::string found = "http://127.0.0.1:" + std::to_string(p) + "/";
-            logi("[serve] found running Aultrai at %s - opening it", found.c_str());
-            open_in_browser(found);
-            return 0;
+        if (target.empty()) {
+            // Lock is held but /health is not up yet: still starting/loading.
+            std::string saved = read_server_state_url();
+            target = !saved.empty()
+                         ? saved
+                         : "http://127.0.0.1:" +
+                               std::to_string(opt_in.port > 0 ? opt_in.port : 8080) + "/";
+            logi("[serve] Aultrai is already starting; opening %s", target.c_str());
+        } else {
+            logi("[serve] already running at %s - opening it", target.c_str());
         }
+        if (opt_in.open_browser) open_in_browser(target);
+        return 0; // no bind, no model load, no second HTTP server
     }
 
-    // pick the model: explicit path, else the last one used, else the best
-    // supported model in models/. With defer_load (no-arg desktop start) the
-    // server must come up immediately and the UI picker loads one later.
+    // We own the singleton: pick the model path now, but load it only after
+    // the port is bound and server.json is written (the UI progress page must
+    // be reachable while the model loads).
+    std::string boot_model_path;
     if (opt_in.defer_load) {
         logi("[serve] model load deferred: choose a model in the web UI");
     } else {
-        std::string path = opt_in.model;
-        if (path.empty()) {
+        boot_model_path = opt_in.model;
+        if (boot_model_path.empty()) {
             std::string last = read_last_model();
             std::error_code lec;
             if (!last.empty() && fs::exists(last, lec)) {
-                path = last;
-                logi("[serve] using last model: %s", path.c_str());
+                boot_model_path = last;
+                logi("[serve] using last model: %s", boot_model_path.c_str());
             }
         }
-        if (path.empty()) {
+        if (boot_model_path.empty()) {
             auto models = list_models(app.models_dir);
             double best = -1;
             for (auto& m : models) {
                 if (!m.supported) continue;
                 if (m.gb > best) {
                     best = m.gb;
-                    path = m.path;
+                    boot_model_path = m.path;
                 }
             }
-            if (path.empty()) {
+            if (boot_model_path.empty()) {
                 logi("[serve] no supported model found in '%s'", app.models_dir.c_str());
                 for (auto& m : models)
                     logi("[serve]   %s: %s", m.name.c_str(), m.supported ? "ok" : m.reason.c_str());
+                plat::release_single_instance_lock();
                 fail("no supported GGUF model found");
             }
         }
-        std::string err;
-        if (!app.load(path, &err)) fail("cannot load model '%s': %s", path.c_str(), err.c_str());
-        write_last_model(path);
+        write_last_model(boot_model_path);
 
         // If the default models/ folder is empty, aim the picker at the folder the
         // running model came from so the UI immediately shows its siblings.
         if (app.models_dir_get() == "models" && list_models("models").empty()) {
             std::error_code pec;
-            auto parent = fs::path(path).parent_path();
+            auto parent = fs::path(boot_model_path).parent_path();
             if (!parent.empty() && fs::is_directory(parent, pec)) app.models_dir_set(parent.string());
-        }
-        {
-            std::lock_guard<std::mutex> lk(app.load_mu);
-            app.load_current = app.model_name;
-            app.load_path = app.model_path;
-            app.load_ctx = app.opt.ctx;
         }
     }
 
@@ -393,7 +403,7 @@ int serve(const ServeOptions& opt_in) {
             cur_name = app.load_current;
             cur_ctx = app.load_ctx;
         }
-        if (cur_name.empty()) cur_name = app.model_name;
+        if (cur_name.empty() && app.load_state.load() == 0) cur_name = app.model_name;
         if (cur_ctx == 0) cur_ctx = app.opt.ctx;
         for (auto& m : models)
             if (m.name == cur_name) cur_path = m.path;
@@ -556,7 +566,7 @@ int serve(const ServeOptions& opt_in) {
             path = app.load_path;
             ctx = app.load_ctx;
         }
-        if (cur.empty()) cur = app.model_name;
+        if (cur.empty() && app.load_state.load() == 0) cur = app.model_name;
         if (ctx == 0) ctx = app.opt.ctx;
         std::string out = "{\"root_url\":" + jstr(root) + ",\"base_url\":" + jstr(root + "/v1") +
                           ",\"model\":" + jstr(cur) + ",\"model_path\":" + jstr(path) +
@@ -616,14 +626,33 @@ int serve(const ServeOptions& opt_in) {
             break;
         }
     }
-    if (chosen_port == 0)
+    if (chosen_port == 0) {
+        plat::release_single_instance_lock();
         fail("cannot bind %s in port range %d-%d", opt_in.host.c_str(), first_port, last_port);
+    }
     app.opt.port = chosen_port;
+    if (!svr.bind_to_port(opt_in.host.c_str(), chosen_port)) {
+        plat::release_single_instance_lock();
+        fail("cannot bind %s:%d", opt_in.host.c_str(), chosen_port);
+    }
     const std::string url = serve_url(app.opt);
+    // Persist before the model load so a second launch can find this loading
+    // instance and open its progress page.
     write_server_state(opt_in.host, chosen_port, url);
 
-    logi("[serve] %s  (model: %s)", url.c_str(),
-         app.model_name.empty() ? "none - pick one in the UI" : app.model_name.c_str());
+    if (!boot_model_path.empty()) {
+        if (!app.start_load(boot_model_path, app.opt.ctx)) {
+            clear_server_state();
+            plat::release_single_instance_lock();
+            fail("cannot start loading model '%s'", boot_model_path.c_str());
+        }
+        logi("[serve] loading %s in the background", boot_model_path.c_str());
+    }
+
+    const std::string shown_model =
+        !boot_model_path.empty() ? fs::path(boot_model_path).filename().string()
+                                 : "none - pick one in the UI";
+    logi("[serve] %s  (model: %s)", url.c_str(), shown_model.c_str());
     if (opt_in.open_browser) {
         logi("[serve] opening %s", url.c_str());
         std::thread([url] {
@@ -631,11 +660,13 @@ int serve(const ServeOptions& opt_in) {
             open_in_browser(url);
         }).detach();
     }
-    if (!svr.listen(opt_in.host.c_str(), chosen_port)) {
+    if (!svr.listen_after_bind()) {
         clear_server_state();
+        plat::release_single_instance_lock();
         fail("cannot listen on %s:%d", opt_in.host.c_str(), chosen_port);
     }
     clear_server_state();
+    plat::release_single_instance_lock();
     {
         std::lock_guard<std::timed_mutex> lk(app.eng);
         if (app.engine) app.engine->shutdown();

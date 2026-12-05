@@ -401,6 +401,18 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
 
 /* typing cursor while streaming */
 .turn.streaming .bubble .body::after{content:"▍";color:var(--accent);animation:aulBlink 1s steps(1) infinite}
+/* three-dot "waiting for first token" indicator */
+.typing{display:inline-flex;gap:5px;align-items:center;padding:4px 2px 2px}
+.typing[hidden]{display:none}
+.typing i{width:6px;height:6px;border-radius:50%;background:var(--muted);animation:aulDots 1.2s infinite ease-in-out}
+.typing i:nth-child(2){animation-delay:.15s}
+.typing i:nth-child(3){animation-delay:.3s}
+@keyframes aulDots{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-2px)}}
+.chat-error{display:flex;align-items:center;gap:10px;margin:8px 0 2px;padding:8px 10px;border:1px solid #e6b4b4;border-radius:10px;background:#fff3f3;color:#a33;font-size:12.5px}
+.chat-error[hidden]{display:none}
+.chat-error .retry{border:0;border-radius:8px;padding:5px 10px;background:#a33;color:#fff;font-weight:700;cursor:pointer}
+body.model-loading .composer{opacity:.55;pointer-events:none}
+body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 @keyframes aulBlink{50%{opacity:0}}
 
 /* ---------------- attachments / context bar / drop overlay ---------------- */

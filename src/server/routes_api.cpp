@@ -11,6 +11,11 @@
 namespace aul {
 
 void route_api_chat(App& app, const httplib::Request& req, httplib::Response& res) {
+        if (app.load_state.load() != 0 || !app.engine) {
+            res.status = 503;
+            res.set_content("{\"error\":{\"message\":\"model is not ready\"}}", "application/json");
+            return;
+        }
         ChatReq rq;
         JV j;
         const bool inkling = app.engine && app.engine->tok.inkling;
@@ -36,6 +41,10 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
         auto req_ptr = std::make_shared<ChatReq>(std::move(rq));
         res.set_chunked_content_provider("text/event-stream", [&app, req_ptr](size_t,
                                                                              httplib::DataSink& sink) {
+            if (app.load_state.load() != 0 || !app.engine) {
+                sse(sink, "error", "{\"error\":\"model is not ready\"}");
+                return finish_stream(sink);
+            }
             // keep the SSE connection alive while waiting for the engine and during
             // the prefill (a long prompt can take tens of seconds with no bytes)
             std::atomic<bool> ka_on{true};
@@ -66,6 +75,10 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             if (!lk.owns_lock()) {
                 ka_stop();
                 sse(sink, "error", "{\"error\":\"engine busy\"}");
+                return finish_stream(sink);
+            }
+            if (app.load_state.load() != 0 || !app.engine) {
+                sse(sink, "error", "{\"error\":\"model is not ready\"}");
                 return finish_stream(sink);
             }
             Engine& e = *app.engine;

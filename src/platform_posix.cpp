@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <chrono>
@@ -18,6 +19,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -541,6 +543,38 @@ bool pick_file(const std::string& title, const std::string& filter,
 
 void maybe_offer_desktop_shortcut() {
     // Desktop shortcuts are Windows-only (UI-002).
+}
+
+namespace {
+int g_lock_fd = -1;
+}
+
+bool acquire_single_instance_lock(std::string& err) {
+    err.clear();
+    if (g_lock_fd >= 0) return true;
+    std::error_code ec;
+    std::filesystem::path dir(config_dir());
+    std::filesystem::create_directories(dir, ec);
+    std::string path = (dir / "server.lock").string();
+    int fd = ::open(path.c_str(), O_RDWR | O_CREAT, 0644);
+    if (fd < 0) {
+        err = "cannot open server lock " + path + ": " + std::strerror(errno);
+        return false;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        err = "another Aultrai Engine server is already running";
+        ::close(fd);
+        return false;
+    }
+    g_lock_fd = fd;
+    return true;
+}
+
+void release_single_instance_lock() {
+    if (g_lock_fd < 0) return;
+    ::flock(g_lock_fd, LOCK_UN);
+    ::close(g_lock_fd);
+    g_lock_fd = -1;
 }
 
 } // namespace aul::plat

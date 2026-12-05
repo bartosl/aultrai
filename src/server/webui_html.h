@@ -415,6 +415,18 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
 
 /* typing cursor while streaming */
 .turn.streaming .bubble .body::after{content:"▍";color:var(--accent);animation:aulBlink 1s steps(1) infinite}
+/* three-dot "waiting for first token" indicator */
+.typing{display:inline-flex;gap:5px;align-items:center;padding:4px 2px 2px}
+.typing[hidden]{display:none}
+.typing i{width:6px;height:6px;border-radius:50%;background:var(--muted);animation:aulDots 1.2s infinite ease-in-out}
+.typing i:nth-child(2){animation-delay:.15s}
+.typing i:nth-child(3){animation-delay:.3s}
+@keyframes aulDots{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-2px)}}
+.chat-error{display:flex;align-items:center;gap:10px;margin:8px 0 2px;padding:8px 10px;border:1px solid #e6b4b4;border-radius:10px;background:#fff3f3;color:#a33;font-size:12.5px}
+.chat-error[hidden]{display:none}
+.chat-error .retry{border:0;border-radius:8px;padding:5px 10px;background:#a33;color:#fff;font-weight:700;cursor:pointer}
+body.model-loading .composer{opacity:.55;pointer-events:none}
+body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 @keyframes aulBlink{50%{opacity:0}}
 
 /* ---------------- attachments / context bar / drop overlay ---------------- */
@@ -525,7 +537,8 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
   <div class="sheet">
     <div class="sheet-head">
       <div>
-        <h2 data-i18n="settings">Nastavenia</h2>
+)HTML"
+R"HTML(        <h2 data-i18n="settings">Nastavenia</h2>
         <p data-i18n="settingsNote">Všetko sa ukladá lokálne v tomto prehliadači.</p>
       </div>
       <button class="icon-btn" id="closeSettings">×</button>
@@ -545,8 +558,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
       <label class="field"><span>max tokens</span><input id="maxtok" type="number" value="5120"></label>
     </div>
 
-)HTML"
-R"HTML(    <label class="switch"><input type="checkbox" id="nothink"><span>no-think</span></label>
+    <label class="switch"><input type="checkbox" id="nothink"><span>no-think</span></label>
     <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
     <label class="switch"><input type="checkbox" id="dark" checked><span data-i18n="dark">Dark theme</span></label>
@@ -673,7 +685,7 @@ R"HTML(    <label class="switch"><input type="checkbox" id="nothink"><span>no-th
   const DEFAULTS = {
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
-      : 'http://127.0.0.1:1234',
+      : 'http://127.0.0.1:8080',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120,
     nothink: false, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
@@ -705,6 +717,8 @@ R"HTML(    <label class="switch"><input type="checkbox" id="nothink"><span>no-th
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
+      modelBusy: 'Model is loading — chat unlocks when it is ready.',
+      retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
       noModels: 'No .gguf files found in this folder. Point the folder above at your models.',
       active: 'active', unsupported: 'unsupported',
       connectTitle: 'Use it from your editor',
@@ -737,12 +751,15 @@ R"HTML(    <label class="switch"><input type="checkbox" id="nothink"><span>no-th
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
-      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
+)HTML"
+R"HTML(      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
       qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP a 1M kontext nie sú deklarované — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+      modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
+      retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
       active: 'aktívny', unsupported: 'nepodporovaný',
       connectTitle: 'Použitie z editora',
@@ -750,8 +767,7 @@ R"HTML(    <label class="switch"><input type="checkbox" id="nothink"><span>no-th
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
-)HTML"
-R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
+      snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
       phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
@@ -954,10 +970,8 @@ R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
-    const body = turn.querySelector('.body');
-    body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
@@ -965,15 +979,9 @@ R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
         ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">'
         : '<span class="file">' + esc(a.name) + '</span>').join('');
       const bub = turn.querySelector('.bubble');
-      bub.insertBefore(wrap, body);
+      bub.insertBefore(wrap, turn.querySelector('.body'));
     }
-    if (msg.reasoning) {
-      const wrap = turn.querySelector('.think');
-      wrap.style.display = '';
-      wrap.querySelector('pre').textContent = msg.reasoning;
-    }
-    turn.querySelector('.trace').innerHTML = traceHtml(msg.toolTrace);
-    if (msg.metrics) turn.querySelector('.meta-line').textContent = metricsLine(msg.metrics);
+    updateTurn(turn, msg);
     return turn;
   }
   function renderChat() {
@@ -981,7 +989,8 @@ R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
+)HTML"
+R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -989,19 +998,66 @@ R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
   }
 
   function updateTurn(el, msg) {
+    if (!el) return;
     const body = el.querySelector('.body');
-    body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
-    if (msg.reasoning) {
-      const wrap = el.querySelector('.think');
-      wrap.style.display = '';
-      wrap.querySelector('pre').textContent = msg.reasoning;
+    if (body) body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
+    const wrap = el.querySelector('.think');
+    if (wrap) {
+      if (msg.reasoning) {
+        wrap.style.display = '';
+        const pre = wrap.querySelector('pre');
+        if (pre) pre.textContent = msg.reasoning;
+        const det = wrap.querySelector('details');
+        if (det && !wrap.dataset.opened) {
+          det.open = true; // open once while thinking; the user can collapse it
+          wrap.dataset.opened = '1';
+        }
+      } else {
+        wrap.style.display = 'none';
+      }
     }
     const tr = el.querySelector('.trace');
     if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
+    const typing = el.querySelector('.typing');
+    if (typing)
+      typing.hidden = !(msg.role === 'assistant' && !msg.error && !msg.content && !msg.reasoning);
+    const errBox = el.querySelector('.chat-error');
+    if (errBox) {
+      if (msg.error) {
+        errBox.hidden = false;
+        errBox.innerHTML = '<span>' + esc(msg.error) + '</span><button class="retry">' +
+                           esc(L().retry) + '</button>';
+        const b = errBox.querySelector('.retry');
+        if (b) b.onclick = () => retryAssistant(el);
+      } else {
+        errBox.hidden = true;
+        errBox.innerHTML = '';
+      }
+    }
     const ml = el.querySelector('.meta-line');
     if (ml && msg.metrics) ml.textContent = metricsLine(msg.metrics);
     const pane = $('#chat');
-    pane.scrollTop = pane.scrollHeight;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }
+
+  async function detectStaticServer() {
+    if (location.protocol !== 'file:') return;
+    // A file:// UI cannot know the engine port. Probe the local range instead
+    // of silently pointing at the wrong one (served UI uses location.origin).
+    for (let p = 8080; p <= 8100; p++) {
+      try {
+        const opts = { cache: 'no-store' };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(400);
+        const r = await fetch('http://127.0.0.1:' + p + '/api/info', opts);
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && typeof j.root_url === 'string') {
+          settings.api = 'http://127.0.0.1:' + p;
+          saveSettings();
+          return;
+        }
+      } catch {}
+    }
   }
 
   /* ---------------------------------------------------------------- models */
@@ -1009,8 +1065,7 @@ R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
 
   function toast(msg, bad) {
     const el = $('#toast');
-)HTML"
-R"HTML(    if (!el) return;
+    if (!el) return;
     el.textContent = msg;
     el.classList.toggle('bad', !!bad);
     el.classList.add('show');
@@ -1057,6 +1112,16 @@ R"HTML(    if (!el) return;
     }
   }
 
+  function applyChatGate(on) {
+    const inp = $('#input'), btn = $('#send');
+    if (inp) {
+      inp.disabled = !!on;
+      inp.placeholder = on ? L().modelBusy : L().ph;
+    }
+    if (btn) btn.disabled = !!on || busy;
+    document.body.classList.toggle('model-loading', !!on);
+  }
+
   function setLoading(on, target) {
     loading = !!on;
     const banner = $('#loadBanner'), loader = $('#loader');
@@ -1066,7 +1131,7 @@ R"HTML(    if (!el) return;
     if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
-    document.body.classList.toggle('model-loading', on);
+    applyChatGate(on);
     if (on) {
       const t = L();
       const label = target || modelId || '';
@@ -1096,10 +1161,12 @@ R"HTML(    if (!el) return;
       else {
         if ($('#loadBanner')) $('#loadBanner').hidden = true;
         if ($('#loader')) $('#loader').hidden = true;
+        applyChatGate(false);
       }
       return;
     }
     loading = true;
+    applyChatGate(true);
     const t = L();
     const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
     const label = st.target || '';
@@ -1199,7 +1266,8 @@ R"HTML(    if (!el) return;
       if (!m.supported) badges.push('<span class="badge bad">' + esc(t.unsupported) + '</span>');
       const meta = [m.arch, m.quant, (m.gb || 0).toFixed(2) + ' GB'].filter(Boolean).join(' · ');
       return '<button class="model-card' + sel + '" data-path="' + esc(m.path || '') + '">' +
-        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
+)HTML"
+R"HTML(        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
         '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' + esc(m.mix) : '') + '</div>' +
         (m.reason ? '<div class="mc-reason">' + esc(m.reason) + '</div>' : '') +
         '</div><div class="mc-badges">' + badges.join(' ') + '</div></button>';
@@ -1292,8 +1360,7 @@ R"HTML(    if (!el) return;
     p.style.display = 'flex';
     p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
-)HTML"
-R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
+      '<span class="nm">' + esc(a.name) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -1456,7 +1523,8 @@ R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
       return (await r.text()).slice(0, 16000);
     }
     if (name === 'web_search') {
-      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
+)HTML"
+R"HTML(      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
       return (await r.text()).slice(0, 16000);
     }
     return 'unknown tool';
@@ -1543,8 +1611,7 @@ R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
         while ((i = buf.indexOf('\n\n')) >= 0) {
           const block = buf.slice(0, i); buf = buf.slice(i + 2);
           let data = '';
-)HTML"
-R"HTML(          for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
+          for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
           const ch = j.choices && j.choices[0];
@@ -1651,6 +1718,7 @@ R"HTML(          for (const line of block.split('\n')) if (line.startsWith('data
   async function send() {
     const raw = $('#input').value.trim();
     const c = current();
+    if (loading) { toast(L().modelBusy, true); return; }
     if ((!raw && !attached.length) || busy || !c) return;
 
     const names = attached.map(a => a.name);
@@ -1680,14 +1748,50 @@ R"HTML(          for (const line of block.split('\n')) if (line.startsWith('data
       if (settings.raw) await streamOnce(c, assistant, el);
       else await toolLoop(c, assistant, el);
     } catch (e) {
-      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + e.message; updateTurn(el, assistant); }
+      if (e.name !== 'AbortError') assistant.error = e.message || String(e);
     } finally {
-      busy = false; $('#send').disabled = false; $('#stop').disabled = true; ctrl = null;
+      if (!assistant.error && !assistant.content && !assistant.reasoning)
+        assistant.error = L().emptyResponse;
+      busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
       if (el) el.classList.remove('streaming');
+      updateTurn(el, assistant);
       $('#hint').textContent = '';
       c.updated = Date.now();
       saveChats(); renderList();
     }
+  }
+
+  function retryAssistant(el) {
+    if (busy || loading) return;
+    const c = current();
+    if (!c || !c.msgs.length) return;
+    const assistant = c.msgs[c.msgs.length - 1];
+    if (!assistant || assistant.role !== 'assistant') return;
+    assistant.content = '';
+    assistant.reasoning = '';
+    assistant.error = '';
+    delete assistant.metrics;
+    updateTurn(el, assistant);
+    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    ctrl = new AbortController();
+    if (el) el.classList.add('streaming');
+    (async () => {
+      try {
+        if (settings.raw) await streamOnce(c, assistant, el);
+        else await toolLoop(c, assistant, el);
+      } catch (e) {
+        if (e.name !== 'AbortError') assistant.error = e.message || String(e);
+      } finally {
+)HTML"
+R"HTML(        if (!assistant.error && !assistant.content && !assistant.reasoning)
+          assistant.error = L().emptyResponse;
+        busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+        if (el) el.classList.remove('streaming');
+        updateTurn(el, assistant);
+        c.updated = Date.now();
+        saveChats(); renderList();
+      }
+    })();
   }
 
   /* ---------------------------------------------------------------- settings */
@@ -1821,8 +1925,7 @@ R"HTML(          for (const line of block.split('\n')) if (line.startsWith('data
       const ta = document.createElement('textarea');
       ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
       document.body.appendChild(ta); ta.select();
-)HTML"
-R"HTML(      try { document.execCommand('copy'); } catch {}
+      try { document.execCommand('copy'); } catch {}
       ta.remove();
     }
     toast(L().copied + ': ' + url);
@@ -1863,7 +1966,9 @@ R"HTML(      try { document.execCommand('copy'); } catch {}
   applyI18n();
   document.body.classList.toggle('no-anim', settings.anim === false);
   document.body.classList.toggle('dark', settings.theme !== 'light');
-  loadModels(); pollMetrics(); setInterval(pollMetrics, 2500);
+  if (location.protocol === 'file:') detectStaticServer().then(loadModels);
+  else loadModels();
+  pollMetrics(); setInterval(pollMetrics, 2500);
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
 

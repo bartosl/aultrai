@@ -9,7 +9,7 @@
   const DEFAULTS = {
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
-      : 'http://127.0.0.1:1234',
+      : 'http://127.0.0.1:8080',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120,
     nothink: false, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
@@ -41,6 +41,8 @@
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
+      modelBusy: 'Model is loading — chat unlocks when it is ready.',
+      retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
       noModels: 'No .gguf files found in this folder. Point the folder above at your models.',
       active: 'active', unsupported: 'unsupported',
       connectTitle: 'Use it from your editor',
@@ -79,6 +81,8 @@
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+      modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
+      retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
       active: 'aktívny', unsupported: 'nepodporovaný',
       connectTitle: 'Použitie z editora',
@@ -289,10 +293,8 @@
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
-    const body = turn.querySelector('.body');
-    body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
@@ -300,15 +302,9 @@
         ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">'
         : '<span class="file">' + esc(a.name) + '</span>').join('');
       const bub = turn.querySelector('.bubble');
-      bub.insertBefore(wrap, body);
+      bub.insertBefore(wrap, turn.querySelector('.body'));
     }
-    if (msg.reasoning) {
-      const wrap = turn.querySelector('.think');
-      wrap.style.display = '';
-      wrap.querySelector('pre').textContent = msg.reasoning;
-    }
-    turn.querySelector('.trace').innerHTML = traceHtml(msg.toolTrace);
-    if (msg.metrics) turn.querySelector('.meta-line').textContent = metricsLine(msg.metrics);
+    updateTurn(turn, msg);
     return turn;
   }
   function renderChat() {
@@ -324,19 +320,66 @@
   }
 
   function updateTurn(el, msg) {
+    if (!el) return;
     const body = el.querySelector('.body');
-    body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
-    if (msg.reasoning) {
-      const wrap = el.querySelector('.think');
-      wrap.style.display = '';
-      wrap.querySelector('pre').textContent = msg.reasoning;
+    if (body) body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
+    const wrap = el.querySelector('.think');
+    if (wrap) {
+      if (msg.reasoning) {
+        wrap.style.display = '';
+        const pre = wrap.querySelector('pre');
+        if (pre) pre.textContent = msg.reasoning;
+        const det = wrap.querySelector('details');
+        if (det && !wrap.dataset.opened) {
+          det.open = true; // open once while thinking; the user can collapse it
+          wrap.dataset.opened = '1';
+        }
+      } else {
+        wrap.style.display = 'none';
+      }
     }
     const tr = el.querySelector('.trace');
     if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
+    const typing = el.querySelector('.typing');
+    if (typing)
+      typing.hidden = !(msg.role === 'assistant' && !msg.error && !msg.content && !msg.reasoning);
+    const errBox = el.querySelector('.chat-error');
+    if (errBox) {
+      if (msg.error) {
+        errBox.hidden = false;
+        errBox.innerHTML = '<span>' + esc(msg.error) + '</span><button class="retry">' +
+                           esc(L().retry) + '</button>';
+        const b = errBox.querySelector('.retry');
+        if (b) b.onclick = () => retryAssistant(el);
+      } else {
+        errBox.hidden = true;
+        errBox.innerHTML = '';
+      }
+    }
     const ml = el.querySelector('.meta-line');
     if (ml && msg.metrics) ml.textContent = metricsLine(msg.metrics);
     const pane = $('#chat');
-    pane.scrollTop = pane.scrollHeight;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }
+
+  async function detectStaticServer() {
+    if (location.protocol !== 'file:') return;
+    // A file:// UI cannot know the engine port. Probe the local range instead
+    // of silently pointing at the wrong one (served UI uses location.origin).
+    for (let p = 8080; p <= 8100; p++) {
+      try {
+        const opts = { cache: 'no-store' };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(400);
+        const r = await fetch('http://127.0.0.1:' + p + '/api/info', opts);
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && typeof j.root_url === 'string') {
+          settings.api = 'http://127.0.0.1:' + p;
+          saveSettings();
+          return;
+        }
+      } catch {}
+    }
   }
 
   /* ---------------------------------------------------------------- models */
@@ -391,6 +434,16 @@
     }
   }
 
+  function applyChatGate(on) {
+    const inp = $('#input'), btn = $('#send');
+    if (inp) {
+      inp.disabled = !!on;
+      inp.placeholder = on ? L().modelBusy : L().ph;
+    }
+    if (btn) btn.disabled = !!on || busy;
+    document.body.classList.toggle('model-loading', !!on);
+  }
+
   function setLoading(on, target) {
     loading = !!on;
     const banner = $('#loadBanner'), loader = $('#loader');
@@ -400,7 +453,7 @@
     if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
-    document.body.classList.toggle('model-loading', on);
+    applyChatGate(on);
     if (on) {
       const t = L();
       const label = target || modelId || '';
@@ -430,10 +483,12 @@
       else {
         if ($('#loadBanner')) $('#loadBanner').hidden = true;
         if ($('#loader')) $('#loader').hidden = true;
+        applyChatGate(false);
       }
       return;
     }
     loading = true;
+    applyChatGate(true);
     const t = L();
     const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
     const label = st.target || '';
@@ -983,6 +1038,7 @@
   async function send() {
     const raw = $('#input').value.trim();
     const c = current();
+    if (loading) { toast(L().modelBusy, true); return; }
     if ((!raw && !attached.length) || busy || !c) return;
 
     const names = attached.map(a => a.name);
@@ -1012,14 +1068,49 @@
       if (settings.raw) await streamOnce(c, assistant, el);
       else await toolLoop(c, assistant, el);
     } catch (e) {
-      if (e.name !== 'AbortError') { assistant.content += '\n[error] ' + e.message; updateTurn(el, assistant); }
+      if (e.name !== 'AbortError') assistant.error = e.message || String(e);
     } finally {
-      busy = false; $('#send').disabled = false; $('#stop').disabled = true; ctrl = null;
+      if (!assistant.error && !assistant.content && !assistant.reasoning)
+        assistant.error = L().emptyResponse;
+      busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
       if (el) el.classList.remove('streaming');
+      updateTurn(el, assistant);
       $('#hint').textContent = '';
       c.updated = Date.now();
       saveChats(); renderList();
     }
+  }
+
+  function retryAssistant(el) {
+    if (busy || loading) return;
+    const c = current();
+    if (!c || !c.msgs.length) return;
+    const assistant = c.msgs[c.msgs.length - 1];
+    if (!assistant || assistant.role !== 'assistant') return;
+    assistant.content = '';
+    assistant.reasoning = '';
+    assistant.error = '';
+    delete assistant.metrics;
+    updateTurn(el, assistant);
+    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    ctrl = new AbortController();
+    if (el) el.classList.add('streaming');
+    (async () => {
+      try {
+        if (settings.raw) await streamOnce(c, assistant, el);
+        else await toolLoop(c, assistant, el);
+      } catch (e) {
+        if (e.name !== 'AbortError') assistant.error = e.message || String(e);
+      } finally {
+        if (!assistant.error && !assistant.content && !assistant.reasoning)
+          assistant.error = L().emptyResponse;
+        busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+        if (el) el.classList.remove('streaming');
+        updateTurn(el, assistant);
+        c.updated = Date.now();
+        saveChats(); renderList();
+      }
+    })();
   }
 
   /* ---------------------------------------------------------------- settings */
@@ -1194,7 +1285,9 @@
   applyI18n();
   document.body.classList.toggle('no-anim', settings.anim === false);
   document.body.classList.toggle('dark', settings.theme !== 'light');
-  loadModels(); pollMetrics(); setInterval(pollMetrics, 2500);
+  if (location.protocol === 'file:') detectStaticServer().then(loadModels);
+  else loadModels();
+  pollMetrics(); setInterval(pollMetrics, 2500);
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
 
