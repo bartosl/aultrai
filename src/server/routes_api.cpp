@@ -13,14 +13,16 @@ namespace aul {
 void route_api_chat(App& app, const httplib::Request& req, httplib::Response& res) {
         ChatReq rq;
         JV j;
+        const bool inkling = app.engine && app.engine->tok.inkling;
         if (json_parse(req.body, j)) {
-            if (auto* ms = j.get("messages")) {
-                for (auto& m : ms->arr) {
-                    ChatMsg cm;
-                    if (auto* r = m.get("role")) cm.role = r->s("user");
-                    if (auto* c = m.get("content")) cm.content = c->s();
-                    if (!cm.content.empty()) rq.msgs.push_back(std::move(cm));
-                }
+            std::vector<ChatMsg> parsed;
+            parse_chat_messages(j, parsed, app.engine && app.engine->tok.lfm2,
+                                app.engine && app.engine->tok.xml_tools, inkling);
+            for (auto& cm : parsed) {
+                const bool keep = inkling ? (!cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
+                                             !cm.reasoning_content.empty())
+                                          : !cm.content.empty();
+                if (keep) rq.msgs.push_back(std::move(cm));
             }
             if (auto* v = j.get("n_predict")) rq.n_predict = std::max(1, std::min(8192, (int)v->n(512)));
             if (auto* v = j.get("temp")) rq.temp = (float)v->n(0.7);
@@ -68,6 +70,60 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             }
             Engine& e = *app.engine;
             try {
+                if (e.tok.inkling) {
+                    // Inkling: reasoning and text are separate content types, so
+                    // drive gen_run (not the raw token loop) even for raw=true and
+                    // split them into `think` / `tok` events.
+                    std::string raw_text =
+                        req_ptr->msgs.empty() ? std::string() : req_ptr->msgs.back().content;
+                    if (raw_text.empty() && !req_ptr->msgs.empty())
+                        for (const ChatPart& p : req_ptr->msgs.back().parts)
+                            if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+                                raw_text = p.text;
+                                break;
+                            }
+                    std::vector<int32_t> ids =
+                        e.tok.encode(req_ptr->raw ? raw_text
+                                                  : e.tok.chat_prompt(req_ptr->msgs, true,
+                                                                      !req_ptr->no_think));
+                    if (ids.empty()) {
+                        sse(sink, "error", "{\"error\":\"empty prompt\"}");
+                        return finish_stream(sink);
+                    }
+                    if ((int)ids.size() + req_ptr->n_predict > app.opt.ctx) {
+                        char b[360];
+                        snprintf(b, sizeof(b),
+                                 "{\"error\":\"context length exceeded: prompt %zu tokens + n_predict %d > ctx %d. "
+                                 "Start the server with a bigger --ctx (e.g. --ctx 16384) or clear the chat.\"}",
+                                 ids.size(), req_ptr->n_predict, app.opt.ctx);
+                        sse(sink, "error", b);
+                        return finish_stream(sink);
+                    }
+                    logi("[api] chat(inkling): prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx,
+                         req_ptr->n_predict);
+                    sse(sink, "meta",
+                        "{\"prompt_tokens\":" + std::to_string(ids.size()) + ",\"model\":" +
+                            jstr(app.current_model()) + "}");
+                    GenOut g;
+                    auto on_d = [&](const std::string& d) {
+                        std::string c = utf8_clean(d);
+                        if (c.empty()) return true;
+                        ka_stop();
+                        return sse_ok(sink, "tok", "{\"t\":" + jstr(c) + "}");
+                    };
+                    auto on_r = [&](const std::string& r) {
+                        std::string c = utf8_clean(r);
+                        if (c.empty()) return true;
+                        ka_stop();
+                        return sse_ok(sink, "think", "{\"t\":" + jstr(c) + "}");
+                    };
+                    gen_run(app, ids, req_ptr->n_predict, req_ptr->temp, req_ptr->top_k, req_ptr->top_p,
+                            1234, {}, on_d, g, false, nullptr,
+                            [&sink] { return sink.is_writable(); }, on_r);
+                    note_gen_stats(app, g);
+                    if (!g.aborted) sse(sink, "done", metrics_json(g));
+                    return finish_stream(sink);
+                }
                 std::vector<int32_t> ids;
                 if (req_ptr->raw) {
                     ids = e.tok.encode(req_ptr->msgs.empty() ? "" : req_ptr->msgs.back().content);

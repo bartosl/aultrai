@@ -95,22 +95,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         std::vector<ChatMsg> msgs;
         const bool xml_tools = app.engine->tok.xml_tools;
         const bool lfm_tools = app.engine->tok.lfm2;
-        if (auto* ms = j.get("messages")) {
-            for (auto& m : ms->arr) {
-                ChatMsg cm;
-                if (auto* r = m.get("role")) cm.role = r->s("user");
-                if (auto* c = m.get("content")) {
-                    if (c->type == JV::STR) cm.content = c->str;
-                    else if (c->type == JV::ARR)
-                        for (auto& part : c->arr)
-                            if (auto* t = part.get("text")) cm.content += t->s();
-                }
-                if (auto* tc = m.get("tool_calls"))
-                    cm.tool_calls = lfm_tools ? render_assistant_tool_calls_lfm(*tc)
-                                              : render_assistant_tool_calls(*tc, xml_tools);
-                msgs.push_back(std::move(cm));
-            }
-        }
+        const bool inkling = app.engine->tok.inkling;
+        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
@@ -126,6 +112,10 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
+        std::string reasoning_effort;
+        if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
+        else if (auto* k = j.get("chat_template_kwargs"))
+            if (auto* v = k->get("reasoning_effort")) reasoning_effort = v->s();
         uint64_t seed = 1234;
         if (auto* v = j.get("seed")) seed = (uint64_t)v->n(1234);
         std::vector<std::string> stops;
@@ -163,8 +153,19 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
         }
         const bool tools_enabled = !tools.empty();
+        std::vector<ChatTool> chat_tools;
+        if (inkling) {
+            for (const auto& ts : tools) {
+                ChatTool ct;
+                ct.name = ts.name;
+                ct.description = ts.desc;
+                ct.parameters_json = ts.params;
+                ct.type = "function";
+                chat_tools.push_back(std::move(ct));
+            }
+        }
         std::string system_block;
-        if (tools_enabled) {
+        if (tools_enabled && !inkling) {
             std::string sys;
             if (!msgs.empty() && msgs[0].role == "system") sys = msgs[0].content;
             if (app.engine->tok.lfm2)
@@ -183,7 +184,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 return;
             }
             Engine& e = *app.engine;
-            std::string prompt = e.tok.chat_prompt(msgs, true, !no_think, system_block);
+            std::string prompt =
+                inkling ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
+                        : e.tok.chat_prompt(msgs, true, !no_think, system_block);
             if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", prompt.c_str());
             v1_trace_request(req.body, prompt);  // no-op unless AULTRAI_V1_TRACE
             std::vector<int32_t> ids = e.tok.encode(prompt);
@@ -204,13 +207,17 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             const long long ts = (long long)std::time(nullptr);
             const long long tid = (long long)now_ms();
             std::string content = g.text, reasoning;
-            size_t tp = content.find("</think>");
-            if (tp != std::string::npos) {
-                reasoning = content.substr(0, tp);
-                size_t tq = reasoning.find("<think>");
-                if (tq != std::string::npos) reasoning.erase(0, tq + 7);
-                reasoning = trim_ws(reasoning);
-                content = trim_ws(content.substr(tp + 8));
+            if (inkling) {
+                reasoning = g.reasoning;
+            } else {
+                size_t tp = content.find("</think>");
+                if (tp != std::string::npos) {
+                    reasoning = content.substr(0, tp);
+                    size_t tq = reasoning.find("<think>");
+                    if (tq != std::string::npos) reasoning.erase(0, tq + 7);
+                    reasoning = trim_ws(reasoning);
+                    content = trim_ws(content.substr(tp + 8));
+                }
             }
             std::string msg = "{\"role\":\"assistant\",\"content\":";
             msg += (content.empty() && !g.calls.empty()) ? std::string("null") : jstr(content);
@@ -247,17 +254,11 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         res.set_chunked_content_provider(
             "text/event-stream",
             [&app, st, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, no_think,
-             system_block, tools_enabled](size_t, httplib::DataSink& sink) {
+             system_block, tools_enabled, inkling, chat_tools, reasoning_effort](
+                size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& delta, const char* fin,
                                                const std::string& extra = std::string()) {
-                    std::string p = "{\"id\":" + jstr(rid) +
-                                    ",\"object\":\"chat.completion.chunk\",\"model\":" + jstr(mdl) +
-                                    ",\"choices\":[{\"index\":0,\"delta\":" + delta +
-                                    ",\"finish_reason\":" +
-                                    (fin ? std::string("\"") + fin + "\"" : std::string("null")) + "}]";
-                    if (!extra.empty()) p += ",\"aultrai\":" + extra;
-                    p += "}";
-                    std::string line = "data: " + p + "\n\n";
+                    const std::string line = oai_chunk(rid, mdl, delta, fin, extra);
                     return sink.write(line.data(), line.size());
                 };
                 // Send the role delta right away, then keep the SSE connection alive
@@ -295,7 +296,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     return finish_stream(sink);
                 }
                 Engine& e = *app.engine;
-                std::string pr = e.tok.chat_prompt(*st, true, !no_think, system_block);
+                std::string pr =
+                    inkling ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
+                            : e.tok.chat_prompt(*st, true, !no_think, system_block);
                 if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", pr.c_str());
                 std::vector<int32_t> ids = e.tok.encode(pr);
                 if (ids.empty()) {
@@ -316,6 +319,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     std::string pend;
                     auto on_d = [&](const std::string& d) {
                         ka_stop(); // first real data: stop the keepalive pings
+                        if (inkling)
+                            return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
                         if (think_done)
                             return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
                         pend += d;
@@ -356,8 +361,14 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                                             ",\"arguments\":" + jstr(tc.arguments) + "}}]}";
                         return chunk(delta, nullptr);
                     };
+                    // Only Inkling invokes this: reasoning arrives as its own
+                    // content type, so the generic <think> splitter is bypassed.
+                    auto on_reason = [&](const std::string& r) {
+                        ka_stop();
+                        return chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr);
+                    };
                     gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, *stops_p, on_d, g, tools_enabled, on_t,
-                            [&sink] { return sink.is_writable(); });
+                            [&sink] { return sink.is_writable(); }, on_reason);
                     note_gen_stats(app, g);  // UI context panel reads /metrics
                     logi("[gen] stream: prompt=%zu gen=%d calls=%zu finish=%s chars=%zu", ids.size(),
                          g.n_out, g.calls.size(),
