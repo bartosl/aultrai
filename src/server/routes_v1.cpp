@@ -26,6 +26,14 @@ static bool reject_loading_or_unloaded(App& app, httplib::Response& res) {
 }
 
 void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
+        std::string cur_name, cur_path;
+        int cur_state = 0;
+        {
+            std::lock_guard<std::mutex> lk(app.load_mu);
+            cur_name = app.load_current;
+            cur_path = app.load_path;
+            cur_state = app.load_state.load();
+        }
         auto models = list_models(app.models_dir_get());
         std::string out = "{\"object\":\"list\",\"data\":[";
         bool first = true, have_current = false;
@@ -40,19 +48,19 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
                    ",\"reason\":" + jstr(m.reason) +
-                   ",\"loaded\":" + (m.name == app.current_model() ? "true" : "false") + "}";
-            have_current = have_current || m.name == app.current_model();
+                   ",\"loaded\":" + (m.name == cur_name ? "true" : "false") + "}";
+            have_current = have_current || m.name == cur_name;
         };
         for (auto& m : models)
-            if (m.name == app.current_model()) emit(m);
+            if (m.name == cur_name) emit(m);
         for (auto& m : models)
-            if (m.name != app.current_model()) emit(m);
-        if (!have_current && app.load_state.load() == 0 && !app.current_model().empty()) {
+            if (m.name != cur_name) emit(m);
+        if (!have_current && cur_state == 0 && !cur_name.empty()) {
             // started with --model outside models/ - still advertise it, and
             // inspect the loaded path so arch/quant/supported/reason stay real.
             ModelInfo cur;
-            if (!app.model_path.empty()) cur = inspect_model(app.model_path);
-            cur.name = app.current_model();
+            if (!cur_path.empty()) cur = inspect_model(cur_path);
+            cur.name = cur_name;
             if (cur.arch.empty()) cur.supported = true;
             emit(cur);
         }

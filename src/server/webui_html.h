@@ -291,6 +291,15 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .loader-phase{font-size:11.5px;color:var(--muted)}
 .load-banner{display:flex;align-items:center;gap:12px;margin:10px 18px 0;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2)}
 .load-banner[hidden]{display:none}
+.load-strip{display:flex;align-items:center;gap:10px;margin:0 0 8px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);min-height:46px;box-sizing:border-box}
+.load-strip[hidden]{display:none}
+.ls-spinner{width:16px;height:16px;flex:none;border:2px solid var(--line-2);border-top-color:var(--accent);border-radius:50%;animation:aulSpin .8s linear infinite}
+.ls-spinner[hidden]{display:none}
+.ls-body{flex:1;min-width:0}
+.ls-text{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ls-sub{font-size:11.5px;color:var(--muted);margin-top:1px}
+.load-strip .ghost{border:0;border-radius:9px;padding:6px 11px;background:var(--line);color:var(--ink-2);cursor:pointer;flex:none}
+@keyframes aulSpin{to{transform:rotate(360deg)}}
 .lb-spin{width:18px;height:18px;border-radius:50%;border:2px solid var(--line-2);border-top-color:var(--accent);animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .lb-body{flex:1;min-width:0}
@@ -314,7 +323,8 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
   .app{padding:8px;gap:8px}
   .side{position:fixed;left:8px;top:8px;bottom:8px;z-index:10;transform:translateX(-110%);transition:transform .2s}
   .side.open{transform:none}
-  .bubble{max-width:92%}
+)HTML"
+R"HTML(  .bubble{max-width:92%}
 }
 
 /* ---------------- dark (default) ---------------- */
@@ -333,8 +343,7 @@ body.dark{
 }
 body.dark::before{opacity:.22}
 body.dark::after{opacity:.18}
-)HTML"
-R"HTML(body.dark .side,body.dark .main{background:rgba(17,22,29,.86);border-color:#1b222b}
+body.dark .side,body.dark .main{background:rgba(17,22,29,.86);border-color:#1b222b}
 body.dark .top{background:rgba(13,17,23,.9);border-color:#1b222b}
 body.dark .composer{background:linear-gradient(180deg,transparent,rgba(13,17,23,.92) 32%)}
 body.dark .box{background:#11161d;border-color:#21262d}
@@ -518,7 +527,16 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
         <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
         <button class="chip" id="ctxCompact">Kompaktovať kontext</button>
       </div>
-      <div class="attach-preview" id="attachPreview"></div>
+)HTML"
+R"HTML(      <div class="attach-preview" id="attachPreview"></div>
+      <div class="load-strip" id="loadStrip" hidden aria-live="polite">
+        <span class="ls-spinner" aria-hidden="true"></span>
+        <div class="ls-body">
+          <div class="ls-text" id="loadStripText">Loading model…</div>
+          <div class="ls-sub" id="loadStripSub"></div>
+        </div>
+        <button class="ghost" id="loadStripRetry" hidden data-i18n="retry">Retry</button>
+      </div>
       <div class="box">
         <textarea id="input" rows="1" placeholder="Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok (Ctrl+V / drag&drop = príloha)"></textarea>
         <div class="box-row">
@@ -537,8 +555,7 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
   <div class="sheet">
     <div class="sheet-head">
       <div>
-)HTML"
-R"HTML(        <h2 data-i18n="settings">Nastavenia</h2>
+        <h2 data-i18n="settings">Nastavenia</h2>
         <p data-i18n="settingsNote">Všetko sa ukladá lokálne v tomto prehliadači.</p>
       </div>
       <button class="icon-btn" id="closeSettings">×</button>
@@ -738,7 +755,8 @@ R"HTML(        <h2 data-i18n="settings">Nastavenia</h2>
       send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
-      api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
+)HTML"
+R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
@@ -751,8 +769,7 @@ R"HTML(        <h2 data-i18n="settings">Nastavenia</h2>
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
-)HTML"
-R"HTML(      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
+      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
       qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP a 1M kontext nie sú deklarované — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
@@ -832,6 +849,7 @@ R"HTML(      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
+  let lastLoadPath = '';
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -1114,13 +1132,49 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
 
   function applyChatGate(on) {
     const inp = $('#input'), btn = $('#send');
+    const was = document.body.classList.contains('model-loading');
     if (inp) {
       inp.disabled = !!on;
       inp.placeholder = on ? L().modelBusy : L().ph;
     }
     if (btn) btn.disabled = !!on || busy;
     document.body.classList.toggle('model-loading', !!on);
+    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   }
+
+  function updateLoadStrip(st) {
+    const el = $('#loadStrip');
+    if (!el) return;
+    const spin = el.querySelector('.ls-spinner');
+    const text = $('#loadStripText');
+    const sub = $('#loadStripSub');
+    const retry = $('#loadStripRetry');
+    if (st && st.state === 'loading') {
+      el.hidden = false;
+      if (spin) spin.hidden = false;
+      if (retry) retry.hidden = true;
+      const name = st.target || '';
+      if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
+      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+      let extra = secs + ' s';
+      if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
+      if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
+      if (sub) sub.textContent = extra;
+    } else if (st && st.state === 'error') {
+      el.hidden = false;
+      if (spin) spin.hidden = true;
+      if (retry) retry.hidden = false;
+      if (text) text.textContent = L().loadFailed + ' ' + (st.error || '');
+      if (sub) sub.textContent = st.target || '';
+    } else {
+      el.hidden = true;
+    }
+  }
+
+  $('#loadStripRetry').onclick = () => {
+    const p = lastLoadPath || (loadInfo && loadInfo.target) || '';
+    if (p && !loading) startLoad(p, ctxLimit);
+  };
 
   function setLoading(on, target) {
     loading = !!on;
@@ -1132,6 +1186,11 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
     applyChatGate(on);
+    if (on) {
+      updateLoadStrip({ state: 'loading', target: target || modelId || '', elapsed_ms: 0 });
+    } else if (!loadInfo || loadInfo.state !== 'error') {
+      updateLoadStrip(null);
+    }
     if (on) {
       const t = L();
       const label = target || modelId || '';
@@ -1155,6 +1214,14 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
   function updateLoadBanner(st) {
     if (!st) return;
     loadInfo = st;
+    if (st.state === 'error') {
+      loading = false;
+      if ($('#loadBanner')) $('#loadBanner').hidden = true;
+      if ($('#loader')) $('#loader').hidden = true;
+      applyChatGate(false);
+      updateLoadStrip(st);
+      return;
+    }
     const on = st.state === 'loading';
     if (!on) {
       if (loading) setLoading(false);
@@ -1163,6 +1230,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
         if ($('#loader')) $('#loader').hidden = true;
         applyChatGate(false);
       }
+      updateLoadStrip(null);
       return;
     }
     loading = true;
@@ -1182,10 +1250,12 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
+    updateLoadStrip(st);
   }
 
   async function startLoad(path, wantCtx) {
     if (!path || loading) return false;
+    lastLoadPath = path;
     setLoading(true, path.split(/[\\/]/).pop());
     try {
       const r = await fetch(settings.api + '/api/load', {
@@ -1217,7 +1287,8 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
           if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
           return !failed;
         }
-      }
+)HTML"
+R"HTML(      }
     } catch (e) {
       setLoading(false);
       toast(L().loadFailed + ' ' + e.message, true);
@@ -1266,8 +1337,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
       if (!m.supported) badges.push('<span class="badge bad">' + esc(t.unsupported) + '</span>');
       const meta = [m.arch, m.quant, (m.gb || 0).toFixed(2) + ' GB'].filter(Boolean).join(' · ');
       return '<button class="model-card' + sel + '" data-path="' + esc(m.path || '') + '">' +
-)HTML"
-R"HTML(        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
+        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</div>' +
         '<div class="mc-meta">' + esc(meta) + (m.mixed && m.mix ? ' · ' + esc(m.mix) : '') + '</div>' +
         (m.reason ? '<div class="mc-reason">' + esc(m.reason) + '</div>' : '') +
         '</div><div class="mc-badges">' + badges.join(' ') + '</div></button>';
@@ -1489,7 +1559,8 @@ R"HTML(        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</d
       role: 'system',
       content: settings.lang === 'sk'
         ? 'Odpovedaj v slovenčine, ak používateľ píše po slovensky. Buď stručný a konkrétny.'
-        : 'Answer in English unless the user writes in another language. Be concise and concrete.'
+)HTML"
+R"HTML(        : 'Answer in English unless the user writes in another language. Be concise and concrete.'
     };
     const out = settings.raw ? [] : [sys];
     for (const m of c.msgs) {
@@ -1523,8 +1594,7 @@ R"HTML(        '<div class="mc-main"><div class="mc-name">' + esc(m.name) + '</d
       return (await r.text()).slice(0, 16000);
     }
     if (name === 'web_search') {
-)HTML"
-R"HTML(      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
+      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
       return (await r.text()).slice(0, 16000);
     }
     return 'unknown tool';
@@ -1709,7 +1779,8 @@ R"HTML(      const r = await fetch(settings.api + '/api/search?q=' + encodeURICo
             `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
           updateCtx(j);
         } else if (ev === 'error') {
-          assistant.content += '\n[error] ' + j.error; updateTurn(el, assistant);
+          assistant.error = j.error || 'stream error';
+          updateTurn(el, assistant);
         }
       }
     }
@@ -1727,7 +1798,8 @@ R"HTML(      const r = await fetch(settings.api + '/api/search?q=' + encodeURICo
     for (const a of attached) atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null });
     $('#input').value = '';
     autoGrow();
-    for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
+)HTML"
+R"HTML(    for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
     attached = [];
     renderAttach();
 
@@ -1782,8 +1854,7 @@ R"HTML(      const r = await fetch(settings.api + '/api/search?q=' + encodeURICo
       } catch (e) {
         if (e.name !== 'AbortError') assistant.error = e.message || String(e);
       } finally {
-)HTML"
-R"HTML(        if (!assistant.error && !assistant.content && !assistant.reasoning)
+        if (!assistant.error && !assistant.content && !assistant.reasoning)
           assistant.error = L().emptyResponse;
         busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
         if (el) el.classList.remove('streaming');

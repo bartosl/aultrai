@@ -155,6 +155,7 @@
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
+  let lastLoadPath = '';
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -436,13 +437,49 @@
 
   function applyChatGate(on) {
     const inp = $('#input'), btn = $('#send');
+    const was = document.body.classList.contains('model-loading');
     if (inp) {
       inp.disabled = !!on;
       inp.placeholder = on ? L().modelBusy : L().ph;
     }
     if (btn) btn.disabled = !!on || busy;
     document.body.classList.toggle('model-loading', !!on);
+    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   }
+
+  function updateLoadStrip(st) {
+    const el = $('#loadStrip');
+    if (!el) return;
+    const spin = el.querySelector('.ls-spinner');
+    const text = $('#loadStripText');
+    const sub = $('#loadStripSub');
+    const retry = $('#loadStripRetry');
+    if (st && st.state === 'loading') {
+      el.hidden = false;
+      if (spin) spin.hidden = false;
+      if (retry) retry.hidden = true;
+      const name = st.target || '';
+      if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
+      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+      let extra = secs + ' s';
+      if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
+      if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
+      if (sub) sub.textContent = extra;
+    } else if (st && st.state === 'error') {
+      el.hidden = false;
+      if (spin) spin.hidden = true;
+      if (retry) retry.hidden = false;
+      if (text) text.textContent = L().loadFailed + ' ' + (st.error || '');
+      if (sub) sub.textContent = st.target || '';
+    } else {
+      el.hidden = true;
+    }
+  }
+
+  $('#loadStripRetry').onclick = () => {
+    const p = lastLoadPath || (loadInfo && loadInfo.target) || '';
+    if (p && !loading) startLoad(p, ctxLimit);
+  };
 
   function setLoading(on, target) {
     loading = !!on;
@@ -454,6 +491,11 @@
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
     applyChatGate(on);
+    if (on) {
+      updateLoadStrip({ state: 'loading', target: target || modelId || '', elapsed_ms: 0 });
+    } else if (!loadInfo || loadInfo.state !== 'error') {
+      updateLoadStrip(null);
+    }
     if (on) {
       const t = L();
       const label = target || modelId || '';
@@ -477,6 +519,14 @@
   function updateLoadBanner(st) {
     if (!st) return;
     loadInfo = st;
+    if (st.state === 'error') {
+      loading = false;
+      if ($('#loadBanner')) $('#loadBanner').hidden = true;
+      if ($('#loader')) $('#loader').hidden = true;
+      applyChatGate(false);
+      updateLoadStrip(st);
+      return;
+    }
     const on = st.state === 'loading';
     if (!on) {
       if (loading) setLoading(false);
@@ -485,6 +535,7 @@
         if ($('#loader')) $('#loader').hidden = true;
         applyChatGate(false);
       }
+      updateLoadStrip(null);
       return;
     }
     loading = true;
@@ -504,10 +555,12 @@
     if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
+    updateLoadStrip(st);
   }
 
   async function startLoad(path, wantCtx) {
     if (!path || loading) return false;
+    lastLoadPath = path;
     setLoading(true, path.split(/[\\/]/).pop());
     try {
       const r = await fetch(settings.api + '/api/load', {
@@ -1029,7 +1082,8 @@
             `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
           updateCtx(j);
         } else if (ev === 'error') {
-          assistant.content += '\n[error] ' + j.error; updateTurn(el, assistant);
+          assistant.error = j.error || 'stream error';
+          updateTurn(el, assistant);
         }
       }
     }
