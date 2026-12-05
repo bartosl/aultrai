@@ -45,7 +45,7 @@ for %%f in ("%ROOT%src\model\*.cpp") do if exist "%%~f" set "SRCS=!SRCS! "%%~f""
 for %%f in ("%ROOT%src\server\*.cpp") do if exist "%%~f" set "SRCS=!SRCS! "%%~f""
 for %%f in ("%ROOT%src\vk\*.cpp") do if exist "%%~f" set "SRCS=!SRCS! "%%~f""
 
-cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /GL /EHsc /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /utf-8 ^
+cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /GL /EHsc /MT /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /utf-8 ^
   /I"%ROOT%src" /I"%ROOT%third_party" /I"%VULKAN_SDK%\Include" /I"%BUILD%" ^
   /Fo:"%BUILD%\\" /Fd:"%BUILD%\aultrai.pdb" ^
   %SRCS% /Fe:"%OUT%" ^

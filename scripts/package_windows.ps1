@@ -1,6 +1,6 @@
-# Builds the Windows x86_64 portable zip: aultrai.exe + docs + web UI + a
-# models/ placeholder. Never bundles model files. Version comes from
-# project(aultrai VERSION ...) in CMakeLists.txt.
+# Builds the Windows x86_64 portable package: one static-runtime aultrai.exe
+# (+ optional docs zip). The engine embeds shaders and the web UI; models are
+# never bundled. Version comes from project(aultrai VERSION ...) in CMakeLists.
 [CmdletBinding()]
 param(
     [ValidateSet("legacy", "cmake")]
@@ -10,7 +10,7 @@ param(
     [string]$OutputDir = "dist",
     [string]$ExePath = "",
     [switch]$SkipBuild,
-    [switch]$NoVCRuntime,
+    [switch]$NoVCRuntime,   # kept for compatibility; static build never bundles DLLs
     [switch]$Smoke
 )
 
@@ -74,23 +74,6 @@ function Invoke-CMakeBuild {
     return $exe
 }
 
-function Find-VCRuntimeDlls {
-    if ($NoVCRuntime) { return @() }
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path -LiteralPath $vswhere)) { return @() }
-    $install = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
-    if (-not $install) { return @() }
-    $redist = Join-Path $install "VC\Redist\MSVC"
-    if (-not (Test-Path -LiteralPath $redist)) { return @() }
-    $crtDirs = Get-ChildItem -LiteralPath $redist -Directory |
-        Sort-Object Name -Descending |
-        ForEach-Object { Join-Path $_.FullName "x64\Microsoft.VC143.CRT" } |
-        Where-Object { Test-Path -LiteralPath (Join-Path $_ "vcruntime140.dll") }
-    $crt = $crtDirs | Select-Object -First 1
-    if (-not $crt) { return @() }
-    return @(Get-ChildItem -LiteralPath $crt -Filter *.dll -File | ForEach-Object { $_.FullName })
-}
-
 $version = Get-AultraiVersion
 Write-Host "[pkg] Aultrai Engine $version, output: $OutputDir"
 
@@ -132,11 +115,9 @@ Copy-PackageItem (Join-Path $RepoRoot "packaging\windows\README-PORTABLE.md") `
 Copy-PackageItem (Join-Path $RepoRoot "README.md") (Join-Path $stage "README-ENGINE.md")
 Copy-PackageItem (Join-Path $RepoRoot "banner.svg") (Join-Path $stage "banner.svg")
 
-$webOut = Join-Path $stage "web"
-New-Item -ItemType Directory -Force -Path $webOut | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $RepoRoot "web") -File | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $webOut $_.Name) -Force
-}
+# Web UI and SPIR-V shaders are embedded in aultrai.exe (PKG-004). No web/
+# directory and no internal docs are shipped.
+
 
 # models/ is a placeholder directory only: never ship weights.
 $modelsOut = Join-Path $stage "models"
@@ -151,20 +132,18 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $stage "RELEASE_NOTES.md"), $notes.TrimEnd() + "`n", $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $stage "VERSION.txt"), "$version`n", $utf8NoBom)
 
-# ---------------------------------------------------------------- VC runtime
-$vcDlls = Find-VCRuntimeDlls
-$vcLines = New-Object System.Collections.Generic.List[string]
-if ($vcDlls.Count -gt 0) {
-    foreach ($dll in $vcDlls) {
-        Copy-Item -LiteralPath $dll -Destination (Join-Path $stage (Split-Path -Leaf $dll)) -Force
-        $vcLines.Add("bundled: " + (Split-Path -Leaf $dll))
-    }
-    $vcLines.Insert(0, "Microsoft Visual C++ 2015-2022 x64 runtime is bundled next to aultrai.exe.")
-} else {
-    $vcLines.Add("No VC++ runtime DLLs were bundled.")
-    $vcLines.Add("Install the Microsoft Visual C++ 2015-2022 x64 redistributable if Windows reports missing msvcp140.dll/vcruntime140.dll.")
+# ---------------------------------------------------------------- static runtime
+# /MT: never bundle msvcp140.dll/vcruntime140.dll (or libcurl) next to the exe.
+$dlls = Get-ChildItem -LiteralPath $stage -Recurse -File -Filter *.dll
+if ($dlls) {
+    throw ("DLLs must not be bundled in the single-file package: " + (($dlls | ForEach-Object { $_.Name }) -join ", "))
 }
-[System.IO.File]::WriteAllText((Join-Path $stage "VC_RUNTIME.txt"), ($vcLines -join "`n") + "`n", $utf8NoBom)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $stage "STATIC_RUNTIME.txt"),
+    "aultrai.exe is built with the static MSVC runtime (/MT).`n" +
+    "No msvcp140.dll or vcruntime140.dll is bundled.`n" +
+    "Requirement: a Vulkan 1.3+ loader/driver on the system (vulkan-1.dll).`n" +
+    "Models are separate GGUF files and are never included.`n", $utf8NoBom)
 
 # ---------------------------------------------------------------- safety check
 $forbidden = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
@@ -188,6 +167,31 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
 $sumFile = "$zip.sha256"
 [System.IO.File]::WriteAllText($sumFile, "$hash  $PackageName.zip`n", $utf8NoBom)
 
+# The primary deliverable is the single executable; the zip is optional docs.
+$singleExe = Join-Path $OutputDir "aultrai.exe"
+Copy-Item -LiteralPath (Join-Path $stage "aultrai.exe") -Destination $singleExe -Force
+$exeHash = (Get-FileHash -LiteralPath $singleExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$exeSumFile = "$singleExe.sha256"
+[System.IO.File]::WriteAllText($exeSumFile, "$exeHash  aultrai.exe`n", $utf8NoBom)
+
+# Refuse to publish a dynamic-CRT/libcurl build by accident (dumpbin optional).
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path -LiteralPath $vswhere) {
+    $install = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
+    if ($install) {
+        $dumpbin = Get-ChildItem -LiteralPath (Join-Path $install "VC\Tools\MSVC") -Recurse -Filter dumpbin.exe -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*Hostx64\x64\dumpbin.exe" } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+        if ($dumpbin) {
+            $deps = (& $dumpbin.FullName /nologo /dependents $singleExe 2>&1 | Out-String)
+            if ($deps -match 'msvcp140|vcruntime140|libcurl') {
+                throw "aultrai.exe still depends on a forbidden DLL:`n$deps"
+            }
+            Write-Host "[pkg] dumpbin: no msvcp140/vcruntime140/libcurl dependency"
+        }
+    }
+}
+
 # ---------------------------------------------------------------- optional smoke
 if ($Smoke) {
     $stagedExe = Join-Path $stage "aultrai.exe"
@@ -202,6 +206,9 @@ if ($Smoke) {
 $sizeMb = [math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 2)
 Write-Host ""
 Write-Host "[pkg] version : $version"
+Write-Host "[pkg] exe     : $singleExe"
+Write-Host "[pkg] exe sha : $exeHash"
+Write-Host "[pkg] exe sum : $exeSumFile"
 Write-Host "[pkg] zip     : $zip ($sizeMb MB)"
 Write-Host "[pkg] sha256  : $hash"
 Write-Host "[pkg] checksum: $sumFile"

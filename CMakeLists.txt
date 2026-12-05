@@ -23,6 +23,9 @@ find_package(Threads REQUIRED)
 # Compiler/link flags (design 3.2). No -march=native: the hot path is the GPU.
 # ---------------------------------------------------------------------------
 if(MSVC)
+    # PKG-004: one self-contained aultrai.exe. Static MSVC CRT (/MT); no
+    # msvcp140.dll/vcruntime140.dll at runtime. GCC/Clang are unaffected.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_compile_options(/utf-8 /EHsc /W3 /MP)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     add_compile_options(

@@ -1,23 +1,22 @@
-# Aultrai Engine @VERSION@ — Windows x86_64 portable
+# Aultrai Engine @VERSION@ - Windows x86_64 (single exe)
 
 Released: @DATE@
 
-This is the portable Windows x86_64 build. Extract the whole
-`aultrai-windows-x86_64` folder somewhere writable and run `aultrai.exe`; there
-is no installer, no service and no configuration file.
+`aultrai.exe` is a single self-contained binary built with the **static MSVC
+runtime (`/MT`)**. It embeds the SPIR-V shaders and the web UI. There is no
+installer, no DLL folder and no VC++ redistributable requirement.
 
 ## Requirements
 
 - Windows 10/11 x64.
-- A Vulkan 1.4-capable GPU/driver (`vulkan-1.dll` comes with the driver).
-- Microsoft Visual C++ 2015-2022 x64 runtime. See `VC_RUNTIME.txt`: the package
-  may already include the needed DLLs next to `aultrai.exe`.
+- A Vulkan 1.3+ loader/driver (`vulkan-1.dll` comes with the GPU driver; it is
+  **not** bundled).
 - A modern browser for the web UI.
 
 ## Quick start
 
 ```bat
-:: inspect a model (no weights uploaded anywhere)
+:: inspect a model (weights are never uploaded)
 aultrai.exe --info --model C:\models\your-model.gguf
 
 :: serve the web UI on localhost only (default)
@@ -26,7 +25,7 @@ aultrai.exe --serve --model C:\models\your-model.gguf
 :: open http://127.0.0.1:8080/ in a browser
 ```
 
-Models are **not** included. Put GGUF files anywhere (for example in the
+Models are **not** included. Put GGUF files anywhere (for example in a
 `models\` folder next to the exe) and pass the path with `--model`. See
 `models\README.md` and `README-ENGINE.md`.
 
@@ -38,11 +37,11 @@ them.
 ## Verify the download
 
 ```powershell
-Get-FileHash .\aultrai-windows-x86_64.zip -Algorithm SHA256
-Get-Content .\aultrai-windows-x86_64.zip.sha256
+Get-FileHash .\aultrai.exe -Algorithm SHA256
+Get-Content .\aultrai.exe.sha256
 ```
 
-The hashes must match.
+The optional docs zip has its own `.sha256`; both hashes must match.
 
 ## Known limits
 
@@ -50,3 +49,5 @@ The hashes must match.
   See `PERFORMANCE.md` and `DISCLAIMER.md`.
 - No installer, updater or service integration yet.
 - No model files are bundled, by design.
+- Vulkan support is driver/vendor dependent; the Linux port currently targets
+  Mesa RADV (AMD), while this Windows package is generic Vulkan.
