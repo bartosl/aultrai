@@ -1,6 +1,7 @@
 // Debug dumps: profiles, stored rows, state, activations, comparisons.
 #include "model.h"
 #include "model/internal.h"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

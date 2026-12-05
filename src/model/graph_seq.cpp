@@ -2,6 +2,7 @@
 // for A/B against the batched-M=1 graph - numerics differ (T-071).
 #include "model.h"
 #include "model/internal.h"
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
