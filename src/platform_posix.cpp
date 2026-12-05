@@ -11,7 +11,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <chrono>
@@ -453,17 +452,8 @@ bool open_url(const std::string& url) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-std::string http_get(const std::string& url, size_t /*max_bytes*/) {
-    // Intentional stub until LIN-005 replaces this with libcurl.
-    static std::once_flag once;
-    std::call_once(once, [] {
-        std::fprintf(stderr,
-                     "aul::plat::http_get: POSIX backend is not implemented yet "
-                     "(LIN-005 will add libcurl)\n");
-    });
-    (void)url;
-    return {};
-}
+// http_get() lives in platform_http.cpp (libcurl); keeping it out of this TU
+// keeps the HTTP link dependency separate from the core platform backend.
 
 } // namespace aul::plat
 #endif // !defined(_WIN32)
