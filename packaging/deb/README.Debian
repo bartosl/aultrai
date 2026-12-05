@@ -4,7 +4,6 @@ aultrai for Debian/Ubuntu
 Layout
 ------
   /opt/aultrai/aultrai          runtime (embedded web UI + SPIR-V shaders)
-  /opt/aultrai/docs/            architecture and engineering docs
   /usr/bin/aultrai              wrapper that execs the runtime
   /usr/share/applications/aultrai.desktop
 
