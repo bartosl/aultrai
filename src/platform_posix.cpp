@@ -14,7 +14,6 @@
 #include <string>
 #include <thread>
 #include <chrono>
-#include <unordered_map>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -50,43 +49,17 @@ uint64_t os_page_size() {
     return ps > 0 ? (uint64_t)ps : 4096ull;
 }
 
-// POSIX munmap needs the original mapped length, but MappedFile deliberately
-// only carries `size` (the usable bytes from the aligned pointer). Keep the
-// over-mapped length in a side table keyed by the mmap base address.
-struct MapRegistry {
-    std::mutex mu;
-    std::unordered_map<void*, uint64_t> len;
-
-    void add(void* base, uint64_t n) {
-        std::lock_guard<std::mutex> lk(mu);
-        len[base] = n;
-    }
-    uint64_t peek(void* base) {
-        std::lock_guard<std::mutex> lk(mu);
-        auto it = len.find(base);
-        return it == len.end() ? 0 : it->second;
-    }
-    uint64_t take(void* base) {
-        std::lock_guard<std::mutex> lk(mu);
-        auto it = len.find(base);
-        if (it == len.end()) return 0;
-        uint64_t n = it->second;
-        len.erase(it);
-        return n;
-    }
-};
-
-MapRegistry& registry() {
-    static MapRegistry r;
-    return r;
-}
-
 // Fallback for environments where mmap fails (ENOMEM, odd filesystem, ...).
 // Read-only only: copy the requested range into an aligned heap buffer and
 // close the fd. native=-1 marks the buffer so unmap_file()/flush_file() know.
 bool heap_read(int fd, const std::string& path, uint64_t offset, uint64_t size,
                uint64_t align, MappedFile& out, std::string& err) {
     uint64_t a = align <= 1 ? 1 : align;
+    if (size > UINT64_MAX - a || size + a > (uint64_t)SIZE_MAX) {
+        err = "map_file: fallback buffer size overflow";
+        ::close(fd);
+        return false;
+    }
     uint64_t cap = size + a; // rounding at most a-1, keep one extra
     void* raw = std::malloc((size_t)cap);
     if (!raw) {
@@ -118,6 +91,7 @@ bool heap_read(int fd, const std::string& path, uint64_t offset, uint64_t size,
     out.base = raw;
     out.data = data;
     out.size = size;
+    out.mapped_len = 0;
     out.native = -1;
     out.writable = false;
     return true;
@@ -149,6 +123,10 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
 
     if (align > 1 && !is_pow2(align)) {
         err = "map_file: alignment must be 0, 1 or a power of two";
+        return false;
+    }
+    if (align > 1 && (offset % align) != 0) {
+        err = "map_file: offset must be a multiple of alignment";
         return false;
     }
     if (offset > UINT64_MAX - size) {
@@ -214,61 +192,88 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
     const uint64_t map_off = offset & ~(page - 1);
     const uint64_t delta = offset - map_off;
     const uint64_t a = align <= 1 ? 1 : align;
-    const uint64_t pad = a > 1 ? a : 0;
-    if (delta > UINT64_MAX - size || delta + size > UINT64_MAX - pad) {
+    if (delta > UINT64_MAX - size) {
         err = "map_file: mapping length overflow";
         ::close(fd);
         return false;
     }
-    const uint64_t map_len = delta + size + pad;
+    const uint64_t len = delta + size; // [map_off, offset+size)
 
     int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
-    void* base = ::mmap(nullptr, (size_t)map_len, prot, MAP_SHARED, fd, (off_t)map_off);
-    if (base == MAP_FAILED) {
-        if (writable) {
-            set_err(err, "mmap", path, errno);
+    void* base = nullptr;
+    uint8_t* data = nullptr;
+    uint64_t mapped_len = 0;
+
+    if (a <= 1) {
+        base = ::mmap(nullptr, (size_t)len, prot, MAP_SHARED, fd, (off_t)map_off);
+        if (base == MAP_FAILED) {
+            if (writable) {
+                set_err(err, "mmap", path, errno);
+                ::close(fd);
+                return false;
+            }
+            return heap_read(fd, path, offset, size, a, out, err);
+        }
+        data = (uint8_t*)base + delta;
+        mapped_len = len;
+    } else {
+        // Reserve address space, then MAP_FIXED the file at an address that is
+        // aligned to `a`; `data` therefore points exactly at file `offset`.
+        if (len > UINT64_MAX - a) {
+            err = "map_file: reservation length overflow";
             ::close(fd);
             return false;
         }
-        return heap_read(fd, path, offset, size, a, out, err);
-    }
-
-    uint8_t* data = (uint8_t*)align_up_ptr((uintptr_t)base + (uintptr_t)delta, (uintptr_t)a);
-    uint64_t data_off = (uint64_t)((uintptr_t)data - (uintptr_t)base);
-    if (data_off > map_len || size > map_len - data_off) {
-        err = "map_file: internal alignment overflow";
-        ::munmap(base, (size_t)map_len);
-        ::close(fd);
-        return false;
-    }
-
-    // mmap is allowed to extend past EOF, but touching those pages faults. If
-    // the aligned view needs bytes past the file, either grow the file (when
-    // the caller owns creation) or fall back to a heap copy (read-only).
-    if (map_off + data_off + size > fsize) {
-        if (writable) {
-            if (!create) {
-                err = "map_file: file too small for aligned writable mapping: '" + path + "'";
-                ::munmap(base, (size_t)map_len);
+        const uint64_t res_len = len + a;
+        if ((uintptr_t)res_len != res_len) {
+            err = "map_file: reservation length overflow";
+            ::close(fd);
+            return false;
+        }
+        void* res = ::mmap(nullptr, (size_t)res_len, PROT_NONE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (res == MAP_FAILED) {
+            if (writable) {
+                set_err(err, "mmap reserve", path, errno);
                 ::close(fd);
                 return false;
             }
-            if (::ftruncate(fd, (off_t)(map_off + data_off + size)) != 0) {
-                set_err(err, "ftruncate", path, errno);
-                ::munmap(base, (size_t)map_len);
-                ::close(fd);
-                return false;
-            }
-        } else {
-            ::munmap(base, (size_t)map_len);
             return heap_read(fd, path, offset, size, a, out, err);
+        }
+        uintptr_t aligned = align_up_ptr((uintptr_t)res, (uintptr_t)a);
+        if (aligned < (uintptr_t)res || aligned + len < aligned) {
+            ::munmap(res, (size_t)res_len);
+            err = "map_file: aligned address overflow";
+            ::close(fd);
+            return false;
+        }
+        void* got = ::mmap((void*)aligned, (size_t)len, prot, MAP_SHARED | MAP_FIXED,
+                           fd, (off_t)map_off);
+        if (got == MAP_FAILED) {
+            int e = errno;
+            ::munmap(res, (size_t)res_len);
+            if (writable) {
+                set_err(err, "mmap fixed", path, e);
+                ::close(fd);
+                return false;
+            }
+            return heap_read(fd, path, offset, size, a, out, err);
+        }
+        base = res;
+        data = (uint8_t*)aligned + delta;
+        mapped_len = res_len;
+        if ((uintptr_t)data % a != 0) {
+            ::munmap(res, (size_t)res_len);
+            err = "map_file: internal alignment failure";
+            ::close(fd);
+            return false;
         }
     }
 
-    registry().add(base, map_len);
     out.base = base;
     out.data = data;
     out.size = size;
+    out.mapped_len = mapped_len;
     out.native = (intptr_t)fd;
     out.writable = writable;
     return true;
@@ -279,8 +284,7 @@ void unmap_file(MappedFile& m) {
         // Heap fallback (read-only).
         if (m.base) std::free(m.base);
     } else if (m.base) {
-        uint64_t len = registry().take(m.base);
-        if (len == 0) len = m.size;
+        uint64_t len = m.mapped_len ? m.mapped_len : m.size;
         ::munmap(m.base, (size_t)len);
     }
     if (m.native != -1) ::close((int)m.native);
@@ -291,8 +295,7 @@ bool flush_file(MappedFile& m, std::string& err) {
     err.clear();
     if (!m.base) return true;
     if (m.native == -1) return true; // heap-backed read-only copy
-    uint64_t len = registry().peek(m.base);
-    if (len == 0) len = m.size;
+    uint64_t len = m.mapped_len ? m.mapped_len : m.size;
     if (::msync(m.base, (size_t)len, MS_SYNC) != 0) {
         set_errno(err, "msync", errno);
         return false;
