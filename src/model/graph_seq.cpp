@@ -465,7 +465,7 @@ void Engine::build_graph(bool with_head) {
                 float v = a[act_off_.X + k];
                 if (!(v == v)) { nan++; continue; }
                 if (v > 3e38f || v < -3e38f) { inf++; continue; }
-                mx = std::max(mx, (double)fabsf(v));
+                mx = std::max(mx, (double)std::fabs(v));
             }
             logi("[trace] blk.%02d %s max=%.4g nan=%d inf=%d", i, L.is_ssm ? "ssm" : "attn", mx, nan, inf);
             cb_ = vk.begin(true);
