@@ -20,6 +20,9 @@ with no Python, no framework and no external inference library.
 
 **Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV/ANV).
 
+**New:** native Inkling 2 Mini (`inkling2_loop`) and Qwen3.8-Flash-Next /
+Qwen4-class (`qwen4exp`) support.
+
 > **No model files are included.** Bring your own GGUF (see
 > [models/README.md](models/README.md)). The engine is a runtime, not a model
 > downloader.
@@ -244,9 +247,10 @@ Details and tunables: [docs/BIG_MODELS.md](docs/BIG_MODELS.md).
 | Qwen3-Next | `qwen3next` | hybrid SSM + attention |
 | Qwen3.5 | `qwen35` | SSM layers, partial support |
 | Qwen3.5 MoE | `qwen35moe` | hybrid, separate alpha/beta |
-| Qwen3.8-Flash-Next | `qwen4exp` | hybrid GDN + full attention, 4 hyper-connection streams, PLE n-gram embeddings, 256-expert MoE |
+| Qwen3.8-Flash-Next / Qwen4-class | `qwen4exp` | hybrid GDN + full attention, hyper-connections (4 streams), PLE n-gram embeddings, 256-expert MoE |
 | LFM2.5 | `lfm2moe` | shortconv + attention |
 | Flint-style | `flint` | dense + 256-expert MoE |
+| Inkling 2 Mini | `inkling2_loop` | 24 layers (20 SWA + 4 full), 128 experts top-8, 3-pass loop (6..18 ×3), 48 KV/conv slots. M1 is validated against a q8 reference; exact f16/f32 parity is Planned (M2 INK-061) |
 
 Quantization: Q8_0, Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
 Run `aultrai.exe --info --model file.gguf` to see what the engine read before
@@ -296,11 +300,13 @@ docs/           kernel ABI, adding architectures, big models, testing
 
 ## Roadmap
 
-1. Native Inkling-2-Mini (`inkling2_loop`) support.
-2. **Linux / Xubuntu port** with Vulkan 1.4, Mesa RADV (AMD) and ANV (Intel).
-3. Cooperative-matrix flash-attention prefill; faster cold start.
-4. More architectures and quantization formats.
-5. macOS / MoltenVK builds.
+**Shipped:** native Inkling 2 Mini (`inkling2_loop`) support (M1, q8-validated).
+Exact f16/f32 parity remains planned as INK-061 (M2).
+
+1. **Linux / Xubuntu port** with Vulkan 1.4, Mesa RADV (AMD) and ANV (Intel).
+2. Cooperative-matrix flash-attention prefill; faster cold start.
+3. More architectures and quantization formats.
+4. macOS / MoltenVK builds.
 
 
 ## Disclaimer
