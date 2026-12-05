@@ -85,19 +85,16 @@ mkdir -p "$DIST"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/aultrai-pkg.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/aultrai-linux-$TARGET"
-mkdir -p "$STAGE/docs" "$STAGE/models"
+mkdir -p "$STAGE/models"
 
 install -m 0755 "$BINARY" "$STAGE/aultrai"
 install -m 0644 README.md LICENSE PERFORMANCE.md THIRD_PARTY.md DISCLAIMER.md "$STAGE/"
 install -m 0644 banner.svg "$STAGE/"
-cp -a docs/. "$STAGE/docs/"
 install -m 0644 models/README.md "$STAGE/models/README.md"
 install -m 0644 packaging/README.md "$STAGE/PACKAGING.md"
 
-# NTFS/WSL exposes 0777; normalize before tar/deb so docs are not world-writable.
+# NTFS/WSL exposes 0777; normalize before tar/deb.
 chmod -R u+rwX,go+rX,go-w "$STAGE"
-find "$STAGE/docs" -type f -exec chmod 0644 {} +
-find "$STAGE/docs" -type d -exec chmod 0755 {} +
 chmod 0755 "$STAGE/aultrai" "$STAGE"
 
 # Release notes template with the version substituted.
@@ -122,7 +119,7 @@ fi
 if [[ $MAKE_DEB -eq 1 ]]; then
     DEB_ROOT="$WORK/deb/aultrai_${DEB_VERSION}_${ARCH}"
     mkdir -p "$DEB_ROOT/DEBIAN" \
-             "$DEB_ROOT/opt/aultrai/docs" \
+             "$DEB_ROOT/opt/aultrai" \
              "$DEB_ROOT/usr/bin" \
              "$DEB_ROOT/usr/share/applications" \
              "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
@@ -130,10 +127,7 @@ if [[ $MAKE_DEB -eq 1 ]]; then
 
     install -m 0755 "$BINARY" "$DEB_ROOT/opt/aultrai/aultrai"
     install -m 0644 README.md LICENSE PERFORMANCE.md THIRD_PARTY.md DISCLAIMER.md "$DEB_ROOT/opt/aultrai/"
-    cp -a docs/. "$DEB_ROOT/opt/aultrai/docs/"
     chmod -R u+rwX,go+rX,go-w "$DEB_ROOT/opt/aultrai"
-    find "$DEB_ROOT/opt/aultrai/docs" -type f -exec chmod 0644 {} +
-    find "$DEB_ROOT/opt/aultrai/docs" -type d -exec chmod 0755 {} +
     chmod 0755 "$DEB_ROOT/opt/aultrai/aultrai"
     install -m 0644 packaging/deb/README.Debian "$DEB_ROOT/usr/share/doc/aultrai/README.Debian"
     install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/aultrai/copyright"
@@ -142,7 +136,7 @@ if [[ $MAKE_DEB -eq 1 ]]; then
 
     cat > "$DEB_ROOT/usr/bin/aultrai" <<'WRAPPER'
 #!/bin/sh
-# PKG-001 wrapper: keep the runtime and its docs under /opt/aultrai.
+# PKG-001 wrapper: keep the runtime under /opt/aultrai.
 set -eu
 exec /opt/aultrai/aultrai "$@"
 WRAPPER

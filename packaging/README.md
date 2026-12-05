@@ -18,7 +18,7 @@ PKG-001 produces two artifacts for **Ubuntu/Xubuntu 24.04 and 26.04 x86-64**:
 | Artifact | Contents |
 |---|---|
 | `dist/aultrai-linux-x86_64.tar.gz` | `aultrai`, docs, README, LICENSE, release notes; no models |
-| `dist/aultrai_<version>-1_amd64.deb` | `/opt/aultrai`, `/usr/bin/aultrai` wrapper, desktop entry, docs |
+| `dist/aultrai_<version>-1_amd64.deb` | `/opt/aultrai`, `/usr/bin/aultrai` wrapper, desktop entry |
 
 Both get a `.sha256` next to them.
 
@@ -73,7 +73,6 @@ The `.deb` installs:
 
 ```
 /opt/aultrai/aultrai
-/opt/aultrai/docs/...
 /usr/bin/aultrai                    # exec wrapper
 /usr/share/applications/aultrai.desktop
 /usr/share/icons/hicolor/scalable/apps/aultrai.svg
@@ -150,7 +149,6 @@ aultrai-windows-x86_64/
   PERFORMANCE.md
   THIRD_PARTY.md
   DISCLAIMER.md
-  docs/                    architecture / ABI / testing docs
   models/README.md         placeholder only - no model files ship
   web/                     editable web UI served next to the exe
   msvcp140.dll etc.        VC++ runtime, when bundled by the script

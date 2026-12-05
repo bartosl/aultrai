@@ -132,12 +132,6 @@ Copy-PackageItem (Join-Path $RepoRoot "packaging\windows\README-PORTABLE.md") `
 Copy-PackageItem (Join-Path $RepoRoot "README.md") (Join-Path $stage "README-ENGINE.md")
 Copy-PackageItem (Join-Path $RepoRoot "banner.svg") (Join-Path $stage "banner.svg")
 
-$docsOut = Join-Path $stage "docs"
-New-Item -ItemType Directory -Force -Path $docsOut | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $RepoRoot "docs") -File | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $docsOut $_.Name) -Force
-}
-
 $webOut = Join-Path $stage "web"
 New-Item -ItemType Directory -Force -Path $webOut | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $RepoRoot "web") -File | ForEach-Object {
