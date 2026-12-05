@@ -20,7 +20,12 @@ function(aul_add_test_target name)
     endif()
     target_link_libraries(${name} PRIVATE Threads::Threads)
     if(WIN32)
-        target_link_libraries(${name} PRIVATE psapi)
+        # LIN-003: gguf.cpp now uses the platform layer; link the Windows
+        # backend (WinHTTP/ShellExecute/psapi) into every test target.
+        target_sources(${name} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform_win.cpp")
+        target_link_libraries(${name} PRIVATE psapi winhttp shell32)
+    else()
+        target_sources(${name} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform_posix.cpp")
     endif()
     set_target_properties(${name} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
