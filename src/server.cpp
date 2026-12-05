@@ -10,16 +10,7 @@
 #include "server/gen.h"
 #include "server/routes.h"
 #include "server/webui_html.h"
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shellapi.h>
-#include <winhttp.h>
+#include "platform.h"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -57,10 +48,9 @@ namespace fs = std::filesystem;
 static std::string web_dir() {
     std::error_code ec;
     if (fs::exists("web/index.html", ec)) return "web";
-    char buf[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        fs::path p = fs::path(buf).parent_path() / "web";
+    std::string exe = plat::exe_dir();
+    if (!exe.empty()) {
+        fs::path p = fs::path(exe) / "web";
         if (fs::exists(p / "index.html", ec)) return p.string();
     }
     return "";
@@ -82,10 +72,9 @@ static bool send_web_file(const std::string& dir, const char* name, const char* 
 static std::string ext_dir() {
     std::error_code ec;
     if (fs::exists("extension/manifest.json", ec)) return "extension";
-    char buf[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        fs::path p = fs::path(buf).parent_path() / "extension";
+    std::string exe = plat::exe_dir();
+    if (!exe.empty()) {
+        fs::path p = fs::path(exe) / "extension";
         if (fs::exists(p / "manifest.json", ec)) return p.string();
     }
     return "";
@@ -100,10 +89,10 @@ static std::string read_small(const fs::path& p) {
 // Remember the last successfully loaded model so a plain `aultrai.exe`
 // (double-click) can boot straight into the UI next time.
 static std::string last_model_file() {
-    const char* base = getenv("LOCALAPPDATA");
-    if (!base || !*base) return "";
+    std::string base = plat::config_dir();
+    if (base.empty()) return "";
     std::error_code ec;
-    fs::path dir = fs::path(base) / "aultrai";
+    fs::path dir(base);
     fs::create_directories(dir, ec);
     return (dir / "last_model.txt").string();
 }
@@ -123,9 +112,7 @@ static void write_last_model(const std::string& path) {
     if (o) o << path;
 }
 
-static void open_in_browser(const std::string& url) {
-    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
+static void open_in_browser(const std::string& url) { plat::open_url(url); }
 
 static std::string serve_url(const ServeOptions& o) {
     std::string host = (o.host == "0.0.0.0" || o.host == "::") ? "127.0.0.1" : o.host;

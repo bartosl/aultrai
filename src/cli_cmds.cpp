@@ -7,10 +7,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 namespace aul {
 namespace cli {
+namespace fs = std::filesystem;
 
 void usage() {
     fprintf(stderr,
@@ -64,8 +66,8 @@ void usage() {
 // ---- numbered model selection (--model N, --list-models, ui.bat) ----
 // The order is list_models() = models/*.gguf sorted by file name, 1-based.
 void print_models(FILE* f) {
-    auto ms = list_models("models");
-    if (ms.empty()) { fprintf(f, "Ziadne .gguf subory v models\\\n"); return; }
+    auto ms = list_models(fs::path("models").string());
+    if (ms.empty()) { fprintf(f, "Ziadne .gguf subory v models/\n"); return; }
     for (size_t i = 0; i < ms.size(); i++) {
         const ModelInfo& m = ms[i];
         fprintf(f, " %2zu  %-40s %6.1f GB  %-10s %s\n", i + 1, m.name.c_str(), m.gb,
@@ -75,7 +77,7 @@ void print_models(FILE* f) {
 
 bool resolve_model_index(const std::string& arg, std::string& out) {
     int n = atoi(arg.c_str());
-    auto ms = list_models("models");
+    auto ms = list_models(fs::path("models").string());
     if (n < 1 || n > (int)ms.size()) {
         fprintf(stderr, "Model #%d neexistuje (dostupne 1..%zu):\n", n, ms.size());
         print_models(stderr);
@@ -437,11 +439,12 @@ int cmd_logits_ids(Engine& engine, const std::vector<int32_t>& ids, int prompt_n
         printf("step %d pos %d:", step, i + 1);
         print_top_logits(engine, engine.tok, 10);
         if (!out_dir.empty()) {
-            char path[1200];
-            snprintf(path, sizeof(path), "%s\\step_%02d.f32", out_dir.c_str(), step);
-            FILE* f = fopen(path, "wb");
+            char name[64];
+            snprintf(name, sizeof(name), "step_%02d.f32", step);
+            std::string path = (fs::path(out_dir) / name).string();
+            FILE* f = fopen(path.c_str(), "wb");
             if (!f) {
-                fprintf(stderr, "logits-ids: cannot write %s\n", path);
+                fprintf(stderr, "logits-ids: cannot write %s\n", path.c_str());
                 finish();
                 return 2;
             }

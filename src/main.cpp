@@ -4,19 +4,30 @@
 #include "model.h"
 #include "cli_cmds.h"
 #include "server.h"
+#include "platform.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
+#else
+#include <csignal>
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
-#include <cstring>
 
 using namespace aul;
 
 int real_main(int argc, char** argv) {
-    std::string model_path = "models\\Qwen3-0.6B-Q8_0.gguf";
+    namespace fs = std::filesystem;
+    std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
     std::string cmd, text, lz4_path, lz4_raw;
     int n_predict = 64, top_k = 40, ctx = 4096, runs = 3, n_layers = 0;
     int prefill_chunk = 512;
@@ -127,13 +138,14 @@ int real_main(int argc, char** argv) {
     // --model N: 1-based order number from --list-models (ui.bat uses it).
     // A bare file name also resolves against models/ if it is not in cwd.
     if (model_set) {
+        std::error_code ec;
         bool digits = !model_path.empty() &&
                       model_path.find_first_not_of("0123456789") == std::string::npos;
         if (digits) {
             if (!cli::resolve_model_index(model_path, model_path)) return 1;
-        } else if (GetFileAttributesA(model_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            std::string alt = "models\\" + model_path;
-            if (GetFileAttributesA(alt.c_str()) != INVALID_FILE_ATTRIBUTES) model_path = alt;
+        } else if (!fs::exists(model_path, ec)) {
+            std::string alt = (fs::path("models") / model_path).string();
+            if (fs::exists(alt, ec)) model_path = alt;
         }
     }
 
@@ -649,7 +661,8 @@ int real_main(int argc, char** argv) {
     return 0;
 }
 
-// UTF-8 argv on Windows (console code page is not UTF-8).
+// Windows: UTF-8 argv from wmain (the console code page is not UTF-8).
+#ifdef _WIN32
 int wmain(int argc, wchar_t** wargv) {
     std::vector<std::string> args;
     args.reserve((size_t)argc);
@@ -668,6 +681,16 @@ int wmain(int argc, wchar_t** wargv) {
     fflush(stderr);
     _Exit(rc); // skip teardown; avoids a hang on vkDeviceWaitIdle in multi-instance runs
 }
+#else
+int main(int argc, char** argv) {
+    // A closed SSE client must not terminate the server with SIGPIPE.
+    std::signal(SIGPIPE, SIG_IGN);
+    int rc = real_main(argc, argv);
+    fflush(stdout);
+    fflush(stderr);
+    _Exit(rc); // same rationale as Windows: skip Vulkan teardown on exit
+}
+#endif
 
 
 
