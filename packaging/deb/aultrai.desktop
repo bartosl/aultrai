@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Aultrai
+GenericName=Local LLM Runtime
+Comment=Run GGUF models locally on Vulkan with a built-in chat UI
+Exec=aultrai --open
+Icon=aultrai
+Terminal=false
+Categories=Development;Science;Utility;
+Keywords=LLM;AI;GGUF;Vulkan;Inference;
+StartupNotify=true

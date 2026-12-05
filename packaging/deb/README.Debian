@@ -1,0 +1,36 @@
+aultrai for Debian/Ubuntu
+=========================
+
+Layout
+------
+  /opt/aultrai/aultrai          runtime (embedded web UI + SPIR-V shaders)
+  /opt/aultrai/docs/            architecture and engineering docs
+  /usr/bin/aultrai              wrapper that execs the runtime
+  /usr/share/applications/aultrai.desktop
+
+Models are not included. Put a GGUF file anywhere and pass it explicitly:
+
+  aultrai --model /path/to/model.gguf --serve
+  aultrai --model /path/to/model.gguf --info
+
+Networking and telemetry
+------------------------
+The HTTP server binds 127.0.0.1 by default. Do not use --host 0.0.0.0 on an
+untrusted network; use a reverse proxy or firewall if remote access is needed.
+The package adds no telemetry. The engine only performs network requests for
+features you invoke (for example model tools that call HTTP URLs).
+
+Removal
+-------
+  sudo apt remove aultrai
+
+Configuration/cache under $XDG_CONFIG_HOME and $XDG_CACHE_HOME is user data and
+is intentionally not removed by the package.
+
+Known limitations (0.1.x)
+-------------------------
+  * x86-64 only; Mesa RADV (AMD) is the supported driver.
+  * NVIDIA and Intel ANV are out of scope for this release.
+  * WSL/llvmpipe is not a supported performance target.
+  * Real GPU coverage is gated by the LIN-009 hardware matrix; treat this
+    package as a preview until that matrix passes.
