@@ -1,0 +1,350 @@
+// Portable platform-layer tests (design linux-port.md §5.1).
+// Build: g++ -std=c++20 -pthread tests/platform/test_platform.cpp
+//            src/platform_posix.cpp -o /tmp/plat && /tmp/plat
+#if defined(__has_include)
+#  if __has_include("platform.h")
+#    include "platform.h"
+#  else
+#    include "../../src/platform.h"
+#  endif
+#else
+#  include "platform.h"
+#endif
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#define TEST_GETPID _getpid
+#else
+#include <unistd.h>
+#define TEST_GETPID getpid
+#endif
+
+namespace fs = std::filesystem;
+using namespace aul::plat;
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(expr)                                                              \
+    do {                                                                         \
+        if (expr) {                                                              \
+            ++g_pass;                                                            \
+        } else {                                                                 \
+            ++g_fail;                                                            \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_MSG(expr, msg)                                                     \
+    do {                                                                         \
+        if (expr) {                                                              \
+            ++g_pass;                                                            \
+        } else {                                                                 \
+            ++g_fail;                                                            \
+            std::fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__,    \
+                         #expr, std::string(msg).c_str());                       \
+        }                                                                        \
+    } while (0)
+
+static fs::path upath(const std::string& s) {
+    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+static std::string tmp_path(const std::string& name) {
+    std::string dir = temp_dir();
+    if (dir.empty()) dir = ".";
+    return dir + "/" + name;
+}
+
+static void remove_file(const std::string& path) {
+    std::error_code ec;
+    fs::remove(upath(path), ec);
+}
+
+static uint8_t pattern(uint64_t i) { return (uint8_t)((i * 31u + 7u) & 0xffu); }
+
+static bool write_pattern(const std::string& path, uint64_t size) {
+    std::string err;
+    if (!resize_file(path, size, err)) {
+        std::fprintf(stderr, "resize_file(%s, %llu) failed: %s\n", path.c_str(),
+                     (unsigned long long)size, err.c_str());
+        return false;
+    }
+    MappedFile m;
+    if (!map_file(path, 0, size, 0, true, true, m, err)) {
+        std::fprintf(stderr, "map_file(rw %s) failed: %s\n", path.c_str(), err.c_str());
+        return false;
+    }
+    for (uint64_t i = 0; i < size; ++i) m.data[i] = pattern(i);
+    if (!flush_file(m, err)) {
+        std::fprintf(stderr, "flush_file(%s) failed: %s\n", path.c_str(), err.c_str());
+        unmap_file(m);
+        return false;
+    }
+    unmap_file(m);
+    return true;
+}
+
+static bool verify_range(const uint8_t* p, uint64_t base, uint64_t n) {
+    for (uint64_t i = 0; i < n; ++i) {
+        if (p[i] != pattern(base + i)) return false;
+    }
+    return true;
+}
+
+static void test_basics() {
+    CHECK(page_size() >= 4096);
+    CHECK((page_size() & (page_size() - 1)) == 0);
+    CHECK(total_ram_bytes() > 0);
+    CHECK(process_rss_bytes() > 0);
+    CHECK(!exe_path().empty());
+    CHECK(exe_path().rfind(exe_dir(), 0) == 0);
+    CHECK(!config_dir().empty());
+    CHECK(!cache_dir().empty());
+    CHECK(!temp_dir().empty());
+    sleep_ms(1);
+}
+
+static void test_read_write() {
+    const std::string path = tmp_path("aulrai-plat-rw-" + std::to_string(TEST_GETPID()) + ".bin");
+    const uint64_t size = 64 * 1024;
+    CHECK(write_pattern(path, size));
+
+    uint64_t got_size = 0;
+    CHECK(file_size(path, got_size));
+    CHECK(got_size == size);
+    uint64_t mtime = 0;
+    CHECK(file_mtime_ns(path, mtime));
+    CHECK(mtime > 0);
+
+    // Whole-file read-only map (size=0, writable=false).
+    std::string err;
+    MappedFile m;
+    CHECK(map_file(path, 0, 0, 0, false, false, m, err));
+    CHECK(m.size == size);
+    CHECK(m.data != nullptr);
+    CHECK(verify_range(m.data, 0, size));
+    unmap_file(m);
+
+    // Modify through a writable map, flush, then re-read.
+    CHECK(map_file(path, 0, size, 0, true, true, m, err));
+    for (uint64_t i = 0; i < size; i += 1024) m.data[i] ^= 0x5a;
+    CHECK(flush_file(m, err));
+    unmap_file(m);
+
+    MappedFile r;
+    CHECK(map_file(path, 0, 0, 0, false, false, r, err));
+    CHECK(r.size == size);
+    for (uint64_t i = 0; i < size; i += 1024) CHECK(r.data[i] == (uint8_t)(pattern(i) ^ 0x5a));
+    for (uint64_t i = 1; i < size; i += 1024) CHECK(r.data[i] == pattern(i));
+    unmap_file(r);
+
+    // Partial map through offset (the write above flipped every 1024th byte).
+    MappedFile p;
+    CHECK(map_file(path, 4096, 8192, 0, false, false, p, err));
+    CHECK(p.size == 8192);
+    {
+        bool ok = true;
+        for (uint64_t i = 0; i < 8192; ++i) {
+            uint64_t abs = 4096 + i;
+            uint8_t want = pattern(abs);
+            if (abs % 1024 == 0) want ^= 0x5a;
+            if (p.data[i] != want) {
+                ok = false;
+                break;
+            }
+        }
+        CHECK(ok);
+    }
+    unmap_file(p);
+
+    remove_file(path);
+}
+
+static void test_alignment() {
+    const std::string path = tmp_path("aulrai-plat-align-" + std::to_string(TEST_GETPID()) + ".bin");
+    const uint64_t file_size_bytes = 1ull << 20; // 1 MiB
+    CHECK(write_pattern(path, file_size_bytes));
+
+    const uint64_t aligns[] = {4096, 65536};
+    for (uint64_t align : aligns) {
+        const uint64_t offset = 65536;
+        const uint64_t size = 256 * 1024;
+        std::string err;
+        MappedFile m;
+        CHECK_MSG(map_file(path, offset, size, align, false, false, m, err), err);
+        if (m.data) {
+            CHECK(reinterpret_cast<uintptr_t>(m.data) % align == 0);
+            CHECK(m.size == size);
+            CHECK(verify_range(m.data, offset, size));
+            unmap_file(m);
+        }
+    }
+
+    // Writable aligned mapping (same over-map path) and its flush.
+    {
+        const uint64_t align = 65536;
+        const uint64_t offset = 65536;
+        const uint64_t size = 128 * 1024;
+        std::string err;
+        MappedFile m;
+        CHECK_MSG(map_file(path, offset, size, align, true, true, m, err), err);
+        if (m.data) {
+            CHECK(reinterpret_cast<uintptr_t>(m.data) % align == 0);
+            for (uint64_t i = 0; i < size; ++i) m.data[i] = pattern(offset + i);
+            CHECK(flush_file(m, err));
+            unmap_file(m);
+        }
+        MappedFile r;
+        CHECK(map_file(path, offset, size, align, false, false, r, err));
+        if (r.data) CHECK(verify_range(r.data, offset, size));
+        unmap_file(r);
+    }
+
+    remove_file(path);
+}
+
+static void test_truncate_and_flush() {
+    const std::string path = tmp_path("aulrai-plat-trunc-" + std::to_string(TEST_GETPID()) + ".bin");
+    std::string err;
+    CHECK(resize_file(path, 8192, err));
+
+    MappedFile m;
+    CHECK(map_file(path, 0, 8192, 0, true, false, m, err));
+    std::memset(m.data, 0x33, 8192);
+    CHECK(flush_file(m, err));
+    unmap_file(m);
+
+    CHECK(resize_file(path, 3000, err));
+    uint64_t sz = 0;
+    CHECK(file_size(path, sz));
+    CHECK(sz == 3000);
+
+    MappedFile r;
+    CHECK(map_file(path, 0, 0, 0, false, false, r, err));
+    CHECK(r.size == 3000);
+    CHECK(r.data[0] == 0x33);
+    CHECK(r.data[2999] == 0x33);
+    unmap_file(r);
+
+    // Grow again (holes read as zero) and check the whole-file map follows.
+    CHECK(resize_file(path, 500000, err));
+    CHECK(file_size(path, sz));
+    CHECK(sz == 500000);
+    MappedFile g;
+    CHECK(map_file(path, 0, 0, 0, false, false, g, err));
+    CHECK(g.size == 500000);
+    CHECK(g.data[0] == 0x33);
+    CHECK(g.data[499999] == 0);
+    unmap_file(g);
+
+    remove_file(path);
+}
+
+static void test_missing() {
+    const std::string path =
+        tmp_path("aulrai-plat-missing-" + std::to_string(TEST_GETPID()) + ".bin");
+    remove_file(path);
+
+    std::string err = "sentinel";
+    MappedFile m;
+    bool ok = map_file(path, 0, 64, 0, false, false, m, err);
+    CHECK(!ok);
+    CHECK(!err.empty());
+    CHECK(err != "sentinel");
+    CHECK(m.data == nullptr);
+
+    uint64_t v = 12345;
+    CHECK(!file_size(path, v));
+    CHECK(!file_mtime_ns(path, v));
+}
+
+static void test_utf8_path() {
+    const std::string name =
+        "aulrai-plat-utf8-" + std::to_string(TEST_GETPID()) + "-\xCE\xBB-\xE6\x96\x87.bin";
+    const std::string path = tmp_path(name);
+    remove_file(path);
+
+    const uint64_t size = 4096;
+    CHECK(write_pattern(path, size));
+
+    std::string err;
+    MappedFile m;
+    CHECK_MSG(map_file(path, 0, size, 4096, false, false, m, err), err);
+    CHECK(verify_range(m.data, 0, size));
+    CHECK(reinterpret_cast<uintptr_t>(m.data) % 4096 == 0);
+    unmap_file(m);
+
+    CHECK(resize_file(path, size + 100, err)); // resize through the same UTF-8 name
+    uint64_t got = 0;
+    CHECK(file_size(path, got));
+    CHECK(got == size + 100);
+
+    remove_file(path);
+}
+
+static void test_sparse_4gib() {
+#if defined(_WIN32)
+    std::printf("SKIP >4GiB sparse test on Windows (SetEndOfFile allocates)\n");
+#else
+    const std::string path =
+        tmp_path("aulrai-plat-sparse-" + std::to_string(TEST_GETPID()) + ".bin");
+    remove_file(path);
+
+    const uint64_t five_gib = 5ull << 30;
+    std::string err;
+    if (!resize_file(path, five_gib, err)) {
+        std::printf("SKIP >4GiB sparse test: resize_file failed: %s\n", err.c_str());
+        remove_file(path);
+        return;
+    }
+    uint64_t sz = 0;
+    CHECK(file_size(path, sz));
+    if (sz != five_gib) {
+        std::printf("SKIP >4GiB sparse test: filesystem not sparse (size %llu)\n",
+                    (unsigned long long)sz);
+        remove_file(path);
+        return;
+    }
+
+    const uint64_t offset = 4ull << 30;
+    MappedFile m;
+    if (!map_file(path, offset, 4096, 4096, false, false, m, err)) {
+        std::printf("SKIP >4GiB sparse test: map beyond 4GiB failed: %s\n", err.c_str());
+        remove_file(path);
+        return;
+    }
+    bool all_zero = true;
+    for (uint64_t i = 0; i < 4096; ++i) {
+        if (m.data[i] != 0) {
+            all_zero = false;
+            break;
+        }
+    }
+    CHECK(all_zero);
+    unmap_file(m);
+    remove_file(path);
+#endif
+}
+
+int main() {
+    std::printf("aulrai platform test\n");
+    test_basics();
+    test_read_write();
+    test_alignment();
+    test_truncate_and_flush();
+    test_missing();
+    test_utf8_path();
+    test_sparse_4gib();
+
+    std::printf("platform test: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

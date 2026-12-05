@@ -1,0 +1,499 @@
+// Windows platform backend — design linux-port.md §2.2.
+//
+// This is the only translation unit allowed to include <windows.h>, <psapi.h>,
+// <shellapi.h> and <winhttp.h>.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#include <shellapi.h>
+#include <winhttp.h>
+
+#include "platform.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+
+namespace aul::plat {
+namespace {
+
+bool is_pow2(uint64_t x) { return x != 0 && (x & (x - 1)) == 0; }
+
+uintptr_t align_up_ptr(uintptr_t p, uintptr_t a) {
+    return a <= 1 ? p : (p + a - 1) & ~(a - 1);
+}
+
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return {};
+    int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    if (n <= 0) {
+        n = ::MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), nullptr, 0);
+        if (n <= 0) return {};
+        std::wstring w((size_t)n, L'\0');
+        ::MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), w.data(), n);
+        return w;
+    }
+    std::wstring w((size_t)n, L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+std::string narrow(const std::wstring& w) {
+    if (w.empty()) return {};
+    int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string s((size_t)n, '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::string win_err(DWORD code) {
+    wchar_t* buf = nullptr;
+    DWORD n = ::FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                   FORMAT_MESSAGE_IGNORE_INSERTS,
+                               nullptr, code, 0, (LPWSTR)&buf, 0, nullptr);
+    std::string msg;
+    if (n && buf) {
+        std::wstring w(buf, n);
+        while (!w.empty() && (w.back() == L'\r' || w.back() == L'\n' || w.back() == L' ')) w.pop_back();
+        msg = narrow(w);
+    }
+    if (buf) ::LocalFree(buf);
+    if (msg.empty()) msg = "error " + std::to_string((unsigned long)code);
+    return msg;
+}
+
+void set_err(std::string& err, const char* what, const std::string& path, DWORD code) {
+    err = std::string(what) + " '" + path + "': " + win_err(code);
+}
+
+void set_err_code(std::string& err, const char* what, DWORD code) {
+    err = std::string(what) + ": " + win_err(code);
+}
+
+bool set_file_size(HANDLE h, uint64_t size) {
+    LARGE_INTEGER li{};
+    li.QuadPart = (LONGLONG)size;
+    return ::SetFilePointerEx(h, li, nullptr, FILE_BEGIN) && ::SetEndOfFile(h);
+}
+
+uint64_t file_time_to_unix_ns(const FILETIME& ft) {
+    uint64_t v = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    const uint64_t epoch = 116444736000000000ull; // 1601-01-01 -> 1970-01-01 in 100ns
+    return v > epoch ? (v - epoch) * 100ull : 0ull;
+}
+
+uint64_t allocation_granularity() {
+    SYSTEM_INFO si{};
+    ::GetSystemInfo(&si);
+    return si.dwAllocationGranularity ? si.dwAllocationGranularity : 65536ull;
+}
+
+// Read-only fallback: copy the range into an aligned heap buffer, close the
+// file handle, and mark native=-1 so unmap_file()/flush_file() know.
+bool heap_read(HANDLE h, const std::string& path, uint64_t offset, uint64_t size,
+               uint64_t align, MappedFile& out, std::string& err) {
+    uint64_t a = align <= 1 ? 1 : align;
+    uint64_t cap = size + a;
+    void* raw = std::malloc((size_t)cap);
+    if (!raw) {
+        err = "malloc for file fallback failed";
+        ::CloseHandle(h);
+        return false;
+    }
+    uint8_t* data = (uint8_t*)align_up_ptr((uintptr_t)raw, (uintptr_t)a);
+
+    LARGE_INTEGER li{};
+    li.QuadPart = (LONGLONG)offset;
+    if (!::SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) {
+        set_err(err, "SetFilePointerEx", path, ::GetLastError());
+        std::free(raw);
+        ::CloseHandle(h);
+        return false;
+    }
+    uint64_t got = 0;
+    while (got < size) {
+        DWORD want = (DWORD)((size - got) > (1u << 30) ? (1u << 30) : (size - got));
+        DWORD read = 0;
+        if (!::ReadFile(h, data + got, want, &read, nullptr) || read == 0) {
+            set_err(err, "ReadFile", path, ::GetLastError());
+            std::free(raw);
+            ::CloseHandle(h);
+            return false;
+        }
+        got += read;
+    }
+    ::CloseHandle(h);
+    out.base = raw;
+    out.data = data;
+    out.size = size;
+    out.native = -1;
+    out.writable = false;
+    return true;
+}
+
+} // namespace
+
+bool map_file(const std::string& path, uint64_t offset, uint64_t size,
+              uint64_t align, bool writable, bool create,
+              MappedFile& out, std::string& err) {
+    out = MappedFile{};
+    err.clear();
+
+    if (align > 1 && !is_pow2(align)) {
+        err = "map_file: alignment must be 0, 1 or a power of two";
+        return false;
+    }
+    if (offset > UINT64_MAX - size) {
+        err = "map_file: offset+size overflow";
+        return false;
+    }
+
+    DWORD access = GENERIC_READ | (writable ? GENERIC_WRITE : 0);
+    DWORD share = FILE_SHARE_READ | (writable ? FILE_SHARE_WRITE : 0);
+    DWORD disp = create ? OPEN_ALWAYS : OPEN_EXISTING;
+    std::wstring wpath = widen(path);
+    HANDLE h = ::CreateFileW(wpath.c_str(), access, share, nullptr, disp,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err(err, "CreateFileW", path, ::GetLastError());
+        return false;
+    }
+
+    LARGE_INTEGER fsz{};
+    if (!::GetFileSizeEx(h, &fsz)) {
+        set_err(err, "GetFileSizeEx", path, ::GetLastError());
+        ::CloseHandle(h);
+        return false;
+    }
+    uint64_t fsize = (uint64_t)fsz.QuadPart;
+
+    if (size == 0 && !writable) {
+        if (offset > fsize) {
+            err = "map_file: offset beyond end of file: '" + path + "'";
+            ::CloseHandle(h);
+            return false;
+        }
+        size = fsize - offset;
+    }
+
+    if (offset + size > fsize) {
+        if (writable && create) {
+            if (!set_file_size(h, offset + size)) {
+                set_err(err, "SetEndOfFile", path, ::GetLastError());
+                ::CloseHandle(h);
+                return false;
+            }
+            fsize = offset + size;
+        } else {
+            err = "map_file: requested range beyond end of file: '" + path + "'";
+            ::CloseHandle(h);
+            return false;
+        }
+    }
+
+    if (size == 0) {
+        out.size = 0;
+        out.native = (intptr_t)h;
+        out.writable = writable;
+        return true;
+    }
+
+    const uint64_t gran = allocation_granularity();
+    const uint64_t map_off = offset - offset % gran;
+    const uint64_t delta = offset - map_off;
+    const uint64_t a = align <= 1 ? 1 : align;
+    const uint64_t pad = a > 1 ? a : 0;
+    if (delta > UINT64_MAX - size || delta + size > UINT64_MAX - pad) {
+        err = "map_file: mapping length overflow";
+        ::CloseHandle(h);
+        return false;
+    }
+    uint64_t map_len = delta + size + pad;
+
+    // A read-only view can only be over-mapped while the file has trailing
+    // bytes for the alignment trim; otherwise try the exact range and fall
+    // back to a heap copy if the returned pointer is shifted.
+    bool read_only_trim_limited = false;
+    if (!writable && map_off + map_len > fsize) {
+        map_len = delta + size;
+        read_only_trim_limited = true;
+    }
+
+    // Writable mappings that need alignment padding grow the file (only when
+    // the caller allowed creation).
+    if (writable && map_off + map_len > fsize) {
+        if (!create) {
+            err = "map_file: file too small for aligned writable mapping: '" + path + "'";
+            ::CloseHandle(h);
+            return false;
+        }
+        if (!set_file_size(h, map_off + map_len)) {
+            set_err(err, "SetEndOfFile", path, ::GetLastError());
+            ::CloseHandle(h);
+            return false;
+        }
+        fsize = map_off + map_len;
+    }
+
+    const uint64_t map_end = map_off + map_len;
+    DWORD prot = writable ? PAGE_READWRITE : PAGE_READONLY;
+    DWORD view_access = writable ? FILE_MAP_WRITE : FILE_MAP_READ;
+    HANDLE mapping = ::CreateFileMappingW(h, nullptr, prot, (DWORD)(map_end >> 32),
+                                          (DWORD)(map_end & 0xffffffffull), nullptr);
+    if (!mapping) {
+        if (!writable) return heap_read(h, path, offset, size, a, out, err);
+        set_err(err, "CreateFileMappingW", path, ::GetLastError());
+        ::CloseHandle(h);
+        return false;
+    }
+
+    void* view = ::MapViewOfFile(mapping, view_access, (DWORD)(map_off >> 32),
+                                 (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len);
+    ::CloseHandle(mapping);
+    if (!view) {
+        if (!writable) return heap_read(h, path, offset, size, a, out, err);
+        set_err(err, "MapViewOfFile", path, ::GetLastError());
+        ::CloseHandle(h);
+        return false;
+    }
+
+    uint8_t* data = (uint8_t*)align_up_ptr((uintptr_t)view + (uintptr_t)delta, (uintptr_t)a);
+    uint64_t data_off = (uint64_t)((uintptr_t)data - (uintptr_t)view);
+    if (data_off > map_len || size > map_len - data_off) {
+        ::UnmapViewOfFile(view);
+        if (!writable) return heap_read(h, path, offset, size, a, out, err);
+        err = "map_file: internal alignment overflow";
+        ::CloseHandle(h);
+        return false;
+    }
+    if (read_only_trim_limited && data_off != delta) {
+        // The trim would read past the end of the file; use the heap copy.
+        ::UnmapViewOfFile(view);
+        return heap_read(h, path, offset, size, a, out, err);
+    }
+
+    out.base = view;
+    out.data = data;
+    out.size = size;
+    out.native = (intptr_t)h;
+    out.writable = writable;
+    return true;
+}
+
+void unmap_file(MappedFile& m) {
+    if (m.native == -1) {
+        if (m.base) std::free(m.base);
+    } else {
+        if (m.base) ::UnmapViewOfFile(m.base);
+        ::CloseHandle((HANDLE)m.native);
+    }
+    m = MappedFile{};
+}
+
+bool flush_file(MappedFile& m, std::string& err) {
+    err.clear();
+    if (m.native == -1) return true; // heap-backed read-only copy
+    if (m.base && !::FlushViewOfFile(m.base, 0)) {
+        set_err_code(err, "FlushViewOfFile", ::GetLastError());
+        return false;
+    }
+    if (!::FlushFileBuffers((HANDLE)m.native)) {
+        set_err_code(err, "FlushFileBuffers", ::GetLastError());
+        return false;
+    }
+    return true;
+}
+
+bool resize_file(const std::string& path, uint64_t size, std::string& err) {
+    err.clear();
+    std::wstring wpath = widen(path);
+    HANDLE h = ::CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err(err, "CreateFileW", path, ::GetLastError());
+        return false;
+    }
+    if (!set_file_size(h, size)) {
+        set_err(err, "SetEndOfFile", path, ::GetLastError());
+        ::CloseHandle(h);
+        return false;
+    }
+    ::CloseHandle(h);
+    return true;
+}
+
+bool file_size(const std::string& path, uint64_t& out) {
+    std::wstring wpath = widen(path);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!::GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) return false;
+    out = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    return true;
+}
+
+bool file_mtime_ns(const std::string& path, uint64_t& out) {
+    std::wstring wpath = widen(path);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!::GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) return false;
+    out = file_time_to_unix_ns(fad.ftLastWriteTime);
+    return true;
+}
+
+std::string exe_path() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD n = ::GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
+        if (n == 0) return {};
+        if (n < buf.size()) {
+            buf.resize(n);
+            return narrow(buf);
+        }
+        if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER) return {};
+        buf.resize(buf.size() * 2);
+    }
+}
+
+std::string exe_dir() {
+    std::string p = exe_path();
+    size_t pos = p.find_last_of("\\/");
+    if (pos == std::string::npos) return p.empty() ? std::string() : std::string(".");
+    return p.substr(0, pos);
+}
+
+std::string config_dir() {
+    std::string base;
+    std::wstring wbuf(32768, L'\0');
+    DWORD n = ::GetEnvironmentVariableW(L"LOCALAPPDATA", wbuf.data(), (DWORD)wbuf.size());
+    if (n > 0 && n < wbuf.size()) {
+        wbuf.resize(n);
+        base = narrow(wbuf);
+    }
+    if (base.empty()) {
+        wbuf.assign(32768, L'\0');
+        n = ::GetEnvironmentVariableW(L"APPDATA", wbuf.data(), (DWORD)wbuf.size());
+        if (n > 0 && n < wbuf.size()) {
+            wbuf.resize(n);
+            base = narrow(wbuf);
+        }
+    }
+    if (base.empty()) base = exe_dir();
+    if (base.empty()) base = ".";
+    return base + "\\aultrai";
+}
+
+std::string cache_dir() { return config_dir() + "\\cache"; }
+
+std::string temp_dir() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD n = ::GetTempPathW((DWORD)buf.size(), buf.data());
+        if (n == 0) return ".";
+        if (n < buf.size()) {
+            buf.resize(n);
+            break;
+        }
+        buf.resize(n + 1);
+    }
+    while (buf.size() > 1 && (buf.back() == L'\\' || buf.back() == L'/')) buf.pop_back();
+    return narrow(buf);
+}
+
+uint64_t total_ram_bytes() {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    return ::GlobalMemoryStatusEx(&ms) ? (uint64_t)ms.ullTotalPhys : 0ull;
+}
+
+uint64_t process_rss_bytes() {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return (uint64_t)pmc.WorkingSetSize;
+    }
+    return 0;
+}
+
+uint32_t page_size() {
+    SYSTEM_INFO si{};
+    ::GetSystemInfo(&si);
+    return (uint32_t)si.dwPageSize;
+}
+
+void sleep_ms(int ms) {
+    if (ms <= 0) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+bool open_url(const std::string& url) {
+    if (url.empty()) return false;
+    std::wstring wurl = widen(url);
+    HINSTANCE r = ::ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return (INT_PTR)r > 32;
+}
+
+std::string http_get(const std::string& raw_url, size_t max_bytes) {
+    std::string url = raw_url;
+    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) url = "https://" + url;
+    std::wstring wurl = widen(url);
+    if (wurl.empty()) return {};
+
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256]{}, path[4096]{}, extra[4096]{}, scheme[16]{};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 4095;
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = 4095;
+    uc.lpszScheme = scheme;
+    uc.dwSchemeLength = 15;
+    if (!::WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) return {};
+
+    std::wstring target = path;
+    target += extra;
+    bool https = uc.nScheme == INTERNET_SCHEME_HTTPS;
+
+    HINTERNET ses = ::WinHttpOpen(L"aultrai/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) return {};
+    HINTERNET con = ::WinHttpConnect(ses, host, uc.nPort, 0);
+    std::string out;
+    if (con) {
+        DWORD flags = https ? WINHTTP_FLAG_SECURE : 0;
+        HINTERNET req = ::WinHttpOpenRequest(con, L"GET", target.c_str(), nullptr,
+                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (req) {
+            const wchar_t* hdr =
+                L"User-Agent: Mozilla/5.0 (aultrai)\r\nAccept: text/html,text/plain,*/*\r\n";
+            ::WinHttpAddRequestHeaders(req, hdr, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD);
+            if (::WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA,
+                                     0, 0, 0) &&
+                ::WinHttpReceiveResponse(req, nullptr)) {
+                DWORD avail = 0;
+                while (::WinHttpQueryDataAvailable(req, &avail) && avail > 0) {
+                    std::string buf(avail, '\0');
+                    DWORD read = 0;
+                    if (!::WinHttpReadData(req, buf.data(), avail, &read) || read == 0) break;
+                    out.append(buf.data(), read);
+                    if (out.size() >= max_bytes) break;
+                }
+            }
+            ::WinHttpCloseHandle(req);
+        }
+        ::WinHttpCloseHandle(con);
+    }
+    ::WinHttpCloseHandle(ses);
+    if (out.size() > max_bytes) out.resize(max_bytes);
+    return out;
+}
+
+} // namespace aul::plat
