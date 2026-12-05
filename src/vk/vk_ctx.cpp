@@ -7,6 +7,14 @@
 
 namespace aul {
 
+// Queried once in VkCtx::init (LIN-004). Kept out of vk_ctx.h so this item
+// touches only vk_ctx.cpp; weights.cpp declares the getters.
+static uint64_t g_host_import_align = 1;
+static bool g_host_import_available = false;
+
+uint64_t host_import_alignment(const VkCtx&) { return g_host_import_align; }
+bool host_import_available(const VkCtx&) { return g_host_import_available; }
+
 static const char* vk_result_str(VkResult r) {
     switch (r) {
         case VK_SUCCESS: return "VK_SUCCESS";
@@ -258,11 +266,22 @@ void VkCtx::init(bool enable_validation) {
 
     {
         VkPhysicalDeviceMaintenance3Properties m3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hm{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         p2.pNext = &m3;
+        if (use_host_mem) m3.pNext = &hm;
         vkGetPhysicalDeviceProperties2(gpu, &p2);
         max_alloc = (VkDeviceSize)m3.maxMemoryAllocationSize;
-        logi("[vk] maxMemoryAllocationSize = %.0f MB", max_alloc / 1048576.0);
+        uint64_t a = (uint64_t)hm.minImportedHostPointerAlignment;
+        if (a < 1) a = 1;
+        uint64_t p = 1;
+        while (p < a && p < (1ull << 62)) p <<= 1;
+        g_host_import_align = p;
+        g_host_import_available = use_host_mem;
+        logi("[vk] maxMemoryAllocationSize = %.0f MB | host-import align = %llu (%s)",
+             max_alloc / 1048576.0, (unsigned long long)p,
+             use_host_mem ? "VK_EXT_external_memory_host" : "unavailable");
     }
     logi("[vk] using: %s | uma=%d | subgroup=%u | shared=%u | int8dot=%d coopmat=%d", props.deviceName,
          (int)uma, subgroup_size, max_shared, (int)int8dot, (int)coopmat);
@@ -379,12 +398,28 @@ void VkCtx::release(GpuBuffer& b) {
 GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
     auto fn = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(
         dev, "vkGetMemoryHostPointerPropertiesEXT");
-    if (!fn) fail("VK_EXT_external_memory_host not available (%s)", name);
+    if (!fn) fail("VK_EXT_external_memory_host not available (%s); set AULTRAI_NO_HOST_IMPORT=1 for the RAM fallback", name);
+
+#ifdef _WIN32
+    const uint64_t align = 1; // Windows mapping/import path is unchanged (LIN-004)
+#else
+    const uint64_t align = g_host_import_align;
+#endif
+    if (align > 1) {
+        if ((uintptr_t)ptr % align != 0)
+            fail("import_host(%s): pointer %p is not %llu-byte aligned", name, ptr,
+                 (unsigned long long)align);
+        if ((uint64_t)size % align != 0)
+            fail("import_host(%s): size %llu is not a multiple of alignment %llu", name,
+                 (unsigned long long)size, (unsigned long long)align);
+    }
+    if (max_alloc && (uint64_t)size > (uint64_t)max_alloc)
+        fail("import_host(%s): %llu MB exceeds maxMemoryAllocationSize %llu MB", name,
+             (unsigned long long)(size >> 20), (unsigned long long)(max_alloc >> 20));
 
     GpuBuffer b;
     b.size = size;
     b.ptr = ptr;
-    b.coherent = true;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = size;
     bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -396,14 +431,25 @@ GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
     VKCHK(fn(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &hp));
 
     uint32_t type = UINT32_MAX;
+    bool coherent = false, cached = false;
     for (uint32_t i = 0; i < memprops.memoryTypeCount; i++) {
         if (!(hp.memoryTypeBits & (1u << i))) continue;
         VkMemoryPropertyFlags f = memprops.memoryTypes[i].propertyFlags;
         if (!(f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
-        if (type == UINT32_MAX) type = i;
-        if (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) { type = i; break; }
+        if (type == UINT32_MAX) {
+            type = i;
+            coherent = (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            cached = (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
+        }
+        if (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) {
+            type = i;
+            coherent = (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            cached = true;
+            break;
+        }
     }
     if (type == UINT32_MAX) fail("no host-visible memory type for imported host pointer (%s)", name);
+    b.coherent = coherent;
 
     VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
     imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
@@ -415,6 +461,10 @@ GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
     VKCHK(vkAllocateMemory(dev, &ai, nullptr, &b.mem));
     VKCHK(vkBindBufferMemory(dev, b.buf, b.mem, 0));
     mem_used_mb += (double)size / 1048576.0;
+    if (size >= (64ull << 20))
+        logi("[mem] %-4s %.0f MB: host import type %u coherent=%d cached=%d (align %llu)", name,
+             size / 1048576.0, type, (int)coherent, (int)cached,
+             (unsigned long long)align);
     return b;
 }
 
