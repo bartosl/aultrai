@@ -283,11 +283,24 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
 
     DWORD prot = writable ? PAGE_READWRITE : PAGE_READONLY;
     DWORD view_access = writable ? FILE_MAP_WRITE : FILE_MAP_READ;
-    HANDLE mapping = ::CreateFileMappingW(h, nullptr, prot, (DWORD)(map_end >> 32),
-                                          (DWORD)(map_end & 0xffffffffull), nullptr);
+    // Documented failure-injection hook for the heap-fallback guard: set
+    // AULTRAI_PLAT_FORCE_MAP_FAIL=1 to make CreateFileMappingW fail. Used by
+    // test_platform.cpp; no effect when unset/empty/"0".
+    bool force_map_fail = false;
+    if (const char* f = std::getenv("AULTRAI_PLAT_FORCE_MAP_FAIL")) {
+        force_map_fail = f[0] != '\0' && f[0] != '0';
+    }
+    HANDLE mapping = force_map_fail
+                         ? nullptr
+                         : ::CreateFileMappingW(h, nullptr, prot, (DWORD)(map_end >> 32),
+                                                (DWORD)(map_end & 0xffffffffull), nullptr);
     if (!mapping) {
-        if (!writable) return heap_read(h, path, offset, size, a, out, err);
-        set_err(err, "CreateFileMappingW", path, ::GetLastError());
+        DWORD e = ::GetLastError();
+        if (!writable && a <= gran) return heap_read(h, path, offset, size, a, out, err);
+        // align > 64 KiB (or writable): never downgrade to an unaligned heap
+        // copy; report the failure clearly.
+        err = "map_file: CreateFileMappingW failed for '" + path + "' (align " +
+              std::to_string((unsigned long long)a) + "): " + win_err(e);
         ::CloseHandle(h);
         return false;
     }

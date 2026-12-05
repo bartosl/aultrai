@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -426,6 +427,41 @@ static void test_sparse_4gib() {
 #endif
 }
 
+#if defined(_WIN32)
+// Failure-injection coverage for the CreateFileMappingW fallback guard:
+// AULTRAI_PLAT_FORCE_MAP_FAIL makes the mapping call fail. align <= 64 KiB may
+// heap-copy read-only; align > 64 KiB must fail, never heap-copy.
+static void test_windows_heap_guard() {
+    const std::string path =
+        tmp_path("aulrai-plat-guard-" + std::to_string(TEST_GETPID()) + ".bin");
+    CHECK(write_pattern(path, 5ull << 20));
+
+    _putenv_s("AULTRAI_PLAT_FORCE_MAP_FAIL", "1");
+
+    {
+        std::string err;
+        MappedFile m;
+        CHECK_MSG(map_file(path, 65536, 65536, 65536, false, false, m, err), err);
+        if (m.data) {
+            CHECK(m.native == -1); // documented heap fallback for <= 64 KiB
+            CHECK(m.data[0] == pattern(65536));
+            unmap_file(m);
+        }
+    }
+    {
+        std::string err;
+        MappedFile m;
+        bool ok = map_file(path, 131072, 65536, 131072, false, false, m, err);
+        CHECK(!ok);
+        CHECK(!err.empty());
+        CHECK(m.data == nullptr);
+    }
+
+    _putenv_s("AULTRAI_PLAT_FORCE_MAP_FAIL", "");
+    remove_file(path);
+}
+#endif
+
 int main() {
     std::printf("aulrai platform test\n");
     test_basics();
@@ -436,6 +472,9 @@ int main() {
     test_missing();
     test_utf8_path();
     test_sparse_4gib();
+#if defined(_WIN32)
+    test_windows_heap_guard();
+#endif
 
     std::printf("platform test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
