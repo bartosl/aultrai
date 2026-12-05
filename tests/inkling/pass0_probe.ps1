@@ -23,6 +23,11 @@ if (-not $Aultrai) { $Aultrai = Join-Path $root "aultrai.exe" }
 if (-not (Test-Path $Aultrai)) { $Aultrai = Join-Path $root "build\aultrai.exe" }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
+# The INK-058/059 pass-0 fixtures are the 1-pass reference; force one loop
+# pass so this probe stays a pass-0 regression test after INK-031.
+$oldInkPasses = $env:AULTRAI_INK_PASSES
+$env:AULTRAI_INK_PASSES = "1"
+
 $ref = $ReferenceDir
 if (-not $ref) {
     $candidates = @(
@@ -68,4 +73,7 @@ Remove-Item Env:AULTRAI_INK_DUMP_BANK0
     --model $Model 2>&1 | Select-String -Pattern 'logits\]|FATAL' | ForEach-Object { $_.Line }
 
 python (Join-Path $PSScriptRoot "pass0_compare.py") $Out $ref "--gate=$Gate"
-exit $LASTEXITCODE
+$rc = $LASTEXITCODE
+if ($null -eq $oldInkPasses) { Remove-Item Env:AULTRAI_INK_PASSES -ErrorAction SilentlyContinue }
+else { $env:AULTRAI_INK_PASSES = $oldInkPasses }
+exit $rc

@@ -128,11 +128,12 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
         pc.u[2] = n;
         dispatch(p_add_, (n + 255) / 256, pc, "inkling add");
     };
-    auto mixq = [&](uint32_t wf_query, uint32_t cur, uint32_t out, uint32_t S, uint32_t Q) {
+    auto mixq = [&](uint32_t states, uint32_t wf_query, uint32_t cur, uint32_t out, uint32_t S,
+                    uint32_t Q) {
         // mix.comp reads the learned query directly from WF; no ACT staging, so
         // every layer's query stays intact for the whole recorded graph.
         PC pc{};
-        pc.u[0] = act_off_.BNK;
+        pc.u[0] = states;
         pc.u[1] = cur;
         pc.u[2] = wf_query;
         pc.u[3] = out;
@@ -143,6 +144,22 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
         const float scale = 1.0f / sqrtf((float)E);
         memcpy(&pc.u[8], &scale, 4);
         dispatch(p_mix_, Q, pc, "inkling mix");
+    };
+    auto ctrl = [&](uint32_t cur, uint32_t msg, uint32_t down, uint32_t gain, uint32_t forget,
+                    uint32_t out) {
+        PC pc{};
+        pc.u[0] = cur;
+        pc.u[1] = msg;
+        pc.u[2] = down;
+        pc.u[3] = gain;
+        pc.u[4] = forget;
+        pc.u[5] = out;
+        pc.u[6] = (uint32_t)E;
+        pc.u[7] = (uint32_t)cfg.ink.loop_gate_rank;
+        pc.u[8] = 1; // M
+        const float eps = 1.0e-6f; // llama.cpp control() uses the fixed 1e-6
+        memcpy(&pc.u[9], &eps, 4);
+        dispatch(p_loop_ctrl_, 1, pc, "inkling loop ctrl");
     };
     // pass-0 query scratch: none; mix reads the learned queries directly from WF.
     auto clip = [&](uint32_t x, uint32_t out, uint32_t scale, uint32_t rows, uint32_t n,
@@ -200,25 +217,55 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
 
     const int n = layers_loaded_;
     int nblocks = 0;
+    int visit = 0;
+    const int loop_start = cfg.ink.loop_start;
+    const int loop_end = cfg.ink.loop_end;
+    const int loop_core = loop_end - loop_start;
+    const int loop_block = cfg.ink.attn_res_block;
+    int passes = cfg.ink.loop_count;
+    if (const char* pe = getenv("AULTRAI_INK_PASSES")) {
+        const int v = atoi(pe);
+        if (v > 0 && v <= passes) passes = v;
+    }
     if (n != cfg.n_layers)
         logi("[model] inkling: partial debug graph %d/%d layers (loop passes disabled)", n,
              cfg.n_layers);
-    for (int i = 0; i < n; i++) {
-        Layer& L = layers_[(size_t)i];
+    else if (passes != cfg.ink.loop_count)
+        logi("[model] inkling: forcing %d/%d loop passes (AULTRAI_INK_PASSES)", passes,
+             cfg.ink.loop_count);
+
+    // One layer visit: the physical layer supplies shared weights, `slot` selects
+    // the per-visit KV/conv state, and `visit_idx` selects the trace row.
+    auto emit_layer = [&](int phys, uint32_t slot, int visit_idx, bool has_msg) {
+        Layer& L = layers_[(size_t)phys];
         const bool full = !L.sliding;
-        const bool block_start = (i % cfg.ink.attn_res_block) == 0;
-        const uint32_t slot = (uint32_t)i; // pass 0: physical layer == kv/conv slot
+        const bool block_start = (phys % loop_block) == 0;
         const uint32_t state = act_off_.SC_STATE + slot * 3u * sconv;
+
+        // Cross-pass message for this core visit: mix(previous-pass bank + output).
+        if (has_msg)
+            mixq(act_off_.MSGB, L.msg_q, act_off_.MSGB_OUT, act_off_.MSG, 2, 4);
 
         copyf(act_off_.X, act_off_.SAVE, (uint32_t)E); // inpSA
         uint32_t in0 = act_off_.X, in1 = act_off_.X, in2 = act_off_.X;
-        if (i > 0 && L.attn_res_q) {
+        if (phys > 0 && L.attn_res_q) {
             rms(act_off_.X, act_off_.MIX_CUR, ones, (uint32_t)E, 1, 0);
-            mixq(L.attn_res_q, act_off_.MIX_CUR, act_off_.MIX, (uint32_t)nblocks + 1u,
-                 (uint32_t)L.n_queries);
+            mixq(act_off_.BNK, L.attn_res_q, act_off_.MIX_CUR, act_off_.MIX,
+                 (uint32_t)nblocks + 1u, (uint32_t)L.n_queries);
             in0 = act_off_.MIX;
             in1 = act_off_.MIX + (L.n_queries > 1 ? (uint32_t)E : 0u);
             in2 = act_off_.MIX + (L.n_queries > 2 ? 2u * (uint32_t)E : 0u);
+        }
+        if (has_msg) {
+            ctrl(in0, act_off_.MSG, L.ctrl_down[0], L.ctrl_gain[0], L.ctrl_forget[0],
+                 act_off_.CTRL);
+            ctrl(in1, act_off_.MSG + (uint32_t)E, L.ctrl_down[1], L.ctrl_gain[1],
+                 L.ctrl_forget[1], act_off_.CTRL + (uint32_t)E);
+            ctrl(in2, act_off_.MSG + 2u * (uint32_t)E, L.ctrl_down[2], L.ctrl_gain[2],
+                 L.ctrl_forget[2], act_off_.CTRL + 2u * (uint32_t)E);
+            in0 = act_off_.CTRL;
+            in1 = act_off_.CTRL + (uint32_t)E;
+            in2 = act_off_.CTRL + 2u * (uint32_t)E;
         }
         const uint32_t n0 = act_off_.NIN, n1 = act_off_.NIN + (uint32_t)E,
                        n2 = act_off_.NIN + 2u * (uint32_t)E;
@@ -226,6 +273,10 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
             rms(in0, n0, L.attn_q_inp_norm, (uint32_t)E, 1, 0);
             rms(in1, n1, L.attn_k_inp_norm, (uint32_t)E, 1, 0);
             rms(in2, n2, L.attn_v_inp_norm, (uint32_t)E, 1, 0);
+        } else if (has_msg) {
+            rms(in0, n0, L.attn_norm, (uint32_t)E, 1, 0);
+            rms(in1, n1, L.attn_norm, (uint32_t)E, 1, 0);
+            rms(in2, n2, L.attn_norm, (uint32_t)E, 1, 0);
         } else {
             rms(in0, n0, L.attn_norm, (uint32_t)E, 1, 0);
             rms(in0, n1, L.attn_norm, (uint32_t)E, 1, 0);
@@ -341,11 +392,18 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
             addf(act_off_.X, act_off_.AOUT, (uint32_t)E);
         }
 
-        // FFN: depth mix -> ffn_norm -> SITU MoE -> post conv -> residual.
+        // FFN: depth mix -> (control) -> ffn_norm -> SITU MoE -> post conv -> residual.
         copyf(act_off_.X, act_off_.RES, (uint32_t)E); // ffn_inp
         rms(act_off_.X, act_off_.MIX_CUR, ones, (uint32_t)E, 1, 0);
-        mixq(L.ffn_res_q, act_off_.MIX_CUR, act_off_.MIX, (uint32_t)nblocks + 1u, 1);
-        rms(act_off_.MIX, act_off_.X, L.ffn_norm, (uint32_t)E, 1, 0);
+        mixq(act_off_.BNK, L.ffn_res_q, act_off_.MIX_CUR, act_off_.MIX,
+             (uint32_t)nblocks + 1u, 1);
+        if (has_msg) {
+            ctrl(act_off_.MIX, act_off_.MSG + 3u * (uint32_t)E, L.ctrl_down[3], L.ctrl_gain[3],
+                 L.ctrl_forget[3], act_off_.CTRL + 3u * (uint32_t)E);
+            rms(act_off_.CTRL + 3u * (uint32_t)E, act_off_.X, L.ffn_norm, (uint32_t)E, 1, 0);
+        } else {
+            rms(act_off_.MIX, act_off_.X, L.ffn_norm, (uint32_t)E, 1, 0);
+        }
         if (substage == "ffn_norm" || substage == "moe_in")
             copyf(act_off_.X, act_off_.CTRL, (uint32_t)E); // debug capture before MoE
         {
@@ -393,9 +451,63 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
         if (act_off_.TRACE) {
             PC pc{};
             pc.u[0] = act_off_.X;
-            pc.u[1] = act_off_.TRACE + (uint32_t)i * (uint32_t)E;
+            pc.u[1] = act_off_.TRACE + (uint32_t)visit_idx * (uint32_t)E;
             pc.u[2] = (uint32_t)E;
             dispatch(p_trace_x_, ((uint32_t)E + 255) / 256, pc, "inkling trace x");
+        }
+    };
+
+    // Partial debug graphs keep the pass-0 layer order; the full graph runs the
+    // real schedule: prelude once, core x passes, tail once.
+    if (n < cfg.n_layers) {
+        for (int il = 0; il < loop_start && il < n; ++il) {
+            emit_layer(il, (uint32_t)il, visit, false);
+            visit++;
+        }
+        for (int ip = loop_start; ip < loop_end && visit < n; ++ip) {
+            emit_layer(ip, (uint32_t)ip, visit, false);
+            visit++;
+        }
+        for (int il = loop_end; il < cfg.n_layers && visit < n; ++il) {
+            emit_layer(il, (uint32_t)il, visit, false);
+            visit++;
+        }
+    } else {
+        for (int il = 0; il < loop_start; ++il) {
+            emit_layer(il, (uint32_t)il, visit, false);
+            visit++;
+        }
+        // Every pass restarts from the prelude output; keep a copy in BNK row 4
+        // (the output mix only ever reads rows 0..nblocks-1).
+        copyf(act_off_.X, act_off_.BNK + 4u * (uint32_t)E, (uint32_t)E);
+        const int prelude_blocks = nblocks;
+        for (int pass = 0; pass < passes; ++pass) {
+            if (pass > 0) {
+                // bank = previous pass's blocks after the first core block; the
+                // message mix gets one normalized row plus the previous output.
+                const int bank_src = prelude_blocks + 1;
+                const int nb_msg = nblocks - bank_src;
+                if (nb_msg != 1)
+                    logi("[inkling] loop message bank has %d blocks (MSGB holds 1)", nb_msg);
+                if (nb_msg >= 1)
+                    copyf(act_off_.BNK + (uint32_t)bank_src * (uint32_t)E, act_off_.MSGB,
+                          (uint32_t)E);
+                rms(act_off_.X, act_off_.MSGB_OUT, ones, (uint32_t)E, 1, 0);
+                copyf(act_off_.BNK + 4u * (uint32_t)E, act_off_.X, (uint32_t)E);
+                nblocks = prelude_blocks;
+            }
+            for (int ip = loop_start; ip < loop_end; ++ip) {
+                const uint32_t slot = (pass == 0)
+                                          ? (uint32_t)ip
+                                          : (uint32_t)(cfg.n_layers + (pass - 1) * loop_core +
+                                                       (ip - loop_start));
+                emit_layer(ip, slot, visit, pass > 0);
+                visit++;
+            }
+        }
+        for (int il = loop_end; il < cfg.n_layers; ++il) {
+            emit_layer(il, (uint32_t)il, visit, false);
+            visit++;
         }
     }
 
@@ -462,12 +574,13 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
     if (getenv("AULTRAI_INK_DUMP_RAW_X")) {
         vk.end(cb_);
         if (profile_) prof_recs_.push_back({cb_, prof_idx_, prof_labels_});
-        logi("[model] inkling: probe raw X after %d layers", n);
+        logi("[model] inkling: probe raw X after %d visits", visit);
         return;
     }
     // Output depth mix over the blocks + current stream, then norm/head.
     rms(act_off_.X, act_off_.MIX_CUR, ones, (uint32_t)E, 1, 0);
-    mixq(cfg.ink.out_res_q, act_off_.MIX_CUR, act_off_.MIX, (uint32_t)nblocks + 1u, 1);
+    mixq(act_off_.BNK, cfg.ink.out_res_q, act_off_.MIX_CUR, act_off_.MIX,
+         (uint32_t)nblocks + 1u, 1);
     rms(act_off_.MIX, act_off_.X, out_norm_, (uint32_t)E, 1, 0);
     if (with_head) {
         quantize(act_off_.X, (uint32_t)E);

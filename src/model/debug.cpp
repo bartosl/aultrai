@@ -225,11 +225,12 @@ void Engine::dump_state(const char* path) {
     if (act_off_.TRACE) {
         vk.invalidate(act_);
         const float* a = (const float*)act_.ptr;
-        for (int i = 0; i <= cfg.n_layers; i++)
+        const int trace_rows = caps_.inkling ? cfg.ink.n_layer_visits : cfg.n_layers;
+        for (int i = 0; i <= trace_rows; i++)
             fwrite(a + act_off_.TRACE + (uint32_t)i * (uint32_t)cfg.n_embd, 4,
                    (size_t)cfg.n_embd, f);
         // router logits of the last token (written by trace_x after the router)
-        fwrite(a + act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)cfg.n_embd, 4,
+        fwrite(a + act_off_.TRACE + (uint32_t)(trace_rows + 1) * (uint32_t)cfg.n_embd, 4,
                (size_t)cfg.n_expert, f);
     }
     if (aq_.buf) { // quantized activations, row 0 (2048 B) + 64 f16 scales
@@ -422,11 +423,12 @@ void Engine::dump_x(const std::string& path) {
     fwrite((const float*)act_.ptr + act_off_.X + (size_t)row * cfg.n_embd, 4, (size_t)cfg.n_embd, f);
     if (act_off_.TRACE) { // per-layer HC mean trace (AULTRAI_X_TRACE), one row per layer
         const float* a = (const float*)act_.ptr;
-        for (int i = 0; i <= cfg.n_layers; i++)
+        const int trace_rows = caps_.inkling ? cfg.ink.n_layer_visits : cfg.n_layers;
+        for (int i = 0; i <= trace_rows; i++)
             fwrite(a + act_off_.TRACE + (uint32_t)i * (uint32_t)cfg.n_embd, 4,
                    (size_t)cfg.n_embd, f);
         if (getenv("AULTRAI_DBG_HC"))
-            fwrite(a + act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)cfg.n_embd +
+            fwrite(a + act_off_.TRACE + (uint32_t)(trace_rows + 1) * (uint32_t)cfg.n_embd +
                        (uint32_t)cfg.n_expert + 64u, 4,
                    128u + 3u * (size_t)cfg.n_embd * 4u + 2u * (size_t)cfg.n_embd +
                        2u * (size_t)cfg.n_expert_used * (size_t)cfg.n_ff_exp +
