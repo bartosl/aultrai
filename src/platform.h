@@ -57,6 +57,17 @@ uint32_t page_size();
 void     sleep_ms(int ms);
 bool     open_url(const std::string& url);
 
+// Native file picker on the engine machine. `filter` is a glob such as
+// "*.gguf". Windows uses GetOpenFileNameW; POSIX tries zenity then kdialog.
+// Returns false with a clear error on cancel/headless/no dialog tool.
+bool pick_file(const std::string& title, const std::string& filter,
+               std::string& out, std::string& err);
+
+// Windows first-run only: offer a Desktop shortcut (Aultrai Engine.lnk) once,
+// storing an "asked" marker in %LOCALAPPDATA%\aultrai. No-op on POSIX and when
+// AULTRAI_NO_SHORTCUT_PROMPT=1.
+void maybe_offer_desktop_shortcut();
+
 // GET `url`, capped at `max_bytes`. Empty string on failure. The POSIX
 // implementation is an intentional stub until LIN-005 adds libcurl.
 std::string http_get(const std::string& url, size_t max_bytes);

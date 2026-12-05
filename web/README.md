@@ -34,7 +34,15 @@ The API base URL can be changed in the UI settings (default
 - attachments and code blocks,
 - **model picker**: scan any folder for `.gguf` files, see architecture,
   quantization, size and support status, then load a model with a progress
-  loader (the server reloads asynchronously; chat resumes when it is ready),
+  loader (the server reloads asynchronously; chat resumes when it is ready).
+  The picker also accepts an absolute path for models outside the folder
+  (no native file dialog in v1). A Qwen4 card links to
+  `https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF`
+  (`Qwen4-35B-A3B — GGUF (qwen4exp)`): architecture `qwen4exp` is supported;
+  choose a quant for your AMD VRAM/RAM (Q2_K ~25.1 GB, Q3_K_S ~27.4 GB,
+  IQ4_XS ~31.3 GB, Q4_K_S ~34.8 GB, Q4_K_M ~36.2 GB, Q8_0 ~60.1 GB). Link
+  only, no auto-download. MTP and 1M context are not claimed; `--info` is the
+  first check.
 - **editor connection panel**: the OpenAI-compatible base URL, model id and
   context size, with copy buttons and ready-made snippets for Continue
   (VS Code / JetBrains), Cline / Roo Code and cURL,

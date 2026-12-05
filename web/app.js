@@ -30,6 +30,15 @@
       modelsShort: 'Models', modelsTitle: 'Models',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
+      modelPath: 'Absolute path (fallback)', loadPath: 'Load',
+      openModelFile: 'Open model file…', advanced: 'Advanced: scan a folder',
+      pickFailed: 'Could not open the file dialog:',
+      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
+      pathRequired: 'Enter an absolute model path first.',
+      firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
+      openLink: 'Open',
+      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       noModels: 'No .gguf files found in this folder. Point the folder above at your models.',
@@ -59,6 +68,15 @@
       modelsShort: 'Modely', modelsTitle: 'Modely',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
+      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
+      openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
+      pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
+      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
+      pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
+      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
+      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP a 1M kontext nie sú deklarované — najprv spusti --info.',
+      openLink: 'Otvoriť',
+      amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
@@ -132,6 +150,7 @@
   let ctxLimit = 8192, modelId = '', modelPath = '';
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
+  let firstRunChecked = false;
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -356,7 +375,15 @@
 
   async function loadModels() {
     try {
-      applyInfo(await getInfo());
+      const info = await getInfo();
+      applyInfo(info);
+      if (!firstRunChecked) {
+        firstRunChecked = true;
+        const idle = !info.load || info.load.state === 'idle' || info.load.state === 'error';
+        // First screen when the deferred server has no model: the chooser.
+        if (!info.model && idle && qs.get('models') !== '1' && qs.get('models') !== '0')
+          setTimeout(openModels, 250);
+      }
     } catch (e) {
       $('#dot').classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
@@ -371,6 +398,8 @@
     if (loader) loader.hidden = !on;
     if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
     if ($('#scanModels')) $('#scanModels').disabled = on;
+    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
+    if ($('#pickModel')) $('#pickModel').disabled = on;
     document.body.classList.toggle('model-loading', on);
     if (on) {
       const t = L();
@@ -418,6 +447,8 @@
     $('#sideModel').textContent = t.loadingModel + ' ' + label;
     if ($('#loadModel')) $('#loadModel').disabled = true;
     if ($('#scanModels')) $('#scanModels').disabled = true;
+    if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
+    if ($('#pickModel')) $('#pickModel').disabled = true;
   }
 
   async function startLoad(path, wantCtx) {
@@ -443,8 +474,12 @@
         if (!info.load || info.load.state !== 'loading') {
           setLoading(false);
           const failed = !!(info.load && info.load.state === 'error');
-          if (failed) toast(L().loadFailed + ' ' + (info.load.error || ''), true);
-          else toast(L().modelReady);
+          if (failed) {
+            toast(L().loadFailed + ' ' + (info.load.error || ''), true);
+          } else {
+            toast(L().modelReady);
+            $('#modelsModal').classList.remove('open'); // first-run chooser closes
+          }
           await loadModels();
           if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
           return !failed;
@@ -564,6 +599,8 @@
     if (inp) inp.value = settings.modelsDir || modelsDir || '';
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
+    const hint = $('#pickHint');
+    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
   }
@@ -1040,6 +1077,34 @@
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
+  $('#pickModel').onclick = async () => {
+    if (loading) return;
+    const btn = $('#pickModel');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        const msg = j.error || ('HTTP ' + r.status);
+        if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
+        return;
+      }
+      if (j.path) {
+        $('#modelPathInput').value = j.path;
+        startLoad(j.path, ctxLimit);
+      }
+    } catch (e) {
+      toast(location.protocol === 'file:' ? L().needServedUi
+                                           : L().pickFailed + ' ' + e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+  $('#toggleAdvanced').onclick = () => {
+    const adv = $('#modelsAdvanced');
+    adv.hidden = !adv.hidden;
+    if (!adv.hidden) fetchModels(($('#modelsDir').value || '').trim());
+  };
   $('#closeModels').onclick = () => $('#modelsModal').classList.remove('open');
   $('#modelsModal').onclick = (e) => { if (e.target.id === 'modelsModal') $('#modelsModal').classList.remove('open'); };
   $('#scanModels').onclick = () => {
@@ -1055,6 +1120,14 @@
     const m = models.find(x => x.path === selectedPath);
     if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
   };
+  $('#loadPathModel').onclick = () => {
+    const p = ($('#modelPathInput').value || '').trim();
+    if (!p) { toast(L().pathRequired, true); return; }
+    if (!loading) startLoad(p, ctxLimit);
+  };
+  $('#modelPathInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
+  });
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('.copy');
     if (!b) return;

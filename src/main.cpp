@@ -45,6 +45,7 @@ int real_main(int argc, char** argv) {
     bool opt_auto = getenv("AULTRAI_AUTO_MEMORY") != nullptr;
     int opt_cache_gb = 0;
     bool opt_open = false;
+    bool opt_defer_load = false;
     std::string dump_x_path;
     std::string logits_bin; // --logits-bin: dump the full logits vector as f32
     std::string logits_dir; // --logits-dir: teacher-forced per-step logits
@@ -67,6 +68,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--serve") cmd = "serve";
         else if (a == "--open") opt_open = true;
         else if (a == "--no-open") opt_open = false;
+        else if (a == "--defer-load" || a == "--no-auto-load") opt_defer_load = true;
         else if (a == "--list-models") cmd = "listmodels";
         else if (a == "--native-q4k") native_q4k = true;
         else if (a == "--no-native-q4k") native_q4k = false;
@@ -132,7 +134,27 @@ int real_main(int argc, char** argv) {
         else { fprintf(stderr, "Unknown argument: %s\n", a.c_str()); cli::usage(); return 1; }
     }
     // No command: behave like a desktop app - serve the UI and open the browser.
-    if (cmd.empty()) { cmd = "serve"; opt_open = true; }
+    // Headless POSIX has no browser/UI, so require explicit parameters instead
+    // of silently starting a server (and never load a model in that case).
+    if (cmd.empty()) {
+#ifndef _WIN32
+        const char* display = getenv("DISPLAY");
+        const char* wayland = getenv("WAYLAND_DISPLAY");
+        if ((!display || !*display) && (!wayland || !*wayland)) {
+            fprintf(stderr,
+                    "No display available. Parameters are required:\n"
+                    "  aultrai --model PATH --chat \"text\"\n"
+                    "  aultrai --info --model PATH\n"
+                    "  aultrai --serve --no-open [--port 8080] [--model PATH]\n");
+            return 1;
+        }
+#endif
+        cmd = "serve";
+        opt_open = true;
+        opt_defer_load = true; // UI first: load the model from the picker
+        // One-time desktop shortcut offer before the browser/UI opens.
+        plat::maybe_offer_desktop_shortcut();
+    }
     if (cmd == "listmodels") { cli::print_models(stdout); return 0; }
 
     // --model N: 1-based order number from --list-models (ui.bat uses it).
@@ -165,6 +187,7 @@ int real_main(int argc, char** argv) {
             so.weight_cache_gb = opt_cache_gb;
             so.auto_memory = opt_auto || (opt_cache_gb > 0 && !opt_stream);
             so.open_browser = opt_open;
+            so.defer_load = opt_defer_load;
             return serve(so);
         }
         if (cmd == "coopmatbench") {

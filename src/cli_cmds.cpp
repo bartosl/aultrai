@@ -34,6 +34,7 @@ void usage() {
         "  --q6k-block-test IN OUT    dequantize one Q6_K block and dump 256 floats\n"
         "  --serve                    HTTP server + web UI (chat, SSE, /metrics)\n"
         "  --open / --no-open         open the UI in the browser when serving\n"
+        "  --defer-load               serve with no model; load it from the UI picker\n"
         "  --list-models              models/*.gguf s cislami (pre --model N)\n"
         "  --test-prefill \"text\"      compare batched prefill vs token-by-token decode\n"
         "  --logits \"msg\"             top-10 logits per generated step\n"

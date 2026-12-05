@@ -23,7 +23,7 @@ function(aul_add_test_target name)
         # LIN-003: gguf.cpp now uses the platform layer; link the Windows
         # backend (WinHTTP/ShellExecute/psapi) into every test target.
         target_sources(${name} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform_win.cpp")
-        target_link_libraries(${name} PRIVATE psapi winhttp shell32)
+        target_link_libraries(${name} PRIVATE psapi winhttp shell32 user32 comdlg32 ole32 uuid)
     else()
         target_sources(${name} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform_posix.cpp")
     endif()

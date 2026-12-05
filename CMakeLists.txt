@@ -157,13 +157,13 @@ if(AULTRAI_ENABLE_VULKAN)
 endif()
 
 if(AULTRAI_HTTP_BACKEND STREQUAL "winhttp")
-    target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} psapi shell32)
+    target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} psapi shell32 user32 comdlg32 ole32 uuid)
 else()
     target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} ${CMAKE_DL_LIBS})
 endif()
 
 if(WIN32)
-    target_link_libraries(aultrai_core PUBLIC psapi shell32)
+    target_link_libraries(aultrai_core PUBLIC psapi shell32 user32 comdlg32 ole32 uuid)
 endif()
 
 add_executable(aultrai "${CMAKE_SOURCE_DIR}/src/main.cpp")
