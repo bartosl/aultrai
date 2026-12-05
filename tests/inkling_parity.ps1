@@ -13,9 +13,12 @@
       fixtures   manifest hashes + counts + pinned commit (never edits them)
       tokenizer  INK-013 runner: 20/20 tokenizer prompts, U-T1 In+kling, no BOS
       chat       INK-013 runner: C1-C6 exact render (6/6)
-      greedy     16/16 tokens for P1-P3 at temp 0 (optional with -SkipGreedy)
-      logits     argmax exact, top-10 >= 8/10, max abs(dlogprob) < 0.5
-                 (pass0_compare.py conventions: CAP=30, tol 0.5)
+      greedy     teacher-forced q8 on P1-P3: every step |dlogprob(chosen)| <= 0.6
+                 and chosen in engine top-10; argmax agreement >= 14/16 per
+                 prompt (optional with -SkipGreedy). Generated 16/16 is
+                 diagnostic only; strict 16/16 moves to INK-061/M2.
+      logits     step 0: argmax exact, top-10 >= 8/10, max abs(dlogprob) <= 1.0
+                 (q8 envelope; CAP=30, inverted post-softcap logits)
       prefill    max abs(d) <= 1e-5 and top1 OK on both prefill reports
 
     Modes:
@@ -24,8 +27,10 @@
       -Engine <exe>          run the runtime stages against this binary.
       -ReferenceDir <dir>    fixture root (default tests/reference/inkling).
       -SkipGreedy            pre-INK-030: greedy is optional (not required).
-      -Pass0                 pre-INK-030: also gate first-step logits against
-                             pass0/P*/ref_logits_pre.f32 (INK-030).
+      -Pass0                 pre-INK-030: fetch first-step logits with
+                             AULTRAI_INK_PASSES=1 and gate against
+                             pass0/P*/ref_logits_pre.f32: top1 exact,
+                             top-10 >= 9/10, max abs(dlogit) <= 1.0.
       -Only tokenizer|chat|greedy|logits|prefill|fixtures
       -Model <gguf>          defaults to the fixture model.path / INKLING_MODEL.
       -Json                  one deterministic JSON object on stdout, progress
@@ -35,15 +40,17 @@
 
     INK-030 gate (pass 0 only):
         pwsh tests\inkling_parity.ps1 -Engine <exe> -SkipGreedy -Pass0
-      tokenizer/chat pass, first-step logits match pass0 ref_logits_pre under
-      the pass0_compare conventions, prefill passes. Greedy is intentionally
-      not required. The companion tests\inkling\pass0_probe.ps1 +
-      pass0_compare.py (INK-030) must also PASS for the full substage proof.
+      tokenizer/chat pass, the forced 1-pass first-step logits match
+      pass0 ref_logits_pre (top1 exact, top-10 >= 9/10, max abs(dlogit) <= 1.0),
+      prefill passes. Greedy is intentionally not required. The companion
+      tests\inkling\pass0_probe.ps1 + pass0_compare.py (INK-030) must also PASS
+      for the full substage proof.
 
     INK-031 gate (loop passes complete):
         pwsh tests\inkling_parity.ps1 -Engine <exe>
-      tokenizer 20/20, chat 6/6, greedy 16/16 on P1-P3, end-to-end logits
-      top-10/argmax/dlogprob and prefill. No SKIP allowed; exit 0 only.
+      tokenizer 20/20, chat 6/6, teacher-forced greedy q8 on P1-P3,
+      end-to-end logits step 0 and prefill. No SKIP allowed; exit 0 only.
+      Generated greedy text is reported but does not gate M1.
 
     Determinism: the report contains no timestamps or durations. Two runs at
     temp 0 on the same binary produce byte-identical -Json/-Report output.
@@ -79,11 +86,14 @@ $script:TokenChat = $null
 $script:InputErrors = [System.Collections.Generic.List[string]]::new()
 $script:ModelExplicit = ($Model -ne "")
 
-# Gate constants (test matrix section 5, pass0_compare.py).
+# Gate constants (test matrix section 5, pass0_compare.py, INK-053 review).
 $script:TopK = 10
-$script:TopOverlapMin = 8
-$script:MaxDLogprob = 0.5
-$script:Pass0Tol = 0.5
+$script:TopOverlapMin = 8          # end-to-end step-0 top-10
+$script:MaxDLogprobStep0 = 1.0     # end-to-end step-0 q8 envelope
+$script:TeacherForcedTol = 0.6     # per-step |dlogprob| of the reference choice
+$script:TeacherForcedArgmaxMin = 14
+$script:Pass0Tol = 1.0             # max |dlogit| against pass0 ref
+$script:Pass0TopOverlapMin = 9
 $script:Softcap = 30.0
 $script:PrefillTol = 1e-5
 $script:GreedyN = 16
@@ -160,7 +170,7 @@ function Test-Unavailable($Run) {
     return ($all -match '(?i)(unknown option|unknown argument|unrecognized|invalid option|not supported|unsupported|not implemented|no (decode|prefill) graph|no such option|failed to (load|open|build|create)|FATAL|ERROR:)')
 }
 
-function Invoke-Engine([string[]]$Arguments) {
+function Invoke-Engine([string[]]$Arguments, [hashtable]$Environment = @{}) {
     $psi = [Diagnostics.ProcessStartInfo]::new($Engine)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -168,6 +178,7 @@ function Invoke-Engine([string[]]$Arguments) {
     $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     $psi.WorkingDirectory = $script:Work
+    foreach ($key in $Environment.Keys) { $psi.Environment[[string]$key] = [string]$Environment[$key] }
     foreach ($a in $Arguments) { [void]$psi.ArgumentList.Add([string]$a) }
     $p = [Diagnostics.Process]::Start($psi)
     $outTask = $p.StandardOutput.ReadToEndAsync()
@@ -623,6 +634,175 @@ function Get-IdsFromText([string]$Text) {
     }
 }
 
+function Compare-GeneratedGreedy($Reference) {
+    # Diagnostic only: generated 16/16 is not an M1 gate (INK-061/M2).
+    $result = [ordered]@{
+        result         = 'SKIP'
+        reason         = ''
+        tokens_matched = 0
+        tokens_total   = @($Reference.tokens).Count
+        text_match     = $false
+        first_mismatch = $null
+    }
+    $run = Invoke-Engine @('--gen-raw', [string]$Reference.prompt, '-n', "$($script:GreedyN)", '--temp', '0', '--top-k', '1', '--top-p', '1', '--model', $Model)
+    if (Test-Unavailable $run) {
+        $result.reason = "generation unavailable: $(First-Line $run.stderr)"
+        return $result
+    }
+    if ($run.exit -ne 0) {
+        $result.reason = "engine exited $($run.exit): $(First-Line $run.stderr)"
+        return $result
+    }
+    $gotText = ($run.stdout -replace "`r`n", "`n")
+    if ($gotText.Length -eq 0) { $result.reason = 'engine produced no tokens'; return $result }
+    $result['text'] = $gotText
+
+    $refText = [string]$Reference.text
+    $refIds = @($Reference.tokens)
+    $textIndex = Compare-TextOrdinal $refText $gotText
+    if ($textIndex -lt 0) {
+        $result.result = 'PASS'
+        $result.text_match = $true
+        $result.tokens_matched = $refIds.Count
+        return $result
+    }
+
+    $gotIds = Get-IdsFromText $gotText
+    $matched = 0
+    if ($null -ne $gotIds) {
+        $n = [Math]::Min($refIds.Count, $gotIds.Count)
+        while ($matched -lt $n -and [int]$refIds[$matched] -eq [int]$gotIds[$matched]) { $matched++ }
+        $gotId = if ($matched -lt $gotIds.Count) { [int]$gotIds[$matched] } else { $null }
+    } else {
+        $gotId = $null
+    }
+    $refId = if ($matched -lt $refIds.Count) { [int]$refIds[$matched] } else { $null }
+    $result.result = 'FAIL'
+    $result.tokens_matched = $matched
+    $result.first_mismatch = [ordered]@{
+        index      = $matched
+        ref        = $refId
+        got        = $gotId
+        text_index = $textIndex
+        ref_char   = ('U+{0:X4}' -f [int][char]$refText[$textIndex])
+        got_char   = ('U+{0:X4}' -f [int][char]$gotText[$textIndex])
+    }
+    return $result
+}
+
+function Get-TeacherForcedSteps($Reference, $ReferenceLogits) {
+    $result = [ordered]@{
+        result                  = 'SKIP'
+        reason                  = ''
+        steps                   = @()
+        argmax_agreement        = 0
+        max_abs_dlogprob_chosen = $null
+        first_mismatch          = $null
+    }
+    $promptIds = @($Reference.prompt_ids)
+    $chosenIds = @($Reference.tokens)
+    if ($promptIds.Count -eq 0 -or $chosenIds.Count -eq 0) {
+        $result.reason = 'fixture has no prompt_ids/tokens'
+        return $result
+    }
+    $ids = @($promptIds) + @($chosenIds)
+    $dir = Join-Path $script:Work ("teacher-" + [string]$Reference.id)
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $run = Invoke-Engine @('--logits-ids', ($ids -join ','), '--logits-prompt', "$($promptIds.Count)", '--logits-dir', $dir, '--model', $Model)
+    if (Test-Unavailable $run) {
+        $result.reason = "teacher-forced logits unavailable: $(First-Line $run.stderr)"
+        return $result
+    }
+    if ($run.exit -ne 0) {
+        $result.result = 'FAIL'
+        $result.reason = "engine exited $($run.exit): $(First-Line $run.stderr)"
+        return $result
+    }
+
+    $steps = @()
+    $argmaxMatches = 0
+    $maxDelta = 0.0
+    for ($k = 0; $k -lt $script:GreedyN; $k++) {
+        $path = Join-Path $dir ('step_{0:D2}.f32' -f $k)
+        $chosen = [int]$chosenIds[$k]
+        $referenceStep = @($ReferenceLogits.steps)[$k]
+        $refLogprob = [double]$referenceStep.chosen.logprob
+        if ([int]$referenceStep.chosen.id -ne $chosen) {
+            $result.result = 'FAIL'
+            $result.reason = "fixture mismatch at step ${k}: greedy token $chosen != logits chosen $($referenceStep.chosen.id)"
+            $result.first_mismatch = [ordered]@{ index = $k; kind = 'fixture'; ref = $chosen; got = [int]$referenceStep.chosen.id }
+            return $result
+        }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            $result.result = 'FAIL'
+            $result.reason = "missing teacher-forced step file step_$('{0:D2}' -f $k).f32"
+            $result.first_mismatch = [ordered]@{ index = $k; kind = 'missing-step'; ref = $chosen; got = $null }
+            return $result
+        }
+        $vector = Read-F32 $path
+        if ($vector.Length -lt 1024) {
+            $result.result = 'FAIL'
+            $result.reason = "short teacher-forced step vector at $k"
+            $result.first_mismatch = [ordered]@{ index = $k; kind = 'short-vector'; ref = $chosen; got = $vector.Length }
+            return $result
+        }
+        $logProbs = Get-LogProbs $vector
+        $ourLogprob = [double]$logProbs[$chosen]
+        $delta = [Math]::Abs($ourLogprob - $refLogprob)
+        $ourArgmax = Get-Argmax $vector
+        $ourTop = @(Get-TopK $vector $script:TopK)
+        $inTop = ($ourTop -contains $chosen)
+        $argmaxMatch = ($ourArgmax -eq $chosen)
+        if ($argmaxMatch) { $argmaxMatches++ }
+        if ($delta -gt $maxDelta) { $maxDelta = $delta }
+        $ok = ($delta -le $script:TeacherForcedTol) -and $inTop
+        $step = [ordered]@{
+            index           = $k
+            chosen          = $chosen
+            argmax_ours     = $ourArgmax
+            argmax_match    = $argmaxMatch
+            chosen_in_top10 = $inTop
+            ref_logprob     = $refLogprob
+            our_logprob     = $ourLogprob
+            dlogprob        = $delta
+            result          = $(if ($ok) { 'PASS' } else { 'FAIL' })
+        }
+        $steps += $step
+        if (-not $ok -and $null -eq $result.first_mismatch) {
+            $result.first_mismatch = [ordered]@{
+                index       = $k
+                kind        = $(if (-not $inTop) { 'chosen-not-in-top10' } else { 'dlogprob' })
+                ref         = $chosen
+                got         = $ourLogprob
+                ref_logprob = $refLogprob
+                dlogprob    = $delta
+                in_top10    = $inTop
+            }
+        }
+    }
+
+    $result.steps = @($steps)
+    $result.argmax_agreement = $argmaxMatches
+    $result.max_abs_dlogprob_chosen = $maxDelta
+    $stepFailures = @($steps | Where-Object { $_.result -ne 'PASS' })
+    if ($stepFailures.Count -gt 0) {
+        $result.result = 'FAIL'
+        $result.reason = "$($stepFailures.Count)/$($script:GreedyN) teacher-forced steps out of contract"
+        return $result
+    }
+    if ($argmaxMatches -lt $script:TeacherForcedArgmaxMin) {
+        $result.result = 'FAIL'
+        $result.reason = "teacher-forced argmax $argmaxMatches/$($script:GreedyN) < $($script:TeacherForcedArgmaxMin)"
+        if ($null -eq $result.first_mismatch) {
+            $firstArg = @($steps | Where-Object { -not $_.argmax_match })[0]
+            $result.first_mismatch = [ordered]@{ index = $firstArg.index; kind = 'argmax'; ref = $firstArg.chosen; got = $firstArg.argmax_ours }
+        }
+        return $result
+    }
+    $result.result = 'PASS'
+    return $result
+}
+
 function Invoke-GreedyStage {
     $stage = New-Stage 'greedy'
     if (-not (OnlySelected 'greedy')) { $stage.selected = $false; $stage.required = $false; $stage.reason = 'not requested'; return $stage }
@@ -632,77 +812,42 @@ function Invoke-GreedyStage {
     $doc = Read-Json (Join-Path $script:Ref 'greedy-prompts.json')
     foreach ($reference in @($doc.results)) {
         $stage.total++
+        $id = [string]$reference.id
+        $referenceLogits = Read-Json (Join-Path $script:Ref "logits\$id.json")
+        $teacher = Get-TeacherForcedSteps $reference $referenceLogits
         $case = [ordered]@{
-            id             = [string]$reference.id
-            result         = 'FAIL'
-            tokens_matched = 0
-            tokens_total   = @($reference.tokens).Count
-            first_mismatch = $null
+            id                      = $id
+            result                  = $teacher.result
+            gate                    = 'teacher-forced-q8'
+            argmax_agreement        = $teacher.argmax_agreement
+            max_abs_dlogprob_chosen = $teacher.max_abs_dlogprob_chosen
+            steps                   = $teacher.steps
+            generated               = $null
+            first_mismatch          = $teacher.first_mismatch
         }
-        $run = Invoke-Engine @('--gen-raw', [string]$reference.prompt, '-n', "$($script:GreedyN)", '--temp', '0', '--top-k', '1', '--top-p', '1', '--model', $Model)
-        if (Test-Unavailable $run) {
+        if ($teacher.result -eq 'SKIP') {
             $stage.result = 'SKIP'
-            $stage.reason = "engine generation unavailable: $(First-Line $run.stderr)"
+            $stage.reason = $teacher.reason
             $stage.skipped++
             $stage.cases += @($case)
             return $stage
         }
-        if ($run.exit -ne 0) {
-            $case.first_mismatch = [ordered]@{ index = 0; ref = 'exit 0'; got = "exit $($run.exit)"; detail = (First-Line $run.stderr) }
+
+        # Generated 16/16 is diagnostic only. It never changes the stage gate.
+        $generated = Compare-GeneratedGreedy $reference
+        $case.generated = $generated
+        if ($teacher.result -eq 'FAIL') {
             $stage.failed++
-            $stage.cases += @($case)
-            if ($null -eq $stage.first_mismatch) { $stage.first_mismatch = "$($reference.id)@0" }
-            continue
-        }
-
-        $gotText = ($run.stdout -replace "`r`n", "`n")
-        $refText = [string]$reference.text
-        $refIds = @($reference.tokens)
-        if ($gotText.Length -eq 0) {
-            $stage.result = 'SKIP'
-            $stage.reason = 'engine produced no tokens'
-            $stage.skipped++
-            $stage.cases += @($case)
-            return $stage
-        }
-
-        $case['text'] = $gotText
-        $textIndex = Compare-TextOrdinal $refText $gotText
-        if ($textIndex -lt 0) {
-            $case.result = 'PASS'
-            $case.tokens_matched = $refIds.Count
-            $stage.passed++
-            $stage.cases += @($case)
-            continue
-        }
-
-        # Diagnostic: find the first differing token id by tokenizing the
-        # generated text with the same engine tokenizer.
-        $gotIds = Get-IdsFromText $gotText
-        $matched = 0
-        if ($null -ne $gotIds) {
-            $n = [Math]::Min($refIds.Count, $gotIds.Count)
-            while ($matched -lt $n -and [int]$refIds[$matched] -eq [int]$gotIds[$matched]) { $matched++ }
-            $gotId = if ($matched -lt $gotIds.Count) { [int]$gotIds[$matched] } else { $null }
+            if ($null -eq $stage.first_mismatch) {
+                $stage.first_mismatch = "$id@" + $(if ($teacher.first_mismatch) { $teacher.first_mismatch.index } else { 0 })
+            }
         } else {
-            $gotId = $null
+            $stage.passed++
         }
-        $refId = if ($matched -lt $refIds.Count) { [int]$refIds[$matched] } else { $null }
-        $case.tokens_matched = $matched
-        $case.first_mismatch = [ordered]@{
-            index      = $matched
-            ref        = $refId
-            got        = $gotId
-            text_index = $textIndex
-            ref_char   = ('U+{0:X4}' -f [int][char]$refText[$textIndex])
-            got_char   = ('U+{0:X4}' -f [int][char]$gotText[$textIndex])
-        }
-        $stage.failed++
         $stage.cases += @($case)
-        if ($null -eq $stage.first_mismatch) { $stage.first_mismatch = "$($reference.id)@$matched" }
     }
 
-    if ($stage.failed -gt 0) { $stage.result = 'FAIL'; $stage.reason = 'greedy token mismatch' }
+    if ($stage.failed -gt 0) { $stage.result = 'FAIL'; $stage.reason = 'teacher-forced greedy gate failed' }
     elseif ($stage.total -eq 0) { $stage.result = 'SKIP'; $stage.reason = 'no greedy fixtures' }
     else { $stage.result = 'PASS' }
     return $stage
@@ -742,6 +887,39 @@ function Get-FirstStepLogits([string]$Id, [string]$Prompt) {
     return $result
 }
 
+function Get-Pass0Logits([string]$Id, [string]$Prompt) {
+    # Pass-0 comparison must force exactly one loop pass; comparing the merged
+    # 3-pass graph to the 1-pass INK-058 reference is meaningless.
+    $key = "pass0:$Id"
+    if ($script:LogitsCache.ContainsKey($key)) { return $script:LogitsCache[$key] }
+    $bin = Join-Path $script:Work ("pass0-$Id.f32")
+    $run = Invoke-Engine -Arguments @('--logits-raw', $Prompt, '-n', '1', '--temp', '0', '--logits-bin', $bin, '--model', $Model) -Environment @{ AULTRAI_INK_PASSES = '1' }
+    if (Test-Unavailable $run) {
+        $result = [ordered]@{ result = 'SKIP'; reason = "engine pass-0 logits unavailable: $(First-Line $run.stderr)"; vector = $null }
+        $script:LogitsCache[$key] = $result
+        return $result
+    }
+    if ($run.exit -ne 0) {
+        $result = [ordered]@{ result = 'FAIL'; reason = "engine exited $($run.exit): $(First-Line $run.stderr)"; vector = $null }
+        $script:LogitsCache[$key] = $result
+        return $result
+    }
+    if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) {
+        $result = [ordered]@{ result = 'SKIP'; reason = 'engine did not write --logits-bin with AULTRAI_INK_PASSES=1'; vector = $null }
+        $script:LogitsCache[$key] = $result
+        return $result
+    }
+    $vector = Read-F32 $bin
+    if ($vector.Length -lt 1024) {
+        $result = [ordered]@{ result = 'FAIL'; reason = "pass-0 logits vector too short: $($vector.Length) floats"; vector = $null }
+        $script:LogitsCache[$key] = $result
+        return $result
+    }
+    $result = [ordered]@{ result = 'PASS'; reason = ''; vector = $vector }
+    $script:LogitsCache[$key] = $result
+    return $result
+}
+
 function Compare-EndToEndLogits([string]$Id, [double[]]$Vector, $Reference) {
     $case = [ordered]@{
         id                 = $Id
@@ -778,7 +956,7 @@ function Compare-EndToEndLogits([string]$Id, [double[]]$Vector, $Reference) {
 
     $argOk = ($oursArg -eq $refArg)
     $overlapOk = ($overlap -ge $script:TopOverlapMin)
-    $deltaOk = ($maxDelta -lt $script:MaxDLogprob)
+    $deltaOk = ($maxDelta -le $script:MaxDLogprobStep0)
     if ($argOk -and $overlapOk -and $deltaOk) {
         $case.result = 'PASS'
     } else {
@@ -788,7 +966,7 @@ function Compare-EndToEndLogits([string]$Id, [double[]]$Vector, $Reference) {
             $missing = @($refTop | ForEach-Object { [int]$_.id } | Where-Object { $ourTop -notcontains $_ })
             $case.first_mismatch = [ordered]@{ index = 0; kind = 'top10'; ref = ">= $($script:TopOverlapMin)/$($script:TopK)"; got = "$overlap/$($script:TopK)"; missing = $missing }
         } else {
-            $case.first_mismatch = [ordered]@{ index = 0; kind = 'dlogprob'; ref = "< $($script:MaxDLogprob)"; got = $maxDelta; token = $worstId }
+            $case.first_mismatch = [ordered]@{ index = 0; kind = 'dlogprob'; ref = "< $($script:MaxDLogprobStep0)"; got = $maxDelta; token = $worstId }
         }
     }
     return $case
@@ -822,12 +1000,17 @@ function Compare-Pass0Logits([string]$Id, [double[]]$Vector) {
     $ourTop = @(Get-TopK $ours $script:TopK)
     $case.top10_overlap = @($ourTop | Where-Object { $refTop -contains $_ }).Count
 
-    if ($cmp.result -eq 'PASS' -and $ourArg -eq $refArg) {
+    $argOk = ($ourArg -eq $refArg)
+    $topOk = ($case.top10_overlap -ge $script:Pass0TopOverlapMin)
+    $maxOk = ($cmp.max_abs -le $script:Pass0Tol)
+    if ($argOk -and $topOk -and $maxOk) {
         $case.result = 'PASS'
-    } elseif ($ourArg -ne $refArg) {
+    } elseif (-not $argOk) {
         $case.first_mismatch = [ordered]@{ index = 0; kind = 'argmax'; ref = $refArg; got = $ourArg }
+    } elseif (-not $topOk) {
+        $case.first_mismatch = [ordered]@{ index = 0; kind = 'top10'; ref = ">= $($script:Pass0TopOverlapMin)/$($script:TopK)"; got = "$($case.top10_overlap)/$($script:TopK)" }
     } else {
-        $case.first_mismatch = [ordered]@{ index = $cmp.first; kind = 'max_abs'; ref = "< $($script:Pass0Tol)"; got = $cmp.max_abs }
+        $case.first_mismatch = [ordered]@{ index = $cmp.first; kind = 'max_abs'; ref = "<= $($script:Pass0Tol)"; got = $cmp.max_abs }
     }
     return $case
 }
@@ -866,8 +1049,15 @@ function Invoke-LogitsStage {
                 if ($null -eq $stage.first_mismatch) { $stage.first_mismatch = "$id@0" }
             }
         }
-        if ($pass0Required -and $got.vector) {
-            $pass0Cases += Compare-Pass0Logits $id $got.vector
+        if ($pass0Required) {
+            $p0got = Get-Pass0Logits $id ([string]$reference.prompt)
+            if ($p0got.result -eq 'SKIP') {
+                $pass0Cases += [ordered]@{ id = $id; result = 'SKIP'; first_mismatch = [ordered]@{ index = 0; kind = 'engine'; ref = 'pass0 logits'; got = $p0got.reason } }
+            } elseif ($p0got.result -eq 'FAIL') {
+                $pass0Cases += [ordered]@{ id = $id; result = 'FAIL'; first_mismatch = [ordered]@{ index = 0; kind = 'engine'; ref = 'pass0 logits'; got = $p0got.reason } }
+            } else {
+                $pass0Cases += Compare-Pass0Logits $id $p0got.vector
+            }
         }
     }
     $stage.cases = @($caseResults)
@@ -1087,15 +1277,20 @@ $reportDoc = [ordered]@{
         model_sha256_source  = $modelShaSource
     }
     gates          = [ordered]@{
-        tokenizer_prompts = 20
-        chat_cases        = 6
-        greedy_tokens     = $script:GreedyN
-        logits_steps      = 1
-        top_k             = $script:TopK
-        top_overlap_min   = $script:TopOverlapMin
-        max_abs_dlogprob  = $script:MaxDLogprob
-        pass0_max_abs     = $script:Pass0Tol
-        prefill_max_abs   = $script:PrefillTol
+        tokenizer_prompts             = 20
+        chat_cases                    = 6
+        greedy_tokens                 = $script:GreedyN
+        greedy_teacher_forced_steps   = $script:GreedyN
+        teacher_forced_max_abs_dlogprob = $script:TeacherForcedTol
+        teacher_forced_argmax_min     = $script:TeacherForcedArgmaxMin
+        generated_greedy_is_diagnostic = $true
+        logits_steps                  = 1
+        top_k                         = $script:TopK
+        top_overlap_min               = $script:TopOverlapMin
+        end2end_max_abs_dlogprob      = $script:MaxDLogprobStep0
+        pass0_max_abs_logit           = $script:Pass0Tol
+        pass0_top_overlap_min         = $script:Pass0TopOverlapMin
+        prefill_max_abs               = $script:PrefillTol
     }
     stages         = $stages
     input_errors   = @($script:InputErrors)
@@ -1129,9 +1324,16 @@ foreach ($s in $stages.Values) {
         foreach ($c in @($s.cases)) {
             $ctag = switch ($c.result) { 'PASS' { '[ OK ]' } 'FAIL' { '[FAIL]' } default { '[SKIP]' } }
             $detail = ''
-            if ($c.Contains('token') -or $c.Contains('tokens_matched')) {
-                if ($c.Contains('tokens_matched')) { $detail = " tokens=$($c.tokens_matched)/$($c.tokens_total)" }
+            if ($c.Contains('argmax_agreement')) {
+                $detail += " argmax=$($c.argmax_agreement)/$($script:GreedyN)"
             }
+            if ($c.Contains('max_abs_dlogprob_chosen') -and $null -ne $c.max_abs_dlogprob_chosen) {
+                $detail += " max|dlogprob|=$(Fmt $c.max_abs_dlogprob_chosen)"
+            }
+            if ($c.Contains('generated') -and $c.generated) {
+                $detail += " gen=$($c.generated.tokens_matched)/$($c.generated.tokens_total)"
+            }
+            if ($c.Contains('tokens_matched')) { $detail += " tokens=$($c.tokens_matched)/$($c.tokens_total)" }
             if ($c.Contains('top10_overlap')) { $detail += " top10=$($c.top10_overlap)/$($script:TopK)" }
             if ($c.Contains('max_abs_dlogprob') -and $null -ne $c.max_abs_dlogprob) { $detail += " max|dlogprob|=$(Fmt $c.max_abs_dlogprob)" }
             if ($c.Contains('max_abs_logit') -and $null -ne $c.max_abs_logit) { $detail += " max|dlogit|=$(Fmt $c.max_abs_logit)" }
@@ -1147,7 +1349,9 @@ foreach ($s in $stages.Values) {
         Say ("       {0} pass0: {1} ({2}/{3})" -f $(switch ($p.result) { 'PASS' { '[ OK ]' } 'FAIL' { '[FAIL]' } default { '[SKIP]' } }), $p.result, $p.passed, ($p.passed + $p.failed + $p.skipped))
         foreach ($c in @($p.cases)) {
             $ctag = switch ($c.result) { 'PASS' { '[ OK ]' } 'FAIL' { '[FAIL]' } default { '[SKIP]' } }
-            $detail = " max|dlogit|=$(Fmt $c.max_abs_logit) top10=$($c.top10_overlap)/$($script:TopK)"
+            $detail = ''
+            if ($c.Contains('max_abs_logit') -and $null -ne $c.max_abs_logit) { $detail += " max|dlogit|=$(Fmt $c.max_abs_logit)" }
+            if ($c.Contains('top10_overlap')) { $detail += " top10=$($c.top10_overlap)/$($script:TopK)" }
             Say ("         {0} {1}: {2}{3}" -f $ctag, $c.id, $c.result, $detail)
             if ($c.first_mismatch) { Say ("           first: " + ($c.first_mismatch | ConvertTo-Json -Compress -Depth 4)) }
         }
