@@ -47,7 +47,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             if (m.name == app.current_model()) emit(m);
         for (auto& m : models)
             if (m.name != app.current_model()) emit(m);
-        if (!have_current && !app.current_model().empty()) {
+        if (!have_current && app.load_state.load() == 0 && !app.current_model().empty()) {
             // started with --model outside models/ - still advertise it, and
             // inspect the loaded path so arch/quant/supported/reason stay real.
             ModelInfo cur;
@@ -62,8 +62,12 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
 
 void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
         auto models = list_models(app.models_dir_get());
-        const bool reasoning = app.load_state.load() == 0 && app.engine &&
-                               app.engine->tok.qwen35_template;
+        bool reasoning = false;
+        {
+            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine)
+                reasoning = app.engine->tok.qwen35_template;
+        }
         std::string out = "{\"models\":[";
         bool first = true;
         auto emit = [&](const ModelInfo& m, bool loaded, uint64_t bytes) {
