@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 #include <string>
 #include <thread>
 
@@ -99,47 +100,97 @@ uint64_t allocation_granularity() {
 }
 
 // Read-only fallback: copy the range into an aligned heap buffer, close the
-// file handle, and mark native=-1 so unmap_file()/flush_file() know.
+// file handle, and mark native=-1 so unmap_file()/flush_file() know. The
+// buffer uses _aligned_malloc() so `data` still satisfies the caller's align.
 bool heap_read(HANDLE h, const std::string& path, uint64_t offset, uint64_t size,
                uint64_t align, MappedFile& out, std::string& err) {
-    uint64_t a = align <= 1 ? 1 : align;
-    uint64_t cap = size + a;
-    void* raw = std::malloc((size_t)cap);
-    if (!raw) {
-        err = "malloc for file fallback failed";
+    uint64_t a = align <= 1 ? 16 : align;
+    if (a < 16) a = 16;
+    if (size == 0 || size > (uint64_t)SIZE_MAX) {
+        err = "map_file: invalid heap fallback size";
         ::CloseHandle(h);
         return false;
     }
-    uint8_t* data = (uint8_t*)align_up_ptr((uintptr_t)raw, (uintptr_t)a);
+    void* data = ::_aligned_malloc((size_t)size, (size_t)a);
+    if (!data) {
+        err = "_aligned_malloc for file fallback failed";
+        ::CloseHandle(h);
+        return false;
+    }
 
     LARGE_INTEGER li{};
     li.QuadPart = (LONGLONG)offset;
     if (!::SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) {
         set_err(err, "SetFilePointerEx", path, ::GetLastError());
-        std::free(raw);
+        ::_aligned_free(data);
         ::CloseHandle(h);
         return false;
     }
+    uint8_t* p = (uint8_t*)data;
     uint64_t got = 0;
     while (got < size) {
         DWORD want = (DWORD)((size - got) > (1u << 30) ? (1u << 30) : (size - got));
         DWORD read = 0;
-        if (!::ReadFile(h, data + got, want, &read, nullptr) || read == 0) {
+        if (!::ReadFile(h, p + got, want, &read, nullptr) || read == 0) {
             set_err(err, "ReadFile", path, ::GetLastError());
-            std::free(raw);
+            ::_aligned_free(data);
             ::CloseHandle(h);
             return false;
         }
         got += read;
     }
     ::CloseHandle(h);
-    out.base = raw;
-    out.data = data;
+    out.base = data;
+    out.data = p;
     out.size = size;
     out.mapped_len = 0;
     out.native = -1;
     out.writable = false;
     return true;
+}
+
+// Windows refuses MapViewOfFileEx() at an address that is still reserved, but
+// accepts it once the reservation is released. Reserve, align, release, then
+// map at that candidate; retry with fresh candidates if another allocation
+// raced us. This gives exact `align`-aligned bases for align > 64 KiB without
+// VirtualAlloc2/MapViewOfFile3 (which need Win10 1803+ SDK wiring).
+void* map_view_aligned(HANDLE mapping, DWORD access, uint64_t map_off, uint64_t map_len,
+                       uint64_t align, const std::string& path, std::string& err) {
+    if (align < 1 || map_len > UINT64_MAX - align) {
+        err = "map_file: aligned reservation overflow";
+        return nullptr;
+    }
+    const uint64_t res_len = map_len + align;
+    if (res_len > (uint64_t)SIZE_MAX) {
+        err = "map_file: aligned reservation too large";
+        return nullptr;
+    }
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        void* res = ::VirtualAlloc(nullptr, (SIZE_T)res_len, MEM_RESERVE, PAGE_NOACCESS);
+        if (!res) {
+            set_err(err, "VirtualAlloc reserve", path, ::GetLastError());
+            return nullptr;
+        }
+        uintptr_t base = align_up_ptr((uintptr_t)res, (uintptr_t)align);
+        if (base < (uintptr_t)res || map_len > (uint64_t)(UINTPTR_MAX - base) ||
+            base + map_len > (uintptr_t)res + res_len) {
+            ::VirtualFree(res, 0, MEM_RELEASE);
+            continue;
+        }
+        ::VirtualFree(res, 0, MEM_RELEASE); // MapViewOfFileEx needs a free base
+        void* view = ::MapViewOfFileEx(mapping, access, (DWORD)(map_off >> 32),
+                                       (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len,
+                                       (LPVOID)base);
+        if (view) return view;
+        DWORD e = ::GetLastError();
+        if (e != ERROR_INVALID_ADDRESS && e != ERROR_MAPPED_ALIGNMENT) {
+            set_err(err, "MapViewOfFileEx", path, e);
+            return nullptr;
+        }
+    }
+    set_err(err, "MapViewOfFileEx (no free aligned base after retries)", path,
+            ::GetLastError());
+    return nullptr;
 }
 
 } // namespace
@@ -242,71 +293,34 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
     }
 
     void* view = nullptr;
-    void* reservation = nullptr;
     if (a > gran) {
-        // The view must start at an `align`-aligned address while MapViewOfFile
-        // only honours the 64 KiB allocation granularity. Reserve address
-        // space, then place the view at the aligned base inside it.
-        if (map_len > UINT64_MAX - a) {
-            ::CloseHandle(mapping);
-            err = "map_file: reservation length overflow";
-            ::CloseHandle(h);
-            return false;
-        }
-        const uint64_t res_len = map_len + a;
-        reservation = ::VirtualAlloc(nullptr, (SIZE_T)res_len, MEM_RESERVE, PAGE_NOACCESS);
-        if (!reservation) {
-            if (!writable) {
-                ::CloseHandle(mapping);
-                return heap_read(h, path, offset, size, a, out, err);
-            }
-            set_err(err, "VirtualAlloc reserve", path, ::GetLastError());
-            ::CloseHandle(mapping);
-            ::CloseHandle(h);
-            return false;
-        }
-        uintptr_t aligned = align_up_ptr((uintptr_t)reservation, (uintptr_t)a);
-        if (aligned + map_len > (uintptr_t)reservation + res_len) {
-            ::VirtualFree(reservation, 0, MEM_RELEASE);
-            ::CloseHandle(mapping);
-            err = "map_file: aligned address overflow";
-            ::CloseHandle(h);
-            return false;
-        }
-        view = ::MapViewOfFileEx(mapping, view_access, (DWORD)(map_off >> 32),
-                                 (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len,
-                                 (LPVOID)aligned);
+        // Exact `align`-aligned view; align > 64 KiB needs MapViewOfFileEx at
+        // a free aligned base (see map_view_aligned). Never substitute an
+        // unaligned heap copy for this case.
+        view = map_view_aligned(mapping, view_access, map_off, map_len, a, path, err);
+        ::CloseHandle(mapping);
         if (!view) {
-            DWORD e = ::GetLastError();
-            ::VirtualFree(reservation, 0, MEM_RELEASE);
-            if (!writable) {
-                ::CloseHandle(mapping);
-                return heap_read(h, path, offset, size, a, out, err);
-            }
-            set_err(err, "MapViewOfFileEx", path, e);
-            ::CloseHandle(mapping);
             ::CloseHandle(h);
+            if (err.empty()) set_err(err, "MapViewOfFileEx", path, ::GetLastError());
             return false;
         }
     } else {
         view = ::MapViewOfFile(mapping, view_access, (DWORD)(map_off >> 32),
                                (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len);
-    }
-    ::CloseHandle(mapping);
-    if (!view) {
-        if (!writable) return heap_read(h, path, offset, size, a, out, err);
-        set_err(err, "MapViewOfFile", path, ::GetLastError());
-        ::CloseHandle(h);
-        return false;
+        ::CloseHandle(mapping);
+        if (!view) {
+            if (!writable) return heap_read(h, path, offset, size, a, out, err);
+            set_err(err, "MapViewOfFile", path, ::GetLastError());
+            ::CloseHandle(h);
+            return false;
+        }
     }
 
     uint8_t* data = (uint8_t*)view + delta;
     if (a > 1 && (uintptr_t)data % a != 0) {
         ::UnmapViewOfFile(view);
-        if (reservation) ::VirtualFree(reservation, 0, MEM_RELEASE);
-        if (!writable) return heap_read(h, path, offset, size, a, out, err);
-        err = "map_file: internal alignment failure";
         ::CloseHandle(h);
+        err = "map_file: internal alignment failure";
         return false;
     }
 
@@ -316,16 +330,14 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
     out.mapped_len = map_len;
     out.native = (intptr_t)h;
     out.writable = writable;
-    out.reservation = reservation;
     return true;
 }
 
 void unmap_file(MappedFile& m) {
     if (m.native == -1) {
-        if (m.base) std::free(m.base);
+        if (m.base) ::_aligned_free(m.base);
     } else {
         if (m.base) ::UnmapViewOfFile(m.base);
-        if (m.reservation) ::VirtualFree(m.reservation, 0, MEM_RELEASE);
         ::CloseHandle((HANDLE)m.native);
     }
     m = MappedFile{};

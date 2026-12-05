@@ -16,11 +16,13 @@ struct MappedFile {
     void*    base   = nullptr;   // pointer passed to munmap/UnmapViewOfFile
     uint8_t* data   = nullptr;   // view at the requested file offset, aligned
     uint64_t size   = 0;         // usable bytes from data
-    uint64_t mapped_len = 0;     // whole region at base (munmap length)
+    uint64_t mapped_len = 0;     // bytes at base passed to munmap (POSIX)
     intptr_t native = -1;        // fd on POSIX, HANDLE on Windows
     bool     writable = false;
-    void*    reservation = nullptr; // Windows VirtualAlloc base to free after unmap
 };
+// On POSIX with align>1 `base` is the PROT_NONE reservation start and `data`
+// is the aligned interior pointer (base != data is expected); `mapped_len`
+// covers the whole reservation. Consumers only use `data`/`size`.
 
 // offset/size are bytes; size=0 with writable=false means "whole file".
 // align=0/1 means no alignment requirement. For align>1 the file offset must

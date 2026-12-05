@@ -180,46 +180,70 @@ static void test_read_write() {
 
 static void test_alignment() {
     const std::string path = tmp_path("aulrai-plat-align-" + std::to_string(TEST_GETPID()) + ".bin");
-    const uint64_t file_size_bytes = 1ull << 20; // 1 MiB
+    const uint64_t file_size_bytes = 5ull << 20; // 5 MiB (room for 2 MiB alignment)
     CHECK(write_pattern(path, file_size_bytes));
 
-    const uint64_t aligns[] = {4096, 65536};
-    for (uint64_t align : aligns) {
-        const uint64_t offset = 65536;
-        const uint64_t size = 256 * 1024;
-        std::string err;
-        MappedFile m;
-        CHECK_MSG(map_file(path, offset, size, align, false, false, m, err), err);
-        if (m.data) {
-            CHECK(reinterpret_cast<uintptr_t>(m.data) % align == 0);
-            CHECK(m.size == size);
-            // data[0] must be file byte `offset`, not a page-shifted view.
-            CHECK(m.data[0] == pattern(offset));
-            CHECK(m.data[0] != pattern(offset - 4096));
-            CHECK(m.data[0] != pattern(offset + 4096));
-            CHECK(verify_range(m.data, offset, size));
-            unmap_file(m);
-        }
-    }
+    const struct {
+        uint64_t offset;
+        uint64_t size;
+        uint64_t align;
+    } cases[] = {
+        {65536, 256 * 1024, 4096},
+        {512 * 1024, 256 * 1024, 65536},
+        {1024 * 1024, 128 * 1024, 128 * 1024},
+        {2ull * 1024 * 1024, 512 * 1024, 2ull * 1024 * 1024},
+    };
 
-    // Writable aligned mapping (same over-map path) and its flush.
-    {
-        const uint64_t align = 65536;
-        const uint64_t offset = 65536;
-        const uint64_t size = 128 * 1024;
+    for (const auto& c : cases) {
         std::string err;
         MappedFile m;
-        CHECK_MSG(map_file(path, offset, size, align, true, true, m, err), err);
+        CHECK_MSG(map_file(path, c.offset, c.size, c.align, false, false, m, err), err);
         if (m.data) {
-            CHECK(reinterpret_cast<uintptr_t>(m.data) % align == 0);
-            for (uint64_t i = 0; i < size; ++i) m.data[i] = pattern(offset + i);
-            CHECK(flush_file(m, err));
+            CHECK(reinterpret_cast<uintptr_t>(m.data) % c.align == 0);
+            CHECK(m.size == c.size);
+            // data[0] must be file byte `offset`, not a page-shifted view.
+            CHECK(m.data[0] == pattern(c.offset));
+            CHECK(m.data[0] != pattern(c.offset - 4096));
+            CHECK(m.data[0] != pattern(c.offset + 4096));
+            CHECK(m.data[c.size - 1] == pattern(c.offset + c.size - 1));
+            CHECK(verify_range(m.data, c.offset, c.size));
+            // align > 64 KiB must be a real mapping, never a heap copy.
+            if (c.align > 65536) CHECK(m.native != -1);
             unmap_file(m);
         }
+
+        // Writable path for every alignment, including 128K/2M.
+        MappedFile w;
+        CHECK_MSG(map_file(path, c.offset, c.size, c.align, true, true, w, err), err);
+        if (w.data) {
+            CHECK(reinterpret_cast<uintptr_t>(w.data) % c.align == 0);
+            for (uint64_t i = 0; i < c.size; i += 7) {
+                w.data[i] = (uint8_t)(pattern(c.offset + i) ^ 0x3c);
+            }
+            CHECK(flush_file(w, err));
+            if (c.align > 65536) CHECK(w.native != -1);
+            unmap_file(w);
+        }
+
         MappedFile r;
-        CHECK(map_file(path, offset, size, align, false, false, r, err));
-        if (r.data) CHECK(verify_range(r.data, offset, size));
-        unmap_file(r);
+        CHECK(map_file(path, c.offset, c.size, c.align, false, false, r, err));
+        if (r.data) {
+            bool ok = true;
+            for (uint64_t i = 0; i < c.size; i += 7) {
+                if (r.data[i] != (uint8_t)(pattern(c.offset + i) ^ 0x3c)) {
+                    ok = false;
+                    break;
+                }
+            }
+            for (uint64_t i = 1; i < c.size && ok; i += 7) {
+                if (r.data[i] != pattern(c.offset + i)) {
+                    ok = false;
+                    break;
+                }
+            }
+            CHECK(ok);
+            unmap_file(r);
+        }
     }
 
     remove_file(path);
