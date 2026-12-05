@@ -20,8 +20,8 @@ with no Python, no framework and no external inference library.
 
 **Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV, AMD).
 
-**New:** native Inkling 2 Mini (`inkling2_loop`) and Qwen3.8-Flash-Next /
-Qwen4-class (`qwen4exp`) support.
+**New:** native Inkling 2 Mini (`inkling2_loop`), Qwen3.8-Flash-Next and
+Qwen4-35B-A3B (`qwen4exp`) support.
 
 > **No model files are included.** Bring your own GGUF (see
 > [models/README.md](models/README.md)). The engine is a runtime, not a model
@@ -247,12 +247,18 @@ Details and tunables: [docs/BIG_MODELS.md](docs/BIG_MODELS.md).
 | Qwen3-Next | `qwen3next` | hybrid SSM + attention |
 | Qwen3.5 | `qwen35` | SSM layers, partial support |
 | Qwen3.5 MoE | `qwen35moe` | hybrid, separate alpha/beta |
-| Qwen3.8-Flash-Next / Qwen4-class | `qwen4exp` | hybrid GDN + full attention, hyper-connections (4 streams), PLE n-gram embeddings, 256-expert MoE |
+| Qwen3.8-Flash-Next / Qwen4-35B-A3B (Qwen4-class) | `qwen4exp` | hybrid GDN + attention, hyper-connections, PLE n-gram embeddings, 256-expert MoE; MTP/1M context not claimed |
 | LFM2.5 | `lfm2moe` | shortconv + attention |
 | Flint-style | `flint` | dense + 256-expert MoE |
 | Inkling 2 Mini | `inkling2_loop` | 24 layers (20 SWA + 4 full), 128 experts top-8, 3-pass loop (6..18 ×3), 48 KV/conv slots. M1 is validated against a q8 reference; exact f16/f32 parity is Planned (M2 INK-061) |
 
 Quantization: Q8_0, Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
+
+**Qwen4-35B-A3B GGUF** (community quants):
+[mradermacher/Qwen4-35B-A3B-GGUF](https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF) —
+architecture `qwen4exp`; ~25 GB (Q2_K) to ~60 GB (Q8_0). Choose a quant that fits
+your AMD VRAM/RAM. MTP and 1M context are not claimed.
+
 Run `aultrai.exe --info --model file.gguf` to see what the engine read before
 any weights are allocated. More in [models/README.md](models/README.md).
 
