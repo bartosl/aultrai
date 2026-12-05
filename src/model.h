@@ -5,7 +5,10 @@
 #include "gguf.h"
 #include "tokenizer.h"
 #include "vk/vk_ctx.h"
+#include "platform.h"
+#include <atomic>
 #include <functional>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 #include <memory>
@@ -68,7 +71,11 @@ public:
     // Big-model mode: keep the process working set under the RAM budget by
     // trimming evictable (mapped weight) pages. No-op when the guard is off.
     void trim_memory(int force = 0);
+#ifdef _WIN32
     bool trim_should_stop() const { return trim_stop_ != 0; }
+#else
+    bool trim_should_stop() const { return trim_stop_.load(std::memory_order_relaxed); }
+#endif
 
     // Teacher-forcing style token ingestion (used for prompt).
     void ingest(int32_t token, bool need_logits = true);
@@ -311,14 +318,23 @@ private:
     void* wq_file_ = nullptr;
     size_t wq_view_size_ = 0;
     uint64_t wq_blob_bytes_ = 0;
+    uint64_t wq_blob_start_ = 65536; // cache-file offset of the q blob
+    uint64_t wq_import_align_ = 1;   // Vk host-pointer alignment (A)
+    plat::MappedFile wq_map_info_{}; // POSIX mapping + fd for unmap/flush
+    int wq_lock_fd_ = -1;            // POSIX flock() holder
     bool wq_file_mode_ = false;
     bool wq_cache_valid_ = false; // cache file already holds the repacked blob
     bool stream_weights_ = false;
     bool auto_memory_ = false;
     uint64_t ram_budget_bytes_ = 0; // 0 = no guard
     uint64_t wq_last_trim_ = 0;
+#ifdef _WIN32
     void* trim_thread_ = nullptr;
     volatile int trim_stop_ = 0;
+#else
+    std::thread trim_thread_;
+    std::atomic<bool> trim_stop_{false};
+#endif
     int weight_cache_gb_ = 0;
     void start_ram_guard();
     void stop_ram_guard();

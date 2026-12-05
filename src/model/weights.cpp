@@ -1,8 +1,6 @@
 // Weight storage: activation arena layout + the mmap-backed quant blob
 // (chunk import, host caching, read/write through views).
 #define NOMINMAX
-#include <windows.h>
-#include <psapi.h>
 #include "model.h"
 #include "model/internal.h"
 #include "model/inkling_layout.h"
@@ -10,10 +8,31 @@
 #include "vk/iq3xxs_tables.h"
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <set>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
 
 namespace aul {
+
+// Queried in vk_ctx.cpp (LIN-004); declared here to avoid touching vk_ctx.h.
+uint64_t host_import_alignment(const VkCtx&);
+bool host_import_available(const VkCtx&);
+
+static uint64_t round_up_u64(uint64_t v, uint64_t a) {
+    if (a <= 1) return v;
+    return (v + a - 1) & ~(a - 1);
+}
 
 // Inkling KV/conv slot -> physical layer (design §4): slots 0..n_layers-1 are
 // the physical layers; each extra pass owns one slot per core layer, so
@@ -32,11 +51,10 @@ struct WqCacheHdr {
     uint64_t key;
     uint32_t chunk_bytes;
     uint32_t ready;     // 1 = repack finished; a partial file is not reused
+    uint64_t blob_offset; // 0 = legacy 65536; else multiple of host-import align
 };
 static uint64_t total_phys_bytes() {
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof(ms);
-    return GlobalMemoryStatusEx(&ms) ? (uint64_t)ms.ullTotalPhys : 0ull;
+    return plat::total_ram_bytes();
 }
 bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     // Big-model mode: the packed blob stays in a disk file and is imported as
@@ -46,16 +64,23 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     const uint64_t hdr = 65536;
     wq_cache_path_ = model_path_ + ".aultrai";
 
+#ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     if (!GetFileAttributesExA(model_path_.c_str(), GetFileExInfoStandard, &fad)) return false;
     const uint64_t fsize = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
     const uint64_t fmtime =
         ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+#else
+    uint64_t fsize = 0, fmtime = 0;
+    if (!plat::file_size(model_path_, fsize) || !plat::file_mtime_ns(model_path_, fmtime))
+        return false;
+#endif
     // invalidate when the GGUF, the arch, the native-4bit choice or the sizes change
     uint64_t key = fsize * 1000003ull ^ fmtime ^ (uint64_t)q ^ ((uint64_t)s << 17);
     for (char c : arch_) key = key * 131ull + (uint8_t)c;
     if (native_q4k_) key ^= 0x9E3779B97F4A7C15ull;
 
+#ifdef _WIN32
     HANDLE h = CreateFileA(wq_cache_path_.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -73,7 +98,8 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         if (ReadFile(h, &hh, sizeof(hh), &got, nullptr) && got == sizeof(hh) &&
             !memcmp(hh.magic, "AULTRAIB", 8) && hh.version == 2 && hh.ready == 1 &&
             hh.hdr_bytes == (uint32_t)hdr &&
-            hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key)
+            hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key &&
+            (hh.blob_offset == 0 || hh.blob_offset == hdr))
             valid = true;
     }
     if (!valid) {
@@ -96,6 +122,7 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         hh.key = key;
         hh.chunk_bytes = (uint32_t)kWqChunkBytes;
         hh.ready = 0; // set by wq_commit_cache() once repack has written every tensor
+        hh.blob_offset = hdr;
         DWORD wr = 0;
         SetFilePointer(h, 0, nullptr, FILE_BEGIN);
         if (!WriteFile(h, &hh, sizeof(hh), &wr, nullptr)) {
@@ -124,6 +151,113 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     wq_view_ = view;
     wq_view_size_ = (size_t)want;
     wq_map_ = (uint8_t*)view + hdr;
+    wq_blob_start_ = hdr;
+#else
+    // POSIX: hold an exclusive advisory lock for the whole cache lifetime. A
+    // second process (bench vs server, two repacks) backs off to a RAM blob
+    // instead of corrupting the cache.
+    wq_import_align_ = host_import_alignment(vk);
+    const uint64_t A = wq_import_align_;
+    const uint64_t align = A > 1 ? A : 1;
+    if (q > UINT64_MAX - (align - 1)) {
+        logi("[mem] weight cache: q_bytes overflow -> RAM blob");
+        return false;
+    }
+    const uint64_t blob_start = (align <= hdr) ? hdr : round_up_u64(hdr, align);
+    const uint64_t q_pad = round_up_u64(q, align);
+    if (blob_start > UINT64_MAX - q_pad) {
+        logi("[mem] weight cache: cache size overflow -> RAM blob");
+        return false;
+    }
+    const uint64_t want = blob_start + q_pad;
+
+    int lock_fd = ::open(wq_cache_path_.c_str(), O_RDWR | O_CREAT, 0644);
+    if (lock_fd < 0) {
+        logi("[mem] weight cache: cannot open %s (%s) -> RAM blob", wq_cache_path_.c_str(),
+             strerror(errno));
+        return false;
+    }
+    if (::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        logi("[mem] weight cache: %s is locked by another writer (%s) -> RAM blob",
+             wq_cache_path_.c_str(), strerror(errno));
+        ::close(lock_fd);
+        return false;
+    }
+
+    bool valid = false;
+    struct stat st {};
+    if (::fstat(lock_fd, &st) == 0 && (uint64_t)st.st_size >= want) {
+        WqCacheHdr hh{};
+        const ssize_t got = ::pread(lock_fd, &hh, sizeof(hh), 0);
+        const uint64_t recorded = hh.blob_offset ? hh.blob_offset : hdr;
+        if (got == (ssize_t)sizeof(hh) && !memcmp(hh.magic, "AULTRAIB", 8) &&
+            hh.version == 2 && hh.ready == 1 && hh.hdr_bytes == (uint32_t)hdr &&
+            hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key &&
+            hh.chunk_bytes == (uint32_t)kWqChunkBytes && recorded == blob_start)
+            valid = true;
+    }
+    if (!valid) {
+        uint64_t fsize_now = (uint64_t)(st.st_size > 0 ? st.st_size : 0);
+        struct statvfs vfs {};
+        if (want > fsize_now && ::statvfs(wq_cache_path_.c_str(), &vfs) == 0) {
+            const uint64_t avail = (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize;
+            if (avail < want - fsize_now) {
+                logi("[mem] weight cache: need %.1f GB, only %.1f GB free on %s -> RAM blob",
+                     (double)(want - fsize_now) / 1e9, (double)avail / 1e9,
+                     wq_cache_path_.c_str());
+                ::close(lock_fd);
+                return false;
+            }
+        }
+        std::string err;
+        if (!plat::resize_file(wq_cache_path_, want, err)) {
+            logi("[mem] weight cache: cannot size %s to %.1f GB (%s) -> RAM blob",
+                 wq_cache_path_.c_str(), (double)want / 1e9, err.c_str());
+            ::close(lock_fd);
+            return false;
+        }
+        WqCacheHdr hh{};
+        memcpy(hh.magic, "AULTRAIB", 8);
+        hh.version = 2;
+        hh.hdr_bytes = (uint32_t)hdr;
+        hh.q_bytes = q;
+        hh.s_bytes = s;
+        hh.wf_bytes = wf;
+        hh.key = key;
+        hh.chunk_bytes = (uint32_t)kWqChunkBytes;
+        hh.ready = 0;
+        hh.blob_offset = blob_start;
+        if (::pwrite(lock_fd, &hh, sizeof(hh), 0) != (ssize_t)sizeof(hh) ||
+            ::fsync(lock_fd) != 0) {
+            logi("[mem] weight cache: cannot write header of %s (%s) -> RAM blob",
+                 wq_cache_path_.c_str(), strerror(errno));
+            ::close(lock_fd);
+            return false;
+        }
+        logi("[mem] weight cache: creating %s (%.1f GB, blob @ %llu B, align %llu)",
+             wq_cache_path_.c_str(), (double)want / 1e9, (unsigned long long)blob_start,
+             (unsigned long long)align);
+    } else {
+        logi("[mem] weight cache: reusing %s (%.1f GB, blob @ %llu B, align %llu)",
+             wq_cache_path_.c_str(), (double)want / 1e9, (unsigned long long)blob_start,
+             (unsigned long long)align);
+    }
+
+    plat::MappedFile mf;
+    std::string merr;
+    if (!plat::map_file(wq_cache_path_, blob_start, q_pad, align, true, true, mf, merr)) {
+        logi("[mem] weight cache: map %s failed (%s) -> RAM blob", wq_cache_path_.c_str(),
+             merr.c_str());
+        ::close(lock_fd);
+        return false;
+    }
+    wq_map_info_ = mf;
+    wq_lock_fd_ = lock_fd;
+    wq_view_ = mf.base;
+    wq_view_size_ = (size_t)mf.mapped_len;
+    wq_map_ = mf.data;
+    wq_blob_start_ = blob_start;
+#endif
     wq_blob_bytes_ = q;
     wq_file_mode_ = true;
     wq_cache_valid_ = valid; // valid -> repack only re-computes offsets
@@ -141,7 +275,9 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
 // Rewrite the header with ready=1 only after every tensor has been written, so a
 // crash in the middle of a multi-GB repack can never be mistaken for a valid cache.
 void Engine::wq_commit_cache() {
-    if (!wq_file_mode_ || !wq_file_ || !wq_view_) return;
+    if (!wq_file_mode_ || !wq_view_) return;
+#ifdef _WIN32
+    if (!wq_file_) return;
     HANDLE h = (HANDLE)wq_file_;
     WqCacheHdr hh{};
     DWORD got = 0;
@@ -156,10 +292,29 @@ void Engine::wq_commit_cache() {
         FlushFileBuffers(h);
         logi("[mem] big-model cache: committed (%s)", wq_cache_path_.c_str());
     }
+#else
+    if (wq_lock_fd_ < 0) return;
+    std::string err;
+    // msync(MS_SYNC)+fsync: every blob page is durable before ready=1.
+    if (!plat::flush_file(wq_map_info_, err)) {
+        logi("[mem] big-model cache: flush failed (%s); NOT setting ready=1", err.c_str());
+        return;
+    }
+    WqCacheHdr hh{};
+    if (::pread(wq_lock_fd_, &hh, sizeof(hh), 0) != (ssize_t)sizeof(hh)) return;
+    if (memcmp(hh.magic, "AULTRAIB", 8) != 0) return;
+    hh.ready = 1;
+    if (::pwrite(wq_lock_fd_, &hh, sizeof(hh), 0) == (ssize_t)sizeof(hh) &&
+        ::fsync(wq_lock_fd_) == 0)
+        logi("[mem] big-model cache: committed (%s)", wq_cache_path_.c_str());
+    else
+        logi("[mem] big-model cache: ready=1 write failed (%s)", strerror(errno));
+#endif
 }
 
 void Engine::trim_memory(int force) {
     if (!ram_budget_bytes_) return;
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS pmc{};
     if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return;
     const uint64_t ws = (uint64_t)pmc.WorkingSetSize;
@@ -171,8 +326,16 @@ void Engine::trim_memory(int force) {
     if (getenv("AULTRAI_TRIM_LOG"))
         logi("[mem] guard: WS %.2f GB (budget %.2f GB) - no trim (host-imported weights)",
              (double)ws / 1e9, (double)ram_budget_bytes_ / 1e9);
+#else
+    const uint64_t ws = plat::process_rss_bytes();
+    if (getenv("AULTRAI_TRIM_LOG"))
+        logi("[mem] guard: RSS %.2f GB (budget %.2f GB) - no trim (host-imported weights)",
+             (double)ws / 1e9, (double)ram_budget_bytes_ / 1e9);
+    (void)force;
+#endif
 }
 
+#ifdef _WIN32
 static DWORD WINAPI trim_proc(LPVOID p) {
     Engine* e = (Engine*)p;
     while (!e->trim_should_stop()) {
@@ -181,8 +344,10 @@ static DWORD WINAPI trim_proc(LPVOID p) {
     }
     return 0;
 }
+#endif
 
 void Engine::start_ram_guard() {
+#ifdef _WIN32
     if (!ram_budget_bytes_ || !wq_file_mode_ || trim_thread_) return;
     // Let Windows prefer our mapped weight pages when memory is tight.
     MEMORY_PRIORITY_INFORMATION mpi{};
@@ -205,17 +370,36 @@ void Engine::start_ram_guard() {
                  "appears to pin the imported weights; the budget is only advisory",
                  (double)pmc.WorkingSetSize / 1e9, (double)ram_budget_bytes_ / 1e9);
     }
+#else
+    if (!ram_budget_bytes_ || !wq_file_mode_ || trim_thread_.joinable()) return;
+    trim_stop_.store(false);
+    trim_thread_ = std::thread([this] {
+        while (!trim_should_stop()) {
+            plat::sleep_ms(1000);
+            trim_memory(0);
+        }
+    });
+    logi("[mem] big-model mode: RAM guard armed (%.1f GB, RSS %.1f GB)", (double)ram_budget_bytes_ / 1e9,
+         (double)plat::process_rss_bytes() / 1e9);
+    trim_memory(1);
+#endif
 }
 
 void Engine::stop_ram_guard() {
+#ifdef _WIN32
     if (!trim_thread_) return;
     trim_stop_ = 1;
     WaitForSingleObject((HANDLE)trim_thread_, 3000);
     CloseHandle((HANDLE)trim_thread_);
     trim_thread_ = nullptr;
+#else
+    trim_stop_.store(true);
+    if (trim_thread_.joinable()) trim_thread_.join();
+#endif
 }
 
 void Engine::wq_close_cache() {
+#ifdef _WIN32
     if (wq_view_) {
         FlushViewOfFile(wq_view_, 0);
         UnmapViewOfFile(wq_view_);
@@ -226,30 +410,62 @@ void Engine::wq_close_cache() {
         CloseHandle((HANDLE)wq_file_);
         wq_file_ = nullptr;
     }
+#else
+    if (wq_map_info_.native != -1 || wq_map_info_.base) {
+        plat::unmap_file(wq_map_info_);
+        wq_map_info_ = plat::MappedFile{};
+    }
+    if (wq_lock_fd_ >= 0) {
+        ::close(wq_lock_fd_); // releases the flock
+        wq_lock_fd_ = -1;
+    }
+    wq_view_ = nullptr;
+    wq_map_ = nullptr;
+#endif
     wq_file_mode_ = false;
 }
 
 // One Vulkan buffer per 2 GiB window of the mapping (maxMemoryAllocationSize).
 void Engine::wq_import_chunks() {
     const uint64_t chunk = kWqChunkBytes;
-    const int nchunks = (int)((wq_blob_bytes_ + chunk - 1) / chunk);
+    const uint64_t align = wq_import_align_ > 1 ? wq_import_align_ : 1;
+    if (wq_blob_bytes_ > UINT64_MAX - (align - 1)) {
+        logi("[mem] weights: blob size overflow with import alignment %llu -> RAM copy",
+             (unsigned long long)align);
+        wq_file_mode_ = false;
+        return;
+    }
+    const uint64_t import_bytes = round_up_u64(wq_blob_bytes_, align);
+    const int nchunks = (int)((import_bytes + chunk - 1) / chunk);
+    if (nchunks > kWqChunks) {
+        logi("[mem] weights: %d x 2 GiB chunks exceed the %d descriptor slots", nchunks, kWqChunks);
+        wq_file_mode_ = false;
+        return;
+    }
+    const bool force_ram = getenv("AULTRAI_NO_HOST_IMPORT") != nullptr;
     try {
-        wq_ = vk.import_host(wq_map_, std::min<uint64_t>(wq_blob_bytes_, chunk), "wq0");
+        if (force_ram) fail("AULTRAI_NO_HOST_IMPORT=1");
+        wq_ = vk.import_host(wq_map_, std::min<uint64_t>(import_bytes, chunk), "wq0");
         for (int c = 1; c < nchunks; c++) {
             const uint64_t off = (uint64_t)c * chunk;
-            wqx_[c - 1] = vk.import_host(wq_map_ + off, std::min<uint64_t>(chunk, wq_blob_bytes_ - off),
-                                         "wqx");
+            wqx_[c - 1] = vk.import_host(wq_map_ + off,
+                                         std::min<uint64_t>(chunk, import_bytes - off), "wqx");
         }
-        logi("[mem] weights: %d host-memory window(s) imported (page-cache backed)", nchunks);
+        logi("[mem] weights: %d host-memory window(s) imported (page-cache backed, align %llu, "
+             "%llu MB logical / %llu MB aligned)",
+             nchunks, (unsigned long long)align, (unsigned long long)(wq_blob_bytes_ >> 20),
+             (unsigned long long)(import_bytes >> 20));
         return;
     } catch (const std::exception& e) {
         logi("[mem] import failed (%s) -> falling back to a RAM copy", e.what());
     }
+    wq_release(); // drop any partially imported windows before copying
     wq_file_mode_ = false;
     ram_budget_bytes_ = 0; // fallback copied the blob into RAM; there is nothing to trim
+    const int logical_chunks = (int)((wq_blob_bytes_ + chunk - 1) / chunk);
     wq_ = vk.alloc(std::min<uint64_t>(wq_blob_bytes_, chunk), "wq0");
     memcpy(wq_.ptr, wq_map_, (size_t)std::min<uint64_t>(wq_blob_bytes_, chunk));
-    for (int c = 1; c < nchunks; c++) {
+    for (int c = 1; c < logical_chunks; c++) {
         const uint64_t off = (uint64_t)c * chunk;
         const uint64_t sz = std::min<uint64_t>(chunk, wq_blob_bytes_ - off);
         wqx_[c - 1] = vk.alloc(sz, "wqx");
@@ -321,7 +537,14 @@ void Engine::wq_write(uint64_t off, const void* src, size_t n) {
 }
 
 void Engine::wq_flush() {
-    if (wq_file_mode_) return; // mapping is coherent with the GPU (same pages)
+    if (wq_file_mode_) {
+        // Imported host pages are usually coherent; flush only if the driver
+        // selected a non-coherent memory type (coherent flag from HOST_COHERENT).
+        vk.flush(wq_);
+        for (int c = 0; c < kWqChunks - 1; c++)
+            if (wqx_[c].mem) vk.flush(wqx_[c]);
+        return;
+    }
     vk.flush(wq_);
     for (int c = 0; c < kWqChunks - 1; c++)
         if (wqx_[c].mem) vk.flush(wqx_[c]);
