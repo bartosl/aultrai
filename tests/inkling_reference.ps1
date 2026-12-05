@@ -367,6 +367,25 @@ function Invoke-Check {
         if ($script:Failures -eq 0) { Write-Ok "logits/*.json ($($logits.Count) files, top-10)" }
     }
 
+    # INK-060: loop pass-1/2 + per-step greedy fixtures (separate generator)
+    $loopsScript = Join-Path $PSScriptRoot 'inkling_loops_reference.ps1'
+    $loopsManifest = Join-Path $script:ReferenceDir 'loops\manifest.json'
+    if (Test-Path -LiteralPath $loopsScript) {
+        if (Test-Path -LiteralPath $loopsManifest) {
+            & $loopsScript -Check -Model $Model
+            $loopsRc = $LASTEXITCODE
+            if ($loopsRc -eq 0) {
+                Write-Ok "loops/ (INK-060 manifest + per-step greedy schema)"
+            } elseif ($loopsRc -eq 2) {
+                Write-Skip "loops/ not generated"
+            } else {
+                Write-Fail "loops/ check failed (exit $loopsRc)"
+            }
+        } else {
+            Write-Skip "loops/manifest.json missing; run tests\inkling_loops_reference.ps1 -Generate"
+        }
+    }
+
     if ($script:Failures -gt 0) {
         Write-Host "CHECK: FAIL ($script:Failures failure(s))" -ForegroundColor Red
         exit 1
