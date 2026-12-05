@@ -15,7 +15,7 @@ set(AULTRAI_TEST_INCLUDES
 function(aul_add_test_target name)
     add_executable(${name} ${ARGN})
     target_include_directories(${name} PRIVATE ${AULTRAI_TEST_INCLUDES})
-    if(AULTRAI_ENABLE_VULKAN AND Vulkan_INCLUDE_DIR)
+    if(Vulkan_INCLUDE_DIR)
         target_include_directories(${name} PRIVATE ${Vulkan_INCLUDE_DIR})
     endif()
     target_link_libraries(${name} PRIVATE Threads::Threads)
@@ -89,7 +89,11 @@ if(AULTRAI_ENABLE_VULKAN)
         "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
     target_link_libraries(aultrai_vk_tests PRIVATE Vulkan::Vulkan)
     target_include_directories(aultrai_vk_tests PRIVATE
-        "${CMAKE_SOURCE_DIR}/tests/vk")
+        "${CMAKE_SOURCE_DIR}/tests/vk"
+        "${CMAKE_BINARY_DIR}")
+    # vk_ctx.cpp includes "shaders_spv.h"; make the clean target build compile
+    # the kernels and embed the header before any test object is built.
+    add_dependencies(aultrai_vk_tests ${AULTRAI_SHADER_TARGET})
     if(NOT AULTRAI_PORTABLE_TESTS)
         set_target_properties(aultrai_vk_tests PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
@@ -118,8 +122,12 @@ if(NOT AULTRAI_PORTABLE_TESTS)
     return()
 endif()
 
+set(_aultrai_quant_cmd aultrai_quant)
+if(AULTRAI_TEST_MODEL)
+    list(APPEND _aultrai_quant_cmd "${AULTRAI_TEST_MODEL}")
+endif()
 add_test(NAME quant
-    COMMAND aultrai_quant)
+    COMMAND ${_aultrai_quant_cmd})
 set_tests_properties(quant PROPERTIES
     LABELS portable
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

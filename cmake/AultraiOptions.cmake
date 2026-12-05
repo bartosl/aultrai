@@ -39,9 +39,9 @@ option(AULTRAI_BUILD_RUNTIME
     ${_aultrai_runtime_default})
 
 # Tests that need the Win32 GGUF/quant backends are also optional on Linux
-# until the port lands. Portable test sources are wired in tests/CMakeLists.txt.
-# Auto-detect the port: once gguf.cpp/quant.cpp stop including windows.h the
-# Linux presets pick the tests up without a manual option flip.
+# until the port lands. This is derived on every configure (not cached) so it
+# flips automatically once gguf.cpp/quant.cpp stop including windows.h; use
+# -DAULTRAI_FORCE_PORTABLE_TESTS=ON|OFF only to override.
 if(WIN32)
     set(_aultrai_portable_tests_default ON)
 else()
@@ -53,6 +53,11 @@ else()
         set(_aultrai_portable_tests_default ON)
     endif()
 endif()
-option(AULTRAI_PORTABLE_TESTS
-    "Build chat/quant/stream-policy/loader tests (needs portable GGUF I/O)"
-    ${_aultrai_portable_tests_default})
+
+if(DEFINED AULTRAI_FORCE_PORTABLE_TESTS)
+    set(AULTRAI_PORTABLE_TESTS "${AULTRAI_FORCE_PORTABLE_TESTS}")
+else()
+    set(AULTRAI_PORTABLE_TESTS "${_aultrai_portable_tests_default}")
+endif()
+# Drop the old sticky option from existing build directories.
+unset(AULTRAI_PORTABLE_TESTS CACHE)
