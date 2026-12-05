@@ -61,5 +61,7 @@ dist/
 models/
 .agents/
 .agens/
+# public identity / marketing deliverable (reviewed manually; never commit)
+identity/
 # inkling debug dumps
 tests/inkling/*_out/
