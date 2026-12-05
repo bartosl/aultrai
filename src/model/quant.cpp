@@ -1,7 +1,11 @@
 // Quantization codecs: half float, dequant of all native formats,
 // activation quantizers. Pure CPU, unit-tested (tests/test_quant.cpp).
+#ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
+#endif
 #include "model.h"
 #include "model/internal.h"
 #include "vk/iq3s_grid.h"
@@ -94,6 +98,8 @@ void k_scale_min(int j, const uint8_t* q, uint8_t* d, uint8_t* m) {
 
 // Optional fallback: use llama.cpp's ggml-base.dll to dequantize any GGML type
 // (IQ2/IQ3/IQ4/Q2_K/...). Only used when the engine has no native implementation.
+// Windows/bench-only; POSIX builds compile it out (no dlopen path needed).
+#ifdef _WIN32
 struct GgmlTraitsLite {
     const char* name;
     int64_t blck;
@@ -105,7 +111,9 @@ struct GgmlTraitsLite {
 };
 using GetTraitsFn = const GgmlTraitsLite* (*)(int);
 GetTraitsFn g_get_traits = nullptr;
+#endif
 bool dll_dequant(int type, const uint8_t* src, int n, float* out) {
+#ifdef _WIN32
     // Tests/CI can prove the engine is DLL-independent: never probe ggml-base.dll.
     if (std::getenv("AULTRAI_NO_DLL_DEQUANT")) return false;
     static bool tried = false;
@@ -122,6 +130,13 @@ bool dll_dequant(int type, const uint8_t* src, int n, float* out) {
     if ((size_t)tr->blck != ggml_type_block_elems(type)) return false;
     tr->to_float(src, out, n);
     return true;
+#else
+    (void)type;
+    (void)src;
+    (void)n;
+    (void)out;
+    return false;
+#endif
 }
 
 // Native (repacked) formats: bytes per 256-value block, fmt code, and uvec4 stride.

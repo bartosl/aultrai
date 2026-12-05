@@ -1,9 +1,8 @@
 #include "model.h"
 #include "model/internal.h"
+#include "platform.h"
 #include "vk/iq3s_grid.h"
 #include "vk/iq3xxs_tables.h"
-#define NOMINMAX
-#include <windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -38,12 +37,13 @@ static void add_qwen4_aliases(GGUF& g) {
     }
 }
 
-// Runtime caches go to cache/ so a checkout's root stays clean (logs -> log/,
-// temporary dumps -> tmp/). Failure is harmless: the pipeline cache is optional.
-static const char* pcache_path() {
+// Runtime caches go to the platform cache dir (%LOCALAPPDATA%\aultrai\cache |
+// $XDG_CACHE_HOME/aultrai). Failure is harmless: the pipeline cache is optional.
+static std::string pcache_path() {
     std::error_code ec;
-    std::filesystem::create_directories("cache", ec);
-    return "cache/aultrai_pcache.bin";
+    std::string dir = plat::cache_dir();
+    std::filesystem::create_directories(dir, ec);
+    return (std::filesystem::path(dir) / "aultrai_pcache.bin").string();
 }
 
 
@@ -93,7 +93,7 @@ void Engine::init(const Options& opt) {
         logi("[model] partial load: %d of %d layers (output will NOT match the full model)",
              layers_loaded_, cfg.n_layers);
     vk.init(opt.validation);
-    vk.load_pipeline_cache(pcache_path());
+    vk.load_pipeline_cache(pcache_path().c_str());
     prefill_chunk_ = std::max(1, std::min(opt.prefill_chunk, kPrefillMax));
     if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repeat_penalty_ = (float)atof(rp);
     if (const char* e = getenv("AU_MTP_H_RAW")) mtp_h_raw_ = atoi(e) != 0;
@@ -234,7 +234,7 @@ void Engine::shutdown() {
     stop_ram_guard();
     if (vk.dev) {
         vkDeviceWaitIdle(vk.dev);
-        vk.save_pipeline_cache(pcache_path());
+        vk.save_pipeline_cache(pcache_path().c_str());
         if (cmd_) {
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_);
             cmd_ = VK_NULL_HANDLE;
