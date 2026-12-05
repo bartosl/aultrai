@@ -410,6 +410,42 @@ void Engine::debug_compare(int32_t token) {    auto dump = [&](const char* tag) 
     dump("pre");
 }
 
+void Engine::dump_loop(const std::string& dir) {
+    if (!act_off_.LOOP_DBG) return;
+    vk.invalidate(act_);
+    const int E = cfg.n_embd;
+    const int layers[3] = {cfg.ink.loop_start, cfg.ink.loop_start + 5, cfg.ink.loop_end - 1};
+    const float* a = (const float*)act_.ptr;
+    auto writef = [&](const std::string& name, const float* p, size_t n) {
+        std::string path = dir;
+        if (!path.empty() && path.back() != '\\' && path.back() != '/') path += '\\';
+        path += name + ".f32";
+        FILE* f = fopen(path.c_str(), "wb");
+        if (!f) fail("dump_loop: cannot write %s", path.c_str());
+        fwrite(p, 4, n, f);
+        fclose(f);
+    };
+    std::vector<float> mq((size_t)4 * E);
+    for (int pass = 1; pass <= 2; ++pass) {
+        for (int j = 0; j < 3; ++j) {
+            const uint32_t combo = act_off_.LOOP_DBG + (uint32_t)((pass - 1) * 3 + j) * 16u * (uint32_t)E;
+            const std::string p = "loop_p" + std::to_string(pass) + "_l" +
+                                  std::to_string(layers[j]) + "_";
+            // reference mix output is [4][E] with the query index fastest.
+            for (int e = 0; e < E; ++e)
+                for (int q = 0; q < 4; ++q) mq[(size_t)e * 4 + q] = a[combo + (uint32_t)q * E + e];
+            writef(p + "msg_query", mq.data(), mq.size());
+            writef(p + "bank_out", a + combo + 4u * E, (size_t)E);
+            writef(p + "bank_in_0", a + combo + 5u * E, (size_t)E);
+            writef(p + "ctrl_Q_out", a + combo + 6u * E, (size_t)E);
+            writef(p + "ctrl_K_out", a + combo + 7u * E, (size_t)E);
+            writef(p + "ctrl_V_out", a + combo + 8u * E, (size_t)E);
+            writef(p + "ctrl_FFN_out", a + combo + 9u * E, (size_t)E);
+        }
+    }
+    logi("[dump] loop pass-1/2 stages -> %s", dir.c_str());
+}
+
 void Engine::dump_x(const std::string& path) {
     vk.invalidate(act_);
     vk.invalidate(dyn_);

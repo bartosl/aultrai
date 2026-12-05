@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace aul {
 namespace cli {
@@ -20,5 +21,9 @@ int cmd_prefill_logits(Engine& engine, const std::string& text,
                        const std::string& logits_bin, const std::function<void()>& finish);
 int cmd_logits(Engine& engine, const std::string& text, int n_predict, bool no_think,
                const std::string& logits_bin, bool chat, const std::function<void()>& finish);
+// Teacher-forced step logits: ingest `ids`, dump the full logits after each id
+// from index prompt_n-1 onward to `<out_dir>/step_NN.f32` (test-only).
+int cmd_logits_ids(Engine& engine, const std::vector<int32_t>& ids, int prompt_n,
+                   const std::string& out_dir, const std::function<void()>& finish);
 } // namespace cli
 } // namespace aul

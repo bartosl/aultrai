@@ -128,6 +128,7 @@ void Engine::run_token(int32_t token, bool need_logits) {
     vk.wait();
     double t3 = now_ms();
     vk.invalidate(act_);
+    if (const char* ld = getenv("AULTRAI_INK_LOOP_DUMP")) dump_loop(ld);
     double t4 = now_ms();
     gpu_ms_last_ = t3 - t2;
     dbg_embed += t1 - t0;
