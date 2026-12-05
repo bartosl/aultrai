@@ -51,7 +51,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                int top_k, float top_p, uint64_t seed, const std::vector<std::string>& stops,
                const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools,
                const std::function<bool(const ToolCallOut&)>& on_tool,
-               const std::function<bool()>& peer_alive) {
+               const std::function<bool()>& peer_alive,
+               const std::function<bool(const std::string&)>& on_reason) {
     Engine& e = *app.engine;
     g = GenOut{};
     const bool lfm = e.tok.lfm2;
@@ -66,8 +67,10 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     const int32_t ink_invoke = inkling ? e.tok.token_id("<|content_invoke_tool_json|>") : -1;
     const int32_t ink_end = inkling ? e.tok.token_id("<|end_message|>") : -1;
     std::string buf; // decoded, not yet emitted/classified
+    std::string rbuf; // Inkling reasoning, decoded but not yet flushed
     std::string ink_name, ink_args;
-    bool ink_after_model = false, ink_tool = false;
+    enum class Ink { NONE, HEADER, THINK, TEXT, INVOKE };
+    Ink ink = Ink::NONE;
     int n_calls = 0;
     size_t stop_hold = 0;
     for (const auto& st : stops) stop_hold = std::max(stop_hold, st.empty() ? 0 : st.size() - 1);
@@ -75,6 +78,17 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         if (s.empty()) return;
         g.text += s;
         if (on_delta && !on_delta(s)) g.aborted = true;
+    };
+    // Inkling reasoning: same utf8-safe prefix rule as text, but never stop-matched.
+    auto flush_reason = [&](bool final) {
+        size_t n = utf8_safe_len(rbuf);
+        if (n) {
+            std::string s = rbuf.substr(0, n);
+            rbuf.erase(0, n);
+            g.reasoning += s;
+            if (on_reason && !on_reason(s)) g.aborted = true;
+        }
+        (void)final;
     };
     // trailing bytes that could still become "<tool_call>"
     auto held_tag = [](const std::string& s, size_t n) -> size_t {
@@ -91,6 +105,15 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         return 0;
     };
     std::function<void(bool)> flush = [&](bool final) {
+        if (inkling) {
+            // Inkling never runs the Qwen XML / LFM tool parsers: markers are
+            // already dropped by decode_stream and the state machine splits
+            // reasoning from text, so only the utf8/stop hold applies here.
+            size_t n = utf8_safe_len(buf);
+            if (!final) n -= std::min(stop_hold, n);
+            if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+            return;
+        }
         if (!tools) {
             size_t n = utf8_safe_len(buf);
             if (!final) n -= std::min(stop_hold, n);
@@ -189,57 +212,73 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     };
     auto on_token = [&](int32_t t, bool) {
         if (t == inkling_model_end) {
-            g.aborted = true; // model ended the turn; no text after this token
+            // model ended the turn; no text after this token
+            if (inkling) { flush_reason(true); flush(true); }
+            g.aborted = true;
             return;
         }
         g.n_out++;
-        if (tools && inkling) {
-            // Tool calls are <|message_model|>{name}<|content_invoke_tool_json|>
-            // {json}<|end_message|>. Buffer the visible name and JSON, parse
-            // once at end_message, and never emit the control markers. A normal
-            // assistant turn reaches content_text/content_thinking first and
-            // flushes any (optional) assistant-name text to the normal stream.
+        if (inkling) {
+            // <|message_model|>{name}<|content_*|>...<|end_message|>. The header
+            // and control markers are never emitted; thinking goes to
+            // g.reasoning, text through the normal stops/utf8 path, and tool
+            // JSON is buffered until end_message (parsed only when tools is on).
             if (t == ink_model) {
-                ink_after_model = true;
+                flush_reason(true);
+                flush(true);
+                ink = Ink::HEADER;
                 ink_name.clear();
                 return;
             }
+            if (t == ink_think) {
+                flush(true);
+                rbuf.clear();
+                ink = Ink::THINK;
+                return;
+            }
+            if (t == ink_text) {
+                flush_reason(true);
+                ink = Ink::TEXT;
+                return;
+            }
             if (t == ink_invoke) {
-                ink_after_model = false;
-                ink_tool = true;
+                flush_reason(true);
+                flush(true);
+                ink = Ink::INVOKE;
                 ink_args.clear();
                 return;
             }
-            if (ink_after_model) {
-                if (t == ink_text || t == ink_think) {
-                    buf += ink_name;
-                    ink_name.clear();
-                    ink_after_model = false;
-                    // fall through: the marker decodes to an empty string
-                } else {
-                    ink_name += e.tok.decode_stream(t);
-                    return;
-                }
-            } else if (ink_tool) {
-                if (t == ink_end) {
+            if (t == ink_end) {
+                if (ink == Ink::INVOKE && tools) {
                     ToolCallOut tc;
                     if (parse_inkling_tool_call(ink_name + ink_args, tc)) {
                         tc.id = "call_" + std::to_string(++n_calls);
                         g.calls.push_back(tc);
                         if (on_tool && !on_tool(tc)) g.aborted = true;
-                    } else {
-                        // Malformed call: keep the payload as text, never the
-                        // control markers (parse already stripped none here).
-                        buf += ink_name + ink_args;
                     }
-                    ink_name.clear();
-                    ink_args.clear();
-                    ink_tool = false;
-                    return;
+                    // malformed invoke payload is dropped, never shown as text
                 }
+                ink_name.clear();
+                ink_args.clear();
+                flush_reason(true);
+                flush(true);
+                ink = Ink::NONE;
+                return;
+            }
+            if (ink == Ink::HEADER) {
+                ink_name += e.tok.decode_stream(t);
+                return;
+            }
+            if (ink == Ink::THINK) {
+                rbuf += e.tok.decode_stream(t);
+                flush_reason(false);
+                return;
+            }
+            if (ink == Ink::INVOKE) {
                 ink_args += e.tok.decode_stream(t);
                 return;
             }
+            // TEXT (and NONE, e.g. stray text after end_message): normal path.
         }
         if (tools && getenv("AULTRAI_DBG_TOKENS"))
             logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
@@ -265,6 +304,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     };
     g_stop = false;
     e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop);
+    flush_reason(true);
     flush(true);
     g.hit_limit = !g.aborted && g.n_out >= max_tokens;
     {

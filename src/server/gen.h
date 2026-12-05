@@ -1,5 +1,7 @@
 #pragma once
 #include "server/app.h"
+#include "server/chat_msg.h"
+#include "server/oai_chunk.h"
 #include "server/tools.h"
 #include <httplib.h>
 #include <functional>
@@ -12,10 +14,9 @@ void sse(httplib::DataSink& sink, const char* ev, const std::string& json);
 bool sse_ok(httplib::DataSink& sink, const char* ev, const std::string& json);
 bool finish_stream(httplib::DataSink& sink);
 
-
-
 struct GenOut {
     std::string text;
+    std::string reasoning; // Inkling <|content_thinking|> text (never mixed into text)
     std::vector<ToolCallOut> calls;
     int n_out = 0;
     bool hit_limit = false;
@@ -34,6 +35,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
              float top_p, uint64_t seed, const std::vector<std::string>& stops,
              const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools = false,
              const std::function<bool(const ToolCallOut&)>& on_tool = nullptr,
-             const std::function<bool()>& peer_alive = nullptr);
+             const std::function<bool()>& peer_alive = nullptr,
+             const std::function<bool(const std::string&)>& on_reason = nullptr);
 std::string metrics_json(const GenOut& g);
 }
