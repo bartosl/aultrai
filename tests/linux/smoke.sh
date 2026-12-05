@@ -11,12 +11,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/lib.sh"
 cd "$ROOT"
 
 BIN=""
 MODEL="${AULTRAI_TEST_MODEL:-}"
 SKIP_BUILD=0
 RUN_VK=1
+VK_RAN=0
 SERVE_TIMEOUT="${SMOKE_SERVE_TIMEOUT:-900}"
 BUILD_DIR="${AULTRAI_BUILD_DIR:-$ROOT/build/linux-release}"
 REPORT_DIR="${AULTRAI_REPORT_DIR:-$HOME/aultrai-reports}"
@@ -63,30 +66,51 @@ VULKAN_SUMMARY="$(vulkaninfo --summary 2>&1)" || {
     printf '%s\n' "$VULKAN_SUMMARY"
     die "vulkaninfo --summary failed; install vulkan-tools and a Vulkan driver"
 }
-printf '%s\n' "$VULKAN_SUMMARY"
 
-if printf '%s\n' "$VULKAN_SUMMARY" | grep -Eiq 'llvmpipe|lavapipe|swiftshader|software rasterizer'; then
-    if ! printf '%s\n' "$VULKAN_SUMMARY" | grep -Eiq 'radv'; then
+# Stock Xubuntu installs mesa-vulkan-drivers (RADV) and lavapipe together, and
+# the loader may enumerate lavapipe first. Automatically pin the AMD ICD so the
+# documented one-liner runs RADV; never pass on a software device.
+if vulkan_is_software "$VULKAN_SUMMARY"; then
+    if ! vulkan_has_radv "$VULKAN_SUMMARY"; then
+        printf '%s\n' "$VULKAN_SUMMARY"
         skip "software Vulkan (llvmpipe/lavapipe) detected; this gate requires AMD RADV hardware"
     fi
     if [[ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ]]; then
-        skip "llvmpipe is also present; pin a RADV ICD with VK_ICD_FILENAMES=<radeon_icd.x86_64.json>"
+        RADV_ICD="$(pick_radv_icd)" ||
+            skip "llvmpipe and RADV are both installed but no RADV ICD file was found; set VK_ICD_FILENAMES"
+        export VK_ICD_FILENAMES="$RADV_ICD"
+        export VK_DRIVER_FILES="$RADV_ICD"
+        log "pinned AMD RADV ICD: $RADV_ICD (lavapipe also installed)"
+        VULKAN_SUMMARY="$(vulkaninfo --summary 2>&1 || true)"
+        if vulkan_is_software "$VULKAN_SUMMARY" || ! vulkan_has_radv "$VULKAN_SUMMARY"; then
+            printf '%s\n' "$VULKAN_SUMMARY"
+            skip "pinned ICD '$RADV_ICD' did not expose an AMD RADV device"
+        fi
     fi
 fi
-if ! printf '%s\n' "$VULKAN_SUMMARY" | grep -Eiq 'radv'; then
+if ! vulkan_has_radv "$VULKAN_SUMMARY"; then
+    printf '%s\n' "$VULKAN_SUMMARY"
     skip "no AMD RADV device reported (AMD RADV-only scope; ANV/NVIDIA are out of scope)"
 fi
+printf '%s\n' "$VULKAN_SUMMARY"
 
-GPU_LINE="$(printf '%s\n' "$VULKAN_SUMMARY" | grep -m1 -E 'deviceName[[:space:]]*=' || true)"
-DRIVER_LINE="$(printf '%s\n' "$VULKAN_SUMMARY" | grep -m1 -E 'driverName[[:space:]]=' || true)"
-GPU_NAME="$(printf '%s\n' "$GPU_LINE" | sed -E 's/.*=[[:space:]]*//')"
-DRIVER_NAME="$(printf '%s\n' "$DRIVER_LINE" | sed -E 's/.*=[[:space:]]*//')"
+GPU_NAME="$(vulkan_field "$VULKAN_SUMMARY" deviceName)"
+DRIVER_NAME="$(vulkan_field "$VULKAN_SUMMARY" driverName)"
+[[ -n "$DRIVER_NAME" ]] || DRIVER_NAME="$(vulkan_field "$VULKAN_SUMMARY" driverID)"
+[[ -n "$GPU_NAME" ]] || GPU_NAME="AMD RADV (name unavailable)"
+
+COOPMAT="no"
+vulkan_has_coopmat "$VULKAN_SUMMARY" && COOPMAT="yes"
 
 log "environment"
 printf '  distro   : %s\n' "$( . /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-unknown}" )"
 printf '  kernel   : %s\n' "$(uname -r)"
 printf '  gpu      : %s\n' "${GPU_NAME:-unknown}"
 printf '  driver   : %s\n' "${DRIVER_NAME:-unknown}"
+printf '  coopmat  : %s\n' "$COOPMAT"
+if [[ -n "${VK_ICD_FILENAMES:-}" ]]; then
+    printf '  icd      : %s\n' "$VK_ICD_FILENAMES"
+fi
 if command -v dpkg-query >/dev/null 2>&1; then
     printf '  mesa     : %s\n' "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers 2>/dev/null || echo unknown)"
     printf '  vulkan   : %s\n' "$(dpkg-query -W -f='${Version}' libvulkan1 2>/dev/null || echo unknown)"
@@ -160,9 +184,12 @@ if [[ $RUN_VK -eq 1 ]]; then
         if ! ctest --test-dir "$BUILD_DIR" -L gpu --output-on-failure; then
             die "ctest -L gpu failed on RADV"
         fi
+        VK_RAN=1
     else
-        log "no GPU ctest configured at $BUILD_DIR (skipping vk_main)"
+        log "WARNING: no GPU ctest configured at $BUILD_DIR; a PASS requires vk_main"
     fi
+else
+    log "WARNING: --no-vk requested; this run cannot PASS"
 fi
 
 # ---------------------------------------------------------------------------
@@ -220,7 +247,17 @@ fi
 if grep -Eiq 'FATAL:|ERROR:' "$TMP/serve.log"; then
     die "engine logged a fatal error"
 fi
+if grep -Eiq 'coopmat[[:space:]]*=[[:space:]]*1' "$TMP/serve.log"; then
+    COOPMAT="yes(runtime)"
+elif grep -Eiq 'coopmat[[:space:]]*=[[:space:]]*0' "$TMP/serve.log"; then
+    COOPMAT="no(runtime)"
+fi
 
 echo
-printf 'SMOKE PASS: %s (%s)\n' "${GPU_NAME:-RADV}" "${DRIVER_NAME:-radv}"
+if [[ $VK_RAN -ne 1 ]]; then
+    printf 'SMOKE INCOMPLETE: ctest -L gpu (vk_main) did not run; a PASS requires it.\n'
+    printf 'Build with -DAULTRAI_BUILD_TESTS=ON or use --build-dir; see tests/linux/README.md.\n'
+    exit 2
+fi
+printf 'SMOKE PASS: %s (%s), coopmat=%s\n' "${GPU_NAME:-RADV}" "${DRIVER_NAME:-radv}" "$COOPMAT"
 printf 'Log: %s\n' "$LOG"

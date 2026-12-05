@@ -15,6 +15,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/lib.sh"
 cd "$ROOT"
 
 BIN=""
@@ -74,7 +76,7 @@ if [[ -n "$ICD_OVERRIDE" ]]; then
 else
     while IFS= read -r f; do ICDS+=("$f"); done < <(
         find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -type f \
-            \( -name '*radeon*' -o -name '*radv*' \) 2>/dev/null | sort -u
+            \( -name '*radeon*' -o -name '*radv*' -o -name '*amd*icd*' \) 2>/dev/null | sort -u
     )
 fi
 
@@ -172,8 +174,8 @@ cat >"$MD" <<EOF
 - **libvulkan1:** $VK_VER
 - **scope:** AMD RADV only. lavapipe/llvmpipe, NVIDIA and Intel ANV are \`SKIP\`.
 
-| # | ICD/device | driver | subgroup | host import align | HOST_CACHED types | max alloc | prefill rel | vk | status |
-|---|---|---|---|---|---|---|---|---|---|
+| # | ICD/device | driver | subgroup | host import align | HOST_CACHED types | max alloc | coopmat | prefill rel | vk | status |
+|---|---|---|---|---|---|---|---|---|---|---|
 EOF
 printf '{\n  "timestamp": "%s",\n  "host": "%s",\n  "distro": "%s",\n  "kernel": "%s",\n  "mesa": "%s",\n  "libvulkan": "%s",\n  "devices": [\n' \
     "$STAMP" "$(json_escape "$HOSTTAG")" "$(json_escape "$DISTRO")" \
@@ -193,21 +195,22 @@ for icd in "${ICDS[@]}"; do
 
     if printf '%s\n' "$SUMMARY" | grep -Eiq 'llvmpipe|lavapipe|swiftshader'; then
         log "$icd_label: SKIP (software Vulkan)"
-        printf '| %d | %s | software | - | - | - | - | - | - | SKIP |\n' "$TOTAL" "$icd_label" >>"$MD"
+        printf '| %d | %s | software | - | - | - | - | - | - | - | SKIP |\n' "$TOTAL" "$icd_label" >>"$MD"
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
     if ! printf '%s\n' "$SUMMARY" | grep -Eiq 'radv'; then
         log "$icd_label: SKIP (not AMD RADV)"
-        printf '| %d | %s | not RADV | - | - | - | - | - | - | SKIP |\n' "$TOTAL" "$icd_label" >>"$MD"
+        printf '| %d | %s | not RADV | - | - | - | - | - | - | - | SKIP |\n' "$TOTAL" "$icd_label" >>"$MD"
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
 
-    GPU="$(printf '%s\n' "$SUMMARY" | sed -nE 's/.*deviceName[[:space:]]*=[[:space:]]*//p' | head -1)"
-    DRV="$(printf '%s\n' "$SUMMARY" | sed -nE 's/.*driverName[[:space:]]*=[[:space:]]*//p' | head -1)"
-    DRVINFO="$(printf '%s\n' "$SUMMARY" | sed -nE 's/.*driverInfo[[:space:]]*=[[:space:]]*//p' | head -1)"
-    VKAPI="$(printf '%s\n' "$SUMMARY" | sed -nE 's/.*apiVersion[[:space:]]*=[[:space:]]*//p' | head -1)"
+    GPU="$(vulkan_field "$SUMMARY" deviceName)"
+    DRV="$(vulkan_field "$SUMMARY" driverName)"
+    [[ -n "$DRV" ]] || DRV="$(vulkan_field "$SUMMARY" driverID)"
+    DRVINFO="$(vulkan_field "$SUMMARY" driverInfo)"
+    VKAPI="$(vulkan_field "$SUMMARY" apiVersion)"
 
     # Full properties are needed for subgroup/import/cached/alloc values.
     "${icd_env[@]}" vulkaninfo >"$TMP/vulkaninfo-$TOTAL.txt" 2>&1 || true
@@ -227,6 +230,8 @@ for icd in "${ICDS[@]}"; do
     HOST_COHERENT="$(grep -c 'HOST_COHERENT' "$VI" 2>/dev/null || true)"
     EXT_HOST="no"
     grep -q 'VK_EXT_external_memory_host' "$VI" 2>/dev/null && EXT_HOST="yes"
+    COOPMAT="no"
+    grep -q 'VK_KHR_cooperative_matrix' "$VI" 2>/dev/null && COOPMAT="yes"
 
     STATUS="PASS"
     NOTES=""
@@ -253,13 +258,17 @@ for icd in "${ICDS[@]}"; do
                 STATUS="FAIL"
                 NOTES="--test-prefill failed"
             else
-                PREFILL_REL="$(sed -nE 's/.*rel=([0-9.eE+-]+).*/\1/p' "$TMP/prefill-$TOTAL.log" | tail -1)"
-                if [[ -z "$PREFILL_REL" ]]; then
+                PREFILL_REL="$(prefill_rel_values "$TMP/prefill-$TOTAL.log")"
+                if prefill_gate "$TMP/prefill-$TOTAL.log"; then
+                    :
+                else
+                    _rc=$?
                     STATUS="FAIL"
-                    NOTES="--test-prefill produced no rel= value"
-                elif ! awk -v r="$PREFILL_REL" 'BEGIN{exit !(r+0 == 0)}'; then
-                    STATUS="FAIL"
-                    NOTES="--test-prefill rel=$PREFILL_REL (expected 0.0)"
+                    if [[ $_rc -eq 2 ]]; then
+                        NOTES="--test-prefill produced no rel= value"
+                    else
+                        NOTES="--test-prefill rel=${PREFILL_REL:-?} (all rows must be 0.0, no MISMATCH)"
+                    fi
                 fi
             fi
         fi
@@ -281,17 +290,17 @@ for icd in "${ICDS[@]}"; do
         if [[ "$STATUS" == "FAIL" ]]; then FAILED=$((FAILED + 1)); else SKIPPED=$((SKIPPED + 1)); fi
     fi
 
-    log "$icd_label: $GPU | driver=$DRV | subgroup=$SUBGROUPS align=$ALIGN cached=$HOST_CACHED max=$MAXALLOC rel=${PREFILL_REL:-n/a} -> $STATUS"
-    printf '| %d | %s | %s | %s | %s | %s | %s | %s | %s | **%s** |\n' \
+    log "$icd_label: $GPU | driver=$DRV | subgroup=$SUBGROUPS align=$ALIGN cached=$HOST_CACHED max=$MAXALLOC coopmat=$COOPMAT rel=${PREFILL_REL:-n/a} -> $STATUS"
+    printf '| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | **%s** |\n' \
         "$TOTAL" "$icd_label" "${DRV:-?}" "$SUBGROUPS" "$ALIGN" "$HOST_CACHED" \
-        "$MAXALLOC" "${PREFILL_REL:-n/a}" "$VK_STATUS" "$STATUS" >>"$MD"
+        "$MAXALLOC" "$COOPMAT" "${PREFILL_REL:-n/a}" "$VK_STATUS" "$STATUS" >>"$MD"
 
     if [[ $FIRST_JSON -eq 0 ]]; then printf ',\n' >>"$JSON"; fi
     FIRST_JSON=0
-    printf '    {"icd":"%s","gpu":"%s","driver":"%s","driver_info":"%s","api":"%s","subgroup_sizes":"%s","min_import_align":"%s","max_alloc":"%s","host_cached_types":%s,"host_coherent_types":%s,"external_memory_host":"%s","prefill_rel":"%s","vk":"%s","status":"%s","notes":"%s"}' \
+    printf '    {"icd":"%s","gpu":"%s","driver":"%s","driver_info":"%s","api":"%s","subgroup_sizes":"%s","min_import_align":"%s","max_alloc":"%s","host_cached_types":%s,"host_coherent_types":%s,"external_memory_host":"%s","coopmat":"%s","prefill_rel":"%s","vk":"%s","status":"%s","notes":"%s"}' \
         "$(json_escape "$icd_label")" "$(json_escape "$GPU")" "$(json_escape "$DRV")" \
         "$(json_escape "$DRVINFO")" "$(json_escape "$VKAPI")" "$SUBGROUPS" "$ALIGN" \
-        "$MAXALLOC" "$HOST_CACHED" "$HOST_COHERENT" "$EXT_HOST" "$PREFILL_REL" \
+        "$MAXALLOC" "$HOST_CACHED" "$HOST_COHERENT" "$EXT_HOST" "$COOPMAT" "$PREFILL_REL" \
         "$VK_STATUS" "$STATUS" "$(json_escape "$NOTES")" >>"$JSON"
 done
 

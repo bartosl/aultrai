@@ -24,7 +24,8 @@ the generated `device_matrix.sh` output. Do not edit results by hand.
 | `HOST_CACHED` memory types | |
 | `HOST_COHERENT` memory types | |
 | `maxMemoryAllocationSize` | |
-| `--test-prefill` rel | must be `0.0` |
+| cooperative matrix (`VK_KHR_cooperative_matrix`) | |
+| `--test-prefill` rel | must be `0.0` (all rows, no MISMATCH) |
 | `ctest -L gpu` | PASS/FAIL/skipped |
 | `/health`, `/v1/models`, `/` | PASS/FAIL |
 

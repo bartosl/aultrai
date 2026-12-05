@@ -35,24 +35,28 @@ bash tests/linux/device_matrix.sh --binary /opt/aultrai/aultrai --model /models/
 
 ## What `smoke.sh` checks
 
-1. Refuses software Vulkan / non-RADV devices (exit `2`).
+1. Refuses software Vulkan / non-RADV devices (exit `2`). On stock Xubuntu,
+   `mesa-vulkan-drivers` also installs lavapipe; the script auto-pins the AMD
+   RADV ICD (`radeon_icd.x86_64.json` / `amd_icd64.json`) before running. Force
+   a specific ICD with `VK_ICD_FILENAMES=/path/to/icd.json`.
 2. Records distro, kernel, GPU, `driverName`, Mesa, `libvulkan1`,
-   `lspci` and `vulkaninfo --summary`.
+   `lspci`, `vulkaninfo --summary` and cooperative-matrix presence.
 3. `aultrai --help`, `--list-models`.
 4. With a model: `--info`, `--tokenize "Hello, world"`.
-5. `ctest -L gpu` (i.e. `aultrai_vk_tests`/`vk_main`) when the build has it.
+5. `ctest -L gpu` (i.e. `aultrai_vk_tests`/`vk_main`); if it cannot run the
+   result is SKIP/INCOMPLETE (`2`), never PASS.
 6. Starts `aultrai --serve --host 127.0.0.1 --no-open` on a free port and
    checks `/health`, `/v1/models`, `/` (embedded web UI), then stops it.
 7. Fails on a real RADV error/fatal log; **does not** pass if the model/server
-   checks were skipped.
+   or GPU checks were skipped.
 
 Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | PASS (RADV, model + server + vk checks ran) |
+| `0` | PASS (RADV, model + server + **`ctest -L gpu`** checks ran) |
 | `1` | FAIL (real check failed) |
-| `2` | SKIP/INCOMPLETE (llvmpipe, no RADV, no model, or vk unavailable) |
+| `2` | SKIP/INCOMPLETE (llvmpipe, no RADV, no model, `--no-vk`, or vk unavailable) |
 
 ## What `device_matrix.sh` records
 
@@ -63,7 +67,8 @@ or `--icd FILE`):
 - `subgroupSize` values.
 - `minImportedHostPointerAlignment` (`VK_EXT_external_memory_host`).
 - `HOST_CACHED` / `HOST_COHERENT` memory-type counts.
-- `maxMemoryAllocationSize`.
+- `maxMemoryAllocationSize` and cooperative-matrix (`VK_KHR_cooperative_matrix`)
+  presence.
 - `--test-prefill` (the gate is **rel = 0.0**, not "close").
 - `ctest -L gpu` (`vk_main`) unless `--no-vk`.
 - Model smoke (`--info` + `--test-prefill`).
@@ -83,8 +88,9 @@ each report; the script never claims a GPU it did not execute on.
 
 ## Sending the report
 
-Attach the generated `.md`, `.json`, `vulkaninfo --summary` (already embedded)
-and the smoke log to the tester report for LIN-009. Include:
+Attach the generated `.md`, `.json`, the smoke log and `vulkaninfo --summary`.
+SKIP reports embed the default summary; PASS reports do not, so include it
+explicitly. Include:
 `vulkaninfo --summary`, `glxinfo -B` (if installed), kernel, Mesa version,
 whether the model was already host-import cached, and the exact commands.
 
@@ -104,6 +110,11 @@ whether the model was already host-import cached, and the exact commands.
 ```sh
 bash -n tests/linux/smoke.sh
 bash -n tests/linux/device_matrix.sh
+bash tests/linux/self_test.sh
 ```
+
+`self_test.sh` uses synthetic vulkaninfo and `--test-prefill` output to check
+aligned driver parsing and the multi-`rel=`/first-line-MISMATCH gate; no GPU is
+required.
 
 There is also a filled-report skeleton in `tests/linux/REPORT_TEMPLATE.md`.
