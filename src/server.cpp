@@ -403,7 +403,6 @@ int serve(const ServeOptions& opt_in) {
             cur_name = app.load_current;
             cur_ctx = app.load_ctx;
         }
-        if (cur_name.empty() && app.load_state.load() == 0) cur_name = app.model_name;
         if (cur_ctx == 0) cur_ctx = app.opt.ctx;
         for (auto& m : models)
             if (m.name == cur_name) cur_path = m.path;
@@ -566,7 +565,6 @@ int serve(const ServeOptions& opt_in) {
             path = app.load_path;
             ctx = app.load_ctx;
         }
-        if (cur.empty() && app.load_state.load() == 0) cur = app.model_name;
         if (ctx == 0) ctx = app.opt.ctx;
         std::string out = "{\"root_url\":" + jstr(root) + ",\"base_url\":" + jstr(root + "/v1") +
                           ",\"model\":" + jstr(cur) + ",\"model_path\":" + jstr(path) +

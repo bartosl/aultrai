@@ -26,6 +26,7 @@ struct App {
     // the HTTP request returns immediately and the UI polls /api/info.
     std::mutex cfg_mu;
     std::mutex load_mu;
+    std::mutex start_mu; // serializes start_load() calls
     std::atomic<int> load_state{0}; // 0 idle, 1 loading, 2 error
     std::string load_target, load_error, load_current, load_path;
     double load_started = 0;
@@ -42,11 +43,11 @@ struct App {
     }
     std::string current_model() {
         std::lock_guard<std::mutex> lk(load_mu);
-        if (load_state.load() == 1) return load_current; // load may be replacing model_name
-        return load_current.empty() ? model_name : load_current;
+        return load_current; // published under load_mu; never races model_name
     }
 
     bool start_load(const std::string& path, int want_ctx) {
+        std::lock_guard<std::mutex> start_lk(start_mu);
         if (load_state.load() == 1) return false;
         if (load_thread.joinable()) load_thread.join();
         {
@@ -57,8 +58,8 @@ struct App {
             load_error.clear();
             load_started = now_ms();
             load_ctx = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : opt.ctx;
+            load_state.store(1); // publish state together with the fields
         }
-        load_state.store(1);
         load_thread = std::thread([this, path, want_ctx]() {
             std::string err;
             bool ok = false;
@@ -79,8 +80,10 @@ struct App {
                 load_current = model_name;
                 load_path = model_path;
                 load_ctx = opt.ctx;
+                // A failed load that restored the previous model is not an error
+                // state for chat: only "no engine at all" is fatal.
+                load_state.store(ok ? 0 : (engine ? 0 : 2));
             }
-            load_state.store(ok ? 0 : 2);
         });
         return true;
     }

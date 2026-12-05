@@ -11,18 +11,32 @@
 namespace aul {
 
 void route_api_chat(App& app, const httplib::Request& req, httplib::Response& res) {
-        if (app.load_state.load() != 0 || !app.engine) {
+        if (app.load_state.load() == 1 || !app.engine) {
             res.status = 503;
             res.set_content("{\"error\":{\"message\":\"model is not ready\"}}", "application/json");
             return;
         }
+        // Acquire the generation lock BEFORE reading tokenizer flags: a concurrent
+        // /api/load resets app.engine. The shared_ptr is captured by the streaming
+        // provider, so the engine stays alive for the whole generation.
+        auto lk = std::make_shared<std::unique_lock<std::timed_mutex>>(app.eng, std::defer_lock);
+        if (!lk->try_lock_for(std::chrono::minutes(30))) {
+            res.status = 503;
+            res.set_content("{\"error\":{\"message\":\"engine busy\"}}", "application/json");
+            return;
+        }
+        if (!app.engine) {
+            res.status = 503;
+            res.set_content("{\"error\":{\"message\":\"no model loaded\"}}", "application/json");
+            return;
+        }
         ChatReq rq;
         JV j;
-        const bool inkling = app.engine && app.engine->tok.inkling;
+        const bool inkling = app.engine->tok.inkling;
         if (json_parse(req.body, j)) {
             std::vector<ChatMsg> parsed;
-            parse_chat_messages(j, parsed, app.engine && app.engine->tok.lfm2,
-                                app.engine && app.engine->tok.xml_tools, inkling);
+            parse_chat_messages(j, parsed, app.engine->tok.lfm2,
+                                app.engine->tok.xml_tools, inkling);
             for (auto& cm : parsed) {
                 const bool keep = inkling ? (!cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
                                              !cm.reasoning_content.empty())
@@ -39,12 +53,8 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         auto req_ptr = std::make_shared<ChatReq>(std::move(rq));
-        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr](size_t,
+        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk](size_t,
                                                                              httplib::DataSink& sink) {
-            if (app.load_state.load() != 0 || !app.engine) {
-                sse(sink, "error", "{\"error\":\"model is not ready\"}");
-                return finish_stream(sink);
-            }
             // keep the SSE connection alive while waiting for the engine and during
             // the prefill (a long prompt can take tens of seconds with no bytes)
             std::atomic<bool> ka_on{true};
@@ -70,17 +80,6 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     if (t.joinable()) t.join();
                 }
             } ka_guard{ka, ka_on};
-            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
-            lk.try_lock_for(std::chrono::minutes(30));
-            if (!lk.owns_lock()) {
-                ka_stop();
-                sse(sink, "error", "{\"error\":\"engine busy\"}");
-                return finish_stream(sink);
-            }
-            if (app.load_state.load() != 0 || !app.engine) {
-                sse(sink, "error", "{\"error\":\"model is not ready\"}");
-                return finish_stream(sink);
-            }
             Engine& e = *app.engine;
             try {
                 if (e.tok.inkling) {

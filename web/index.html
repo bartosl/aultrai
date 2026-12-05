@@ -75,6 +75,14 @@
         <button class="chip" id="ctxCompact">Kompaktovať kontext</button>
       </div>
       <div class="attach-preview" id="attachPreview"></div>
+      <div class="load-strip" id="loadStrip" hidden aria-live="polite">
+        <span class="ls-spinner" aria-hidden="true"></span>
+        <div class="ls-body">
+          <div class="ls-text" id="loadStripText">Loading model…</div>
+          <div class="ls-sub" id="loadStripSub"></div>
+        </div>
+        <button class="ghost" id="loadStripRetry" hidden data-i18n="retry">Retry</button>
+      </div>
       <div class="box">
         <textarea id="input" rows="1" placeholder="Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok (Ctrl+V / drag&drop = príloha)"></textarea>
         <div class="box-row">
