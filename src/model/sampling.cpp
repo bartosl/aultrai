@@ -165,6 +165,24 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     } else
     for (int i = 0; i < n_predict; i++) {
         if (should_stop && should_stop()) break;
+        if (const char* tk = getenv("AU_GEN_TOPK")) {
+            int K = atoi(tk);
+            if (K <= 0) K = 10;
+            const float* lg = logits();
+            std::vector<int> idx;
+            idx.reserve((size_t)K);
+            for (int32_t j = 0; j < n_vocab_; j++) {
+                float v = lg[j];
+                auto it = std::lower_bound(idx.begin(), idx.end(), j,
+                                           [&](int32_t a, int32_t b) { return lg[a] > lg[b]; });
+                if ((int)idx.size() < K) idx.insert(it, j);
+                else if (it != idx.end()) { idx.insert(it, j); idx.pop_back(); }
+            }
+            const float top = idx.empty() ? 0.0f : lg[idx[0]];
+            printf("[topk] step=%d", i);
+            for (int32_t id : idx) printf(" %d=%.4f", id, (double)(lg[id] - top));
+            printf("\n");
+        }
         double ts0 = now_ms();
         int32_t t = sample(temp, top_k, top_p, rng);
         dbg_sample += now_ms() - ts0;
