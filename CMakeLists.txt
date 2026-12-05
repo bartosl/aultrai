@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.25)
 
 project(aultrai VERSION 0.1.0 LANGUAGES CXX)
 
@@ -34,6 +34,8 @@ if(MSVC)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 else()
     add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    add_compile_options(-pthread)
+    add_link_options(-pthread)
     add_compile_options(
         $<$<CONFIG:Release>:-O3>
         $<$<CONFIG:Release>:-DNDEBUG>
@@ -51,10 +53,12 @@ endif()
 # ---------------------------------------------------------------------------
 # Vulkan
 # ---------------------------------------------------------------------------
-if(AULTRAI_ENABLE_VULKAN)
+# Several model/core TUs include Vulkan headers even when the Vulkan backend is
+# disabled, so locate an SDK/headers in both modes. Only ON links the loader and
+# compiles shaders.
+if(WIN32)
     find_package(Vulkan QUIET)
-
-    if(NOT Vulkan_FOUND AND WIN32)
+    if(NOT Vulkan_FOUND)
         # FindVulkan can miss a registry-less SDK install. Prefer $VULKAN_SDK,
         # then the highest C:/VulkanSDK/* directory.
         set(_aultrai_vulkan_sdk "")
@@ -71,18 +75,23 @@ if(AULTRAI_ENABLE_VULKAN)
                 endif()
             endforeach()
         endif()
-
         if(_aultrai_vulkan_sdk)
-            add_library(Vulkan::Vulkan UNKNOWN IMPORTED)
-            set_target_properties(Vulkan::Vulkan PROPERTIES
-                IMPORTED_LOCATION "${_aultrai_vulkan_sdk}/Lib/vulkan-1.lib"
-                INTERFACE_INCLUDE_DIRECTORIES "${_aultrai_vulkan_sdk}/Include")
             set(Vulkan_INCLUDE_DIR "${_aultrai_vulkan_sdk}/Include")
             set(Vulkan_FOUND TRUE)
+            if(AULTRAI_ENABLE_VULKAN)
+                add_library(Vulkan::Vulkan UNKNOWN IMPORTED)
+                set_target_properties(Vulkan::Vulkan PROPERTIES
+                    IMPORTED_LOCATION "${_aultrai_vulkan_sdk}/Lib/vulkan-1.lib"
+                    INTERFACE_INCLUDE_DIRECTORIES "${_aultrai_vulkan_sdk}/Include")
+            endif()
             message(STATUS "aultrai: Vulkan SDK = ${_aultrai_vulkan_sdk}")
         endif()
     endif()
+else()
+    find_package(Vulkan QUIET)
+endif()
 
+if(AULTRAI_ENABLE_VULKAN)
     if(NOT Vulkan_FOUND)
         message(FATAL_ERROR
             "Vulkan not found. Install the Vulkan SDK (set VULKAN_SDK) or "
@@ -119,11 +128,18 @@ file(GLOB AULTRAI_CORE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/src/vk/*.cpp")
 
 list(FILTER AULTRAI_CORE_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
+if(NOT AULTRAI_ENABLE_VULKAN)
+    # No shader header is generated and the Vulkan loader is not linked.
+    list(FILTER AULTRAI_CORE_SOURCES EXCLUDE REGEX "/src/vk/")
+endif()
 
 set(AULTRAI_INCLUDE_DIRS
     "${CMAKE_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/third_party"
     "${CMAKE_BINARY_DIR}")
+if(Vulkan_INCLUDE_DIR)
+    list(APPEND AULTRAI_INCLUDE_DIRS "${Vulkan_INCLUDE_DIR}")
+endif()
 
 # ---------------------------------------------------------------------------
 # aultrai_core (static) + aultrai (executable)
@@ -152,12 +168,19 @@ target_link_libraries(aultrai PRIVATE aultrai_core)
 
 source_group(TREE "${CMAKE_SOURCE_DIR}/src" FILES ${AULTRAI_CORE_SOURCES})
 
-if(NOT AULTRAI_BUILD_RUNTIME)
+if(NOT AULTRAI_BUILD_RUNTIME OR NOT AULTRAI_ENABLE_VULKAN)
     set_target_properties(aultrai_core aultrai PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    message(STATUS
-        "aultrai: runtime targets excluded from ALL (non-Windows; LIN-003..006 "
-        "must port gguf/weights/server/main). Use -DAULTRAI_BUILD_RUNTIME=ON "
-        "to try the full build.")
+    if(NOT AULTRAI_ENABLE_VULKAN)
+        message(STATUS
+            "aultrai: runtime excluded from ALL with AULTRAI_ENABLE_VULKAN=OFF "
+            "(aultrai_core can still be requested explicitly; it contains no "
+            "Vulkan sources and needs no shaders_spv.h).")
+    else()
+        message(STATUS
+            "aultrai: runtime targets excluded from ALL (non-Windows; LIN-003..006 "
+            "must port gguf/weights/server/main). Use -DAULTRAI_BUILD_RUNTIME=ON "
+            "to try the full build.")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
