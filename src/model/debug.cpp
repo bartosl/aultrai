@@ -386,7 +386,7 @@ void Engine::debug_compare(int32_t token) {    auto dump = [&](const char* tag) 
             for (int i = 0; i < n; i++) {
                 float v = half_to_float(as[i]);
                 if (!(v == v) || v > 3e38f || v < -3e38f) { if (bad < 0) bad = i; }
-                else if (fabs((double)v) > mx) mx = fabs((double)v);
+                else if (std::fabs((double)v) > mx) mx = std::fabs((double)v);
             }
             logi("[%s] asc    n=%d first_bad=%d max=%g", tag, n, bad, mx);
         }
@@ -526,7 +526,7 @@ void Engine::dump_act() {
         int nans = 0;
         for (uint32_t i = 0; i < r.n; i++) {
             float v = a[r.off + i];
-            if (isnan(v)) { nans++; continue; }
+            if (std::isnan(v)) { nans++; continue; }
             mn = std::min(mn, v);
             mx = std::max(mx, v);
         }
