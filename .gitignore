@@ -61,3 +61,5 @@ dist/
 models/
 .agents/
 .agens/
+# inkling debug dumps
+tests/inkling/*_out/
