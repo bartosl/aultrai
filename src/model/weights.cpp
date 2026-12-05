@@ -460,6 +460,8 @@ void Engine::alloc_buffers() {
         push(act_off_.SAVE, (uint64_t)M * E);
         push(act_off_.AOUT, (uint64_t)M * E);
         push(act_off_.FOUT, (uint64_t)M * E);
+        if (getenv("AULTRAI_INK_LOOP_DUMP"))
+            push(act_off_.LOOP_DBG, 6ull * 16ull * (uint64_t)E + 2ull * (uint64_t)E);
         logi("[act] inkling KRAW %u VRAW %u KCONV %u VCONV %u REL %u SINK %u TAU %u | "
              "NIN %u CTRL %u MIX %u MIX_CUR %u BNK %u MSGB %u MSG %u BIAS %u | "
              "SAVE %u AOUT %u FOUT %u SC_STATE %u total %u",

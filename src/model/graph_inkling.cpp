@@ -236,10 +236,18 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
 
     // One layer visit: the physical layer supplies shared weights, `slot` selects
     // the per-visit KV/conv state, and `visit_idx` selects the trace row.
-    auto emit_layer = [&](int phys, uint32_t slot, int visit_idx, bool has_msg) {
+    const uint32_t loop_combo = 16u * (uint32_t)E;
+    auto loop_slot = [&](int phys) -> int {
+        if (phys == loop_start) return 0;
+        if (phys == loop_start + 5) return 1;
+        if (phys == loop_end - 1) return 2;
+        return -1;
+    };
+    auto emit_layer = [&](int phys, uint32_t slot, int visit_idx, int pass) {
         Layer& L = layers_[(size_t)phys];
         const bool full = !L.sliding;
         const bool block_start = (phys % loop_block) == 0;
+        const bool has_msg = pass > 0;
         const uint32_t state = act_off_.SC_STATE + slot * 3u * sconv;
 
         // Cross-pass message for this core visit: mix(previous-pass bank + output).
@@ -383,6 +391,8 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
                0u, 1.0f / 2.2360679775f);
 
         if (block_start) {
+            if (act_off_.LOOP_DBG && phys == loop_start + loop_block)
+                copyf(act_off_.SAVE, act_off_.LOOP_DBG + 6u * loop_combo, (uint32_t)E);
             rms(act_off_.SAVE, act_off_.BNK + (uint32_t)nblocks * (uint32_t)E, ones,
                 (uint32_t)E, 1, 0);
             nblocks++;
@@ -455,26 +465,35 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
             pc.u[2] = (uint32_t)E;
             dispatch(p_trace_x_, ((uint32_t)E + 255) / 256, pc, "inkling trace x");
         }
+        if (pass > 0 && act_off_.LOOP_DBG) {
+            const int s = loop_slot(phys);
+            if (s >= 0) {
+                const uint32_t combo =
+                    act_off_.LOOP_DBG + (uint32_t)((pass - 1) * 3 + s) * loop_combo;
+                copyf(act_off_.MSG, combo, 4u * (uint32_t)E);
+                copyf(act_off_.CTRL, combo + 6u * (uint32_t)E, 4u * (uint32_t)E);
+            }
+        }
     };
 
     // Partial debug graphs keep the pass-0 layer order; the full graph runs the
     // real schedule: prelude once, core x passes, tail once.
     if (n < cfg.n_layers) {
         for (int il = 0; il < loop_start && il < n; ++il) {
-            emit_layer(il, (uint32_t)il, visit, false);
+            emit_layer(il, (uint32_t)il, visit, 0);
             visit++;
         }
         for (int ip = loop_start; ip < loop_end && visit < n; ++ip) {
-            emit_layer(ip, (uint32_t)ip, visit, false);
+            emit_layer(ip, (uint32_t)ip, visit, 0);
             visit++;
         }
         for (int il = loop_end; il < cfg.n_layers && visit < n; ++il) {
-            emit_layer(il, (uint32_t)il, visit, false);
+            emit_layer(il, (uint32_t)il, visit, 0);
             visit++;
         }
     } else {
         for (int il = 0; il < loop_start; ++il) {
-            emit_layer(il, (uint32_t)il, visit, false);
+            emit_layer(il, (uint32_t)il, visit, 0);
             visit++;
         }
         // Every pass restarts from the prelude output; keep a copy in BNK row 4
@@ -492,6 +511,17 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
                 if (nb_msg >= 1)
                     copyf(act_off_.BNK + (uint32_t)bank_src * (uint32_t)E, act_off_.MSGB,
                           (uint32_t)E);
+                if (act_off_.LOOP_DBG) {
+                    const uint32_t raw_bank = act_off_.LOOP_DBG + 6u * loop_combo;
+                    const uint32_t raw_out = raw_bank + (uint32_t)E;
+                    copyf(act_off_.X, raw_out, (uint32_t)E);
+                    for (int j = 0; j < 3; ++j) {
+                        const uint32_t combo =
+                            act_off_.LOOP_DBG + (uint32_t)((pass - 1) * 3 + j) * loop_combo;
+                        copyf(raw_out, combo + 4u * (uint32_t)E, (uint32_t)E);
+                        copyf(raw_bank, combo + 5u * (uint32_t)E, (uint32_t)E);
+                    }
+                }
                 rms(act_off_.X, act_off_.MSGB_OUT, ones, (uint32_t)E, 1, 0);
                 copyf(act_off_.BNK + 4u * (uint32_t)E, act_off_.X, (uint32_t)E);
                 nblocks = prelude_blocks;
@@ -501,12 +531,12 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
                                           ? (uint32_t)ip
                                           : (uint32_t)(cfg.n_layers + (pass - 1) * loop_core +
                                                        (ip - loop_start));
-                emit_layer(ip, slot, visit, pass > 0);
+                emit_layer(ip, slot, visit, pass);
                 visit++;
             }
         }
         for (int il = loop_end; il < cfg.n_layers; ++il) {
-            emit_layer(il, (uint32_t)il, visit, false);
+            emit_layer(il, (uint32_t)il, visit, 0);
             visit++;
         }
     }
@@ -602,5 +632,6 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
 }
 
 } // namespace aul
+
 
 

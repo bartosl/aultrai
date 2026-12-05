@@ -418,5 +418,43 @@ int cmd_logits(Engine& engine, const std::string& text, int n_predict, bool no_t
     return 0;
 }
 
+// Teacher-forced step logits for the full-model parity gate. `prompt_n` is the
+// number of leading ids that form the prompt; the first dump is the logits
+// after the last prompt token (step 0), then one dump per id after it.
+int cmd_logits_ids(Engine& engine, const std::vector<int32_t>& ids, int prompt_n,
+                   const std::string& out_dir, const std::function<void()>& finish) {
+    if (ids.empty() || prompt_n <= 0 || prompt_n > (int)ids.size()) {
+        fprintf(stderr, "logits-ids: need ids and 0 < prompt_n <= count\n");
+        finish();
+        return 2;
+    }
+    engine.reset();
+    int step = 0;
+    for (int i = 0; i < (int)ids.size(); i++) {
+        const bool need = (i + 1 >= prompt_n);
+        engine.ingest(ids[(size_t)i], need);
+        if (!need) continue;
+        printf("step %d pos %d:", step, i + 1);
+        print_top_logits(engine, engine.tok, 10);
+        if (!out_dir.empty()) {
+            char path[1200];
+            snprintf(path, sizeof(path), "%s\\step_%02d.f32", out_dir.c_str(), step);
+            FILE* f = fopen(path, "wb");
+            if (!f) {
+                fprintf(stderr, "logits-ids: cannot write %s\n", path);
+                finish();
+                return 2;
+            }
+            fwrite(engine.logits(), 4, (size_t)engine.n_vocab(), f);
+            fclose(f);
+        }
+        step++;
+    }
+    fprintf(stderr, "[logits-ids] %d steps -> %s\n", step,
+            out_dir.empty() ? "(stdout only)" : out_dir.c_str());
+    finish();
+    return 0;
+}
+
 } // namespace cli
 } // namespace aul

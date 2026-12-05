@@ -141,6 +141,8 @@ public:
     GenStats stats;
     void dump_act();
     void dump_x(const std::string& path);
+    // INK-060 pass-1/2 stage dump: write <dir>/loop_p{pass}_l{layer}_*.f32.
+    void dump_loop(const std::string& dir);
     void selftest();
     void selftest_embed();
     void selftest_head();
@@ -527,6 +529,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t NIN = 0, CTRL = 0, MIX = 0, MIX_CUR = 0, BNK = 0, MSGB = 0, MSGB_OUT = 0;
         uint32_t MSG = 0, BIAS = 0, SAVE = 0, AOUT = 0, FOUT = 0;
         uint32_t TRACE = 0; // optional per-layer residual trace (AULTRAI_X_TRACE)
+        uint32_t LOOP_DBG = 0; // optional pass-1/2 stage arena (AULTRAI_INK_LOOP_DUMP)
         uint32_t total = 0;
     } act_off_;
     bool native_q4k_ = false;

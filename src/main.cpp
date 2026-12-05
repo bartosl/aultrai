@@ -36,6 +36,9 @@ int real_main(int argc, char** argv) {
     bool opt_open = false;
     std::string dump_x_path;
     std::string logits_bin; // --logits-bin: dump the full logits vector as f32
+    std::string logits_dir; // --logits-dir: teacher-forced per-step logits
+    std::vector<int32_t> logits_ids;
+    int logits_prompt = -1;
 
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -85,6 +88,19 @@ int real_main(int argc, char** argv) {
         else if (a == "--prefill-logits") { cmd = "prefill-logits"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--logits-raw") { cmd = "logits-raw"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--logits-bin") { logits_bin = argv[++i]; }
+        else if (a == "--logits-ids" && i + 1 < argc) {
+            cmd = "logitsids";
+            std::string s = argv[++i];
+            size_t p = 0;
+            while (p < s.size()) {
+                size_t q = s.find(',', p);
+                if (q == std::string::npos) q = s.size();
+                if (q > p) logits_ids.push_back((int32_t)strtol(s.substr(p, q - p).c_str(), nullptr, 10));
+                p = q + 1;
+            }
+        }
+        else if (a == "--logits-prompt" && i + 1 < argc) logits_prompt = atoi(argv[++i]);
+        else if (a == "--logits-dir" && i + 1 < argc) logits_dir = argv[++i];
         else if (a == "--dump-stored") { cmd = "dumpstored"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "-n" && i + 1 < argc) n_predict = atoi(argv[++i]);
         else if (a == "--temp" && i + 1 < argc) temp = (float)atof(argv[++i]);
@@ -620,6 +636,8 @@ int real_main(int argc, char** argv) {
             return cli::cmd_mtptest(engine, text, n_predict, no_think, finish);
         } else if (cmd == "prefill-logits") {
             return cli::cmd_prefill_logits(engine, text, logits_bin, finish);
+        } else if (cmd == "logitsids") {
+            return cli::cmd_logits_ids(engine, logits_ids, logits_prompt, logits_dir, finish);
         } else if (cmd == "logits" || cmd == "logits-raw") {
             return cli::cmd_logits(engine, text, n_predict, no_think, logits_bin,
                                    cmd == "logits", finish);
