@@ -1,5 +1,5 @@
 #include "gguf.h"
-#include <windows.h>
+#include "platform.h"
 #include <functional>
 
 namespace aul {
@@ -125,17 +125,24 @@ const GGUFTensor* GGUF::add_row_alias(const std::string& src, const std::string&
 GGUF::~GGUF() { close(); }
 
 void GGUF::close() {
-    if (map_) { UnmapViewOfFile(map_); map_ = nullptr; }
-    if (file_contents_) { free(file_contents_); file_contents_ = nullptr; }
-    if (file_ != nullptr && file_ != INVALID_HANDLE_VALUE) { CloseHandle(file_); file_ = nullptr; }
+    // map_ owns a heap-allocated plat::MappedFile (gguf.h keeps an opaque void*
+    // so the public header stays platform-neutral). unmap_file() closes the fd
+    // or HANDLE and frees a POSIX reservation / Windows view; delete frees the
+    // small descriptor. idempotent.
+    if (map_) {
+        plat::MappedFile* mf = static_cast<plat::MappedFile*>(map_);
+        plat::unmap_file(*mf);
+        delete mf;
+        map_ = nullptr;
+    }
+    file_contents_ = nullptr; // file data is owned by plat::map_file now
+    file_ = nullptr;
     data_ = nullptr;
 }
 
 void GGUF::release_data() {
-    if (map_) { UnmapViewOfFile(map_); map_ = nullptr; }
-    if (file_contents_) { free(file_contents_); file_contents_ = nullptr; }
-    if (file_ != nullptr && file_ != INVALID_HANDLE_VALUE) { CloseHandle(file_); file_ = nullptr; }
-    data_ = nullptr;
+    // Metadata (kv/tensors) stays usable; only the mapping is dropped.
+    close();
 }
 
 namespace {
@@ -145,7 +152,8 @@ struct Reader {
     size_t off = 0;
 
     void need(size_t n) {
-        if (off + n > size) fail("GGUF: truncated file (need %zu at %zu, size %zu)", n, off, size);
+        if (off > size || n > size - off)
+            fail("GGUF: truncated file (need %zu at %zu, size %zu)", n, off, size);
     }
     template <typename T>
     T rd() {
@@ -167,37 +175,47 @@ struct Reader {
 
 void GGUF::open(const std::string& path_in, bool quiet) {
     this->path = path_in;
-    // widen path (UTF-8 -> UTF-16)
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path_in.c_str(), -1, nullptr, 0);
-    std::wstring wpath((size_t)wlen, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path_in.c_str(), -1, wpath.data(), wlen);
+    close(); // drop any previous mapping (idempotent)
+    kv.clear();
+    tensors.clear();
+    index_.clear();
+    version = 0;
+    alignment = 32;
+    file_size = 0;
+    data_offset = 0;
 
-    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
+    // Read-only whole-file map through the platform layer: mmap on POSIX/
+    // Windows, with plat::map_file's aligned pread/ReadFile fallback built in.
+    plat::MappedFile mapped;
+    std::string err;
+    if (!plat::map_file(path_in, 0, 0, 0, false, false, mapped, err)) {
         if (quiet) throw std::runtime_error("cannot open model file");
-        fail("Cannot open model file: %s", path_in.c_str());
+        fail("Cannot open model file: %s (%s)", path_in.c_str(), err.c_str());
     }
-    LARGE_INTEGER fsz;
-    GetFileSizeEx(h, &fsz);
-    file_size = (uint64_t)fsz.QuadPart;
-    file_ = h;
+    // Unmap on any throw before ownership moves into map_.
+    struct UnmapGuard {
+        plat::MappedFile* m;
+        ~UnmapGuard() {
+            if (m) plat::unmap_file(*m);
+        }
+    } guard{&mapped};
 
-    HANDLE m = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (m) {
-        void* view = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
-        CloseHandle(m);
-        if (view) map_ = view;
+    // Size and mtime come from the platform layer (UTF-8 paths on Windows).
+    // GGUF does not cache on mtime; LIN-004 uses it for the weight cache.
+    uint64_t stat_size = 0, stat_mtime = 0;
+    if (!plat::file_size(path_in, stat_size) || !plat::file_mtime_ns(path_in, stat_mtime)) {
+        if (quiet) throw std::runtime_error("cannot stat model file");
+        fail("Cannot stat model file: %s", path_in.c_str());
     }
-    if (!map_) {
-        // fallback: read whole file
-        file_contents_ = malloc((size_t)file_size);
-        if (!file_contents_) fail("Out of memory reading model");
-        DWORD got = 0;
-        ReadFile(h, file_contents_, (DWORD)file_size, &got, nullptr);
-        map_ = nullptr;
-    }
-    data_ = map_ ? (const uint8_t*)map_ : (const uint8_t*)file_contents_;
+    (void)stat_mtime;
+    file_size = mapped.size ? mapped.size : stat_size; // mapping snapshot wins
+    if (file_size == 0) fail("GGUF: empty file: %s", path_in.c_str());
+    if (file_size > (uint64_t)SIZE_MAX) fail("GGUF: file too large for this build");
+
+    map_ = new plat::MappedFile(mapped);
+    guard.m = nullptr; // ownership moved to map_/close()
+    data_ = static_cast<plat::MappedFile*>(map_)->data;
+    if (!data_) fail("GGUF: file mapping returned no data: %s", path_in.c_str());
 
     Reader r{data_, (size_t)file_size};
     uint32_t magic = r.rd<uint32_t>();
