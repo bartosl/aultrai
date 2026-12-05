@@ -234,7 +234,7 @@ How it works:
    Evicted pages are read back from disk on the next use.
 
 Trade-off: the first pass and every cache miss are slower, but the model runs.
-Details and tunables: [docs/BIG_MODELS.md](docs/BIG_MODELS.md).
+The packed cache is reused on later starts; deleting it forces a rebuild.
 
 ---
 
@@ -275,7 +275,7 @@ tests\vk\build_vk.bat && build\vk\vk_main.exe
 ```
 
 The Vk harness runs GEMM/attention/SSM/elementwise cases with its own tiny
-Vulkan context. See [docs/TESTING.md](docs/TESTING.md).
+Vulkan context.
 
 ---
 
@@ -301,7 +301,7 @@ src/server/     HTTP server, OpenAI routes, web UI bundle
 tests/vk/       Vulkan test harness
 web/            web chat UI sources
 tools/          build helpers (SPIR-V embed, web UI bundle)
-docs/           kernel ABI, adding architectures, big models, testing
+docs/           web UI screenshot (README)
 ```
 
 ## Roadmap
