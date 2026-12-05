@@ -3,20 +3,20 @@
 
 Two independent checks per prompt:
 
-1. Teacher-forced per-step logits (the gate). The engine ingests the reference
-   prompt + the first n-1 reference tokens and dumps the full logits after each
-   step. Every step must satisfy the documented q8 contract:
-       max |delta logprob| over the reference top-10 <= TOL
+1. Teacher-forced per-step logits (the gate), approved M1 contract:
+       |delta logprob| at the reference CHOSEN token <= TOL (0.6)
        the reference chosen id is in the engine top-10
+       teacher-forced argmax agreement >= MIN_ARGMAX (14/16)
+   The max over the reference top-10 tail is printed as a diagnostic only.
    This is valid even when the greedy branch diverges because the context is
    always the reference prefix.
 
-2. Greedy generation report (diagnostic). Runs the real greedy trajectory and
-   lists *every* step where the generated id differs from the reference. No
-   resync/skip logic is applied.
+2. Greedy generation report (diagnostic only). Runs the real greedy trajectory
+   and lists *every* step where the generated id differs from the reference.
+   No resync/skip logic is applied and it does not gate.
 
-PASS requires check 1 to hold at every step for P1-P3; the generated-id report
-is printed but does not mask a failing per-step logit.
+PASS requires check 1 for P1-P3; the generated-id report never masks a failing
+chosen-token logit.
 
 Reference: tests/reference/inkling/greedy-prompts.json + logits/P*.json
 (per-step chosen id and top-10 logprobs from the pinned llama.cpp run).
@@ -33,7 +33,9 @@ import subprocess
 import sys
 import tempfile
 
-TOL = 1.0
+TOL = 0.6
+MIN_ARGMAX = 14
+TOPK = 10
 
 
 def load_logits(path):
@@ -131,42 +133,58 @@ def main():
 
             gate_ok = tok_ok
             exact_argmax = 0
-            max_delta_all = 0.0
-            print("%s: teacher-forced per-step gate (tol %.3g)" % (pid, a.tol))
+            max_chosen = 0.0
+            max_tail = 0.0
+            step_bad = []
+            print("%s: teacher-forced per-step gate (chosen |dlogprob| <= %.3g, "
+                  "rank <= %d, argmax >= %d/%d)" %
+                  (pid, a.tol, TOPK, MIN_ARGMAX, a.n))
             for step, ref in enumerate(steps):
                 path = os.path.join(out_dir, "step_%02d.f32" % step)
                 if not os.path.exists(path):
                     print("  step %2d: MISSING engine logits -> FAIL" % step)
                     gate_ok = False
+                    step_bad.append(step)
                     continue
                 lg = load_logits(path)
                 lp = logprobs(lg)
-                eng_top = topk_ids(lg, 10)
+                eng_top = topk_ids(lg, TOPK)
                 ref_chosen = int(ref["chosen"]["id"])
-                ref_top = [(int(t["id"]), float(t["logprob"])) for t in ref["top"][:10]]
+                ref_top = [(int(t["id"]), float(t["logprob"])) for t in ref["top"][:TOPK]]
                 ref_lp = dict(ref_top)
                 rank = 1 + sum(1 for v in lg if v > lg[ref_chosen])
-                delta = max(abs(lp[i] - ref_lp[i]) for i, _ in ref_top)
-                max_delta_all = max(max_delta_all, delta)
-                in_top10 = rank <= 10
+                chosen_delta = abs(lp[ref_chosen] - ref_lp[ref_chosen])
+                tail_delta = max(abs(lp[i] - ref_lp[i]) for i, _ in ref_top)
+                max_chosen = max(max_chosen, chosen_delta)
+                max_tail = max(max_tail, tail_delta)
+                in_top10 = rank <= TOPK
                 argmax_ok = eng_top[0] == ref_chosen
                 if argmax_ok:
                     exact_argmax += 1
-                step_ok = (delta <= a.tol) and in_top10
+                step_ok = (chosen_delta <= a.tol) and in_top10
                 gate_ok &= step_ok
                 if not step_ok or not argmax_ok:
+                    step_bad.append(step)
                     print("  step %2d %-4s argmax engine=%d ref=%d rank=%d "
-                          "max|dlogprob|=%.4f ref_margin=%.4f" %
+                          "chosen|dlogprob|=%.4f tail_max=%.4f ref_margin=%.4f" %
                           (step, "PASS" if step_ok else "FAIL", eng_top[0], ref_chosen,
-                           rank, delta, ref_top[0][1] - ref_lp.get(ref_chosen, ref_top[0][1])))
-            print("%s: per-step gate=%s exact_argmax=%d/%d max|dlogprob|=%.4f" %
-                  (pid, "PASS" if gate_ok else "FAIL", exact_argmax, a.n, max_delta_all))
+                           rank, chosen_delta, tail_delta,
+                           ref_top[0][1] - ref_lp.get(ref_chosen, ref_top[0][1])))
+            argmax_ok_all = exact_argmax >= MIN_ARGMAX
+            gate_ok &= argmax_ok_all
+            print("%s: per-step gate=%s exact_argmax=%d/%d (min %d) "
+                  "max chosen|dlogprob|=%.4f max tail|dlogprob|=%.4f (diagnostic)" %
+                  (pid, "PASS" if gate_ok else "FAIL", exact_argmax, a.n, MIN_ARGMAX,
+                   max_chosen, max_tail))
+            if not argmax_ok_all:
+                print("%s: argmax agreement %d/%d < %d -> FAIL" %
+                      (pid, exact_argmax, a.n, MIN_ARGMAX))
 
             ids_gen = gen_ids(a.engine, a.model, g["prompt"], a.n)
             diffs = [i for i in range(min(len(ids_gen), a.n)) if ids_gen[i] != ref_tokens[i]]
-            print("%s: generated ids: %s" % (pid, " ".join(str(x) for x in ids_gen)))
+            print("%s: generated ids (diagnostic): %s" % (pid, " ".join(str(x) for x in ids_gen)))
             if diffs:
-                print("%s: generated divergences at steps %s (all reported)" %
+                print("%s: generated divergences at steps %s (all reported, not gated)" %
                       (pid, ",".join(str(i) for i in diffs)))
                 for i in diffs[:8]:
                     print("  gen step %2d ref=%d engine=%d" %
