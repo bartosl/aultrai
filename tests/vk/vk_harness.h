@@ -7,8 +7,6 @@
 // barriers on); memory = allocated device bytes + process RSS.
 // See tests/vk/vk_main.cpp for the runner, tests/run_vk.ps1 for baselines.
 #pragma once
-#define NOMINMAX
-#include <windows.h>
 #include "vk/vk_ctx.h"
 #include "model/internal.h"
 #include <cmath>
