@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <chrono>
+#include <vector>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -454,6 +455,93 @@ bool open_url(const std::string& url) {
 
 // http_get() lives in platform_http.cpp (libcurl); keeping it out of this TU
 // keeps the HTTP link dependency separate from the core platform backend.
+
+namespace {
+int run_capture(const std::vector<std::string>& args, std::string& out) {
+    int fds[2];
+    if (::pipe(fds) != 0) return -1;
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        ::close(fds[0]);
+        ::dup2(fds[1], STDOUT_FILENO);
+        int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        ::close(fds[1]);
+        std::vector<char*> av;
+        av.reserve(args.size() + 1);
+        for (const auto& s : args) av.push_back(const_cast<char*>(s.c_str()));
+        av.push_back(nullptr);
+        ::execvp(av[0], av.data());
+        ::_exit(127); // exec failed (tool missing)
+    }
+    ::close(fds[1]);
+    char buf[4096];
+    ssize_t n = 0;
+    while ((n = ::read(fds[0], buf, sizeof(buf))) > 0) out.append(buf, (size_t)n);
+    ::close(fds[0]);
+    int st = 0;
+    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    if (!WIFEXITED(st)) return -1;
+    return WEXITSTATUS(st);
+}
+
+void trim_newlines(std::string& s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+}
+} // namespace
+
+bool pick_file(const std::string& title, const std::string& filter,
+               std::string& out, std::string& err) {
+    out.clear();
+    err.clear();
+    const char* display = std::getenv("DISPLAY");
+    const char* wayland = std::getenv("WAYLAND_DISPLAY");
+    if ((!display || !*display) && (!wayland || !*wayland)) {
+        err = "no display available for a native file dialog";
+        return false;
+    }
+    const std::string glob = filter.empty() ? "*.gguf" : filter;
+    const std::string desc = "GGUF | " + glob;
+
+    std::string captured;
+    int rc = run_capture({"zenity", "--file-selection", "--title", title,
+                          "--file-filter", desc},
+                         captured);
+    if (rc == 127) {
+        captured.clear();
+        rc = run_capture({"kdialog", "--title", title, "--getopenfilename", ".", glob},
+                         captured);
+    }
+    if (rc == 127) {
+        err = "no native file dialog available (install zenity or kdialog)";
+        return false;
+    }
+    if (rc != 0) {
+        err = "file selection cancelled or the dialog failed";
+        return false;
+    }
+    trim_newlines(captured);
+    if (captured.empty()) {
+        err = "file selection cancelled";
+        return false;
+    }
+    out = captured;
+    return true;
+}
+
+void maybe_offer_desktop_shortcut() {
+    // Desktop shortcuts are Windows-only (UI-002).
+}
 
 } // namespace aul::plat
 #endif // !defined(_WIN32)

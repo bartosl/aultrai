@@ -11,6 +11,7 @@
 #include "server/routes.h"
 #include "server/webui_html.h"
 #include "platform.h"
+#include "platform.h"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -119,6 +120,92 @@ static std::string serve_url(const ServeOptions& o) {
     return "http://" + host + ":" + std::to_string(o.port) + "/";
 }
 
+// ---- server-state file + reuse probe (UI-002) -----------------------------
+static std::string server_state_file() {
+    std::string base = plat::config_dir();
+    if (base.empty()) return "";
+    std::error_code ec;
+    fs::create_directories(fs::path(base), ec);
+    return (fs::path(base) / "server.json").string();
+}
+
+static void write_server_state(const std::string& host, int port, const std::string& url) {
+    std::string f = server_state_file();
+    if (f.empty()) return;
+    std::ofstream o(f, std::ios::binary | std::ios::trunc);
+    if (!o) return;
+    o << "host=" << host << "\n"
+      << "port=" << port << "\n"
+      << "url=" << url << "\n";
+}
+
+static std::string read_server_state_url() {
+    std::string f = server_state_file();
+    if (f.empty()) return "";
+    std::ifstream in(f, std::ios::binary);
+    std::string line, url;
+    while (std::getline(in, line)) {
+        if (line.rfind("url=", 0) == 0) {
+            url = line.substr(4);
+            while (!url.empty() && (url.back() == '\r' || url.back() == ' ')) url.pop_back();
+        }
+    }
+    return url;
+}
+
+static void clear_server_state() {
+    std::string f = server_state_file();
+    if (f.empty()) return;
+    std::error_code ec;
+    fs::remove(f, ec);
+}
+
+static bool is_aultrai_health(const std::string& body) {
+    // Aultrai's /health is {"ok":true,"model":"..."}; a random 200 is not ours.
+    return body.find("\"ok\":true") != std::string::npos &&
+           body.find("\"model\"") != std::string::npos;
+}
+
+static bool split_http_url(const std::string& url, std::string& host, int& port) {
+    if (url.rfind("http://", 0) != 0) return false;
+    std::string rest = url.substr(7);
+    size_t slash = rest.find('/');
+    if (slash != std::string::npos) rest.resize(slash);
+    if (rest.empty()) return false;
+    if (rest.front() == '[') {
+        size_t rb = rest.find(']');
+        if (rb == std::string::npos) return false;
+        host = rest.substr(1, rb - 1);
+        port = (rb + 1 < rest.size() && rest[rb + 1] == ':') ? std::atoi(rest.c_str() + rb + 2) : 80;
+    } else {
+        size_t colon = rest.rfind(':');
+        if (colon != std::string::npos) {
+            host = rest.substr(0, colon);
+            port = std::atoi(rest.c_str() + colon + 1);
+        } else {
+            host = rest;
+            port = 80;
+        }
+    }
+    return !host.empty() && port > 0 && port <= 65535;
+}
+
+static bool probe_aultrai_health(const std::string& host, int port) {
+    httplib::Client probe(host, port);
+    probe.set_connection_timeout(0, 400000); // 400 ms: local scan only
+    probe.set_read_timeout(0, 400000);
+    auto r = probe.Get("/health");
+    return r && r->status == 200 && is_aultrai_health(r->body);
+}
+
+static bool probe_aultrai_url(const std::string& url) {
+    std::string host;
+    int port = 0;
+    if (!split_http_url(url, host, port)) return false;
+    return probe_aultrai_health(host, port);
+}
+
+
 static std::string ext_version(const std::string& dir) {
     if (dir.empty()) return "";
     JV j;
@@ -144,66 +231,74 @@ int serve(const ServeOptions& opt_in) {
     app.opt = opt_in;
     app.models_dir_set(opt_in.models_dir);
 
-    const std::string url = serve_url(opt_in);
-    // Double-clicking the exe while the server is already up should just show
-    // the running UI instead of loading a second copy of the model.
+    // Double-clicking the exe while Aultrai is already up should just show the
+    // running UI instead of loading a second copy. Only trust a /health body
+    // that matches Aultrai's signature; stale state files are ignored.
     if (opt_in.open_browser) {
-        std::string host = (opt_in.host == "0.0.0.0" || opt_in.host == "::") ? "127.0.0.1" : opt_in.host;
-        httplib::Client probe(host, opt_in.port);
-        probe.set_connection_timeout(1, 0);
-        probe.set_read_timeout(1, 0);
-        auto r = probe.Get("/health");
-        if (r && r->status == 200) {
-            logi("[serve] already running at %s - opening it", url.c_str());
-            open_in_browser(url);
+        std::string saved = read_server_state_url();
+        if (!saved.empty() && probe_aultrai_url(saved)) {
+            logi("[serve] already running at %s - opening it", saved.c_str());
+            open_in_browser(saved);
+            return 0;
+        }
+        for (int p = 8080; p <= 8099; ++p) {
+            if (!probe_aultrai_health("127.0.0.1", p)) continue;
+            std::string found = "http://127.0.0.1:" + std::to_string(p) + "/";
+            logi("[serve] found running Aultrai at %s - opening it", found.c_str());
+            open_in_browser(found);
             return 0;
         }
     }
 
     // pick the model: explicit path, else the last one used, else the best
-    // supported model in models/
-    std::string path = opt_in.model;
-    if (path.empty()) {
-        std::string last = read_last_model();
-        std::error_code lec;
-        if (!last.empty() && fs::exists(last, lec)) {
-            path = last;
-            logi("[serve] using last model: %s", path.c_str());
-        }
-    }
-    if (path.empty()) {
-        auto models = list_models(app.models_dir);
-        double best = -1;
-        for (auto& m : models) {
-            if (!m.supported) continue;
-            if (m.gb > best) {
-                best = m.gb;
-                path = m.path;
+    // supported model in models/. With defer_load (no-arg desktop start) the
+    // server must come up immediately and the UI picker loads one later.
+    if (opt_in.defer_load) {
+        logi("[serve] model load deferred: choose a model in the web UI");
+    } else {
+        std::string path = opt_in.model;
+        if (path.empty()) {
+            std::string last = read_last_model();
+            std::error_code lec;
+            if (!last.empty() && fs::exists(last, lec)) {
+                path = last;
+                logi("[serve] using last model: %s", path.c_str());
             }
         }
         if (path.empty()) {
-            logi("[serve] no supported model found in '%s'", app.models_dir.c_str());
-            for (auto& m : models)
-                logi("[serve]   %s: %s", m.name.c_str(), m.supported ? "ok" : m.reason.c_str());
-            fail("no supported GGUF model found");
+            auto models = list_models(app.models_dir);
+            double best = -1;
+            for (auto& m : models) {
+                if (!m.supported) continue;
+                if (m.gb > best) {
+                    best = m.gb;
+                    path = m.path;
+                }
+            }
+            if (path.empty()) {
+                logi("[serve] no supported model found in '%s'", app.models_dir.c_str());
+                for (auto& m : models)
+                    logi("[serve]   %s: %s", m.name.c_str(), m.supported ? "ok" : m.reason.c_str());
+                fail("no supported GGUF model found");
+            }
         }
-    }
-    std::string err;
-    if (!app.load(path, &err)) fail("cannot load model '%s': %s", path.c_str(), err.c_str());
-    write_last_model(path);
+        std::string err;
+        if (!app.load(path, &err)) fail("cannot load model '%s': %s", path.c_str(), err.c_str());
+        write_last_model(path);
 
-    // If the default models/ folder is empty, aim the picker at the folder the
-    // running model came from so the UI immediately shows its siblings.
-    if (app.models_dir_get() == "models" && list_models("models").empty()) {
-        std::error_code pec;
-        auto parent = fs::path(path).parent_path();
-        if (!parent.empty() && fs::is_directory(parent, pec)) app.models_dir_set(parent.string());
-    }
-    {
-        std::lock_guard<std::mutex> lk(app.load_mu);
-        app.load_current = app.model_name;
-        app.load_path = app.model_path;
-        app.load_ctx = app.opt.ctx;
+        // If the default models/ folder is empty, aim the picker at the folder the
+        // running model came from so the UI immediately shows its siblings.
+        if (app.models_dir_get() == "models" && list_models("models").empty()) {
+            std::error_code pec;
+            auto parent = fs::path(path).parent_path();
+            if (!parent.empty() && fs::is_directory(parent, pec)) app.models_dir_set(parent.string());
+        }
+        {
+            std::lock_guard<std::mutex> lk(app.load_mu);
+            app.load_current = app.model_name;
+            app.load_path = app.model_path;
+            app.load_ctx = app.opt.ctx;
+        }
     }
 
     httplib::Server svr;
@@ -387,6 +482,19 @@ int serve(const ServeOptions& opt_in) {
         res.set_content("{\"ok\":true}", "application/json");
     });
 
+    // Native file picker on the engine PC (first-run "Open model file...").
+    // Returns the chosen path; the UI then POSTs it to /api/load.
+    svr.Post("/api/pick-model", [](const httplib::Request&, httplib::Response& res) {
+        std::string path, err;
+        if (!plat::pick_file("Open GGUF model", "*.gguf", path, err)) {
+            res.status = 409;
+            res.set_content("{\"ok\":false,\"error\":" + jstr(err) + "}", "application/json");
+            return;
+        }
+        res.set_header("Cache-Control", "no-cache");
+        res.set_content("{\"ok\":true,\"path\":" + jstr(path) + "}", "application/json");
+    });
+
     svr.Post("/api/load", [&app](const httplib::Request& req, httplib::Response& res) {
         JV j;
         std::string name;
@@ -472,10 +580,6 @@ int serve(const ServeOptions& opt_in) {
         res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     });
 
-    svr.Get("/health", [](const httplib::Request&, httplib::Response& res) {
-        res.set_content("{\"status\":\"ok\"}", "application/json");
-    });
-
     // LM Studio-style model discovery: every GGUF in models/ (not just the one
     // currently loaded), so OpenCode/other OpenAI clients can offer the whole
     // list. The loaded model is returned first; `loaded` tells the client which
@@ -494,9 +598,32 @@ int serve(const ServeOptions& opt_in) {
     svr.Post("/v1/completions", [&app](const httplib::Request& req, httplib::Response& res) { route_v1_completions(app, req, res); });
 
     logi("[serve] prefill_chunk=%d ctx=%d", app.opt.prefill_chunk, app.opt.ctx);
-    logi("[tok] xml_tools=%d qwen35moe=%d", (int)app.engine->tok.xml_tools,
-         (int)app.engine->tok.qwen35moe);
-    logi("[serve] %s  (model: %s)", url.c_str(), app.model_name.c_str());
+    if (app.engine) {
+        logi("[tok] xml_tools=%d qwen35moe=%d", (int)app.engine->tok.xml_tools,
+             (int)app.engine->tok.qwen35moe);
+    }
+
+    // Nearest free port: requested/default first, then upward to 8100. Probe
+    // with a throwaway server because httplib decommissions a failed instance.
+    const int first_port = opt_in.port > 0 ? opt_in.port : 8080;
+    const int last_port = first_port <= 8100 ? 8100 : first_port;
+    int chosen_port = 0;
+    for (int p = first_port; p <= last_port; ++p) {
+        httplib::Server probe;
+        if (probe.bind_to_port(opt_in.host.c_str(), p)) {
+            probe.stop();
+            chosen_port = p;
+            break;
+        }
+    }
+    if (chosen_port == 0)
+        fail("cannot bind %s in port range %d-%d", opt_in.host.c_str(), first_port, last_port);
+    app.opt.port = chosen_port;
+    const std::string url = serve_url(app.opt);
+    write_server_state(opt_in.host, chosen_port, url);
+
+    logi("[serve] %s  (model: %s)", url.c_str(),
+         app.model_name.empty() ? "none - pick one in the UI" : app.model_name.c_str());
     if (opt_in.open_browser) {
         logi("[serve] opening %s", url.c_str());
         std::thread([url] {
@@ -504,14 +631,11 @@ int serve(const ServeOptions& opt_in) {
             open_in_browser(url);
         }).detach();
     }
-    if (!svr.listen(opt_in.host.c_str(), opt_in.port)) {
-        if (opt_in.open_browser) {
-            logi("[serve] port busy - opening the running UI at %s", url.c_str());
-            open_in_browser(url);
-            return 0;
-        }
-        fail("cannot listen on %s:%d", opt_in.host.c_str(), opt_in.port);
+    if (!svr.listen(opt_in.host.c_str(), chosen_port)) {
+        clear_server_state();
+        fail("cannot listen on %s:%d", opt_in.host.c_str(), chosen_port);
     }
+    clear_server_state();
     {
         std::lock_guard<std::timed_mutex> lk(app.eng);
         if (app.engine) app.engine->shutdown();

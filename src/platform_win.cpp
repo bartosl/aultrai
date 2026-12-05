@@ -10,8 +10,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <commdlg.h>
+#include <objbase.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include <shlguid.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <winhttp.h>
 
 #include "platform.h"
@@ -21,6 +26,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <malloc.h>
 #include <string>
 #include <thread>
@@ -494,6 +501,115 @@ bool open_url(const std::string& url) {
     std::wstring wurl = widen(url);
     HINSTANCE r = ::ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return (INT_PTR)r > 32;
+}
+
+bool pick_file(const std::string& title, const std::string& filter,
+               std::string& out, std::string& err) {
+    out.clear();
+    err.clear();
+    std::wstring wtitle = widen(title);
+    std::wstring wglob = widen(filter.empty() ? "*.gguf" : filter);
+    std::wstring wfilter;
+    wfilter += L"GGUF (";
+    wfilter += wglob;
+    wfilter += L")";
+    wfilter.push_back(L'\0');
+    wfilter += wglob;
+    wfilter.push_back(L'\0');
+    wfilter += L"All files (*.*)";
+    wfilter.push_back(L'\0');
+    wfilter += L"*.*";
+    wfilter.push_back(L'\0');
+    wfilter.push_back(L'\0');
+
+    wchar_t file[32768]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = wfilter.c_str();
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+    ofn.lpstrTitle = wtitle.empty() ? nullptr : wtitle.c_str();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!::GetOpenFileNameW(&ofn)) {
+        DWORD e = ::CommDlgExtendedError();
+        if (e == 0) {
+            err = "file selection cancelled";
+        } else {
+            err = "file dialog error " + std::to_string((unsigned long)e);
+        }
+        return false;
+    }
+    out = narrow(file);
+    if (out.empty()) {
+        err = "file selection cancelled";
+        return false;
+    }
+    return true;
+}
+
+void maybe_offer_desktop_shortcut() {
+    // Windows first-run only (called from the no-command/main path in main.cpp).
+    if (const char* skip = std::getenv("AULTRAI_NO_SHORTCUT_PROMPT"); skip && *skip) return;
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path cfg = fs::path(widen(config_dir()));
+    fs::create_directories(cfg, ec);
+    fs::path marker = cfg / "shortcut_asked";
+    if (fs::exists(marker, ec)) return;
+
+    std::wstring desktop;
+    if (const char* d = std::getenv("AULTRAI_SHORTCUT_DESKTOP_DIR"); d && *d) {
+        desktop = widen(d);
+    } else {
+        PWSTR p = nullptr;
+        if (FAILED(::SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &p))) return;
+        desktop = p;
+        ::CoTaskMemFree(p);
+    }
+    if (desktop.empty()) return;
+
+    std::wstring lnk = desktop;
+    if (lnk.back() != L'\\' && lnk.back() != L'/') lnk += L'\\';
+    lnk += L"Aultrai Engine.lnk";
+    if (fs::exists(fs::path(lnk), ec)) return; // already there - never nag
+
+    bool yes = false;
+    if (const char* a = std::getenv("AULTRAI_SHORTCUT_ANSWER"); a && *a) {
+        yes = std::strcmp(a, "yes") == 0 || std::strcmp(a, "1") == 0;
+    } else {
+        int r = ::MessageBoxW(nullptr, L"Create a desktop shortcut for Aultrai Engine?",
+                              L"Aultrai Engine",
+                              MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND);
+        yes = (r == IDYES);
+    }
+
+    if (yes) {
+        HRESULT hr_init = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        bool did_init = SUCCEEDED(hr_init);
+        IShellLinkW* link = nullptr;
+        HRESULT hr = ::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_IShellLinkW, (void**)&link);
+        if (SUCCEEDED(hr) && link) {
+            std::wstring exe = widen(exe_path());
+            std::wstring dir = widen(exe_dir());
+            link->SetPath(exe.c_str());
+            link->SetArguments(L"");
+            link->SetWorkingDirectory(dir.c_str());
+            link->SetIconLocation(exe.c_str(), 0);
+            link->SetDescription(L"Aultrai Engine");
+            IPersistFile* pf = nullptr;
+            if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void**)&pf)) && pf) {
+                pf->Save(lnk.c_str(), TRUE);
+                pf->Release();
+            }
+            link->Release();
+        }
+        if (did_init) ::CoUninitialize();
+    }
+
+    std::ofstream m(marker, std::ios::binary);
+    if (m) m << "1\n"; // asked once; do not nag even if the user said No
 }
 
 std::string http_get(const std::string& raw_url, size_t max_bytes) {

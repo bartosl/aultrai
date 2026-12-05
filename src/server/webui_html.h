@@ -252,6 +252,11 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .chip.clickable:hover{filter:brightness(1.06)}
 .wide-btn{width:100%;margin:-2px 0 12px;border:1px solid var(--line-2);border-radius:11px;padding:10px 12px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
 .wide-btn:hover{border-color:var(--accent);color:var(--accent)}
+.pick-btn{width:100%;border:0;border-radius:12px;padding:13px 16px;margin:4px 0 6px;background:var(--accent);color:#fff;font-weight:700;font-size:14px;cursor:pointer}
+.pick-btn:hover{filter:brightness(1.05)}
+.pick-btn:disabled{opacity:.55;cursor:default}
+.adv-link{display:inline-block;margin:10px 0 4px;padding:0;border:0;background:none;color:var(--muted);font-size:12px;text-decoration:underline;cursor:pointer}
+.adv-link:hover{color:var(--accent)}
 .sheet.wide{width:min(860px,96vw);max-height:92vh;overflow:auto}
 .models-dir-row{display:flex;gap:10px;align-items:flex-start}
 .models-dir-row .grow{flex:1}
@@ -265,6 +270,11 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .model-card .mc-name{font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-card .mc-meta{font-size:11.5px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-card .mc-reason{font-size:11px;color:var(--danger);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.model-suggest{display:flex;align-items:center;gap:12px;margin-top:10px;padding:10px 12px;border:1px dashed var(--line-2);border-radius:14px}
+.model-suggest .mc-main{flex:1;min-width:0}
+.model-suggest .mc-name{font-weight:700;font-size:13px}
+.model-suggest .mc-meta{font-size:11.5px;color:var(--muted);margin-top:2px}
+.model-suggest a{text-decoration:none;flex:none}
 .badge{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:3px 7px;border-radius:999px;background:var(--panel-2);color:var(--muted);white-space:nowrap}
 .badge.ok{background:rgba(23,178,106,.14);color:var(--ok)}
 .badge.bad{background:rgba(239,91,107,.14);color:var(--danger)}
@@ -323,7 +333,8 @@ body.dark{
 }
 body.dark::before{opacity:.22}
 body.dark::after{opacity:.18}
-body.dark .side,body.dark .main{background:rgba(17,22,29,.86);border-color:#1b222b}
+)HTML"
+R"HTML(body.dark .side,body.dark .main{background:rgba(17,22,29,.86);border-color:#1b222b}
 body.dark .top{background:rgba(13,17,23,.9);border-color:#1b222b}
 body.dark .composer{background:linear-gradient(180deg,transparent,rgba(13,17,23,.92) 32%)}
 body.dark .box{background:#11161d;border-color:#21262d}
@@ -336,8 +347,7 @@ body.dark .item.pinned.active{background:#1b2531}
 body.dark .search{background:#0e141b;border-color:#222b36;color:#e6edf3}
 body.dark .search::placeholder{color:#7d8794}
 body.dark .search:focus{border-color:#2f81f7;box-shadow:0 0 0 3px rgba(47,129,247,.16)}
-)HTML"
-R"HTML(body.dark .list-empty{color:#7d8794}
+body.dark .list-empty{color:#7d8794}
 body.dark .chip{background:#12233d;color:#79b8ff}
 body.dark .chip.ghost{background:#161b22;color:#8b949e}
 body.dark .tool{background:#161b22;color:#c2ccd6}
@@ -535,7 +545,8 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
       <label class="field"><span>max tokens</span><input id="maxtok" type="number" value="5120"></label>
     </div>
 
-    <label class="switch"><input type="checkbox" id="nothink"><span>no-think</span></label>
+)HTML"
+R"HTML(    <label class="switch"><input type="checkbox" id="nothink"><span>no-think</span></label>
     <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
     <label class="switch"><input type="checkbox" id="dark" checked><span data-i18n="dark">Dark theme</span></label>
@@ -546,8 +557,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
     </div>
     <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
-)HTML"
-R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
+    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
 
     <div class="sheet-actions">
       <button class="ghost" id="resetSettings" data-i18n="reset">Obnoviť predvolené</button>
@@ -562,20 +572,21 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
       <div>
         <h2 data-i18n="modelsTitle">Models</h2>
         <p data-i18n="modelsNote">Pick a GGUF file on this machine and load it into the engine.</p>
+        <p class="muted-note" data-i18n="firstRunNote">First run: open one GGUF file. No folder setup is required.</p>
       </div>
       <button class="icon-btn" id="closeModels">x</button>
     </div>
 
+    <button class="pick-btn" id="pickModel" data-i18n="openModelFile">Open model file…</button>
+    <div class="muted-note" id="pickHint"></div>
+
     <div class="models-dir-row">
       <label class="field grow">
-        <span data-i18n="modelsDir">Models folder</span>
-        <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
+        <span data-i18n="modelPath">Absolute path (fallback)</span>
+        <input id="modelPathInput" type="text" spellcheck="false" placeholder="/models/model.gguf or C:\models\model.gguf">
       </label>
-      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+      <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
-
-    <div class="model-list" id="modelList"></div>
-    <div class="muted-note" id="modelHint"></div>
 
     <div class="loader" id="loader" hidden>
       <div class="loader-head">
@@ -586,10 +597,31 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
       <div class="loader-phase" id="loaderPhase"></div>
     </div>
 
-    <div class="sheet-actions">
-      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
-      <button id="loadModel" data-i18n="load">Load model</button>
+    <button class="adv-link" id="toggleAdvanced" data-i18n="advanced">Advanced: scan a folder</button>
+    <div id="modelsAdvanced" hidden>
+      <div class="models-dir-row">
+        <label class="field grow">
+          <span data-i18n="modelsDir">Models folder</span>
+          <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
+        </label>
+        <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+      </div>
+      <div class="model-list" id="modelList"></div>
+      <div class="muted-note" id="modelHint"></div>
+      <div class="sheet-actions">
+        <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
+        <button id="loadModel" data-i18n="load">Load model</button>
+      </div>
     </div>
+
+    <div class="model-suggest">
+      <div class="mc-main">
+        <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
+        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.</div>
+      </div>
+      <a class="chip ghost" href="https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
+    </div>
+    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>
 
     <div class="conn">
       <div class="tools-head">
@@ -662,6 +694,15 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
       modelsShort: 'Models', modelsTitle: 'Models',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
+      modelPath: 'Absolute path (fallback)', loadPath: 'Load',
+      openModelFile: 'Open model file…', advanced: 'Advanced: scan a folder',
+      pickFailed: 'Could not open the file dialog:',
+      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
+      pathRequired: 'Enter an absolute model path first.',
+      firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
+      openLink: 'Open',
+      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       noModels: 'No .gguf files found in this folder. Point the folder above at your models.',
@@ -691,6 +732,15 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
       modelsShort: 'Modely', modelsTitle: 'Modely',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
+      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
+      openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
+      pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
+      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
+      pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
+      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
+      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP a 1M kontext nie sú deklarované — najprv spusti --info.',
+      openLink: 'Otvoriť',
+      amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
@@ -700,7 +750,8 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
-      snippetContinue: 'Continue (VS Code / JetBrains)',
+)HTML"
+R"HTML(      snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
       phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
@@ -764,6 +815,7 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
   let ctxLimit = 8192, modelId = '', modelPath = '';
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
+  let firstRunChecked = false;
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -784,8 +836,7 @@ R"HTML(    <label class="switch"><input type="checkbox" id="toolTime"><span>get_
         out += '<pre><code>' + esc(body.replace(/\n$/, '')) + '</code></pre>';
       } else {
         let t = esc(parts[i]);
-)HTML"
-R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
         t = t.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
         t = t.replace(/^### (.+)$/gm, '<h3>$1</h3>');
         t = t.replace(/^## (.+)$/gm, '<h2>$1</h2>');
@@ -958,7 +1009,8 @@ R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
 
   function toast(msg, bad) {
     const el = $('#toast');
-    if (!el) return;
+)HTML"
+R"HTML(    if (!el) return;
     el.textContent = msg;
     el.classList.toggle('bad', !!bad);
     el.classList.add('show');
@@ -989,7 +1041,15 @@ R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
 
   async function loadModels() {
     try {
-      applyInfo(await getInfo());
+      const info = await getInfo();
+      applyInfo(info);
+      if (!firstRunChecked) {
+        firstRunChecked = true;
+        const idle = !info.load || info.load.state === 'idle' || info.load.state === 'error';
+        // First screen when the deferred server has no model: the chooser.
+        if (!info.model && idle && qs.get('models') !== '1' && qs.get('models') !== '0')
+          setTimeout(openModels, 250);
+      }
     } catch (e) {
       $('#dot').classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
@@ -1004,6 +1064,8 @@ R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     if (loader) loader.hidden = !on;
     if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
     if ($('#scanModels')) $('#scanModels').disabled = on;
+    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
+    if ($('#pickModel')) $('#pickModel').disabled = on;
     document.body.classList.toggle('model-loading', on);
     if (on) {
       const t = L();
@@ -1051,6 +1113,8 @@ R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     $('#sideModel').textContent = t.loadingModel + ' ' + label;
     if ($('#loadModel')) $('#loadModel').disabled = true;
     if ($('#scanModels')) $('#scanModels').disabled = true;
+    if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
+    if ($('#pickModel')) $('#pickModel').disabled = true;
   }
 
   async function startLoad(path, wantCtx) {
@@ -1059,8 +1123,7 @@ R"HTML(        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     try {
       const r = await fetch(settings.api + '/api/load', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-)HTML"
-R"HTML(        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
+        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {
@@ -1077,8 +1140,12 @@ R"HTML(        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
         if (!info.load || info.load.state !== 'loading') {
           setLoading(false);
           const failed = !!(info.load && info.load.state === 'error');
-          if (failed) toast(L().loadFailed + ' ' + (info.load.error || ''), true);
-          else toast(L().modelReady);
+          if (failed) {
+            toast(L().loadFailed + ' ' + (info.load.error || ''), true);
+          } else {
+            toast(L().modelReady);
+            $('#modelsModal').classList.remove('open'); // first-run chooser closes
+          }
           await loadModels();
           if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
           return !failed;
@@ -1198,6 +1265,8 @@ R"HTML(        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
     if (inp) inp.value = settings.modelsDir || modelsDir || '';
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
+    const hint = $('#pickHint');
+    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
   }
@@ -1223,7 +1292,8 @@ R"HTML(        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
     p.style.display = 'flex';
     p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
-      '<span class="nm">' + esc(a.name) + '</span>' +
+)HTML"
+R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -1333,8 +1403,7 @@ R"HTML(        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
       if (sum) {
         c.msgs = [
           { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
-)HTML"
-R"HTML(          { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
+          { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
         saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
@@ -1474,7 +1543,8 @@ R"HTML(          { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnuti
         while ((i = buf.indexOf('\n\n')) >= 0) {
           const block = buf.slice(0, i); buf = buf.slice(i + 2);
           let data = '';
-          for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
+)HTML"
+R"HTML(          for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
           const ch = j.choices && j.choices[0];
@@ -1570,8 +1640,7 @@ R"HTML(          { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnuti
         } else if (ev === 'done') {
           el.querySelector('.meta-line').textContent =
             `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
-)HTML"
-R"HTML(          updateCtx(j);
+          updateCtx(j);
         } else if (ev === 'error') {
           assistant.content += '\n[error] ' + j.error; updateTurn(el, assistant);
         }
@@ -1676,6 +1745,34 @@ R"HTML(          updateCtx(j);
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
+  $('#pickModel').onclick = async () => {
+    if (loading) return;
+    const btn = $('#pickModel');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        const msg = j.error || ('HTTP ' + r.status);
+        if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
+        return;
+      }
+      if (j.path) {
+        $('#modelPathInput').value = j.path;
+        startLoad(j.path, ctxLimit);
+      }
+    } catch (e) {
+      toast(location.protocol === 'file:' ? L().needServedUi
+                                           : L().pickFailed + ' ' + e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+  $('#toggleAdvanced').onclick = () => {
+    const adv = $('#modelsAdvanced');
+    adv.hidden = !adv.hidden;
+    if (!adv.hidden) fetchModels(($('#modelsDir').value || '').trim());
+  };
   $('#closeModels').onclick = () => $('#modelsModal').classList.remove('open');
   $('#modelsModal').onclick = (e) => { if (e.target.id === 'modelsModal') $('#modelsModal').classList.remove('open'); };
   $('#scanModels').onclick = () => {
@@ -1691,6 +1788,14 @@ R"HTML(          updateCtx(j);
     const m = models.find(x => x.path === selectedPath);
     if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
   };
+  $('#loadPathModel').onclick = () => {
+    const p = ($('#modelPathInput').value || '').trim();
+    if (!p) { toast(L().pathRequired, true); return; }
+    if (!loading) startLoad(p, ctxLimit);
+  };
+  $('#modelPathInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
+  });
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('.copy');
     if (!b) return;
@@ -1716,7 +1821,8 @@ R"HTML(          updateCtx(j);
       const ta = document.createElement('textarea');
       ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
       document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy'); } catch {}
+)HTML"
+R"HTML(      try { document.execCommand('copy'); } catch {}
       ta.remove();
     }
     toast(L().copied + ': ' + url);

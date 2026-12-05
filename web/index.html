@@ -139,20 +139,21 @@
       <div>
         <h2 data-i18n="modelsTitle">Models</h2>
         <p data-i18n="modelsNote">Pick a GGUF file on this machine and load it into the engine.</p>
+        <p class="muted-note" data-i18n="firstRunNote">First run: open one GGUF file. No folder setup is required.</p>
       </div>
       <button class="icon-btn" id="closeModels">x</button>
     </div>
 
+    <button class="pick-btn" id="pickModel" data-i18n="openModelFile">Open model file…</button>
+    <div class="muted-note" id="pickHint"></div>
+
     <div class="models-dir-row">
       <label class="field grow">
-        <span data-i18n="modelsDir">Models folder</span>
-        <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
+        <span data-i18n="modelPath">Absolute path (fallback)</span>
+        <input id="modelPathInput" type="text" spellcheck="false" placeholder="/models/model.gguf or C:\models\model.gguf">
       </label>
-      <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+      <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
-
-    <div class="model-list" id="modelList"></div>
-    <div class="muted-note" id="modelHint"></div>
 
     <div class="loader" id="loader" hidden>
       <div class="loader-head">
@@ -163,10 +164,31 @@
       <div class="loader-phase" id="loaderPhase"></div>
     </div>
 
-    <div class="sheet-actions">
-      <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
-      <button id="loadModel" data-i18n="load">Load model</button>
+    <button class="adv-link" id="toggleAdvanced" data-i18n="advanced">Advanced: scan a folder</button>
+    <div id="modelsAdvanced" hidden>
+      <div class="models-dir-row">
+        <label class="field grow">
+          <span data-i18n="modelsDir">Models folder</span>
+          <input id="modelsDir" type="text" spellcheck="false" placeholder="C:\models">
+        </label>
+        <button class="ghost" id="scanModels" data-i18n="scan">Scan</button>
+      </div>
+      <div class="model-list" id="modelList"></div>
+      <div class="muted-note" id="modelHint"></div>
+      <div class="sheet-actions">
+        <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
+        <button id="loadModel" data-i18n="load">Load model</button>
+      </div>
     </div>
+
+    <div class="model-suggest">
+      <div class="mc-main">
+        <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
+        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.</div>
+      </div>
+      <a class="chip ghost" href="https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
+    </div>
+    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>
 
     <div class="conn">
       <div class="tools-head">

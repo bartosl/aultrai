@@ -171,7 +171,8 @@ aultrai.exe --selftest --model model.gguf
 |---|---|
 | `--model PATH` | GGUF model to load |
 | `--serve` | start the HTTP server + web UI |
-| `--port N` | server port (default 8080) |
+| `--defer-load` / `--no-auto-load` | serve with no model; load it later from the UI picker or `/api/load` |
+| `--port N` | server port (default 8080; nearest free up to 8100) |
 | `--host ADDR` | bind address (default `127.0.0.1`) |
 | `--ctx N` | context length |
 | `--layers N` | load only the first N layers |
