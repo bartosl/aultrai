@@ -136,6 +136,7 @@ bool heap_read(HANDLE h, const std::string& path, uint64_t offset, uint64_t size
     out.base = raw;
     out.data = data;
     out.size = size;
+    out.mapped_len = 0;
     out.native = -1;
     out.writable = false;
     return true;
@@ -151,6 +152,10 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
 
     if (align > 1 && !is_pow2(align)) {
         err = "map_file: alignment must be 0, 1 or a power of two";
+        return false;
+    }
+    if (align > 1 && (offset % align) != 0) {
+        err = "map_file: offset must be a multiple of alignment";
         return false;
     }
     if (offset > UINT64_MAX - size) {
@@ -212,40 +217,19 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
     const uint64_t map_off = offset - offset % gran;
     const uint64_t delta = offset - map_off;
     const uint64_t a = align <= 1 ? 1 : align;
-    const uint64_t pad = a > 1 ? a : 0;
-    if (delta > UINT64_MAX - size || delta + size > UINT64_MAX - pad) {
+    if (delta > UINT64_MAX - size) {
         err = "map_file: mapping length overflow";
         ::CloseHandle(h);
         return false;
     }
-    uint64_t map_len = delta + size + pad;
-
-    // A read-only view can only be over-mapped while the file has trailing
-    // bytes for the alignment trim; otherwise try the exact range and fall
-    // back to a heap copy if the returned pointer is shifted.
-    bool read_only_trim_limited = false;
-    if (!writable && map_off + map_len > fsize) {
-        map_len = delta + size;
-        read_only_trim_limited = true;
+    const uint64_t map_len = delta + size;
+    if (map_off > UINT64_MAX - map_len) {
+        err = "map_file: mapping length overflow";
+        ::CloseHandle(h);
+        return false;
     }
+    const uint64_t map_end = map_off + map_len; // == offset + size
 
-    // Writable mappings that need alignment padding grow the file (only when
-    // the caller allowed creation).
-    if (writable && map_off + map_len > fsize) {
-        if (!create) {
-            err = "map_file: file too small for aligned writable mapping: '" + path + "'";
-            ::CloseHandle(h);
-            return false;
-        }
-        if (!set_file_size(h, map_off + map_len)) {
-            set_err(err, "SetEndOfFile", path, ::GetLastError());
-            ::CloseHandle(h);
-            return false;
-        }
-        fsize = map_off + map_len;
-    }
-
-    const uint64_t map_end = map_off + map_len;
     DWORD prot = writable ? PAGE_READWRITE : PAGE_READONLY;
     DWORD view_access = writable ? FILE_MAP_WRITE : FILE_MAP_READ;
     HANDLE mapping = ::CreateFileMappingW(h, nullptr, prot, (DWORD)(map_end >> 32),
@@ -257,8 +241,57 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
         return false;
     }
 
-    void* view = ::MapViewOfFile(mapping, view_access, (DWORD)(map_off >> 32),
-                                 (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len);
+    void* view = nullptr;
+    void* reservation = nullptr;
+    if (a > gran) {
+        // The view must start at an `align`-aligned address while MapViewOfFile
+        // only honours the 64 KiB allocation granularity. Reserve address
+        // space, then place the view at the aligned base inside it.
+        if (map_len > UINT64_MAX - a) {
+            ::CloseHandle(mapping);
+            err = "map_file: reservation length overflow";
+            ::CloseHandle(h);
+            return false;
+        }
+        const uint64_t res_len = map_len + a;
+        reservation = ::VirtualAlloc(nullptr, (SIZE_T)res_len, MEM_RESERVE, PAGE_NOACCESS);
+        if (!reservation) {
+            if (!writable) {
+                ::CloseHandle(mapping);
+                return heap_read(h, path, offset, size, a, out, err);
+            }
+            set_err(err, "VirtualAlloc reserve", path, ::GetLastError());
+            ::CloseHandle(mapping);
+            ::CloseHandle(h);
+            return false;
+        }
+        uintptr_t aligned = align_up_ptr((uintptr_t)reservation, (uintptr_t)a);
+        if (aligned + map_len > (uintptr_t)reservation + res_len) {
+            ::VirtualFree(reservation, 0, MEM_RELEASE);
+            ::CloseHandle(mapping);
+            err = "map_file: aligned address overflow";
+            ::CloseHandle(h);
+            return false;
+        }
+        view = ::MapViewOfFileEx(mapping, view_access, (DWORD)(map_off >> 32),
+                                 (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len,
+                                 (LPVOID)aligned);
+        if (!view) {
+            DWORD e = ::GetLastError();
+            ::VirtualFree(reservation, 0, MEM_RELEASE);
+            if (!writable) {
+                ::CloseHandle(mapping);
+                return heap_read(h, path, offset, size, a, out, err);
+            }
+            set_err(err, "MapViewOfFileEx", path, e);
+            ::CloseHandle(mapping);
+            ::CloseHandle(h);
+            return false;
+        }
+    } else {
+        view = ::MapViewOfFile(mapping, view_access, (DWORD)(map_off >> 32),
+                               (DWORD)(map_off & 0xffffffffull), (SIZE_T)map_len);
+    }
     ::CloseHandle(mapping);
     if (!view) {
         if (!writable) return heap_read(h, path, offset, size, a, out, err);
@@ -267,26 +300,23 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
         return false;
     }
 
-    uint8_t* data = (uint8_t*)align_up_ptr((uintptr_t)view + (uintptr_t)delta, (uintptr_t)a);
-    uint64_t data_off = (uint64_t)((uintptr_t)data - (uintptr_t)view);
-    if (data_off > map_len || size > map_len - data_off) {
+    uint8_t* data = (uint8_t*)view + delta;
+    if (a > 1 && (uintptr_t)data % a != 0) {
         ::UnmapViewOfFile(view);
+        if (reservation) ::VirtualFree(reservation, 0, MEM_RELEASE);
         if (!writable) return heap_read(h, path, offset, size, a, out, err);
-        err = "map_file: internal alignment overflow";
+        err = "map_file: internal alignment failure";
         ::CloseHandle(h);
         return false;
-    }
-    if (read_only_trim_limited && data_off != delta) {
-        // The trim would read past the end of the file; use the heap copy.
-        ::UnmapViewOfFile(view);
-        return heap_read(h, path, offset, size, a, out, err);
     }
 
     out.base = view;
     out.data = data;
     out.size = size;
+    out.mapped_len = map_len;
     out.native = (intptr_t)h;
     out.writable = writable;
+    out.reservation = reservation;
     return true;
 }
 
@@ -295,6 +325,7 @@ void unmap_file(MappedFile& m) {
         if (m.base) std::free(m.base);
     } else {
         if (m.base) ::UnmapViewOfFile(m.base);
+        if (m.reservation) ::VirtualFree(m.reservation, 0, MEM_RELEASE);
         ::CloseHandle((HANDLE)m.native);
     }
     m = MappedFile{};

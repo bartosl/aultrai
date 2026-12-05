@@ -69,7 +69,16 @@ static void remove_file(const std::string& path) {
     fs::remove(upath(path), ec);
 }
 
-static uint8_t pattern(uint64_t i) { return (uint8_t)((i * 31u + 7u) & 0xffu); }
+// Non-periodic page tag: a splitmix64 hash of the absolute file offset. The
+// old (i*31+7)&0xff pattern repeated every 256 bytes, so a page-shifted view
+// still matched; this hash makes any offset shift fail.
+static uint8_t pattern(uint64_t i) {
+    uint64_t x = i + 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return (uint8_t)(x & 0xffu);
+}
 
 static bool write_pattern(const std::string& path, uint64_t size) {
     std::string err;
@@ -184,6 +193,10 @@ static void test_alignment() {
         if (m.data) {
             CHECK(reinterpret_cast<uintptr_t>(m.data) % align == 0);
             CHECK(m.size == size);
+            // data[0] must be file byte `offset`, not a page-shifted view.
+            CHECK(m.data[0] == pattern(offset));
+            CHECK(m.data[0] != pattern(offset - 4096));
+            CHECK(m.data[0] != pattern(offset + 4096));
             CHECK(verify_range(m.data, offset, size));
             unmap_file(m);
         }
@@ -207,6 +220,60 @@ static void test_alignment() {
         CHECK(map_file(path, offset, size, align, false, false, r, err));
         if (r.data) CHECK(verify_range(r.data, offset, size));
         unmap_file(r);
+    }
+
+    remove_file(path);
+}
+
+// B1 regression: `data` must correspond exactly to the requested offset while
+// satisfying the alignment; offsets that are not multiples of align are
+// rejected.
+static void test_offset_contract() {
+    const std::string path =
+        tmp_path("aulrai-plat-offset-" + std::to_string(TEST_GETPID()) + ".bin");
+    const uint64_t file_size_bytes = 256 * 1024;
+    CHECK(write_pattern(path, file_size_bytes));
+
+    const struct {
+        uint64_t offset;
+        uint64_t size;
+        uint64_t align;
+    } ok_cases[] = {
+        {65536, 65536, 65536},
+        {65536, 65536, 4096},
+        {131072, 65536, 65536},
+        {0, 4096, 4096},
+    };
+    for (const auto& c : ok_cases) {
+        std::string err;
+        MappedFile m;
+        CHECK_MSG(map_file(path, c.offset, c.size, c.align, false, false, m, err), err);
+        if (m.data) {
+            CHECK(reinterpret_cast<uintptr_t>(m.data) % c.align == 0);
+            CHECK(m.size == c.size);
+            CHECK(m.data[0] == pattern(c.offset));
+            if (c.offset >= 4096) CHECK(m.data[0] != pattern(c.offset - 4096));
+            CHECK(m.data[c.size - 1] == pattern(c.offset + c.size - 1));
+            unmap_file(m);
+        }
+    }
+
+    const struct {
+        uint64_t offset;
+        uint64_t align;
+    } bad_cases[] = {
+        {65536 + 4096, 65536}, // not a multiple of 64 KiB
+        {65536 - 4096, 65536},
+        {65535, 4096},         // not a multiple of 4 KiB
+        {4097, 4096},
+    };
+    for (const auto& c : bad_cases) {
+        std::string err;
+        MappedFile m;
+        bool ok = map_file(path, c.offset, 4096, c.align, false, false, m, err);
+        CHECK(!ok);
+        CHECK(!err.empty());
+        CHECK(m.data == nullptr);
     }
 
     remove_file(path);
@@ -340,6 +407,7 @@ int main() {
     test_basics();
     test_read_write();
     test_alignment();
+    test_offset_contract();
     test_truncate_and_flush();
     test_missing();
     test_utf8_path();

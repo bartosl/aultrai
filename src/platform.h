@@ -14,18 +14,20 @@ namespace aul::plat {
 
 struct MappedFile {
     void*    base   = nullptr;   // pointer passed to munmap/UnmapViewOfFile
-    uint8_t* data   = nullptr;   // aligned view (base + offset, aligned)
+    uint8_t* data   = nullptr;   // view at the requested file offset, aligned
     uint64_t size   = 0;         // usable bytes from data
+    uint64_t mapped_len = 0;     // whole region at base (munmap length)
     intptr_t native = -1;        // fd on POSIX, HANDLE on Windows
     bool     writable = false;
+    void*    reservation = nullptr; // Windows VirtualAlloc base to free after unmap
 };
 
 // offset/size are bytes; size=0 with writable=false means "whole file".
-// align=0/1 means no alignment requirement. On POSIX the offset should be
-// page-aligned; the implementation rounds it down and trims. The data pointer
-// is aligned to `align` by over-mapping and trimming. `create` creates the
-// file when missing (and extends it when the requested writable range does not
-// fit). On failure `out` is reset and `err` is filled.
+// align=0/1 means no alignment requirement. For align>1 the file offset must
+// be a multiple of align (otherwise map_file fails); the returned `data`
+// always points at file byte `offset` while also satisfying that alignment.
+// `create` creates the file when missing (and extends it when the requested
+// writable range does not fit). On failure `out` is reset and `err` is filled.
 bool map_file(const std::string& path, uint64_t offset, uint64_t size,
               uint64_t align, bool writable, bool create,
               MappedFile& out, std::string& err);
