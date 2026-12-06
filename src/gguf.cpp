@@ -173,7 +173,7 @@ struct Reader {
 };
 } // namespace
 
-void GGUF::open(const std::string& path_in, bool quiet) {
+void GGUF::open(const std::string& path_in, bool quiet, bool allow_split) {
     this->path = path_in;
     close(); // drop any previous mapping (idempotent)
     kv.clear();
@@ -265,9 +265,15 @@ void GGUF::open(const std::string& path_in, bool quiet) {
     // single file, so fail early with an actionable message instead of loading
     // the first shard and producing garbage.
     const int64_t split_count = get<int64_t>("split.count", 1);
-    if (split_count > 1)
-        fail("GGUF: split model (%lld parts) is not supported - merge the shards first",
-             (long long)split_count);
+    if (split_count > 1) {
+        const int64_t split_no = get<int64_t>("split.no", 1);
+        if (!allow_split)
+            fail("GGUF: split model (%lld parts) is not supported - merge the shards first, "
+                 "or pass the n-gram shard with --ple",
+                 (long long)split_count);
+        logi("[gguf] split model: reading shard %lld/%lld (tensors in the other shard come from --ple)",
+             (long long)split_no, (long long)split_count);
+    }
 
     tensors.reserve((size_t)n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {

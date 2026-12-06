@@ -57,7 +57,13 @@ void Engine::init(const Options& opt) {
     double t0 = now_ms();
     model_path_ = opt.model;
     cfg.ctx = opt.ctx;
-    gguf.open(opt.model);
+    gguf.open(opt.model, false, !opt.ple_path.empty());
+    if (!opt.ple_path.empty()) {
+        ple_gguf_.open(opt.ple_path, true, true);
+        ple_external_ = true;
+        logi("[mem] PLE/ngram table: external %s (mmap, rows read per token)",
+             opt.ple_path.c_str());
+    }
     add_qwen4_aliases(gguf);
     tok.load(gguf);
     load_config();
@@ -116,7 +122,7 @@ void Engine::init(const Options& opt) {
         // Free the GGUF mmap before the import: it is the largest transient
         // allocation in the create path (10+ GB for Inkling) and pushed the 16k
         // stream load over the RAM limit. The PLE table needs it kept.
-        if (!opt.keep_gguf && !caps_.qwen4) {
+        if (!opt.keep_gguf && (!caps_.qwen4 || ple_external_)) {
             gguf.release_data();
             gguf_released = true;
             logi("[mem] GGUF mmap released before import (metadata kept)");
@@ -124,7 +130,8 @@ void Engine::init(const Options& opt) {
         wq_import_chunks();
     }
     if (!opt.keep_gguf) {
-        if (caps_.qwen4) logi("[mem] GGUF mmap kept for the PLE n-gram table");
+        if (caps_.qwen4 && !ple_external_)
+            logi("[mem] GGUF mmap kept for the PLE n-gram table");
         else if (!gguf_released) {
             gguf.release_data();
             logi("[mem] GGUF mmap released (metadata kept)");

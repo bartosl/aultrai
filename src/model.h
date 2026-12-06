@@ -44,6 +44,10 @@ public:
         int prefill_chunk = 512; // tokens per batched GEMM pass (<= kPrefillMax; 512 measured +6% pp512, cap bug fixed 2026-10-30)
         bool native_q4k = true; // keep Q4_K weights 4-bit (dp4a); --no-native-q4k dequantizes to Q8_0
         bool keep_gguf = false; // keep the mmap (needed by --selftest's CPU reference)
+        // Optional external n-gram/PLE GGUF: split models ship the table as the
+        // second shard; mmap it and read the touched rows per token instead of
+        // merging it into the main file.
+        std::string ple_path;
         // MTP (nextn) speculative decoding, llama.cpp style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
         // Default OFF on purpose: measured on the 780M it is currently a large
@@ -144,6 +148,8 @@ public:
     }
 
     GGUF gguf;
+    GGUF ple_gguf_;              // external n-gram/PLE shard (--ple), mmap only
+    bool ple_external_ = false;
     Tokenizer tok;
     GenStats stats;
     void dump_act();

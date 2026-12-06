@@ -28,7 +28,7 @@ using namespace aul;
 int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
-    std::string cmd, text, lz4_path, lz4_raw;
+    std::string cmd, text, lz4_path, lz4_raw, ple_path;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
     int pp_tokens = 512;
@@ -89,6 +89,7 @@ int real_main(int argc, char** argv) {
             if (opt_weights_ram < 0) opt_weights_ram = 0;
             if (opt_weights_ram > 100) opt_weights_ram = 100;
         }
+        else if (a == "--ple" && i + 1 < argc) ple_path = argv[++i];
         else if (a == "--mtp-test") { cmd = "mtptest"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--test-prefill") { cmd = "testprefill"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--bw-bench") cmd = "bwbench";
@@ -181,6 +182,7 @@ int real_main(int argc, char** argv) {
         if (cmd == "serve") {
             ServeOptions so;
             if (model_set) so.model = model_path;
+            so.ple_path = ple_path;
             so.host = host;
             so.port = port;
             so.models_dir = models_dir;
@@ -528,6 +530,7 @@ int real_main(int argc, char** argv) {
         Engine::Options opt;
         opt.model = model_path;
         opt.ctx = ctx;
+        opt.ple_path = ple_path;
         opt.validation = validation;
         opt.profile = profile;
         opt.nobarrier = nobarrier;

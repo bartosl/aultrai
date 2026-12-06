@@ -44,7 +44,7 @@ const char* ggml_type_name(uint32_t type);
 class GGUF {
 public:
     ~GGUF();
-    void open(const std::string& path, bool quiet = false);
+    void open(const std::string& path, bool quiet = false, bool allow_split = false);
 
     template <typename T>
     T get(const std::string& key, T def) const {
