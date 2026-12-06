@@ -1,0 +1,139 @@
+#version 450
+// Native Q2_K expert mat-vec (batched tokens, serial slots), one warp per row.
+// 96 B block (84 B padded): scales[16] + qs[64] + f16 d + f16 dmin.
+// 8 lanes per superblock, each lane covers one 32-value group (two 16-value
+// sub-blocks with their own scale byte).
+//   y = d * (scale & 0xF) * sum(q2 * a) - dmin * (scale >> 4) * sum(a)
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint _ws;      // unused, keeps the layout identical to gemv_q8_moe
+    uint cols;     // K (multiple of 256)
+    uint out_off;  // float units
+    uint rows;     // N
+    uint accumulate; // bit0 = accumulate, bit1 = per-slot activation slice
+    uint nslot;      // experts active for this token
+    uint stride;     // uvec4 per expert
+} pc;
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    const uint tok = gl_WorkGroupID.x;
+    uint row = gl_WorkGroupID.y * 4u + wave;
+    if (row >= pc.rows || tok >= dyn[4]) return;
+
+    uint sb_row = pc.cols / 256u;
+    uint sb = lane / 8u;
+    uint u = lane % 8u;
+
+    // batched (prefill) mode: gl_WorkGroupID.y selects the token, the routing
+    // entries are interleaved as dyn[16 + 2*(tok*nslot+slot)] = expert,
+    // [... + 1] = routing weight
+    const uint ibase = 16u + 2u * tok * pc.nslot;
+    const uint aqob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 16u);
+    const uint obase = (pc.accumulate & 4u) != 0u ? tok * pc.nslot * pc.rows : tok * pc.rows;
+    float tot = 0.0;
+    for (uint slot = 0u; slot < pc.nslot; slot++) {
+        uint row_off = pc.wq_off + dyn[ibase + slot * 2u] * pc.stride + row * sb_row * 6u;
+        uint aqo = aqob + (((pc.accumulate & 2u) != 0u) ? slot * (pc.cols / 16u) : 0u);
+        float acc = 0.0;
+        for (uint base = 0u; base < pc.cols; base += 2048u) {
+            uint vbase = base + sb * 256u + u * 32u;
+            if (vbase < pc.cols) {
+                uint sboff = row_off + (base / 256u + sb) * 6u;
+                uvec4 scv = wq_load(sboff);      // scales[0..15]
+                uvec4 hd = wq_load(sboff + 5u);  // d @80, dmin @82
+                float d = unpackHalf2x16(hd.x & 0xFFFFu).x;
+                float dmin = unpackHalf2x16((hd.x >> 16u) & 0xFFFFu).x;
+                uint sc1 = byte_of(scv, 2u * u);
+                uint sc2 = byte_of(scv, 2u * u + 1u);
+                uint qbase = 1u + (u / 4u) * 2u;
+                uvec4 qa = wq_load(sboff + qbase);
+                uvec4 qb = wq_load(sboff + qbase + 1u);
+                uint sh = (u & 3u) * 2u;
+                uvec4 al = aq[aqo + vbase / 16u];
+                uvec4 ah = aq[aqo + vbase / 16u + 1u];
+                int dot1 = dotPacked4x8EXT(int((qa.x >> sh) & 0x03030303u), int(al.x)) +
+                           dotPacked4x8EXT(int((qa.y >> sh) & 0x03030303u), int(al.y)) +
+                           dotPacked4x8EXT(int((qa.z >> sh) & 0x03030303u), int(al.z)) +
+                           dotPacked4x8EXT(int((qa.w >> sh) & 0x03030303u), int(al.w));
+                int dot2 = dotPacked4x8EXT(int((qb.x >> sh) & 0x03030303u), int(ah.x)) +
+                           dotPacked4x8EXT(int((qb.y >> sh) & 0x03030303u), int(ah.y)) +
+                           dotPacked4x8EXT(int((qb.z >> sh) & 0x03030303u), int(ah.z)) +
+                           dotPacked4x8EXT(int((qb.w >> sh) & 0x03030303u), int(ah.w));
+                uint b1 = aqo + vbase / 16u;
+                float t1 = d * float(sc1 & 0xFu) * float(dot1) - dmin * float(sc1 >> 4u) * float(asum[b1]);
+                float t2 = d * float(sc2 & 0xFu) * float(dot2) - dmin * float(sc2 >> 4u) * float(asum[b1 + 1u]);
+                acc += (t1 + t2) * float(asc[b1 >> 1u]);
+            }
+        }
+        float rw = ((pc.accumulate & 8u) != 0u)
+                       ? uintBitsToFloat(dyn[ibase + slot * 2u + 1u])
+                       : 1.0;
+        float contrib = subgroupAdd(acc) * rw;
+        if ((pc.accumulate & 4u) != 0u) {
+            if (lane == 0u) act[pc.out_off + obase + slot * pc.rows + row] = contrib;
+        } else {
+            tot += contrib;
+        }
+    }
+    if ((pc.accumulate & 4u) == 0u && lane == 0u) {
+        if ((pc.accumulate & 1u) != 0u) act[pc.out_off + obase + row] += tot;
+        else act[pc.out_off + obase + row] = tot;
+    }
+}

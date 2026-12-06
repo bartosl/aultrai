@@ -1,0 +1,30 @@
+#version 450
+// Inkling-2 loop control, stage 2/3: d = down @ gate, one warp per rank row.
+// The weight row is contiguous [2E], so every lane reads consecutive floats.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint gate_off;  // [2E] normalized concat from loop_norm
+    uint down_off;  // wf float offset of [rank][2E]
+    uint out_off;   // [rank] projection result
+    uint E;
+    uint rank;
+} pc;
+
+void main() {
+    const uint r = gl_WorkGroupID.x;
+    if (r >= pc.rank) return;
+    const uint GE = 2u * pc.E;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint ssz = gl_SubgroupSize;
+    const uint wrow = pc.down_off + r * GE;
+    float acc = 0.0;
+    for (uint i = lane; i < GE; i += ssz) acc += wf[wrow + i] * act[pc.gate_off + i];
+    acc = subgroupAdd(acc);
+    if (lane == 0u) act[pc.out_off + r] = acc;
+}

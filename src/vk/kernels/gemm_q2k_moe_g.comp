@@ -1,0 +1,159 @@
+#version 450
+// Expert-grouped Q2_K mat-vec for prefill.
+//
+// One workgroup per (expert, 4-row block). The expert's weight rows are read
+// once and applied to every routed (token,slot) entry in the map built by
+// moe_sort_b, instead of re-reading them once per token. Same interface as
+// gemm_q3k_moe_g: a warp covers one row, 16 lanes decode one 256-value
+// superblock (one 16-value sub-block per lane).
+//
+// Native Q2_K block: 96 B (84 B padded) = scales[16] + qs[64] + f16 d + f16 dmin.
+//   y = d * (scales & 0xF) * sum(q2 * a) - dmin * (scales >> 4) * sum(a)
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint map_off;  // u32 units into dyn (see moe_sort_b)
+    uint cols;
+    uint out_off;
+    uint rows;
+    uint flags;    // bit1 per-entry activation, bit2 per-entry out, bit3 routing weight
+    uint nslot;
+    uint stride;   // uvec4 per expert
+} pc;
+
+#define ENT 8u
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row = gl_WorkGroupID.y * 4u + wave;
+
+    uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list
+    if (gl_WorkGroupID.x >= dyn[co_]) return;
+    uint e = dyn[co_ + 1u + gl_WorkGroupID.x];
+    uint st = dyn[pc.map_off + 1u + e];
+    uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u || row >= pc.rows) return;
+
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+    const uint nblk = pc.cols / 256u;
+    const uint aqstride = pc.cols / 16u;
+
+    uint sb = lane / 16u;
+    uint s = lane % 16u;
+    uint rel = sb * 256u + s * 16u;
+    uint qoff = 1u + 2u * (s / 8u) + (s % 2u);   // qs uvec4 inside the block
+    uint shift = 2u * ((s % 8u) / 2u);
+    uint row_off = pc.wq_off + e * pc.stride + row * nblk * 6u;
+
+    for (uint j0 = 0u; j0 < cnt; j0 += ENT) {
+        uint jn = min(ENT, cnt - j0);
+        float acc[ENT];
+        for (uint q = 0u; q < ENT; q++) acc[q] = 0.0;
+
+        for (uint base = 0u; base < pc.cols; base += 1024u) {
+            uint vbase = base + rel;
+            if (vbase < pc.cols) {
+                uint ub = row_off + (base / 256u + sb) * 6u;
+                uvec4 scv = wq_load(ub);
+                uvec4 hd = wq_load(ub + 5u);
+                float d = unpackHalf2x16(hd.x & 0xFFFFu).x;
+                float dmin = unpackHalf2x16((hd.x >> 16u) & 0xFFFFu).x;
+                uint scb = byte_of(scv, s);
+                float sl = d * float(scb & 0xFu);
+                float mn = dmin * float(scb >> 4u);
+
+                uvec4 qv = wq_load(ub + qoff);
+                uint p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u;
+                for (int l = 0; l < 16; l++) {
+                    uint idx = uint(l);
+                    uint w = (idx < 4u) ? qv.x : ((idx < 8u) ? qv.y : ((idx < 12u) ? qv.z : qv.w));
+                    uint qb = (w >> ((idx & 3u) * 8u)) & 0xFFu;
+                    uint q2 = (qb >> shift) & 3u;
+                    if (l < 4) p0 |= q2 << (l * 8);
+                    else if (l < 8) p1 |= q2 << ((l - 4) * 8);
+                    else if (l < 12) p2 |= q2 << ((l - 8) * 8);
+                    else p3 |= q2 << ((l - 12) * 8);
+                }
+
+                for (uint q = 0u; q < jn; q++) {
+                    uint entry = dyn[listb + st + j0 + q];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    uint ab = aqo * aqstride + vbase / 16u;
+                    uvec4 av = aq[ab];
+                    int dot = dotPacked4x8EXT(int(p0), int(av.x)) +
+                              dotPacked4x8EXT(int(p1), int(av.y)) +
+                              dotPacked4x8EXT(int(p2), int(av.z)) +
+                              dotPacked4x8EXT(int(p3), int(av.w));
+                    acc[q] += (float(dot) * sl - float(asum[ab]) * mn) * float(asc[ab >> 1u]);
+                }
+            }
+        }
+
+        for (uint q = 0u; q < jn; q++) {
+            float v = subgroupAdd(acc[q]);
+            if (lane == 0u) {
+                uint entry = dyn[listb + st + j0 + q];
+                uint tok = entry / pc.nslot;
+                float rw = ((pc.flags & 8u) != 0u) ? uintBitsToFloat(dyn[16u + 2u * entry + 1u]) : 1.0;
+                uint o = ((pc.flags & 4u) != 0u) ? entry * pc.rows : tok * pc.rows;
+                act[pc.out_off + o + row] = v * rw;
+            }
+        }
+    }
+}

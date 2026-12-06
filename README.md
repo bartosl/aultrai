@@ -21,7 +21,9 @@ with no Python, no framework and no external inference library.
 **Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV, AMD).
 
 **New:** native Inkling 2 Mini (`inkling2_loop`), Qwen3.8-Flash-Next and
-Qwen4-35B-A3B (`qwen4exp`) support.
+Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
+on the GPU, the default context is 16k (adjustable in the UI), and the web UI
+answers directly unless thinking is enabled in settings.
 
 > **No model files are included.** Bring your own GGUF (see
 > [models/README.md](models/README.md)). The engine is a runtime, not a model
@@ -62,9 +64,10 @@ This one is designed around the opposite case:
 - **Partial loading.** `--layers N` loads only the first N layers.
 - **Per-layer GPU/CPU split.** Vulkan compute for the layers that fit,
   AVX-512 VNNI CPU kernels for the rest.
-- **Native quantized kernels.** Q8_0, Q4_K, Q5_K, Q6_K and IQ1/IQ2/IQ3
-  variants have dedicated GEMV/GEMM shaders; F16 cooperative matrices and
-  DP4A are used where available.
+- **Native quantized kernels.** Q8_0, Q2_K, Q4_K, Q5_K, Q6_K and IQ1/IQ2/IQ3
+  variants have dedicated GEMV/GEMM shaders (including the MoE expert paths and
+  expert-grouped prefill); F16 cooperative matrices and DP4A are used where
+  available.
 - **One process.** OpenAI-compatible API, SSE streaming, `/metrics` and an
   embedded web chat UI ship in the same binary.
 
@@ -261,7 +264,7 @@ The packed cache is reused on later starts; deleting it forces a rebuild.
 | Flint-style | `flint` | dense + 256-expert MoE |
 | Inkling 2 Mini | `inkling2_loop` | 24 layers (20 SWA + 4 full), 128 experts top-8, 3-pass loop (6..18 ×3), 48 KV/conv slots. M1 is validated against a q8 reference; exact f16/f32 parity is Planned (M2 INK-061) |
 
-Quantization: Q8_0, Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
+Quantization: Q8_0, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
 
 **Qwen4-35B-A3B GGUF** (community quants):
 [mradermacher/Qwen4-35B-A3B-GGUF](https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF) —

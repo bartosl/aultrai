@@ -167,11 +167,18 @@ bool Engine::moe_batch_ok() const {
     // restores the old path for A/B.
     for (const auto& L : layers_) {
         if (!L.rt_q && !L.ge_q) continue; // no experts in this layer
-        for (uint8_t f : {L.fmt_ge, L.fmt_ue, L.fmt_de})
-            if (f != 0 && f != 1 && f != 2 && f != 4 && f != 5 && f != 7 && f != 13 && f != 20 && f != 22) {
+        for (uint8_t f : {L.fmt_ge, L.fmt_ue, L.fmt_de}) {
+            // Q2_K (10) is opt-in: the grouped Q2_K prefill kernels are ~5.5x
+            // faster (pp512 21 -> 118 t/s on qwen4exp) but the batched graph's
+            // qwen4 PLE/HC state still drifts from the decode path, so the
+            // sequential (decode-equivalent) prefill stays the default.
+            const bool q2k_ok = (f == 10) && getenv("AULTRAI_MOE_BATCH_Q2K");
+            if (!q2k_ok && f != 0 && f != 1 && f != 2 && f != 4 && f != 5 && f != 7 && f != 13 &&
+                f != 20 && f != 22) {
                 if (getenv("AULTRAI_MOE_B_DEBUG")) logi("[moe] batch disabled: fmt %u", (unsigned)f);
                 return false;
             }
+        }
     }
     if (getenv("AULTRAI_CHECK_GRAPH") || getenv("AULTRAI_MOE_B_DEBUG"))
         logi("[moe] batch path %s", "enabled");
