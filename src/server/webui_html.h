@@ -41,6 +41,9 @@ R"HTML(<!doctype html>
 }
 *{box-sizing:border-box}
 html,body{height:100%}
+@media (min-width:901px){
+  html{zoom:.75}
+}
 body{
   margin:0;color:var(--ink);
   background:
@@ -52,7 +55,19 @@ body{
 #bg{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
 body.no-anim #bg{display:none}
 .app{position:relative;z-index:1}
-body::before,body::after{display:none}
+body::after{display:none}
+body::before{
+  content:"";position:fixed;inset:-12%;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(42% 36% at 18% 26%, rgba(42,126,168,.13), transparent 70%),
+    radial-gradient(38% 32% at 82% 74%, rgba(23,84,125,.10), transparent 72%);
+  animation:ambientDrift 26s ease-in-out infinite alternate;
+}
+@keyframes ambientDrift{
+  from{transform:translate3d(-1%,0,0) scale(1)}
+  to{transform:translate3d(1.6%,2%,0) scale(1.05)}
+}
+body.no-anim::before{display:none}
 
 /* ---------------- top bar (one connected strip) ---------------- */
 .appbar{
@@ -94,10 +109,17 @@ body::before,body::after{display:none}
 }
 .appbar #ctxChip::before{content:"·";margin:0 7px;opacity:.45}
 .appbar #modelsBtn{
+  display:inline-flex;align-items:center;gap:6px;
   border-radius:7px;padding:5px 11px;color:#dceaf4;
   background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);
 }
+.appbar #modelsBtn::before{
+  content:"";width:13px;height:13px;flex:0 0 13px;background:currentColor;opacity:.85;
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M8 1.5 1.5 5 8 8.5 14.5 5 8 1.5ZM2.6 7.2 8 10l5.4-2.8 1.1.6L8 11.4 1.5 7.8l1.1-.6Zm0 3.1L8 13.1l5.4-2.8 1.1.6L8 14.5 1.5 10.9l1.1-.6Z'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M8 1.5 1.5 5 8 8.5 14.5 5 8 1.5ZM2.6 7.2 8 10l5.4-2.8 1.1.6L8 11.4 1.5 7.8l1.1-.6Zm0 3.1L8 13.1l5.4-2.8 1.1.6L8 14.5 1.5 10.9l1.1-.6Z'/%3E%3C/svg%3E") center/contain no-repeat;
+}
 .appbar #modelsBtn:hover{background:rgba(255,255,255,.13)}
+.appbar #modelsBtn:hover::before{opacity:1}
 .langswitch{
   display:inline-flex;align-items:center;gap:2px;padding:2px;flex:0 0 auto;
   border-radius:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);
@@ -114,15 +136,45 @@ body::before,body::after{display:none}
 .appbar .icon-btn{background:rgba(255,255,255,.1);color:#fff}
 .appbar .icon-btn:hover{background:rgba(255,255,255,.2)}
 .appbar .crumb{min-width:0}
-.app{display:flex;flex:1;min-height:0;padding:14px;gap:14px}
+.app{display:flex;flex:1;min-height:0;padding:14px 14px 8px;gap:14px}
 
 /* ---------------- sidebar ---------------- */
 .side{
+  position:relative;
   width:286px;flex:0 0 286px;background:var(--panel);
   border:1px solid var(--line);border-radius:16px;
   box-shadow:var(--shadow-sm);
-  display:flex;flex-direction:column;padding:16px;min-width:0
+  display:flex;flex-direction:column;padding:16px;min-width:0;
+  transition:width .18s ease,flex-basis .18s ease,padding .18s ease;
 }
+.side-body{display:flex;flex-direction:column;flex:1;min-height:0}
+.side-toggle{
+  position:absolute;top:50%;right:-9px;transform:translateY(-50%);
+  width:18px;height:48px;padding:0;display:grid;place-items:center;cursor:pointer;
+  border:1px solid var(--line);border-left:0;border-radius:0 8px 8px 0;
+  background:var(--panel);color:var(--muted);z-index:4;
+  box-shadow:2px 0 6px rgba(24,40,55,.05);
+}
+.side-toggle:hover{color:var(--accent);background:#fff}
+.side-toggle .chev{font-size:14px;line-height:1;transition:transform .16s}
+.side.collapsed .side-toggle .chev{transform:rotate(180deg)}
+.side-rail{display:none;flex-direction:column;align-items:center;gap:8px;flex:1;min-height:0;padding:2px 0}
+.side-rail .spacer{flex:1}
+.side.collapsed{width:58px;flex:0 0 58px;padding:10px 6px}
+.side.collapsed .side-body{display:none}
+.side.collapsed .side-rail{display:flex}
+.rail-btn{
+  width:36px;height:36px;border-radius:9px;border:1px solid transparent;padding:0;
+  display:grid;place-items:center;background:transparent;color:var(--ink-2);
+  font-size:16px;cursor:pointer;
+}
+.rail-btn:hover{background:var(--panel-2);border-color:var(--line)}
+.rail-btn.primary{
+  background:var(--accent);color:#fff;font-size:21px;font-weight:600;
+  box-shadow:0 4px 10px rgba(23,84,125,.2);
+}
+.rail-btn.primary:hover{background:#0f4468;border-color:transparent}
+.rail-dot{width:9px;height:9px;border-radius:50%;background:var(--ok);margin:3px 0 4px}
 .brand{display:flex;gap:12px;align-items:center;padding:4px 4px 16px}
 .logo{width:42px;height:42px;border-radius:14px;box-shadow:0 8px 18px rgba(31,111,235,.28)}
 .wordmark{display:flex;align-items:baseline;gap:1px;font-weight:850;letter-spacing:-.03em;font-size:20px;line-height:1}
@@ -170,7 +222,8 @@ body::before,body::after{display:none}
 .item.pinned.active{background:#e8f0fb}
 .item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .pin{
-  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none;
+)HTML"
+R"HTML(  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none;
   color:var(--muted);opacity:.35;cursor:pointer;display:grid;place-items:center;
   transition:opacity .12s,color .12s,transform .12s
 }
@@ -207,8 +260,7 @@ body::before,body::after{display:none}
 #lang:hover{background:#e7e4ff}
 .spacer{flex:1}
 .metrics{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-)HTML"
-R"HTML(.side-api{display:flex;align-items:center;gap:7px;width:100%;min-width:0;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:11px;text-align:left;cursor:pointer}
+.side-api{display:flex;align-items:center;gap:7px;width:100%;min-width:0;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:11px;text-align:left;cursor:pointer}
 .side-api:hover{background:rgba(127,127,127,.08);color:var(--ink-2)}
 .side-api .api-tag{font-size:9px;font-weight:800;letter-spacing:.06em;opacity:.6}
 .side-api .api-url{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -278,7 +330,7 @@ body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 .empty .logo-lg{width:74px;height:74px;border-radius:22px;margin:0 auto 18px;box-shadow:0 18px 40px rgba(31,111,235,.25)}
 
 /* ---------------- composer ---------------- */
-.composer{padding:10px 20px 16px;background:linear-gradient(180deg,transparent,rgba(245,244,240,.92) 30%)}
+.composer{padding:8px 20px 8px;background:linear-gradient(180deg,transparent,rgba(245,244,240,.92) 30%)}
 .box{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:10px 10px 8px}
 .box:focus-within{border-color:#9cc0ff;box-shadow:0 12px 30px rgba(31,111,235,.14)}
 textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:var(--ink);font:15px/1.55 inherit;padding:8px 8px 4px;max-height:220px;min-height:28px}
@@ -310,7 +362,8 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .field input:focus,.field select:focus{outline:0;border-color:#9cc0ff;box-shadow:0 0 0 3px rgba(31,111,235,.12)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .switch{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);margin:6px 0}
-.switch em{color:var(--muted);font-style:normal;font-size:11.5px}
+)HTML"
+R"HTML(.switch em{color:var(--muted);font-style:normal;font-size:11.5px}
 .tools-head{margin:14px 0 4px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
 .tools-head b{font-size:13px}
 .tools-head span{font-size:11.5px;color:var(--muted)}
@@ -340,8 +393,7 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .model-card .mc-main{flex:1;min-width:0}
 .model-card .mc-name{font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-card .mc-meta{font-size:11.5px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-)HTML"
-R"HTML(.model-card .mc-reason{font-size:11px;color:var(--danger);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.model-card .mc-reason{font-size:11px;color:var(--danger);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .model-suggest{display:flex;align-items:center;gap:12px;margin-top:10px;padding:10px 12px;border:1px dashed var(--line-2);border-radius:14px}
 .model-suggest .mc-main{flex:1;min-width:0}
 .model-suggest .mc-name{font-weight:700;font-size:13px}
@@ -398,6 +450,10 @@ R"HTML(.model-card .mc-reason{font-size:11px;color:var(--danger);margin-top:2px;
   .appbar .chip{max-width:26vw}
   .side{position:fixed;left:8px;top:64px;bottom:8px;z-index:10;transform:translateX(-110%);transition:transform .2s}
   .side.open{transform:none}
+  .side.collapsed{width:286px;flex-basis:286px;padding:16px}
+  .side.collapsed .side-body{display:flex}
+  .side.collapsed .side-rail{display:none}
+  .side-toggle{display:none}
   .bubble{max-width:92%}
 }
 
@@ -475,7 +531,8 @@ body.dark .tag{color:#6e7b8b}
 body.dark .fc-badge{background:rgba(47,129,247,.12);border-color:#21262d}
 
 .empty-brand{
-  display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
+)HTML"
+R"HTML(  display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
   border:1px solid var(--line);border-radius:999px;text-decoration:none;
   font-size:11px;font-weight:800;letter-spacing:.16em;color:var(--muted);
   background:rgba(47,129,247,.07);transition:border-color .16s,color .16s,transform .16s;
@@ -515,8 +572,7 @@ body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-c
 .chat-error{display:flex;align-items:center;gap:10px;margin:8px 0 2px;padding:8px 10px;border:1px solid #e6b4b4;border-radius:10px;background:#fff3f3;color:#a33;font-size:12.5px}
 .chat-error[hidden]{display:none}
 .chat-error .retry{border:0;border-radius:8px;padding:5px 10px;background:#a33;color:#fff;font-weight:700;cursor:pointer}
-)HTML"
-R"HTML(body.model-loading .composer{opacity:.55;pointer-events:none}
+body.model-loading .composer{opacity:.55;pointer-events:none}
 body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 @keyframes aulBlink{50%{opacity:0}}
 
@@ -543,11 +599,24 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 /* subtle global footer */
 .appfoot{
   flex:0 0 auto;display:flex;justify-content:center;align-items:center;gap:6px;
-  padding:0 0 9px;font-size:11px;color:var(--muted);letter-spacing:.02em;
+  padding:0 0 6px;font-size:11px;color:var(--muted);letter-spacing:.02em;
   animation:footIn .55s ease both;
 }
 @keyframes footIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
-.appfoot .fc-powered{display:inline-flex;align-items:center;gap:6px;text-decoration:none;color:var(--muted)}
+.appfoot .fc-powered{
+  position:relative;overflow:hidden;border-radius:4px;padding:1px 3px;margin:-1px -3px;
+  display:inline-flex;align-items:center;gap:6px;text-decoration:none;color:var(--muted);
+}
+.appfoot .fc-powered::after{
+  content:"";position:absolute;top:-30%;bottom:-30%;width:38%;pointer-events:none;
+  background:linear-gradient(100deg,transparent,rgba(208,232,248,.95),transparent);
+  transform:translateX(-180%);mix-blend-mode:screen;
+  animation:brandSweep 8.5s ease-in-out infinite;
+}
+@keyframes brandSweep{
+  0%,58%{transform:translateX(-180%)}
+  82%,100%{transform:translateX(330%)}
+}
 .appfoot .fc-powered:hover{color:var(--accent)}
 .appfoot .fc-logo{
   height:12px;width:auto;display:block;filter:invert(1);opacity:.7;
@@ -560,10 +629,8 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 .appfoot .dot{opacity:.45;font-weight:400}
 body.dark .appfoot .fc-logo{filter:none;opacity:.8}
 body.no-anim .appfoot,
-body.no-anim .appfoot .fc-logo{animation:none}
-@media (prefers-reduced-motion:reduce){
-  .appfoot,.appfoot .fc-logo{animation:none}
-}
+body.no-anim .appfoot .fc-logo,
+body.no-anim .appfoot .fc-powered::after{animation:none}
 
 /* context slider (Models modal) */
 input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
@@ -587,7 +654,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 </style>
 </head>
 <body class="no-anim">
-<canvas id="bg"></canvas>
+<canvas id="bg" hidden></canvas>
 <header class="appbar">
   <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
   <div class="brand" aria-label="Aultra AI">
@@ -636,26 +703,42 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 </header>
 <div class="app">
   <aside class="side">
-    <button id="newchat" class="new">
-      <span class="plus">+</span> Nová konverzácia
-    </button>
+    <button id="sideToggle" class="side-toggle" title="Zbaliť panel" aria-label="Collapse sidebar"><span class="chev">‹</span></button>
 
-    <div class="search-wrap">
-      <input id="chatSearch" class="search" type="search" autocomplete="off" spellcheck="false">
+    <div class="side-body">
+      <button id="newchat" class="new">
+        <span class="plus">+</span> Nová konverzácia
+      </button>
+
+      <div class="search-wrap">
+        <input id="chatSearch" class="search" type="search" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="list" id="chats"></div>
+
+      <button id="apiChip" class="side-api" title="OpenAI-compatible base URL – click to copy">
+        <span class="api-tag">API</span>
+        <span class="api-url">…</span>
+        <span class="api-copy">⧉</span>
+      </button>
+
+      <div class="side-foot">
+        <div class="status-dot" id="dot"></div>
+        <div class="side-model" id="sideModel">…</div>
+        <button id="settings" class="icon-btn" title="Nastavenia">⚙</button>
+      </div>
     </div>
 
-    <div class="list" id="chats"></div>
-
-    <button id="apiChip" class="side-api" title="OpenAI-compatible base URL – click to copy">
-      <span class="api-tag">API</span>
-      <span class="api-url">…</span>
-      <span class="api-copy">⧉</span>
-    </button>
-
-    <div class="side-foot">
-      <div class="status-dot" id="dot"></div>
-      <div class="side-model" id="sideModel">…</div>
-      <button id="settings" class="icon-btn" title="Nastavenia">⚙</button>
+    <div class="side-rail">
+)HTML"
+R"HTML(      <button class="rail-btn primary" id="railNew" title="Nová konverzácia">+</button>
+      <button class="rail-btn" id="railSearch" title="Hľadať">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <div class="spacer"></div>
+      <button class="rail-btn" id="railApi" title="Kopírovať API URL">⧉</button>
+      <div class="rail-dot" id="railDot" title="Server status"></div>
+      <button class="rail-btn" id="railSettings" title="Nastavenia">⚙</button>
     </div>
   </aside>
 
@@ -1441,7 +1524,7 @@ R"HTML(      if (m[1] !== undefined) {
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: true, raw: false, lang: 'en', anim: false, theme: 'light',
+    nothink: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -1577,10 +1660,10 @@ R"HTML(      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otv
   // minutes before the first visible word; reasoning stays opt-in in settings.
   // v8: 16k default context, adjustable with the slider in the Models modal.
   // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
-  const SET_VER = 10;
+  const SET_VER = 11;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: false, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -1876,6 +1959,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
+    const rd = $('#railDot'); if (rd) rd.classList.remove('bad');
     const bs = $('#buildStamp');
     if (bs) {
       const no = j.build_no ? j.build_no : 'dev';
@@ -1899,6 +1983,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
       }
     } catch (e) {
       $('#dot').classList.add('bad');
+      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
     }
@@ -2024,11 +2109,11 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
     if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
     if ($('#loaderPhase')) $('#loaderPhase').textContent = phaseFor(st.elapsed_ms || 0);
-    $('#modelName').textContent = t.loadingModel + '…';
+)HTML"
+R"HTML(    $('#modelName').textContent = t.loadingModel + '…';
     $('#sideModel').textContent = t.loadingModel + ' ' + label;
     if ($('#loadModel')) $('#loadModel').disabled = true;
-)HTML"
-R"HTML(    if ($('#scanModels')) $('#scanModels').disabled = true;
+    if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
     if (pickPle) pickPle.disabled = true;
@@ -2294,7 +2379,8 @@ R"HTML(    if ($('#scanModels')) $('#scanModels').disabled = true;
         c.height = Math.max(1, Math.round(img.height * s));
         const g = c.getContext('2d');
         g.drawImage(img, 0, 0, c.width, c.height);
-        try { res(c.toDataURL('image/jpeg', 0.72)); } catch { res(null); }
+)HTML"
+R"HTML(        try { res(c.toDataURL('image/jpeg', 0.72)); } catch { res(null); }
       };
       img.onerror = () => res(null);
       img.src = url;
@@ -2303,8 +2389,7 @@ R"HTML(    if ($('#scanModels')) $('#scanModels').disabled = true;
 
   async function growCtx() {
     if (loading) return;
-)HTML"
-R"HTML(    const next = Math.min(1048576, Math.max(16384, ctxLimit * 2));
+    const next = Math.min(1048576, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
@@ -2569,12 +2654,12 @@ R"HTML(    const next = Math.min(1048576, Math.max(16384, ctxLimit * 2));
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
         'If you need current information or internet access, call fetch_url / web_search.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-        'Q: What is the capital of Slovakia?\nA: Bratislava.');
+)HTML"
+R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
     for (const m of c.msgs) {
       if (m === assistant) continue;
-)HTML"
-R"HTML(      if (m.role === 'assistant' && m.reasoning) msgs.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
+      if (m.role === 'assistant' && m.reasoning) msgs.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
       else msgs.push({ role: m.role, content: m.content });
     }
     const t0 = performance.now();
@@ -2840,12 +2925,12 @@ R"HTML(      if (m.role === 'assistant' && m.reasoning) msgs.push({ role: 'assis
   $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
-  $('#saveSettings').onclick = () => {
+)HTML"
+R"HTML(  $('#saveSettings').onclick = () => {
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
-)HTML"
-R"HTML(      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
+      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
       nothink: $('#nothink').checked, raw: $('#raw').checked,
       lang: settings.lang,
       anim: $('#anim').checked,
@@ -3010,6 +3095,28 @@ R"HTML(      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
   };
   $('#menu').onclick = () => document.querySelector('.side').classList.toggle('open');
 
+  /* sidebar collapse to a slim rail */
+  const sideEl = document.querySelector('.side');
+  const SIDE_KEY = 'aultrai_side_collapsed_v1';
+  function setSideCollapsed(on) {
+    sideEl.classList.toggle('collapsed', on);
+    const t = $('#sideToggle');
+    if (t) {
+      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
+      t.setAttribute('aria-expanded', on ? 'false' : 'true');
+    }
+    try { localStorage.setItem(SIDE_KEY, on ? '1' : '0'); } catch {}
+  }
+  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add('collapsed'); } catch {}
+  $('#sideToggle').onclick = () => setSideCollapsed(!sideEl.classList.contains('collapsed'));
+  $('#railNew').onclick = () => $('#newchat').click();
+  $('#railSearch').onclick = () => {
+    setSideCollapsed(false);
+    setTimeout(() => $('#chatSearch').focus(), 60);
+  };
+  $('#railApi').onclick = () => $('#apiChip').click();
+  $('#railSettings').onclick = () => $('#settings').click();
+
   /* boot */
   if (!chats.length) newChat();
   else { renderList(); renderChat(); }
@@ -3021,42 +3128,6 @@ R"HTML(      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
   pollMetrics(); setInterval(pollMetrics, 2500);
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
-
-  /* soft floating particles behind the chat */
-  (function background() {
-    const cv = document.getElementById('bg');
-    if (!cv) return;
-    const cx = cv.getContext('2d');
-    let W = 0, H = 0, ps = [];
-    const resize = () => { W = cv.width = innerWidth; H = cv.height = innerHeight; };
-    const init = () => {
-      ps = Array.from({ length: 60 }, () => ({
-        x: Math.random() * W, y: Math.random() * H,
-        r: 2.0 + Math.random() * 6.5,
-        vx: (Math.random() - .5) * .14, vy: .05 + Math.random() * .18,
-        a: .10 + Math.random() * .22,
-        h: Math.random() < .70 ? 212 : (Math.random() < .65 ? 190 : 36)
-      }));
-    };
-    const tick = () => {
-      cx.clearRect(0, 0, W, H);
-      for (const p of ps) {
-        p.x += p.vx; p.y += p.vy;
-        if (p.y > H + 30) { p.y = -30; p.x = Math.random() * W; }
-        if (p.x > W + 30) p.x = -30;
-        if (p.x < -30) p.x = W + 30;
-        const r = p.r * 2.4;
-        const g = cx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-        g.addColorStop(0, `hsla(${p.h},90%,62%,${p.a})`);
-        g.addColorStop(1, 'hsla(0,0%,100%,0)');
-        cx.fillStyle = g;
-        cx.beginPath(); cx.arc(p.x, p.y, r, 0, 6.2832); cx.fill();
-      }
-      requestAnimationFrame(tick);
-    };
-    resize(); init(); tick();
-    addEventListener('resize', () => { resize(); init(); });
-  })();
 })();
 
 </script>

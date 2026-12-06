@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=33">
+<link rel="stylesheet" href="style.css?v=36">
 </head>
 <body class="no-anim">
-<canvas id="bg"></canvas>
+<canvas id="bg" hidden></canvas>
 <header class="appbar">
   <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
   <div class="brand" aria-label="Aultra AI">
@@ -57,26 +57,41 @@
 </header>
 <div class="app">
   <aside class="side">
-    <button id="newchat" class="new">
-      <span class="plus">+</span> Nová konverzácia
-    </button>
+    <button id="sideToggle" class="side-toggle" title="Zbaliť panel" aria-label="Collapse sidebar"><span class="chev">‹</span></button>
 
-    <div class="search-wrap">
-      <input id="chatSearch" class="search" type="search" autocomplete="off" spellcheck="false">
+    <div class="side-body">
+      <button id="newchat" class="new">
+        <span class="plus">+</span> Nová konverzácia
+      </button>
+
+      <div class="search-wrap">
+        <input id="chatSearch" class="search" type="search" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="list" id="chats"></div>
+
+      <button id="apiChip" class="side-api" title="OpenAI-compatible base URL – click to copy">
+        <span class="api-tag">API</span>
+        <span class="api-url">…</span>
+        <span class="api-copy">⧉</span>
+      </button>
+
+      <div class="side-foot">
+        <div class="status-dot" id="dot"></div>
+        <div class="side-model" id="sideModel">…</div>
+        <button id="settings" class="icon-btn" title="Nastavenia">⚙</button>
+      </div>
     </div>
 
-    <div class="list" id="chats"></div>
-
-    <button id="apiChip" class="side-api" title="OpenAI-compatible base URL – click to copy">
-      <span class="api-tag">API</span>
-      <span class="api-url">…</span>
-      <span class="api-copy">⧉</span>
-    </button>
-
-    <div class="side-foot">
-      <div class="status-dot" id="dot"></div>
-      <div class="side-model" id="sideModel">…</div>
-      <button id="settings" class="icon-btn" title="Nastavenia">⚙</button>
+    <div class="side-rail">
+      <button class="rail-btn primary" id="railNew" title="Nová konverzácia">+</button>
+      <button class="rail-btn" id="railSearch" title="Hľadať">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <div class="spacer"></div>
+      <button class="rail-btn" id="railApi" title="Kopírovať API URL">⧉</button>
+      <div class="rail-dot" id="railDot" title="Server status"></div>
+      <button class="rail-btn" id="railSettings" title="Nastavenia">⚙</button>
     </div>
   </aside>
 
@@ -838,7 +853,7 @@
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
-<script src="app.js?v=38"></script>
+<script src="app.js?v=39"></script>
 </body>
 </html>
 

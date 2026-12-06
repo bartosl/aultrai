@@ -158,12 +158,21 @@ and no Python at runtime.
 ### Web UI
 
 <p align="center">
-  <img src="docs/webui.png" alt="Aultrai web UI" width="900">
+  <img src="docs/webui.png" alt="Aultrai web UI — local Qwen4 chat with syntax-highlighted code and live metrics" width="900">
 </p>
 
 The engine serves its own UI at `/` — no separate web server. The interface is
-available in **English and Slovak** (toggle in the header) and stores
-conversations locally in the browser.
+available in **English and Slovak** (flag switch in the header), stores
+conversations locally in the browser, and collapses to a slim icon rail
+(new chat, search, API copy, server status, settings).
+
+<p align="center">
+  <img src="docs/webui-models.png" alt="Aultrai model manager — split GGUF, n-gram/PLE shard, context, MTP and editor connection" width="900">
+</p>
+
+The model manager loads split GGUFs with their `--ple` n-gram shard, sets the
+context and weights-in-RAM budget, toggles MTP speculative decoding, and shows
+the ready-to-copy OpenAI-compatible endpoint for editors.
 
 ---
 

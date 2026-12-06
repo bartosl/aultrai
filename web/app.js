@@ -15,7 +15,7 @@
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: true, raw: false, lang: 'en', anim: false, theme: 'light',
+    nothink: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -150,10 +150,10 @@
   // minutes before the first visible word; reasoning stays opt-in in settings.
   // v8: 16k default context, adjustable with the slider in the Models modal.
   // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
-  const SET_VER = 10;
+  const SET_VER = 11;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: false, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -448,6 +448,7 @@
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
+    const rd = $('#railDot'); if (rd) rd.classList.remove('bad');
     const bs = $('#buildStamp');
     if (bs) {
       const no = j.build_no ? j.build_no : 'dev';
@@ -471,6 +472,7 @@
       }
     } catch (e) {
       $('#dot').classList.add('bad');
+      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
     }
@@ -1578,6 +1580,28 @@
   };
   $('#menu').onclick = () => document.querySelector('.side').classList.toggle('open');
 
+  /* sidebar collapse to a slim rail */
+  const sideEl = document.querySelector('.side');
+  const SIDE_KEY = 'aultrai_side_collapsed_v1';
+  function setSideCollapsed(on) {
+    sideEl.classList.toggle('collapsed', on);
+    const t = $('#sideToggle');
+    if (t) {
+      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
+      t.setAttribute('aria-expanded', on ? 'false' : 'true');
+    }
+    try { localStorage.setItem(SIDE_KEY, on ? '1' : '0'); } catch {}
+  }
+  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add('collapsed'); } catch {}
+  $('#sideToggle').onclick = () => setSideCollapsed(!sideEl.classList.contains('collapsed'));
+  $('#railNew').onclick = () => $('#newchat').click();
+  $('#railSearch').onclick = () => {
+    setSideCollapsed(false);
+    setTimeout(() => $('#chatSearch').focus(), 60);
+  };
+  $('#railApi').onclick = () => $('#apiChip').click();
+  $('#railSettings').onclick = () => $('#settings').click();
+
   /* boot */
   if (!chats.length) newChat();
   else { renderList(); renderChat(); }
@@ -1589,40 +1613,4 @@
   pollMetrics(); setInterval(pollMetrics, 2500);
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
-
-  /* soft floating particles behind the chat */
-  (function background() {
-    const cv = document.getElementById('bg');
-    if (!cv) return;
-    const cx = cv.getContext('2d');
-    let W = 0, H = 0, ps = [];
-    const resize = () => { W = cv.width = innerWidth; H = cv.height = innerHeight; };
-    const init = () => {
-      ps = Array.from({ length: 60 }, () => ({
-        x: Math.random() * W, y: Math.random() * H,
-        r: 2.0 + Math.random() * 6.5,
-        vx: (Math.random() - .5) * .14, vy: .05 + Math.random() * .18,
-        a: .10 + Math.random() * .22,
-        h: Math.random() < .70 ? 212 : (Math.random() < .65 ? 190 : 36)
-      }));
-    };
-    const tick = () => {
-      cx.clearRect(0, 0, W, H);
-      for (const p of ps) {
-        p.x += p.vx; p.y += p.vy;
-        if (p.y > H + 30) { p.y = -30; p.x = Math.random() * W; }
-        if (p.x > W + 30) p.x = -30;
-        if (p.x < -30) p.x = W + 30;
-        const r = p.r * 2.4;
-        const g = cx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-        g.addColorStop(0, `hsla(${p.h},90%,62%,${p.a})`);
-        g.addColorStop(1, 'hsla(0,0%,100%,0)');
-        cx.fillStyle = g;
-        cx.beginPath(); cx.arc(p.x, p.y, r, 0, 6.2832); cx.fill();
-      }
-      requestAnimationFrame(tick);
-    };
-    resize(); init(); tick();
-    addEventListener('resize', () => { resize(); init(); });
-  })();
 })();
