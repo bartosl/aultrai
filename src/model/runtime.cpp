@@ -79,7 +79,7 @@ void Engine::ple_row(int32_t token, uint32_t out_off) {
                     o[b * 32 + j + 16] = (float)((int)(q[j] >> 4) - 8) * d;
                 }
             }
-        } else if (ple_type_ == 8 || ple_type_ == 30) { // Q8_0 / BF16 ngram tables
+        } else if (ple_type_ == 8 || ple_type_ == 20 || ple_type_ == 30) { // Q8_0 / IQ4_NL / BF16
             dequant_blocks(ple_type_, p, cfg.ple_head_dim, o);
         } else {
             static bool warned = false;
