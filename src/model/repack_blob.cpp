@@ -51,9 +51,13 @@ void Engine::repack_blob_at(const std::string& name, const uint8_t* src, uint32_
     // native 4-bit path: keep the Q4_K superblocks as they are (no expansion).
     // IQ4_XS stays native only for the packed expert tensors (rows > 1): its GEMM
     // is a 32-token kernel, so the dense IQ4_XS tensors become Q8_0.
+    // Dense IQ4_XS is expanded to Q8_0 by default because the IQ4_XS GEMM is a
+    // 32-token kernel. qwen4exp keeps it native: decode is the dominant path and
+    // its qkv bytes halve; prefill is A/B-tested with AULTRAI_NO_DENSE_IQ4XS.
+    const bool dense_iq4 = (type == 23) && caps_.qwen4 && !getenv("AULTRAI_NO_DENSE_IQ4XS");
     const bool native = native_q4k_ && !force_q8 && native_row_bytes(type) &&
                         (cols % 256) == 0 && (type != 14 || cfg.n_expert) &&
-                        (type != 23 || expert);
+                        (type != 23 || expert || dense_iq4);
     if (compact && (type == 18 || type == 21)) {
         // Compact expert block: 96 B of 8x12 B records ([qs 8][signs 4]) plus
         // side words per block in wsc_ (scale codes / qh / d). 104 B (IQ3_XXS)

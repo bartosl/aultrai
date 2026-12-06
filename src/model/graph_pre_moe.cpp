@@ -65,7 +65,11 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[2] = cols;
         pc.u[3] = out;
         pc.u[4] = rows;
-        pc.u[5] = flags;
+        // cols==512 (down exps) + IQ1/IQ2: pack 4 rows per warp (bit4), half
+        // the grid in y. Other formats keep the old mapping.
+        const bool wide = cols == 512u && (fmt == 8 || fmt == 9 || fmt == 11 || fmt == 12 || fmt == 22) &&
+                          rows >= 16u && getenv("AULTRAI_NO_MOE_DOWN_WIDE") == nullptr;
+        pc.u[5] = flags | (wide ? 16u : 0u);
         pc.u[6] = (uint32_t)cfg.n_expert_used;
         pc.u[7] = stride;
         VkPipeline pl = (fmt == 1)    ? p_gemv_q4k_moe_b_
@@ -82,7 +86,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         : (fmt == 12) ? p_gemv_iq1m_moe_b_
                         : (fmt == 5)  ? p_gemv_iq4xs_moe_b_
                                       : p_gemv_q8_moe_b_;
-        dispatch2(pl, (uint32_t)M, (rows + 3) / 4, pc, label);
+        dispatch2(pl, (uint32_t)M, wide ? (rows + 15u) / 16u : (rows + 3u) / 4u, pc, label);
     };
             if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
             else {
