@@ -18,12 +18,25 @@ in RAM: weights can stay **on disk and stream through the GPU**, layers can be
 split between GPU and CPU, and the whole runtime is **one native executable**
 with no Python, no framework and no external inference library.
 
-**Next platform:** Linux/Xubuntu with Vulkan 1.4 (Mesa RADV, AMD).
+**Platforms:** Windows 10/11 x64 and Linux (Ubuntu/Xubuntu 24.04+, Vulkan 1.4
+with Mesa RADV). A ROCm/HIP backend is next on the roadmap.
 
 **New:** native Inkling 2 Mini (`inkling2_loop`), Qwen3.8-Flash-Next and
 Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
 on the GPU, the default context is 16k (adjustable in the UI), and the web UI
 answers directly unless thinking is enabled in settings.
+
+**Current numbers (December 2026), one AMD Radeon 780M (12 CU, 48 GB DDR5,
+Windows 11, Vulkan 1.4):**
+
+| Model | Quantization | Decode | Prefill pp512 |
+|---|---|---:|---:|
+| 35B-A3B hybrid (20.2 GB) | Q4_K_M | 27-29.5 t/s | 182-188 t/s |
+| Qwen4-Exp 4B, 256 experts top-8 | mixed Q2_K-Q6_K | 17.4 t/s | 21.4 t/s |
+| Inkling-2-Mini, 128 experts top-8 | IQ3_S | 12.3-13.8 t/s | 11.5 t/s |
+| Qwen3-0.6B dense | Q8_0 | 66 t/s | 1549 t/s |
+
+Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 
 > **No model files are included.** Bring your own GGUF (see
 > [models/README.md](models/README.md)). The engine is a runtime, not a model
@@ -110,9 +123,10 @@ conversations locally in the browser.
 
 | Requirement | Notes |
 |---|---|
-| Windows 10/11 x64 | Current build target. |
-| Linux / Xubuntu 24.04+ | Next milestone: platform layer + CMake, Vulkan 1.4 (Mesa RADV, AMD). |
-| Visual Studio 2022 Build Tools | Current Windows build: C++ workload, `cl.exe`, Windows SDK |
+| Windows 10/11 x64 | Supported: `build.bat` with Visual Studio 2022 Build Tools. |
+| Linux / Xubuntu 24.04+ | Supported: CMake presets `linux-gcc` / `linux-release`, Vulkan 1.4 (Mesa RADV, AMD). |
+| Visual Studio 2022 Build Tools | Windows build: C++ workload, `cl.exe`, Windows SDK |
+| CMake 3.25+ / Ninja / GCC 13+ | Linux build (Clang also supported via the `linux-clang` preset). |
 | Vulkan SDK 1.4+ | `glslc`, `vulkan-1.lib` / `libvulkan.so`, headers. Set `VULKAN_SDK`. |
 | Python 3.10+ | Build time only: shader embedding + web UI bundling |
 
@@ -141,6 +155,20 @@ The Vulkan test harness builds separately:
 ```bat
 tests\vk\build_vk.bat
 ```
+
+### Linux / Xubuntu
+
+Requirements: CMake >= 3.25, Ninja, GCC 13+ (Clang via `linux-clang`), Vulkan
+headers and libcurl headers (`libvulkan-dev`, `libcurl4-openssl-dev`), Python 3.
+
+```sh
+cmake --preset linux-release
+cmake --build --preset linux-release
+./build/linux-release/aultrai --serve --port 8080 --model /models/model.gguf
+```
+
+The `linux-release` preset builds with `-O3 -flto` and the curl HTTP backend.
+For the portable `dist/` tarball and `.deb`, run `scripts/package_linux.sh`.
 
 ---
 
@@ -192,7 +220,7 @@ aultrai.exe --selftest --model model.gguf
 | `--stream-weights` | force disk streaming (`--weights-on-disk` alias) |
 | `--ram-budget N` | hard RAM budget in GB |
 | `--mtp` / `--no-mtp` | enable/disable MTP speculative decoding |
-| `--layers` `--profile` | partial load, per-dispatch timings |
+| `--profile` | per-dispatch timings |
 | `--selftest` | kernel checks against CPU references |
 | `--bench-prefill` | prefill throughput |
 | `--test-prefill TEXT` | batched prefill vs token-by-token parity |
@@ -239,11 +267,14 @@ How it works:
 
 1. First start writes `<model>.gguf.aultrai` (packed weights, roughly model
    size). Later starts reuse it; a partial write is never treated as valid.
-2. The file is memory-mapped (`CreateFileMapping` / `MapViewOfFile`) and
-   imported into Vulkan in 2 GiB windows via `VK_EXT_external_memory_host`.
-3. Windows keeps only the touched pages resident. The engine sets memory
-   priority to low and trims its working set when the budget is exceeded.
-   Evicted pages are read back from disk on the next use.
+2. The file is memory-mapped (`CreateFileMapping` / `MapViewOfFile` on Windows,
+   `mmap` on Linux) and imported into Vulkan in 2 GiB windows via
+   `VK_EXT_external_memory_host` (Mesa RADV supports host-imported memory), so
+   weight pages reach the GPU without a copy into VRAM.
+3. The OS keeps only the touched pages resident (Windows working set / Linux
+   page cache). The engine sets memory priority to low and trims its working
+   set when the budget is exceeded. Evicted pages are read back from disk on
+   the next use.
 
 Trade-off: the first pass and every cache miss are slower, but the model runs.
 The packed cache is reused on later starts; deleting it forces a rebuild.
@@ -319,9 +350,11 @@ docs/           web UI screenshot (README)
 ## Roadmap
 
 **Shipped:** native Inkling 2 Mini (`inkling2_loop`) support (M1, q8-validated).
-Exact f16/f32 parity remains planned as INK-061 (M2).
+Exact f16/f32 parity remains planned as INK-061 (M2). Linux / Xubuntu 24.04+
+x86-64 is a supported build target (CMake, Vulkan 1.4 + Mesa RADV, `.deb` and
+portable tarball).
 
-1. **Linux / Xubuntu port** with Vulkan 1.4 and Mesa RADV (AMD).
+1. **ROCm/HIP backend** (AMD Instinct and Ryzen AI).
 2. Cooperative-matrix flash-attention prefill; faster cold start.
 3. More architectures and quantization formats.
 4. macOS / MoltenVK builds.
