@@ -519,6 +519,8 @@ void Engine::dump_act() {
               {"xb", act_off_.XB, (uint32_t)cfg.n_embd},
               {"qkv", act_off_.QKV, (uint32_t)(cfg.n_heads * cfg.head_dim)},
               {"attn", act_off_.ATTN, (uint32_t)(cfg.n_heads * cfg.head_dim)},
+              {"res", act_off_.RES, (uint32_t)cfg.n_embd},
+              {"hc", act_off_.HC, (uint32_t)(cfg.n_embd * std::max(2, cfg.hc_count))},
               {"gu", act_off_.GU, (uint32_t)cfg.n_ff},
               {"logits", act_off_.LOGITS, (uint32_t)cfg.n_vocab}};
     for (auto& r : rs) {

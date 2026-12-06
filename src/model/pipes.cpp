@@ -16,6 +16,10 @@ VkPipeline Engine::moe_pipe_batch(uint8_t fmt) const {
         case 22: return p_gemv_iq3s_c_moe_b_;
         case 7: return p_gemv_iq2xxs_moe_b_;   // IQ2_XXS native (80 B blocks)
         case 5: return p_gemv_iq4xs_moe_b_;    // IQ4_XS native (144 B blocks)
+        case 9: return p_gemv_iq2s_moe_b_;
+        case 11: return p_gemv_iq1s_moe_b_;
+        case 8: return p_gemv_iq2xs_moe_b_;
+        case 12: return p_gemv_iq1m_moe_b_;
         default: return p_gemv_q8_moe_b_;
     }
 }
@@ -36,6 +40,7 @@ VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
         case 8: return p_gemv_iq2xs_moe_;     // IQ2_XS native (96 B blocks)
         case 9: return p_gemv_iq2s_moe_;      // IQ2_S native (96 B blocks)
         case 11: return p_gemv_iq1s_moe_;     // IQ1_S native (64 B blocks)
+        case 12: return p_gemv_iq1m_moe_;     // IQ1_M native (80 B blocks)
         default: return p_gemv_q8_moe_;    // Q8_0 / requantised
     }
 }
@@ -308,6 +313,11 @@ void Engine::create_pipelines() {
     p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
     p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);
     p_gemv_iq1s_moe_ = vk.make_pipeline_optional("gemv_iq1s_moe", 32);
+    p_gemv_iq1m_moe_ = vk.make_pipeline_optional("gemv_iq1m_moe", 32);
+    p_gemv_iq1s_moe_b_ = vk.make_pipeline_optional("gemv_iq1s_moe_b", 32);
+    p_gemv_iq1m_moe_b_ = vk.make_pipeline_optional("gemv_iq1m_moe_b", 32);
+    p_gemv_iq2xs_moe_b_ = vk.make_pipeline_optional("gemv_iq2xs_moe_b", 32);
+    p_gemv_iq2s_moe_b_ = vk.make_pipeline_optional("gemv_iq2s_moe_b", 32);
     p_gemv_iq2xs_moe_ = vk.make_pipeline_optional("gemv_iq2xs_moe", 32);
     p_gemv_iq2s_moe_ = vk.make_pipeline_optional("gemv_iq2s_moe", 32);
     p_gemv_iq2xxs_moe_ = vk.make_pipeline_optional("gemv_iq2xxs_moe", 32);

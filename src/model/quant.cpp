@@ -9,6 +9,7 @@
 #include "model.h"
 #include "model/internal.h"
 #include "vk/iq3s_grid.h"
+#include "vk/iq3xxs_tables.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -412,6 +413,137 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         }
         return;
     }
+    if (type == 17) { // IQ2_XS: d[2] qs[64] scales[8]
+        static const uint8_t ksigns[128] = {
+            0, 129, 130, 3, 132, 5, 6, 135, 136, 9, 10, 139, 12, 141, 142, 15,
+            144, 17, 18, 147, 20, 149, 150, 23, 24, 153, 154, 27, 156, 29, 30, 159,
+            160, 33, 34, 163, 36, 165, 166, 39, 40, 169, 170, 43, 172, 45, 46, 175,
+            48, 177, 178, 51, 180, 53, 54, 183, 184, 57, 58, 187, 60, 189, 190, 63,
+            192, 65, 66, 195, 68, 197, 198, 71, 72, 201, 202, 75, 204, 77, 78, 207,
+            80, 209, 210, 83, 212, 85, 86, 215, 216, 89, 90, 219, 92, 221, 222, 95,
+            96, 225, 226, 99, 228, 101, 102, 231, 232, 105, 106, 235, 108, 237, 238, 111,
+            240, 113, 114, 243, 116, 245, 246, 119, 120, 249, 250, 123, 252, 125, 126, 255};
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 74;
+            const float d = half_to_float(*(const uint16_t*)p);
+            const uint16_t* qs = (const uint16_t*)(p + 2);
+            const uint8_t* scales = p + 66;
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib++) {
+                const float db0 = d * (0.5f + (float)(scales[ib] & 0xF)) * 0.25f;
+                const float db1 = d * (0.5f + (float)(scales[ib] >> 4)) * 0.25f;
+                for (int l = 0; l < 4; l++) {
+                    const uint16_t v = qs[4 * ib + l];
+                    const uint32_t gi = v & 511u;
+                    const uint8_t sg = ksigns[v >> 9];
+                    const uint32_t g0 = kIq3xxsTbl[804 + 2 * gi], g1 = kIq3xxsTbl[805 + 2 * gi];
+                    const float dl = (l < 2) ? db0 : db1;
+                    for (int j = 0; j < 8; j++) {
+                        const uint8_t gb = (j < 4) ? (uint8_t)(g0 >> (8 * j))
+                                                   : (uint8_t)(g1 >> (8 * (j - 4)));
+                        y[ib * 32 + l * 8 + j] = dl * (float)gb * ((sg >> j) & 1u ? -1.f : 1.f);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (type == 22) { // IQ2_S: d[2] qs[64] qh[16] scales[8]
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 82;
+            const float d = half_to_float(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const uint8_t* signs = p + 34;
+            const uint8_t* qh = p + 66;
+            const uint8_t* scales = p + 74;
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib++) {
+                const float db0 = d * (0.5f + (float)(scales[ib] & 0xF)) * 0.25f;
+                const float db1 = d * (0.5f + (float)(scales[ib] >> 4)) * 0.25f;
+                for (int l = 0; l < 4; l++) {
+                    const uint32_t gi = (uint32_t)qs[4 * ib + l] |
+                                        ((uint32_t)(qh[ib] << (8 - 2 * l)) & 0x300u);
+                    const uint8_t sg = signs[4 * ib + l];
+                    const uint32_t g0 = kIq3xxsTbl[1828 + 2 * gi], g1 = kIq3xxsTbl[1829 + 2 * gi];
+                    const float dl = (l < 2) ? db0 : db1;
+                    for (int j = 0; j < 8; j++) {
+                        const uint8_t gb = (j < 4) ? (uint8_t)(g0 >> (8 * j))
+                                                   : (uint8_t)(g1 >> (8 * (j - 4)));
+                        y[ib * 32 + l * 8 + j] = dl * (float)gb * ((sg >> j) & 1u ? -1.f : 1.f);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (type == 19) { // IQ1_S: d[2] qs[32] qh[16]
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 50;
+            const float d = half_to_float(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const uint16_t* qh = (const uint16_t*)(p + 34);
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib++) {
+                const float dl = d * (2.f * (float)((qh[ib] >> 12) & 7u) + 1.f);
+                const float delta = (qh[ib] & 0x8000u) ? -0.125f : 0.125f;
+                for (int l = 0; l < 4; l++) {
+                    const uint32_t gi = (uint32_t)qs[4 * ib + l] |
+                                        (((uint32_t)(qh[ib] >> (3 * l)) & 7u) << 8);
+                    const uint32_t g0 = kIq3xxsTbl[3876 + 2 * gi], g1 = kIq3xxsTbl[3877 + 2 * gi];
+                    for (int j = 0; j < 8; j++) {
+                        const int8_t gb = (j < 4) ? (int8_t)(g0 >> (8 * j))
+                                                  : (int8_t)(g1 >> (8 * (j - 4)));
+                        y[ib * 32 + l * 8 + j] = dl * ((float)gb + delta);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (type == 29) { // IQ1_M: qs[32] qh[16] scales[8] (d packed into the scales)
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 56;
+            const uint8_t* qs = p;
+            const uint8_t* qh = p + 32;
+            const uint16_t* sc = (const uint16_t*)(p + 48);
+            const uint16_t d16 = (uint16_t)((sc[0] >> 12) | ((sc[1] >> 8) & 0x00F0u) |
+                                            ((sc[2] >> 4) & 0x0F00u) | (sc[3] & 0xF000u));
+            const float d = half_to_float(d16);
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib++) {
+                const uint16_t sw = sc[ib / 2];
+                const uint32_t sh = 6u * (uint32_t)(ib % 2);
+                const float dl1 = d * (2.f * (float)((sw >> sh) & 7u) + 1.f);
+                const float dl2 = d * (2.f * (float)((sw >> (sh + 3)) & 7u) + 1.f);
+                const uint8_t* q4 = qs + 4 * ib;
+                const uint8_t* h2 = qh + 2 * ib;
+                const uint32_t idx[4] = {
+                    (uint32_t)q4[0] | ((uint32_t)(h2[0] << 8) & 0x700u),
+                    (uint32_t)q4[1] | ((uint32_t)(h2[0] << 4) & 0x700u),
+                    (uint32_t)q4[2] | ((uint32_t)(h2[1] << 8) & 0x700u),
+                    (uint32_t)q4[3] | ((uint32_t)(h2[1] << 4) & 0x700u)};
+                const float dlt[4] = {(h2[0] & 0x08) ? -0.125f : 0.125f,
+                                      (h2[0] & 0x80) ? -0.125f : 0.125f,
+                                      (h2[1] & 0x08) ? -0.125f : 0.125f,
+                                      (h2[1] & 0x80) ? -0.125f : 0.125f};
+                for (int l = 0; l < 4; l++) {
+                    const uint32_t g0 = kIq3xxsTbl[3876 + 2 * idx[l]];
+                    const uint32_t g1 = kIq3xxsTbl[3877 + 2 * idx[l]];
+                    const float dl = (l < 2) ? dl1 : dl2;
+                    for (int j = 0; j < 8; j++) {
+                        const int8_t gb = (j < 4) ? (int8_t)(g0 >> (8 * j))
+                                                  : (int8_t)(g1 >> (8 * (j - 4)));
+                        y[ib * 32 + l * 8 + j] = dl * ((float)gb + dlt[l]);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (type == 21) { // IQ3_S
         const int nb = n / 256;
         for (int b = 0; b < nb; b++) {
@@ -466,7 +598,8 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
     }
     if (dll_dequant(type, src, n, out)) return;
     fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q2_0, Q2_K, Q3_K, "
-         "Q4_K, Q5_K, Q6_K, IQ3_S, IQ4_NL, IQ4_XS; IQ1_S/IQ2_*/IQ3_XXS are native-only)",
+         "Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XS, IQ2_S, IQ3_S, IQ4_NL, IQ4_XS; "
+         "IQ2_XXS/IQ3_XXS are native-only)",
          ggml_type_name(type));
 }
 

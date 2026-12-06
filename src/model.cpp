@@ -137,6 +137,19 @@ void Engine::init(const Options& opt) {
             logi("[mem] GGUF mmap released (metadata kept)");
         }
     }
+    if (emb_fmt_ == 2 && emb_file_off_) {
+        // token_embd is a lookup table: keep it in system memory and fault in
+        // one row per token instead of pinning ~1 GB of VRAM.
+        const GGUFTensor* temb = gguf.find("token_embd.weight");
+        std::string merr;
+        if (!temb || !plat::map_file(model_path_, emb_file_off_, temb->nbytes, 0, false, false,
+                                     emb_map_, merr))
+            fail("token_embd: host mmap failed (%s + %llu)", merr.c_str(),
+                 (unsigned long long)emb_file_off_);
+        emb_host_ = emb_map_.data;
+        logi("[mem] token_embd: mapped %.0f MB from the model file (host, one row per token)",
+             (double)emb_map_.size / 1048576.0);
+    }
     {
         std::vector<GpuBuffer*> bl = {&wq_, &ws_, &wf_, &act_, &aq_, &asc_, &dyn_, &kc_, &vc_};
         for (int c = 0; c < 15; c++) bl.push_back(&wqx_[c]); // bindings 9..23 (chunks 1..15)

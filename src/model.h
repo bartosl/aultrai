@@ -449,7 +449,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_softcap_ = VK_NULL_HANDLE, p_gemv_f32_ = VK_NULL_HANDLE,
                p_gemm_f32_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq1s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_ = VK_NULL_HANDLE,
-               p_gemv_iq2s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xxs_moe_ = VK_NULL_HANDLE;
+               p_gemv_iq2s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xxs_moe_ = VK_NULL_HANDLE,
+               p_gemv_iq1m_moe_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq1s_moe_b_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_b_ = VK_NULL_HANDLE,
+               p_gemv_iq2s_moe_b_ = VK_NULL_HANDLE, p_gemv_iq1m_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_hc_init_ = VK_NULL_HANDLE, p_hc_act_ = VK_NULL_HANDLE,
                p_hc_mix_ = VK_NULL_HANDLE, p_hc_combine_ = VK_NULL_HANDLE,
                p_hc_mean_ = VK_NULL_HANDLE, p_dbg_aq_ = VK_NULL_HANDLE,
@@ -566,6 +569,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     bool native_q4k_ = false;
     std::string q4k_only_; // debug: restrict native Q4_K to tensors matching this substring
     uint64_t emb_q_ = 0, emb_s_ = 0;      // token_embd (embedding lookup)
+    uint64_t emb_file_off_ = 0;           // host mmap: absolute file offset of token_embd
+    const uint8_t* emb_host_ = nullptr;   // host row-lookup pointer (raw quantized table)
+    plat::MappedFile emb_map_;            // host mapping for emb_host_
     uint64_t head_q_ = 0, head_s_ = 0;    // output.weight if present, else token_embd
     uint8_t head_fmt_ = 0;                // 0 = Q8_0, 1 = native Q4_K (smaller lm_head)
     uint8_t emb_fmt_ = 0;                 // 0 = Q8_0, 1 = native Q4_K, 2 = raw quant (CPU dequant)
