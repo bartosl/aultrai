@@ -110,9 +110,10 @@ void main() {
             uint p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u;
             uint q0 = 0u, q1 = 0u, q2 = 0u, q3 = 0u;
             for (uint j = 0u; j < 16u; j++) {
-                int lo = lutv(byte_of(qsv, j) & 0xFu);
-                int hi = lutv(byte_of(qsv, j) >> 4u);
-                uint ul = uint(lo) & 0xFFu, uh = uint(hi) & 0xFFu;
+                // one LUT load gives both nibble values (int8 | int8<<8)
+                uint pair = PAIRVAL(byte_of(qsv, j));
+                uint ul = pair & 0xFFu;
+                uint uh = (pair >> 8u) & 0xFFu;
                 if (j < 4u) {
                     p0 |= ul << (j * 8u);
                     q0 |= uh << (j * 8u);
