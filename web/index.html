@@ -168,7 +168,8 @@
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
         <input id="ctxSlider" type="range" min="4096" max="131072" step="4096" value="16384">
       </label>
-      <span class="muted-note ctx-note" data-i18n="ctxNote">Changing reloads the model with a new KV cache.</span>
+      <button class="ghost ctx-apply" id="ctxApply" data-i18n="apply" hidden>Apply</button>
+      <span class="muted-note ctx-note" data-i18n="ctxNote">Move the slider, then Apply to reload with the new KV cache.</span>
     </div>
 
     <div class="models-dir-row ctx-row">

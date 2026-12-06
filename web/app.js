@@ -49,7 +49,8 @@
       connectTitle: 'Use it from your editor',
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
-      ctxNote: 'Changing reloads the model with a new KV cache.',
+      ctxNote: 'Move the slider, then Apply to reload with the new KV cache.',
+      apply: 'Apply',
       weightsRam: 'Weights in RAM',
       weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
       copy: 'Copy', copied: 'Copied',
@@ -93,7 +94,8 @@
       connectTitle: 'Použitie z editora',
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
-      ctxNote: 'Zmena znovu načíta model s novou KV cache.',
+      ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
+      apply: 'Použiť',
       weightsRam: 'Váhy v RAM',
       weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
@@ -901,23 +903,54 @@
   // Context slider (Models modal): picking a value reloads the model with that
   // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
+  const ctxApply = $('#ctxApply');
   const ctxK = (v) => (v / 1024) + 'k';
+  let ctxPending = false;
+  function updateCtxApply() {
+    if (!ctxApply || !ctxSlider) return;
+    const loaded = !!(modelId || modelPath);
+    const changed = loaded && +ctxSlider.value !== (ctxLimit || 0);
+    ctxPending = changed;
+    ctxApply.hidden = !changed;
+    ctxApply.disabled = loading || !changed;
+  }
   function syncCtxSlider(v) {
     if (!ctxSlider) return;
-    if (document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
+    if (!ctxPending && document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
     const lab = $('#ctxSliderVal');
     if (lab) lab.textContent = ctxK(+ctxSlider.value);
+    updateCtxApply();
   }
   if (ctxSlider) {
     ctxSlider.addEventListener('input', () => {
       const lab = $('#ctxSliderVal');
       if (lab) lab.textContent = ctxK(+ctxSlider.value);
+      updateCtxApply();
     });
-    ctxSlider.addEventListener('change', async () => {
+    ctxSlider.addEventListener('change', () => {
+      settings.ctx = +ctxSlider.value;
+      saveSettings();
+      // No reload here: with a model loaded, Apply appears; without one, the
+      // saved value is used by the next load.
+      updateCtxApply();
+    });
+  }
+  if (ctxApply) {
+    ctxApply.addEventListener('click', async () => {
+      if (loading || !ctxSlider) return;
       const v = +ctxSlider.value;
-      settings.ctx = v; saveSettings();
       const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-      if (path && !loading) await startLoad(path, v);
+      if (!path) return;
+      settings.ctx = v; saveSettings();
+      ctxApply.disabled = true;
+      const ok = await startLoad(path, v);
+      if (ok) {
+        ctxLimit = v;
+        ctxPending = false;
+        updateCtxApply();
+      } else {
+        updateCtxApply();
+      }
     });
   }
 

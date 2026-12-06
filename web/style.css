@@ -462,3 +462,5 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .empty-brand.corner .fc-mark{width:16px;height:16px;flex:0 0 16px;border-radius:5px;font-size:9px}
 body.dark .empty-brand.corner{background:transparent;border-color:transparent}
 body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color:#21262d}
+
+.ctx-apply{margin-left:6px;flex:0 0 auto;font-size:12px;padding:6px 12px}
