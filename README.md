@@ -29,6 +29,12 @@ Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
 on the GPU, the default context is 16k (adjustable in the UI), and the web UI
 answers directly unless thinking is enabled in settings.
 
+**Milestone:** Qwen4-35B-A3B (35B total, 3B active per token) runs at
+**19-20 t/s decode** and **~27 t/s with lossless MTP** on the **integrated
+Radeon 780M (12 CU, shared DDR5)** - a laptop-class iGPU, no discrete GPU.
+Prefill is 152-165 t/s pp512. All numbers and the exact files are in
+[VALIDATION.md](VALIDATION.md).
+
 **Current numbers (December 2026), one AMD Radeon 780M (12 CU, 64 GB DDR5,
 16 GB reserved for the iGPU, Windows 11, Vulkan 1.4):**
 
