@@ -34,16 +34,20 @@ weights plus a separate IQ4_NL ngram table mmap'd from disk, 16k context):
 
 | Test | Result |
 |---|---:|
-| decode, 16k ctx | 19.5 t/s (51.4 ms/token) |
-| prefill pp512 @4k | 118 t/s |
+| decode, 16k ctx | ~19.5 t/s (51.4 ms/token, warm 64-token run) |
+| prefill pp512 @4k | ~118 t/s (single warm run) |
 | load, warm weights cache | ~12 s |
 | GPU memory, 16k | 13.9 GB |
 | GPU memory, 64k | 14.9 GB |
 
 The earlier Qwen4-Exp 4B figures (17.4 t/s decode / 21.4 t/s prefill) were
 measured before the HC/PLE scale-offset fix and the batched prefill path; they
-are no longer representative. Batched prefill is now the default for the IQ1/IQ2
-expert formats and is token-for-token equal to the sequential path.
+were not re-measured on the current build. Batched prefill is now the default for
+the IQ1/IQ2 expert formats and is token-for-token equal to the sequential path.
+
+Long-context caveat: contexts above ~2k tokens are served with dense attention.
+The model's sparse indexer path is not implemented yet, so quality above that
+range is not validated; 64k fits in memory but is not a speed-tested setting.
 
 Inkling-2-Mini (`Inkling-2-Mini-GSQ-RCO-IQ3_S`, 24 layers, 128 experts top-8,
 3-pass loop, 48 KV/conv slots):
