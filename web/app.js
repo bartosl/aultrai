@@ -848,7 +848,7 @@
 
   async function growCtx() {
     if (loading) return;
-    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
+    const next = Math.min(1048576, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
@@ -904,7 +904,7 @@
   // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
-  const ctxK = (v) => (v / 1024) + 'k';
+  const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
   let ctxPending = false;
   function updateCtxApply() {
     if (!ctxApply || !ctxSlider) return;

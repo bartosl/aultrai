@@ -45,7 +45,7 @@ void usage() {
         "  --temp F        temperature (default 0 = greedy)\n"
         "  --top-k N       top-k (default 40)\n"
         "  --top-p F       top-p (default 0.9)\n"
-        "  --ctx N         context size (default 16384; 0 = auto-fit RAM, cap 128k)\n"
+        "  --ctx N         context size (default 16384; 0 = auto-fit RAM cap 128k; explicit up to 1M if memory allows)\n"
         "  --runs N        bench repetitions (default 3)\n"
         "  --layers N      load only N layers (memory switch; output differs from the full model)\n"
         "  --mtp           MTP speculative decoding (opt-in; n=1, auto-falls back on low acceptance)\n"

@@ -566,7 +566,7 @@ int serve(const ServeOptions& opt_in) {
                 "application/json");
             return;
         }
-        const int applied = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : app.opt.ctx;
+        const applied = (want_ctx >= 1024 && want_ctx <= 1048576) ? want_ctx : app.opt.ctx;
         const int applied_ram =
             std::max(0, std::min(100, want_ram < 0 ? app.opt.weights_ram_pct : want_ram));
         res.set_content("{\"ok\":true,\"state\":\"loading\",\"model\":" +
