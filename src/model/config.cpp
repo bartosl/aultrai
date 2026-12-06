@@ -347,22 +347,28 @@ void Engine::load_config() {
         cfg.ink.n_sconv_channels = 2 * cfg.n_kv_heads * cfg.head_dim + 2 * cfg.n_embd;
     }
     if (caps_.qwen4 && cfg.ple_layer >= 0) {
-        const GGUFTensor* pt = gguf.find("per_layer_token_embd.weight");
+        const GGUFTensor* pt = ple_external_ ? ple_gguf_.find("per_layer_token_embd.weight")
+                                             : nullptr;
+        const GGUF* src = &ple_gguf_;
+        if (!pt || pt->ne.size() < 2) {
+            pt = gguf.find("per_layer_token_embd.weight");
+            src = &gguf;
+        }
         if (!pt || pt->ne.size() < 2)
-            fail("qwen4exp: per_layer_token_embd.weight missing");
+            fail("qwen4exp: per_layer_token_embd.weight missing (main GGUF and --ple)");
         const size_t be = ggml_type_block_elems(pt->type);
         const size_t bb = ggml_type_block_bytes(pt->type);
         if (!be || !bb || (pt->ne[0] % be))
             fail("qwen4exp: bad PLE embedding type %s", ggml_type_name(pt->type));
-        ple_table_ = gguf.tensor_data(*pt);
+        ple_table_ = src->tensor_data(*pt);
         ple_rows_ = pt->ne[1];
         ple_type_ = pt->type;
         ple_row_bytes_ = (pt->ne[0] / be) * bb;
         ple_tok_.clear();
-        logi("[model] qwen4exp PLE table: %llu rows x %llu (%s, %.1f MB, row %llu B)",
+        logi("[model] qwen4exp PLE table: %llu rows x %llu (%s, %.1f MB, row %llu B, %s)",
              (unsigned long long)ple_rows_, (unsigned long long)pt->ne[0],
              ggml_type_name(pt->type), (double)ple_rows_ * ple_row_bytes_ / 1048576.0,
-             (unsigned long long)ple_row_bytes_);
+             (unsigned long long)ple_row_bytes_, ple_external_ ? "external mmap" : "main GGUF");
     }
     if (!cfg.n_layers || !cfg.n_embd || !cfg.n_heads || !cfg.head_dim || !cfg.n_kv_heads)
         fail("Bad %s metadata", arch_.c_str());

@@ -45,7 +45,7 @@ void Engine::embed_row(int32_t token, int row) {
 // 128 values from the shared table, and flatten head-major into [E] floats.
 // The hash runs on the CPU because it is int64 xor; only 16 x 128 values/token.
 void Engine::ple_row(int32_t token, uint32_t out_off) {
-    if (!caps_.qwen4 || !ple_table_ || ple_type_ != 2 || cfg.ple_n_heads <= 0) return;
+    if (!caps_.qwen4 || !ple_table_ || cfg.ple_n_heads <= 0) return;
     const int ngram = cfg.ple_ngram, per = cfg.ple_heads_per_ngram, nh = cfg.ple_n_heads;
     const int eos = cfg.ple_eos;
     std::vector<int64_t> ctx((size_t)ngram);
@@ -68,18 +68,28 @@ void Engine::ple_row(int32_t token, uint32_t out_off) {
         const uint8_t* p = ple_table_ + row * ple_row_bytes_;
         float* o = out + (size_t)h * (size_t)cfg.ple_head_dim;
         const int nblk = cfg.ple_head_dim / 32;
-        for (int b = 0; b < nblk; b++) {
-            uint16_t dh;
-            memcpy(&dh, p + (size_t)b * 18, 2);
-            const float d = half_to_float(dh);
-            const uint8_t* q = p + (size_t)b * 18 + 2;
-            for (int j = 0; j < 16; j++) {
-                o[b * 32 + j] = (float)((int)(q[j] & 0x0F) - 8) * d;
-                o[b * 32 + j + 16] = (float)((int)(q[j] >> 4) - 8) * d;
+        if (ple_type_ == 2) { // Q4_0 fast path (the 4B table)
+            for (int b = 0; b < nblk; b++) {
+                uint16_t dh;
+                memcpy(&dh, p + (size_t)b * 18, 2);
+                const float d = half_to_float(dh);
+                const uint8_t* q = p + (size_t)b * 18 + 2;
+                for (int j = 0; j < 16; j++) {
+                    o[b * 32 + j] = (float)((int)(q[j] & 0x0F) - 8) * d;
+                    o[b * 32 + j + 16] = (float)((int)(q[j] >> 4) - 8) * d;
+                }
+            }
+        } else if (ple_type_ == 8 || ple_type_ == 30) { // Q8_0 / BF16 ngram tables
+            dequant_blocks(ple_type_, p, cfg.ple_head_dim, o);
+        } else {
+            static bool warned = false;
+            if (!warned) {
+                logi("[ple] unsupported PLE type %u; n-gram features disabled", ple_type_);
+                warned = true;
             }
         }
     }
-    if (getenv("AULTRAI_DBG_PLE")) { // validate the real table rows against the reference hash
+    if (getenv("AULTRAI_DBG_PLE") && ple_type_ == 2) { // validate the real table rows against the reference hash
         for (int h = 0; h < nh; h++) {
             const int n = 2 + h / per;
             uint64_t mixed = (uint64_t)ctx[0] * (uint64_t)cfg.ple_mult[0];

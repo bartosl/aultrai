@@ -133,6 +133,7 @@ struct App {
         auto e = std::make_unique<Engine>();
         Engine::Options eo;
         eo.model = path;
+        eo.ple_path = opt.ple_path;
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;
         eo.prefill_chunk = opt.prefill_chunk;
