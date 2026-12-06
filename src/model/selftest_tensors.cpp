@@ -416,7 +416,8 @@ void Engine::selftest_full_tensor(const std::string& name) {
             // graph_pre_moe). Verifies the shared map/kernel contract, not just
             // the per-token batched kernel. AULTRAI_VERIFY_MOE_W selects the
             // wide-row K=512 down kernel instead of the 4-row/subgroup one.
-            VkPipeline gp = use_moe_w ? p_gemm_iq2_moe_gwd_ : moe_pipe_grouped((uint8_t)fmt);
+            VkPipeline gp = use_moe_w ? (fmt == 22 ? p_gemm_iq3sc_moe_gwd_ : p_gemm_iq2_moe_gwd_)
+                                      : moe_pipe_grouped((uint8_t)fmt);
             if (gp == VK_NULL_HANDLE) {
                 logi("[full] %s: no grouped kernel for fmt %d", name.c_str(), fmt);
             } else {
@@ -436,19 +437,35 @@ void Engine::selftest_full_tensor(const std::string& name) {
                 vkCmdDispatch(cb, 1, 1, 1);
                 vk.barrier(cb);
                 PC g{};
-                g.u[0] = (uint32_t)(off / 16);
-                g.u[1] = map_off;
-                g.u[2] = (uint32_t)cols;
-                g.u[3] = scratch;
-                g.u[4] = (uint32_t)rows;
-                g.u[5] = moe_flags | (use_moe_w ? (fmt == 9 ? 32u : (fmt == 7 ? 64u : 0u)) : 0u);
-                g.u[6] = moe_nsl;
-                g.u[7] = m.u[7];
+                uint32_t push = 32u;
+                if (use_moe_w && fmt == 22) {
+                    // compact IQ3_S wide kernel: 9-field PC
+                    // {wq_off, map_off, sc_off, cols, out_off, rows, flags, nslot, stride}
+                    g.u[0] = (uint32_t)(off / 16);
+                    g.u[1] = map_off;
+                    g.u[2] = (uint32_t)(soff / 4);
+                    g.u[3] = (uint32_t)cols;
+                    g.u[4] = scratch;
+                    g.u[5] = (uint32_t)rows;
+                    g.u[6] = moe_flags;
+                    g.u[7] = moe_nsl;
+                    g.u[8] = m.u[7];
+                    push = (uint32_t)sizeof(PC);
+                } else {
+                    g.u[0] = (uint32_t)(off / 16);
+                    g.u[1] = map_off;
+                    g.u[2] = (uint32_t)cols;
+                    g.u[3] = scratch;
+                    g.u[4] = (uint32_t)rows;
+                    g.u[5] = moe_flags | (use_moe_w ? (fmt == 9 ? 32u : (fmt == 7 ? 64u : 0u)) : 0u);
+                    g.u[6] = moe_nsl;
+                    g.u[7] = m.u[7];
+                }
                 const uint32_t egrid = std::min((uint32_t)cfg.n_expert, mrows * moe_nsl);
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gp);
                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds,
                                         0, nullptr);
-                vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, g.u);
+                vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, push, g.u);
                 vkCmdDispatch(cb, egrid,
                               use_moe_w ? (uint32_t)((rows + 255) / 256)
                                         : (uint32_t)((rows + 3) / 4),

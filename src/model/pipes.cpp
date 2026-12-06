@@ -239,6 +239,9 @@ void Engine::create_pipelines() {
         // Wide-row grouped DOWN for K=512 (IQ2_XS/IQ2_S): one lane per output
         // row, 16-entry activation block staged in LDS.
         p_gemm_iq2_moe_gwd_ = vk.make_pipeline_optional("gemm_iq2_moe_gwd", 32);
+        // Wide-row grouped kernels for the compact IQ3_S experts (fmt 22):
+        // down (K=512, 1 pass) and gate/up (K=2048, 4 passes).
+        p_gemm_iq3sc_moe_gwd_ = vk.make_pipeline_optional("gemm_iq3sc_moe_gwd", 32);
         if (coopmat_) p_moe_q4k_cm_ = vk.make_pipeline("moe_gemm_q4k_cm", 32);
         if (coopmat_) p_moe_q6k_cm_ = vk.make_pipeline("moe_gemm_q6k_cm", 32);
         // skew-split (z-dim chunks of 16 entries): default ON since 2026-10-31 —

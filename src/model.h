@@ -406,6 +406,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_gemm_iq1s_moe_g_ = VK_NULL_HANDLE,
                p_gemm_iq1m_moe_g_ = VK_NULL_HANDLE,
                p_gemm_iq2_moe_gwd_ = VK_NULL_HANDLE,
+               p_gemm_iq3sc_moe_gwd_ = VK_NULL_HANDLE,
                p_moe_sort_b_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q4k_cm_ = VK_NULL_HANDLE;
     VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;

@@ -51,12 +51,24 @@ if not defined BUILD_STAMP set "BUILD_STAMP=%DATE% %TIME%"
 echo [build] build %BUILD_NO% - %BUILD_STAMP%
 
 rem ---- shaders: compile .comp -> .spv -> embedded header ----
+rem A crashed glslc exits with a negative NTSTATUS (e.g. 0xC00000FD for a shader
+rem that overflows its inliner stack), which `if errorlevel 1` does NOT catch -
+rem that silently produced an exe with the shader missing (2026-12-06). Compare
+rem the delayed-expanded exit code against 0 and require the .spv to exist.
 if exist "%ROOT%src\vk\kernels\*.comp" (
   if not exist "%BUILD%\spv" mkdir "%BUILD%\spv"
+  set "SHADERS_FAILED="
   for %%f in ("%ROOT%src\vk\kernels\*.comp") do (
     "%GLSLC%" --target-env=vulkan1.3 -O "%%~f" -o "%BUILD%\spv\%%~nf.spv"
-    if errorlevel 1 ( echo [build] shader failed: %%~nf & exit /b 1 )
+    if not "!ERRORLEVEL!"=="0" (
+      echo [build] shader failed: %%~nf - glslc exit !ERRORLEVEL!
+      set "SHADERS_FAILED=1"
+    ) else if not exist "%BUILD%\spv\%%~nf.spv" (
+      echo [build] shader failed: %%~nf - no spv written
+      set "SHADERS_FAILED=1"
+    )
   )
+  if defined SHADERS_FAILED exit /b 1
   python "%ROOT%tools\embed_spv.py" "%BUILD%\spv" "%BUILD%\shaders_spv.h"
   if errorlevel 1 ( echo [build] embed_spv failed & exit /b 1 )
 )
