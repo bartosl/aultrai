@@ -21,51 +21,94 @@ static void fill_cache(H& h, int layer, int nkv, int ctx, int hd, int nfill,
     h.wr(h.vc, byteoff, f16.data(), total * 2);
 }
 
-// one-query-token GQA attention vs CPU float mirror
-static bool c_attn_decode(H& h) {
-    const int nh = 8, nkv = 2, hd = 128, ctx = 512, layer = 0, seq = 300;
+// Fill every kvh's first `nrows` rows (rest of the [kvh][ctx][hd] cache zero);
+// the reference uses the exact f16 values the kernel will read.
+static void fill_cache_rows(H& h, int layer, int nkv, int ctx, int hd, int nrows,
+                            std::vector<float>& kvf) {
+    size_t total = (size_t)nkv * ctx * hd;
+    std::vector<uint16_t> f16(total, 0);
+    kvf.assign(total, 0.0f);
+    for (int kv = 0; kv < nkv; kv++)
+        for (int p = 0; p < nrows; p++)
+            for (int d = 0; d < hd; d++) {
+                uint16_t hv = float_to_half(h.rndf());
+                size_t i = ((size_t)kv * ctx + p) * hd + d;
+                f16[i] = hv;
+                kvf[i] = half_to_float(hv);
+            }
+    size_t byteoff = (size_t)layer * total * 2;
+    h.wr(h.kc, byteoff, f16.data(), total * 2);
+    h.wr(h.vc, byteoff, f16.data(), total * 2);
+}
+
+// one-query-token GQA attention vs CPU float mirror. The kernel streams the
+// KV range in 4096-key chunks; seq > 4096 is the shared-memory-overflow
+// regression (8192/16384 must match the CPU reference, not just not crash).
+static bool decode_case(H& h, int seq, const char* name, uint32_t window = 0,
+                        bool sink = false, int hd = 128) {
+    const int nh = 8, nkv = 2, layer = 0;
+    const int ctx = seq;  // smallest allocation that holds n_kv rows
     uint32_t d[16] = {0};
     d[1] = seq;
     h.wr(h.dyn, 0, d, sizeof(d));
     std::vector<float> kvf;
-    fill_cache(h, layer, nkv, ctx, hd, seq * hd, kvf);  // kvh-major rows
+    fill_cache_rows(h, layer, nkv, ctx, hd, seq, kvf);
     std::vector<float> q((size_t)nh * hd);
     for (auto& v : q) v = h.rndf();
     h.set_act(A_Q, q.data(), q.size());
+    std::vector<float> sinkv((size_t)nh);
+    for (auto& v : sinkv) v = h.rndf() * 4.0f;
+    if (sink) h.wr(h.wf, 0, sinkv.data(), sinkv.size() * 4);
     PC pc{};
     pc.u[0] = A_Q; pc.u[1] = A_ATT; pc.u[2] = layer; pc.u[3] = nh; pc.u[4] = nkv;
     pc.u[5] = hd; pc.u[6] = ctx;
-    pc.u[8] = 0xFFFFFFFFu;  // no learned sink: legacy path is a pure softmax
+    pc.u[8] = sink ? 0u : 0xFFFFFFFFu;
+    pc.u[9] = window;
     VkPipeline p = h.pipe("attn_decode");
     h.dispatch(p, nh, 1, 1, pc);
     auto got = h.get_act(A_ATT, (size_t)nh * hd);
-    // CPU: standard GQA softmax(QK^T/sqrt d)V over kvf rows
+    // CPU: standard GQA softmax(QK^T/sqrt d)V over kvf rows, with the optional
+    // learned sink as an extra zero-valued key and the sliding-window p0.
     std::vector<float> ref((size_t)nh * hd);
     const float scale = 1.0f / sqrtf((float)hd);
+    const int pp0 = (window && (uint32_t)seq > window) ? seq - (int)window : 0;
     for (int hh = 0; hh < nh; hh++) {
         int kvh = hh / (nh / nkv);
         const float* k0 = kvf.data() + (size_t)kvh * ctx * hd;
         const float* v0 = k0;  // same fill for kc and vc
         std::vector<float> sc(seq);
-        float mx = -3e38f;
-        for (int pp = 0; pp < seq; pp++) {
+        float mx = sink ? sinkv[(size_t)hh] : -3e38f;
+        for (int pp = pp0; pp < seq; pp++) {
             float s = 0;
             for (int dd = 0; dd < hd; dd++) s += q[(size_t)hh * hd + dd] * k0[(size_t)pp * hd + dd];
             sc[pp] = s * scale;
             mx = std::max(mx, sc[pp]);
         }
-        double sum = 0;
-        for (float& v : sc) { v = expf(v - mx); sum += v; }
+        double sum = sink ? expf(sinkv[(size_t)hh] - mx) : 0.0;
+        for (int pp = pp0; pp < seq; pp++) { sc[pp] = expf(sc[pp] - mx); sum += sc[pp]; }
         for (int dd = 0; dd < hd; dd++) {
             double acc = 0;
-            for (int pp = 0; pp < seq; pp++) acc += (double)sc[pp] * v0[(size_t)pp * hd + dd];
+            for (int pp = pp0; pp < seq; pp++) acc += (double)sc[pp] * v0[(size_t)pp * hd + dd];
             ref[(size_t)hh * hd + dd] = (float)(acc / sum);
         }
     }
-    bool ok = h.cmp_f("attn_decode", got.data(), ref.data(), ref.size(), 5e-4, 5e-5);
+    bool ok = h.cmp_f(name, got.data(), ref.data(), ref.size(), 5e-4, 5e-5);
     double ns = h.bench(p, nh, 1, 1, pc, h.iters);
-    h.report("attn_decode", ok, ns, (double)seq * hd * 2 * 2 * nkv);
+    int used = pp0 == 0 ? seq : std::min(seq, (int)window);
+    h.report(name, ok, ns, (double)used * hd * 2 * 2 * nkv);
     return ok;
+}
+
+static bool c_attn_decode(H& h) { return decode_case(h, 300, "attn_decode"); }
+static bool c_attn_decode_8192(H& h) { return decode_case(h, 8192, "attn_decode_8192"); }
+static bool c_attn_decode_16384(H& h) { return decode_case(h, 16384, "attn_decode_16384"); }
+// chunked path + sliding window (p0 inside the first chunk) + learned sink
+static bool c_attn_decode_win16k(H& h) {
+    return decode_case(h, 16384, "attn_decode_win16k", 2048u, true);
+}
+// production-wide head_dim (qwen35/qwen4): 4 accumulators, 2 segments per lane
+static bool c_attn_decode_hd256_16k(H& h) {
+    return decode_case(h, 16384, "attn_decode_hd256_16k", 0u, false, 256);
 }
 
 // causal prefill (legacy attn_prefill): M rows, row t attends 0..pos0+t
@@ -424,6 +467,10 @@ static bool c_dense_q6k_cm_scale(H& h) {
 const std::vector<Case>& cases_attn() {
     static std::vector<Case> v = {
         {"attn_decode", c_attn_decode},
+        {"attn_decode_8192", c_attn_decode_8192},
+        {"attn_decode_16384", c_attn_decode_16384},
+        {"attn_decode_win16k", c_attn_decode_win16k},
+        {"attn_decode_hd256_16k", c_attn_decode_hd256_16k},
         {"attn_prefill", c_attn_prefill},
         {"attn_prefill2", c_attn_prefill2},
         {"attn_prefill2_hd256", c_attn_prefill2_wide},

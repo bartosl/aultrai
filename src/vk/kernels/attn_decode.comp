@@ -1,6 +1,11 @@
 #version 450
 // Grouped-query attention for a single query token. One warp per query head.
 // head_dim is 128 (qwen3) or 256 (qwen35): each lane owns 2 values per 128 dims.
+//
+// Context-independent: the KV range is streamed in fixed 4096-key chunks and
+// combined with an online softmax (running max/sum/weighted V). Shared memory
+// is therefore one chunk, never the whole context - a 1M-token KV cache uses
+// the same 16 KB as a 100-token one.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -26,7 +31,8 @@ layout(push_constant) uniform PC {
     uint window;
 } pc;
 
-shared float scores[4096];
+const uint CHUNK = 4096u;
+shared float scores[CHUNK];
 
 void main() {
     uint h = gl_WorkGroupID.x;
@@ -40,41 +46,70 @@ void main() {
     uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * pc.head_dim;
     float scale = inversesqrt(float(pc.head_dim));
 
-    for (uint p = p0; p < n_kv; p++) {
-        float s = 0.0;
-        for (uint d = d0; d < pc.head_dim; d += 128u) {
-            uint off = kvbase + p * pc.head_dim + d;
-            s += act[qbase + d] * float(kc[off]) + act[qbase + d + 1u] * float(kc[off + 1u]);
-        }
-        s = subgroupAdd(s * scale);
-        if (lane == 0u) scores[p] = s;
-    }
-    barrier();
-
+    // Online softmax state. The learned sink is a zero-valued key: it starts
+    // the running denominator at 1 and the running max at sink.
     const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
-    const float sink = has_sink ? wf[pc.sink_off + h] : 0.0;
-    float mx = has_sink ? sink : -3.0e38;
-    for (uint p = p0 + lane; p < n_kv; p += 64u) mx = max(mx, scores[p]);
-    mx = subgroupMax(mx);
+    float m = has_sink ? wf[pc.sink_off + h] : -3.0e38;
+    float l = has_sink ? 1.0 : 0.0;
+    float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
 
-    float sum = has_sink ? exp(sink - mx) : 0.0;
-    for (uint p = p0 + lane; p < n_kv; p += 64u) sum += exp(scores[p] - mx);
-    sum = subgroupAdd(sum);
-    float inv = 1.0 / sum;
-    // weights in place -> the value pass stays a plain multiply-accumulate
-    for (uint p = p0 + lane; p < n_kv; p += 64u) scores[p] = exp(scores[p] - mx) * inv;
-    barrier();
-
-    for (uint d = d0; d < pc.head_dim; d += 128u) {
-        float a0 = 0.0;
-        float a1 = 0.0;
-        for (uint p = p0; p < n_kv; p++) {
-            float w = scores[p];
-            uint off = kvbase + p * pc.head_dim + d;
-            a0 += w * float(vc[off]);
-            a1 += w * float(vc[off + 1u]);
+    for (uint cs = p0; cs < n_kv; cs += CHUNK) {
+        uint clen = min(CHUNK, n_kv - cs);
+        // QK^T for this chunk (cooperative per position, coalesced K reads).
+        for (uint p = cs; p < cs + clen; p++) {
+            float s = 0.0;
+            for (uint d = d0; d < pc.head_dim; d += 128u) {
+                uint off = kvbase + p * pc.head_dim + d;
+                s += act[qbase + d] * float(kc[off]) + act[qbase + d + 1u] * float(kc[off + 1u]);
+            }
+            s = subgroupAdd(s * scale);
+            if (lane == 0u) scores[p - cs] = s;
         }
-        act[pc.out_off + h * pc.head_dim + d] = a0;
-        act[pc.out_off + h * pc.head_dim + d + 1u] = a1;
+        barrier();
+
+        float cmx = -3.0e38;
+        for (uint r = lane; r < clen; r += 64u) cmx = max(cmx, scores[r]);
+        cmx = subgroupMax(cmx);
+
+        // Rescale the running state onto the new max, then fold in the chunk.
+        float nm = max(m, cmx);
+        float alpha = exp(m - nm);
+        l *= alpha;
+        acc0 *= alpha;
+        acc1 *= alpha;
+        acc2 *= alpha;
+        acc3 *= alpha;
+        float lsum = 0.0;
+        for (uint r = lane; r < clen; r += 64u) {
+            float w = exp(scores[r] - nm);
+            scores[r] = w;
+            lsum += w;
+        }
+        l += subgroupAdd(lsum);
+        m = nm;
+        barrier();
+
+        // Weighted V for this chunk. Each lane owns its output dimensions, so
+        // the per-position reads stay coalesced across the warp.
+        for (uint p = cs; p < cs + clen; p++) {
+            float w = scores[p - cs];
+            uint off = kvbase + p * pc.head_dim + d0;
+            acc0 += w * float(vc[off]);
+            acc1 += w * float(vc[off + 1u]);
+            if (pc.head_dim > 128u) {
+                acc2 += w * float(vc[off + 128u]);
+                acc3 += w * float(vc[off + 129u]);
+            }
+        }
+        barrier();
+    }
+
+    float inv = 1.0 / l;
+    uint o = pc.out_off + h * pc.head_dim + d0;
+    act[o] = acc0 * inv;
+    act[o + 1u] = acc1 * inv;
+    if (pc.head_dim > 128u) {
+        act[o + 128u] = acc2 * inv;
+        act[o + 129u] = acc3 * inv;
     }
 }
