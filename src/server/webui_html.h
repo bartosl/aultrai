@@ -477,6 +477,8 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 body.dark .empty-brand.corner{background:transparent;border-color:transparent}
 body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color:#21262d}
 
+.ctx-apply{margin-left:6px;flex:0 0 auto;font-size:12px;padding:6px 12px}
+
 </style>
 </head>
 <body class="dark">
@@ -519,9 +521,9 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 
   <div class="main">
     <header class="top">
-      <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
 )HTML"
-R"HTML(      <div class="crumb">
+R"HTML(      <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
+      <div class="crumb">
         <span class="chip clickable" id="modelName" title="Models">-</span>
         <span class="chip ghost" id="ctxChip">ctx -</span>
       </div>
@@ -641,7 +643,8 @@ R"HTML(      <div class="crumb">
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
         <input id="ctxSlider" type="range" min="4096" max="131072" step="4096" value="16384">
       </label>
-      <span class="muted-note ctx-note" data-i18n="ctxNote">Changing reloads the model with a new KV cache.</span>
+      <button class="ghost ctx-apply" id="ctxApply" data-i18n="apply" hidden>Apply</button>
+      <span class="muted-note ctx-note" data-i18n="ctxNote">Move the slider, then Apply to reload with the new KV cache.</span>
     </div>
 
     <div class="models-dir-row ctx-row">
@@ -764,11 +767,11 @@ R"HTML(      <div class="crumb">
       modelPath: 'Absolute path (fallback)', loadPath: 'Load',
       openModelFile: 'Open model file…', advanced: 'Advanced: scan a folder',
       pickFailed: 'Could not open the file dialog:',
-      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
+)HTML"
+R"HTML(      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
-)HTML"
-R"HTML(      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
@@ -780,7 +783,8 @@ R"HTML(      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that 
       connectTitle: 'Use it from your editor',
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
-      ctxNote: 'Changing reloads the model with a new KV cache.',
+      ctxNote: 'Move the slider, then Apply to reload with the new KV cache.',
+      apply: 'Apply',
       weightsRam: 'Weights in RAM',
       weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
       copy: 'Copy', copied: 'Copied',
@@ -824,7 +828,8 @@ R"HTML(      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that 
       connectTitle: 'Použitie z editora',
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
-      ctxNote: 'Zmena znovu načíta model s novou KV cache.',
+      ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
+      apply: 'Použiť',
       weightsRam: 'Váhy v RAM',
       weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
@@ -992,7 +997,8 @@ R"HTML(      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that 
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
       pin.onclick = (e) => {
         e.stopPropagation();
-        c.pinned = !c.pinned;
+)HTML"
+R"HTML(        c.pinned = !c.pinned;
         saveChats();
         renderList();
       };
@@ -1002,8 +1008,7 @@ R"HTML(      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that 
       t.textContent = chatLabel(c);
 
       // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
-)HTML"
-R"HTML(      const x = document.createElement('button');
+      const x = document.createElement('button');
       x.type = 'button';
       x.className = 'del';
       x.textContent = '×';
@@ -1264,7 +1269,8 @@ R"HTML(      const x = document.createElement('button');
   function phaseFor(ms) {
     const t = L(), s = (ms || 0) / 1000;
     if (s < 5) return t.phaseRead;
-    if (s < 18) return t.phaseWeights;
+)HTML"
+R"HTML(    if (s < 18) return t.phaseWeights;
     if (s < 32) return t.phaseGraphs;
     if (s < 60) return t.phaseWarm;
     return t.phaseAlmost;
@@ -1274,8 +1280,7 @@ R"HTML(      const x = document.createElement('button');
     if (!st) return;
     loadInfo = st;
     if (typeof st.weights_ram === 'number') {
-)HTML"
-R"HTML(      weightsRamLimit = st.weights_ram;
+      weightsRamLimit = st.weights_ram;
       syncWeightsSlider(st.weights_ram);
     }
     if (st.state === 'error') {
@@ -1542,14 +1547,14 @@ R"HTML(      weightsRamLimit = st.weights_ram;
   });
   document.addEventListener('paste', (e) => {
     if (!e.clipboardData) return;
-    const files = [...e.clipboardData.items].filter(it => it.kind === 'file')
+)HTML"
+R"HTML(    const files = [...e.clipboardData.items].filter(it => it.kind === 'file')
       .map(it => it.getAsFile()).filter(Boolean);
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
 
   /* ---------------------------------------------------------------- context */
-)HTML"
-R"HTML(  function showCtxBar(on) {
+  function showCtxBar(on) {
     const b = $('#ctxBar');
     if (b) b.style.display = on ? 'flex' : 'none';
   }
@@ -1635,23 +1640,54 @@ R"HTML(  function showCtxBar(on) {
   // Context slider (Models modal): picking a value reloads the model with that
   // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
+  const ctxApply = $('#ctxApply');
   const ctxK = (v) => (v / 1024) + 'k';
+  let ctxPending = false;
+  function updateCtxApply() {
+    if (!ctxApply || !ctxSlider) return;
+    const loaded = !!(modelId || modelPath);
+    const changed = loaded && +ctxSlider.value !== (ctxLimit || 0);
+    ctxPending = changed;
+    ctxApply.hidden = !changed;
+    ctxApply.disabled = loading || !changed;
+  }
   function syncCtxSlider(v) {
     if (!ctxSlider) return;
-    if (document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
+    if (!ctxPending && document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
     const lab = $('#ctxSliderVal');
     if (lab) lab.textContent = ctxK(+ctxSlider.value);
+    updateCtxApply();
   }
   if (ctxSlider) {
     ctxSlider.addEventListener('input', () => {
       const lab = $('#ctxSliderVal');
       if (lab) lab.textContent = ctxK(+ctxSlider.value);
+      updateCtxApply();
     });
-    ctxSlider.addEventListener('change', async () => {
+    ctxSlider.addEventListener('change', () => {
+      settings.ctx = +ctxSlider.value;
+      saveSettings();
+      // No reload here: with a model loaded, Apply appears; without one, the
+      // saved value is used by the next load.
+      updateCtxApply();
+    });
+  }
+  if (ctxApply) {
+    ctxApply.addEventListener('click', async () => {
+      if (loading || !ctxSlider) return;
       const v = +ctxSlider.value;
-      settings.ctx = v; saveSettings();
       const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-      if (path && !loading) await startLoad(path, v);
+      if (!path) return;
+      settings.ctx = v; saveSettings();
+      ctxApply.disabled = true;
+      const ok = await startLoad(path, v);
+      if (ok) {
+        ctxLimit = v;
+        ctxPending = false;
+        updateCtxApply();
+      } else {
+        updateCtxApply();
+      }
     });
   }
 
@@ -1784,7 +1820,8 @@ R"HTML(  function showCtxBar(on) {
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
         'If you need current information or internet access, call fetch_url / web_search.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-        'Q: What is the capital of Slovakia?\nA: Bratislava.');
+)HTML"
+R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
     for (const m of c.msgs) {
       if (m === assistant) continue;
@@ -1808,8 +1845,7 @@ R"HTML(  function showCtxBar(on) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: 'x', messages: msgs, tools, tool_choice: 'auto',
-)HTML"
-R"HTML(          max_tokens: settings.maxtok, temperature: settings.temp,
+          max_tokens: settings.maxtok, temperature: settings.temp,
           top_p: settings.topp, top_k: settings.topk, stream: true,
           no_think: !!settings.nothink
         }),
@@ -2055,7 +2091,8 @@ R"HTML(          max_tokens: settings.maxtok, temperature: settings.temp,
   $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
-  $('#saveSettings').onclick = () => {
+)HTML"
+R"HTML(  $('#saveSettings').onclick = () => {
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
@@ -2081,8 +2118,7 @@ R"HTML(          max_tokens: settings.maxtok, temperature: settings.temp,
   $('#lang').onclick = () => {
     settings.lang = settings.lang === 'sk' ? 'en' : 'sk';
     saveSettings(); applyI18n(); renderList(); renderChat();
-)HTML"
-R"HTML(    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
+    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
     updateLoadBanner(loadInfo);
   };
 
