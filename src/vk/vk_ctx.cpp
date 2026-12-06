@@ -390,6 +390,8 @@ void VkCtx::release(GpuBuffer& b) {
     if (b.mem) {
         vkUnmapMemory(dev, b.mem);
         vkFreeMemory(dev, b.mem, nullptr);
+        mem_used_mb -= (double)b.size / (1024.0 * 1024.0);
+        if (mem_used_mb < 0) mem_used_mb = 0;
     }
     if (b.buf) vkDestroyBuffer(dev, b.buf, nullptr);
     b = {};

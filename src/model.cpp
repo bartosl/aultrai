@@ -108,15 +108,24 @@ void Engine::init(const Options& opt) {
     if (const char* e = getenv("AUL_Q4K_ONLY")) q4k_only_ = e;
     alloc_buffers();
     repack_weights();
+    bool gguf_released = false;
     if (wq_file_mode_) {
         // Only a freshly repacked cache needs the ready flag + 20 GB flush;
         // doing it on a reused cache stalls startup for minutes.
         if (!wq_cache_valid_) wq_commit_cache();
+        // Free the GGUF mmap before the import: it is the largest transient
+        // allocation in the create path (10+ GB for Inkling) and pushed the 16k
+        // stream load over the RAM limit. The PLE table needs it kept.
+        if (!opt.keep_gguf && !caps_.qwen4) {
+            gguf.release_data();
+            gguf_released = true;
+            logi("[mem] GGUF mmap released before import (metadata kept)");
+        }
         wq_import_chunks();
     }
     if (!opt.keep_gguf) {
         if (caps_.qwen4) logi("[mem] GGUF mmap kept for the PLE n-gram table");
-        else {
+        else if (!gguf_released) {
             gguf.release_data();
             logi("[mem] GGUF mmap released (metadata kept)");
         }

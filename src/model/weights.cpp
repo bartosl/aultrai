@@ -379,6 +379,11 @@ void Engine::wq_commit_cache() {
         return;
     }
 #ifdef _WIN32
+    // sidecars must be durable before ready=1, otherwise a crash during the
+    // multi-GB view flush leaves a cache that claims to be complete
+    if (wq_file_) FlushFileBuffers((HANDLE)wq_file_);
+#endif
+#ifdef _WIN32
     if (!wq_file_) return;
     HANDLE h = (HANDLE)wq_file_;
     WqCacheHdr hh{};
