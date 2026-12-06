@@ -163,6 +163,15 @@
       <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
 
+    <div class="models-dir-row">
+      <label class="field grow">
+        <span data-i18n="plePath">N-gram/PLE shard (optional, --ple)</span>
+        <input id="plePathInput" type="text" spellcheck="false" placeholder="C:\models\Qwen4-35B-A3B-engram-IQ4_NL.gguf_file">
+      </label>
+      <button class="ghost" id="pickPle" data-i18n="openPleFile">Open</button>
+    </div>
+    <div class="muted-note" data-i18n="pleHint">For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.</div>
+
     <div class="models-dir-row ctx-row">
       <label class="field grow">
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
@@ -209,7 +218,7 @@
     <div class="model-suggest">
       <div class="mc-main">
         <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
-        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.</div>
+        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.</div>
       </div>
       <a class="chip ghost" href="https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
     </div>

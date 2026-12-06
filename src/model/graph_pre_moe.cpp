@@ -3,6 +3,7 @@
 #include "model/internal.h"
 #include <cstdlib>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace aul {
@@ -50,12 +51,14 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[5] = flags;
         pc.u[6] = (uint32_t)cfg.n_expert_used;
         pc.u[7] = stride;
-        VkPipeline pl = (fmt == 1) ? p_gemm_q4k_moe_g_
-                        : (fmt == 2) ? p_gemm_q5k_moe_g_
-                        : (fmt == 13) ? p_gemm_q3k_moe_g_
-                        : (fmt == 10) ? p_gemm_q2k_moe_g_
-                                     : p_gemm_iq2xxs_moe_g_;
-        dispatch2(pl, egrid, (rows + 3) / 4, pc, "pre moe grouped");
+        VkPipeline pl = moe_pipe_grouped(fmt);
+        if (pl == VK_NULL_HANDLE) pl = p_gemm_iq2xxs_moe_g_;
+        // The format in the label keeps the profile usable with mixed-expert
+        // models (each grouped kernel/format has its own cost); 'd' marks the
+        // down shape (per-entry activations) vs 'u' gate/up.
+        char lab[32];
+        snprintf(lab, sizeof lab, "pre moe g%d%c", (int)fmt, (flags & 2u) ? 'd' : 'u');
+        dispatch2(pl, egrid, (rows + 3) / 4, pc, lab);
     };
     auto moe_gemv_b = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols, uint32_t out,
                           uint8_t fmt, uint32_t stride, uint32_t flags, const char* label) {
@@ -130,26 +133,70 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // Expert grouping: sort the (token,slot) pairs by expert once, then run
             // one grouped pass per matrix. The grouped kernel reads an expert's
             // weights once for all of its tokens instead of once per token.
-            // Grouped prefill kernels exist for IQ2_XXS, native Q4_K/Q5_K/Q3_K and
-            // Q2_K (qwen4exp).
+            // Grouped prefill kernels exist for IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S,
+            // IQ1_M, native Q4_K/Q5_K/Q3_K and Q2_K (qwen4exp).
+            // AULTRAI_MOE_NO_GROUP_IQ pins the pre-2026-12-06 set (no IQ2_XS/
+            // IQ2_S/IQ1_S/IQ1_M grouping) for an A/B of the new kernels.
+            const bool no_group_iq = getenv("AULTRAI_MOE_NO_GROUP_IQ") != nullptr;
+            const bool old_ge = L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 ||
+                                L.fmt_ge == 13 || L.fmt_ge == 10;
+            // The decode graph is this same batched builder with M=1 ("decode:
+            // M=1 grids, batched numerics" in model.cpp), so grouping MUST be
+            // gated on M: with one entry per expert the sort + per-entry
+            // partial/reduce passes only add work, and they bypass the batched
+            // kernels' 4-rows-per-warp wide down (a 16-entry grouped stage
+            // underfills completely at one entry per expert). Measured: decode
+            // 19.4 -> 18.3 t/s while the fmt 8/9/11/12 layers were grouped at M=1.
             const bool grouped_gu =
-                (L.fmt_ge == L.fmt_ue) &&
-                (L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 || L.fmt_ge == 13 ||
-                 L.fmt_ge == 10) &&
+                M >= 2 && (L.fmt_ge == L.fmt_ue) &&
+                moe_pipe_grouped(L.fmt_ge) != VK_NULL_HANDLE &&
+                (no_group_iq ? old_ge : true) &&
                 getenv("AULTRAI_MOE_NO_GROUP") == nullptr;
-            const bool grouped_dn = grouped_gu &&
-                                    (L.fmt_de == L.fmt_ge ||
-                                     (L.fmt_ge == 10 && L.fmt_de == 13)) &&
-                                    getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
-            if (grouped_gu) {
+            const bool grouped_dn =
+                grouped_gu &&
+                (no_group_iq ? (L.fmt_de == L.fmt_ge || (L.fmt_ge == 10 && L.fmt_de == 13))
+                             : moe_pipe_grouped(L.fmt_de) != VK_NULL_HANDLE) &&
+                getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
+            // Compact IQ3_S experts (fmt 22) have no 4-row/subgroup kernel; the
+            // wide-row one covers gate/up (4 passes) and down (1 pass). Gated to
+            // M>=32 like the IQ2 wide down (a 16-entry stage underfills below it).
+            const bool g22 = p_gemm_iq3sc_moe_gwd_ != VK_NULL_HANDLE && M >= 32 &&
+                             getenv("AULTRAI_MOE_NO_G22") == nullptr;
+            const bool wide22_gu = g22 && L.fmt_ge == 22 && L.fmt_ue == 22;
+            const bool wide22_dn = g22 && L.fmt_de == 22;
+            auto emit_wide22 = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols,
+                                   uint32_t out, uint32_t stride, uint32_t flags,
+                                   const char* label) {
+                // 9-field PC: wq_off, map_off, sc_off, cols, out_off, rows, flags,
+                // nslot, stride (the prefill helpers push all 48 B of PC).
+                PC m{};
+                m.u[0] = (uint32_t)(q / 16);
+                m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+                m.u[2] = (uint32_t)(so / 4); // compact side data is u32-indexed
+                m.u[3] = cols;
+                m.u[4] = out;
+                m.u[5] = rows;
+                m.u[6] = flags;
+                m.u[7] = (uint32_t)cfg.n_expert_used;
+                m.u[8] = stride;
+                dispatch2(p_gemm_iq3sc_moe_gwd_, egrid, (rows + 255u) / 256u, m, label);
+            };
+            bool map_ready = false; // sorted (expert -> entries) map written this layer
+            if (grouped_gu || wide22_gu) {
                 PC pc{};
                 pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
                 pc.u[1] = (uint32_t)cfg.n_expert;
                 pc.u[2] = (uint32_t)cfg.n_expert_used;
                 pc.u[3] = (uint32_t)M;
                 dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
+                map_ready = true;
                 if (!no_gu) {
-                if ((coopmat_ || p_moe_q4k_m8_ != VK_NULL_HANDLE) &&
+                if (wide22_gu) {
+                    emit_wide22(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.ge_stride,
+                                4u, "pre moe g22 gate");
+                    emit_wide22(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.ue_stride,
+                                4u, "pre moe g22 up");
+                } else if ((coopmat_ || p_moe_q4k_m8_ != VK_NULL_HANDLE) &&
                     !getenv("AULTRAI_NO_MOE_CM") && L.fmt_ge == 1 && L.fmt_ue == 1 &&
                     (nfe % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_GU") == nullptr) {
                     // m8 needs cols%1024==0 (its 64-word passes); otherwise stay on coopmat
@@ -355,7 +402,46 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             } else if (grouped_dn) {
                 // grouped down writes one partial per (token,slot); a reduce pass
                 // then sums the k slots into X
-                moe_gemv_g(L.de_q, (uint32_t)E, nfe, act_off_.MOE_DNP, L.de_stride, 14u, L.fmt_de);
+                const bool gwd = p_gemm_iq2_moe_gwd_ != VK_NULL_HANDLE && nfe == 512u &&
+                                 (L.fmt_de == 7 || L.fmt_de == 8 || L.fmt_de == 9) && M >= 32 &&
+                                 getenv("AULTRAI_MOE_NO_GDW") == nullptr;
+                if (gwd) {
+                    // wide-row down: one lane per output row, 16 staged entries
+                    PC m{};
+                    m.u[0] = (uint32_t)(L.de_q / 16);
+                    m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    m.u[2] = nfe;
+                    m.u[3] = act_off_.MOE_DNP;
+                    m.u[4] = (uint32_t)E;
+                    m.u[5] = 14u | (L.fmt_de == 9 ? 32u : 0u) | (L.fmt_de == 7 ? 64u : 0u);
+                    m.u[6] = (uint32_t)cfg.n_expert_used;
+                    m.u[7] = (uint32_t)L.de_stride;
+                    dispatch2(p_gemm_iq2_moe_gwd_, egrid, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe wd down");
+                } else {
+                    moe_gemv_g(L.de_q, (uint32_t)E, nfe, act_off_.MOE_DNP, L.de_stride, 14u,
+                               L.fmt_de);
+                }
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else if (wide22_dn) {
+                // compact IQ3_S down through the wide-row kernel (writes one
+                // partial per entry, the reduce pass folds the slots into X)
+                if (!map_ready) { // gate/up were not grouped for this layer
+                    PC pc{};
+                    pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    pc.u[1] = (uint32_t)cfg.n_expert;
+                    pc.u[2] = (uint32_t)cfg.n_expert_used;
+                    pc.u[3] = (uint32_t)M;
+                    dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
+                }
+                emit_wide22(L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.MOE_DNP, L.de_stride, 14u,
+                            "pre moe g22 down");
                 PC pc{};
                 pc.u[0] = act_off_.MOE_DNP;
                 pc.u[1] = act_off_.X;

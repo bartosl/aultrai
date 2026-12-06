@@ -30,16 +30,25 @@ Dense 0.6B model (`Qwen3-0.6B-Q8_0`):
 | decode | 66 t/s |
 
 Qwen4-35B-A3B (`qwen4exp`, ISTA-DASLab GSQ-RCO IQ2_S at 2.75 bpw, 12.6 GB of
-weights plus a separate IQ4_NL ngram table mmap'd from disk, 16k context):
+weights, 16k context). The ngram/PLE table is a lookup table passed with
+`--ple`; both options were measured:
 
-| Test | Result |
-|---|---:|
-| decode, 16k ctx | ~19.5 t/s (51.4 ms/token, warm 64-token run) |
-| decode, fresh process (first chat) | ~16.5 t/s until the host-embedding paging fix lands |
-| prefill pp512 @4k | ~118 t/s (single warm run) |
-| load, warm weights cache | ~12 s |
-| GPU memory, 16k | 13.9 GB |
-| GPU memory, 64k | 14.9 GB |
+| Test | IQ4_NL (daily) | ISTA Q8 (official) |
+|---|---:|---:|
+| decode, 16k, no-thinking | **19.1-19.8 t/s** | 17.45 t/s |
+| prefill pp512 @4k | **152-165 t/s** | not re-measured |
+| prefill pp512 @16k | **153-163 t/s** | not re-measured |
+| `embed` CPU | 0.02 ms/token | 5.66 ms/token |
+| load, warm weights cache | ~12 s | ~49 s (PLE table copied to RAM) |
+| GPU memory, 16k / 64k | 13.9 / 14.9 GB | same |
+
+Measured on the **integrated Radeon 780M (12 CU, UMA, 64 GB DDR5)** - deliberately
+weak hardware, no discrete GPU. `AULTRAI_PLE_MMAP=1` keeps the PLE table mmap'd
+instead of copying it to RAM (faster load, slower per-token lookups).
+
+Full files and commands: [VALIDATION.md](VALIDATION.md). The IQ4_NL table
+(11.5 GB) stays in the page cache; the official 21.8 GB Q8 table costs
+~5.7 ms/token in page faults on this 64 GB machine, at higher ngram fidelity.
 
 The earlier Qwen4-Exp 4B figures (17.4 t/s decode / 21.4 t/s prefill) were
 measured before the HC/PLE scale-offset fix and the batched prefill path; they

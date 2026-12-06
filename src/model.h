@@ -168,6 +168,9 @@ public:
     VkPipeline gemv_pipe(uint8_t fmt) const;
     VkPipeline moe_pipe_decode(uint8_t fmt) const;
     VkPipeline moe_pipe_batch(uint8_t fmt) const;
+    // Expert-grouped (token-sorted) prefill kernel for one expert format;
+    // VK_NULL_HANDLE when no grouped variant exists for that format.
+    VkPipeline moe_pipe_grouped(uint8_t fmt) const;
     bool moe_batch_ok() const;
     VkPipeline gemm_pipe(uint8_t fmt) const;
     void selftest_rope(int hd, int nrot, int npos);
@@ -399,6 +402,12 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,
                p_gemm_q5k_moe_g_ = VK_NULL_HANDLE,
+               p_gemm_iq2xs_moe_g_ = VK_NULL_HANDLE,
+               p_gemm_iq2s_moe_g_ = VK_NULL_HANDLE,
+               p_gemm_iq1s_moe_g_ = VK_NULL_HANDLE,
+               p_gemm_iq1m_moe_g_ = VK_NULL_HANDLE,
+               p_gemm_iq2_moe_gwd_ = VK_NULL_HANDLE,
+               p_gemm_iq3sc_moe_gwd_ = VK_NULL_HANDLE,
                p_moe_sort_b_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q4k_cm_ = VK_NULL_HANDLE;
     VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;

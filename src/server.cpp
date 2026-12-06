@@ -530,14 +530,26 @@ int serve(const ServeOptions& opt_in) {
         res.set_content("{\"ok\":true,\"path\":" + jstr(path) + "}", "application/json");
     });
 
+    svr.Post("/api/pick-ple", [](const httplib::Request&, httplib::Response& res) {
+        std::string path, err;
+        if (!plat::pick_file("Open n-gram/PLE shard", "*.*", path, err)) {
+            res.status = 409;
+            res.set_content("{\"ok\":false,\"error\":" + jstr(err) + "}", "application/json");
+            return;
+        }
+        res.set_header("Cache-Control", "no-cache");
+        res.set_content("{\"ok\":true,\"path\":" + jstr(path) + "}", "application/json");
+    });
+
     svr.Post("/api/load", [&app](const httplib::Request& req, httplib::Response& res) {
         JV j;
-        std::string name;
+        std::string name, ple;
         int want_ctx = 0;
         int want_ram = -1;
         if (json_parse(req.body, j)) {
             auto* m = j.get("model");
             if (m) name = m->s();
+            if (auto* p = j.get("ple")) ple = p->s();
             if (auto* c = j.get("ctx")) want_ctx = (int)c->n(0);
             if (auto* w = j.get("weights_ram")) want_ram = (int)w->n(100);
         }
@@ -556,10 +568,23 @@ int serve(const ServeOptions& opt_in) {
                             "application/json");
             return;
         }
+        std::string ple_path;
+        if (!ple.empty()) {
+            ple_path = (fs::path(ple).is_absolute())
+                           ? ple
+                           : (fs::path(app.models_dir_get()) / ple).string();
+            if (!fs::is_regular_file(ple_path, ec)) {
+                res.status = 404;
+                res.set_content(
+                    "{\"ok\":false,\"error\":" + jstr("PLE shard not found: " + ple_path) + "}",
+                    "application/json");
+                return;
+            }
+        }
         // A bigger context only takes effect on reload (the KV/SSM buffers are
         // sized at init). Loading runs on a worker thread; the UI polls
         // /api/info or /api/load/status for the loader state.
-        if (!app.start_load(path, want_ctx, want_ram)) {
+        if (!app.start_load(path, want_ctx, want_ram, ple_path)) {
             res.status = 409;
             res.set_content(
                 "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
@@ -570,8 +595,10 @@ int serve(const ServeOptions& opt_in) {
         const int applied_ram =
             std::max(0, std::min(100, want_ram < 0 ? app.opt.weights_ram_pct : want_ram));
         res.set_content("{\"ok\":true,\"state\":\"loading\",\"model\":" +
-                            jstr(fs::path(path).filename().string()) + ",\"ctx\":" +
-                            std::to_string(applied) + ",\"weights_ram\":" +
+                            jstr(fs::path(path).filename().string()) + ",\"ple\":" +
+                            jstr(ple_path.empty() ? std::string()
+                                                  : fs::path(ple_path).filename().string()) +
+                            ",\"ctx\":" + std::to_string(applied) + ",\"weights_ram\":" +
                             std::to_string(applied_ram) + "}",
                         "application/json");
     });

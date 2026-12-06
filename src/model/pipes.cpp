@@ -24,6 +24,24 @@ VkPipeline Engine::moe_pipe_batch(uint8_t fmt) const {
     }
 }
 
+// Expert-grouped prefill kernel for one native expert format. Kept apart from
+// moe_pipe_batch: the grouped kernels take the sorted (expert -> entries) map
+// instead of one token per workgroup.
+VkPipeline Engine::moe_pipe_grouped(uint8_t fmt) const {
+    switch (fmt) {
+        case 1: return p_gemm_q4k_moe_g_;
+        case 2: return p_gemm_q5k_moe_g_;
+        case 13: return p_gemm_q3k_moe_g_;
+        case 10: return p_gemm_q2k_moe_g_;
+        case 7: return p_gemm_iq2xxs_moe_g_;
+        case 8: return p_gemm_iq2xs_moe_g_;
+        case 9: return p_gemm_iq2s_moe_g_;
+        case 11: return p_gemm_iq1s_moe_g_;
+        case 12: return p_gemm_iq1m_moe_g_;
+        default: return VK_NULL_HANDLE;
+    }
+}
+
 VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
     switch (fmt) {
         case 1: return p_gemv_q4k_moe_;    // Q4_K
@@ -211,6 +229,19 @@ void Engine::create_pipelines() {
         p_gemm_q3k_moe_g_ = vk.make_pipeline("gemm_q3k_moe_g", 32);
         p_gemm_q2k_moe_g_ = vk.make_pipeline("gemm_q2k_moe_g", 32);
         p_gemm_q5k_moe_g_ = vk.make_pipeline("gemm_q5k_moe_g", 32);
+        // Grouped prefill kernels for the IQ2/IQ1 expert formats (2026-12-06).
+        // Optional: a stale/partial build falls back to the batched per-token
+        // kernels via moe_pipe_grouped() returning VK_NULL_HANDLE.
+        p_gemm_iq2xs_moe_g_ = vk.make_pipeline_optional("gemm_iq2xs_moe_g", 32);
+        p_gemm_iq2s_moe_g_ = vk.make_pipeline_optional("gemm_iq2s_moe_g", 32);
+        p_gemm_iq1s_moe_g_ = vk.make_pipeline_optional("gemm_iq1s_moe_g", 32);
+        p_gemm_iq1m_moe_g_ = vk.make_pipeline_optional("gemm_iq1m_moe_g", 32);
+        // Wide-row grouped DOWN for K=512 (IQ2_XS/IQ2_S): one lane per output
+        // row, 16-entry activation block staged in LDS.
+        p_gemm_iq2_moe_gwd_ = vk.make_pipeline_optional("gemm_iq2_moe_gwd", 32);
+        // Wide-row grouped kernels for the compact IQ3_S experts (fmt 22):
+        // down (K=512, 1 pass) and gate/up (K=2048, 4 passes).
+        p_gemm_iq3sc_moe_gwd_ = vk.make_pipeline_optional("gemm_iq3sc_moe_gwd", 32);
         if (coopmat_) p_moe_q4k_cm_ = vk.make_pipeline("moe_gemm_q4k_cm", 32);
         if (coopmat_) p_moe_q6k_cm_ = vk.make_pipeline("moe_gemm_q6k_cm", 32);
         // skew-split (z-dim chunks of 16 entries): default ON since 2026-10-31 —

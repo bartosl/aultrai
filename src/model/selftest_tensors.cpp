@@ -2,6 +2,7 @@
 // Q4_K GEMV/GEMM layer checks.
 #include "model.h"
 #include "model/internal.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -283,8 +284,13 @@ void Engine::selftest_full_tensor(const std::string& name) {
     const uint32_t scratch = act_off_.LOGITS;
     const bool use_gemm = getenv("AULTRAI_VERIFY_GEMM") != nullptr;
     const char* moe_env = getenv("AULTRAI_VERIFY_MOE");
-    const bool use_moe = moe_env != nullptr;
-    const uint32_t expert = use_moe ? (uint32_t)strtoul(moe_env, nullptr, 10) : 0u;
+    const char* moe_g_env = getenv("AULTRAI_VERIFY_MOE_G");
+    const char* moe_w_env = getenv("AULTRAI_VERIFY_MOE_W");
+    const bool use_moe_w = moe_w_env != nullptr;
+    const bool use_moe_g = moe_g_env != nullptr || use_moe_w;
+    const bool use_moe = moe_env != nullptr || use_moe_g;
+    const char* exp_s = moe_env ? moe_env : (moe_g_env ? moe_g_env : moe_w_env);
+    const uint32_t expert = (exp_s && *exp_s) ? (uint32_t)strtoul(exp_s, nullptr, 10) : 0u;
     uint32_t mrows = 1, moe_nsl = 1, moe_flags = 0;
     if (use_moe) {
         if (const char* s = getenv("AULTRAI_VERIFY_MOE_M")) mrows = (uint32_t)atoi(s);
@@ -304,7 +310,10 @@ void Engine::selftest_full_tensor(const std::string& name) {
         int8_t* qa = (int8_t*)aq_.ptr;
         uint16_t* da = (uint16_t*)asc_.ptr;
         int* as = (int*)asum_.ptr;
-        for (uint32_t t = 0; t < mrows; t++) {
+        // The grouped test may use one activation row per (token,slot) entry
+        // (flags bit1), so fill every entry row with its own pattern.
+        const uint32_t fill_rows = use_moe_g ? std::min<uint32_t>(mrows * moe_nsl, 512u) : mrows;
+        for (uint32_t t = 0; t < fill_rows; t++) {
             int8_t* qa_t = qa + (size_t)t * cols;
             uint16_t* da_t = da + (size_t)t * (size_t)(cols / 32);
             int* as_t = as + (size_t)t * (size_t)(cols / 16);
@@ -380,7 +389,9 @@ void Engine::selftest_full_tensor(const std::string& name) {
                             (size_t)((cols / 256) * ((fmt == 20 || fmt == 22) ? 96u
                                                                              : native_row_bytes(t->type))) /
                             16);
-        const bool use_moe_b = getenv("AULTRAI_VERIFY_MOE_B") != nullptr;
+        const bool use_moe_b = getenv("AULTRAI_VERIFY_MOE_B") != nullptr || use_moe_g;
+        // main: 4-rows-per-warp batched down arm (decode);
+        // this branch: grouped / wide-row verification modes.
         const bool moe_wide = use_moe_b && cols == 512 &&
                               (fmt == 8 || fmt == 9 || fmt == 11 || fmt == 12 || fmt == 22) &&
                               getenv("AULTRAI_VERIFY_MOE_WIDE") != nullptr;
@@ -399,6 +410,68 @@ void Engine::selftest_full_tensor(const std::string& name) {
             m.u[5] = moe_flags | (moe_wide ? 16u : 0u);
             m.u[6] = moe_nsl;
         }
+        if (use_moe_g) {
+            // Grouped path: sort the (token,slot) entries by expert, then run one
+            // grouped pass over the whole expert (same push-constant layout as
+            // graph_pre_moe). Verifies the shared map/kernel contract, not just
+            // the per-token batched kernel. AULTRAI_VERIFY_MOE_W selects the
+            // wide-row K=512 down kernel instead of the 4-row/subgroup one.
+            VkPipeline gp = use_moe_w ? (fmt == 22 ? p_gemm_iq3sc_moe_gwd_ : p_gemm_iq2_moe_gwd_)
+                                      : moe_pipe_grouped((uint8_t)fmt);
+            if (gp == VK_NULL_HANDLE) {
+                logi("[full] %s: no grouped kernel for fmt %d", name.c_str(), fmt);
+            } else {
+                const uint32_t map_off = 16u + 2u * mrows * moe_nsl;
+                memset((uint32_t*)dyn_.ptr + map_off, 0,
+                       (size_t)(2u * (uint32_t)cfg.n_expert + 4u) * 4u);
+                vk.flush(dyn_);
+                PC sp{};
+                sp.u[0] = map_off;
+                sp.u[1] = (uint32_t)cfg.n_expert;
+                sp.u[2] = moe_nsl;
+                sp.u[3] = mrows;
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_moe_sort_b_);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds,
+                                        0, nullptr);
+                vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, sp.u);
+                vkCmdDispatch(cb, 1, 1, 1);
+                vk.barrier(cb);
+                PC g{};
+                uint32_t push = 32u;
+                if (use_moe_w && fmt == 22) {
+                    // compact IQ3_S wide kernel: 9-field PC
+                    // {wq_off, map_off, sc_off, cols, out_off, rows, flags, nslot, stride}
+                    g.u[0] = (uint32_t)(off / 16);
+                    g.u[1] = map_off;
+                    g.u[2] = (uint32_t)(soff / 4);
+                    g.u[3] = (uint32_t)cols;
+                    g.u[4] = scratch;
+                    g.u[5] = (uint32_t)rows;
+                    g.u[6] = moe_flags;
+                    g.u[7] = moe_nsl;
+                    g.u[8] = m.u[7];
+                    push = (uint32_t)sizeof(PC);
+                } else {
+                    g.u[0] = (uint32_t)(off / 16);
+                    g.u[1] = map_off;
+                    g.u[2] = (uint32_t)cols;
+                    g.u[3] = scratch;
+                    g.u[4] = (uint32_t)rows;
+                    g.u[5] = moe_flags | (use_moe_w ? (fmt == 9 ? 32u : (fmt == 7 ? 64u : 0u)) : 0u);
+                    g.u[6] = moe_nsl;
+                    g.u[7] = m.u[7];
+                }
+                const uint32_t egrid = std::min((uint32_t)cfg.n_expert, mrows * moe_nsl);
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gp);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds,
+                                        0, nullptr);
+                vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, push, g.u);
+                vkCmdDispatch(cb, egrid,
+                              use_moe_w ? (uint32_t)((rows + 255) / 256)
+                                        : (uint32_t)((rows + 3) / 4),
+                              1);
+            }
+        } else {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                           use_moe_b ? moe_pipe_batch((uint8_t)fmt)
                                     : moe_pipe_decode((uint8_t)fmt));
@@ -409,6 +482,7 @@ void Engine::selftest_full_tensor(const std::string& name) {
                                               : (uint32_t)((rows + 3) / 4), 1);
         else
             vkCmdDispatch(cb, (uint32_t)((rows + 3) / 4), 1, 1);
+        }
     } else {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                           use_gemm ? gemm_pipe((uint8_t)fmt) : gemv_pipe((uint8_t)fmt));
@@ -431,11 +505,16 @@ void Engine::selftest_full_tensor(const std::string& name) {
     std::vector<double> refv((size_t)mrows * (size_t)rows, 0.0);
     int bad = 0, first_bad = -1;
     double worst = 0;
+    int bad_g = 0, first_bad_g = -1;
+    double worst_g = 0;
+    double first_bad_gpu = 0, first_bad_ref = 0;
+    int first_bad_row = -1;
     for (int r = 0; r < rows; r++) {
         const uint8_t* srow =
             gguf.tensor_data(*t) + ((size_t)expert * (size_t)rows + (size_t)r) * rbytes;
         if (!dll_dequant((int)t->type, srow, cols, w.data()))
             dequant_blocks(t->type, srow, cols, w.data());
+        if (!use_moe_g) {
         for (uint32_t tk = 0; tk < mrows; tk++) {
             const int8_t* qa_t = qa + (size_t)tk * cols;
             const uint16_t* da_t = da + (size_t)tk * (size_t)(cols / 32);
@@ -454,10 +533,61 @@ void Engine::selftest_full_tensor(const std::string& name) {
             if (rel > worst) worst = rel;
             if (rel > 2e-3) { if (first_bad < 0) first_bad = (int)oi; bad++; }
         }
+        } else {
+        // Grouped reference: every (token,slot) entry is compared against the
+        // activation row the flags select (bit1: entry-major, else per token)
+        // and the output slot the flags select (bit2: per entry, else per token).
+        // The error is normalised by the largest |ref| of the output row: with
+        // 32 entries per expert some dots cancel to ~1e-6 and a relative check
+        // would report float noise as a mismatch.
+        std::vector<double> gs((size_t)mrows * moe_nsl);
+        double amax = 0;
+        for (uint32_t tk = 0; tk < mrows; tk++)
+            for (uint32_t j = 0; j < moe_nsl; j++) {
+                const uint32_t entry = tk * moe_nsl + j;
+                const uint32_t arow = (moe_flags & 2u) ? entry : tk;
+                const int8_t* qa_t = qa + (size_t)arow * cols;
+                const uint16_t* da_t = da + (size_t)arow * (size_t)(cols / 32);
+                double ref = 0;
+                for (int b = 0; b < cols / 32; b++) {
+                    double acc = 0;
+                    for (int i = 0; i < 32; i++)
+                        acc += (double)w[(size_t)(b * 32 + i)] * (double)qa_t[(size_t)b * 32 + i];
+                    ref += acc * half_to_float(da_t[b]);
+                }
+                gs[entry] = ref;
+                amax = std::max(amax, fabs(ref));
+            }
+        for (uint32_t tk = 0; tk < mrows; tk++)
+            for (uint32_t j = 0; j < moe_nsl; j++) {
+                const uint32_t entry = tk * moe_nsl + j;
+                const uint32_t orow = (moe_flags & 4u) ? entry : tk;
+                const double ref = gs[entry];
+                const size_t gi = (size_t)orow * rows + (size_t)r;
+                const double err = fabs((double)gpu[gi] - ref) / std::max(1e-30, amax);
+                if (err > worst_g) worst_g = err;
+                if (err > 2e-3) {
+                    if (first_bad_g < 0) {
+                        first_bad_g = (int)entry;
+                        first_bad_gpu = gpu[gi];
+                        first_bad_ref = ref;
+                        first_bad_row = r;
+                    }
+                    bad_g++;
+                }
+            }
+        }
     }
     if (bad && !use_moe && !use_gemm)
         logi("[full] %s rows 0..2 gpu %+.6f %+.6f %+.6f | ref %+.6f %+.6f %+.6f", name.c_str(),
              gpu[0], gpu[1], gpu[2], refv[0], refv[1], refv[2]);
+    if (use_moe_g)
+        logi("[full] %-24s fmt %d %6dx%-6d %s e%u M%u N%u fl%u out_bad %d first %d (row %d gpu %+.6f ref %+.6f) worst rel %.2e %s",
+             name.c_str(), fmt, cols, rows, use_moe_w ? "WIDE" : "GROUPED", expert, mrows,
+             moe_nsl, moe_flags, bad_g,
+             first_bad_g, first_bad_row, first_bad_gpu, first_bad_ref, worst_g,
+             bad_g == 0 ? "OK" : "MISMATCH");
+    else
     logi("[full] %-24s fmt %d %6dx%-6d %s e%u M%u fl%u rows_bad %d first %d worst rel %.2e %s",
          name.c_str(), fmt, cols, rows, use_moe ? "MOE" : (use_gemm ? "GEMM" : "GEMV"), expert,
          mrows, moe_flags, bad, first_bad, worst, bad == 0 ? "OK" : "MISMATCH");

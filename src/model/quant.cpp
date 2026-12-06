@@ -413,6 +413,35 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         }
         return;
     }
+    if (type == 16) { // IQ2_XXS: d[2] qs[32] (8 x 8 B records: 4 grid + 4 sign idx)
+        // Native format is shader-only, but the CPU reference needs it for the
+        // tensor selftest (AULTRAI_VERIFY_TENSOR / _MOE_W, 2026-12-06).
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 66;
+            const float d = half_to_float(*(const uint16_t*)p);
+            const uint16_t* qs = (const uint16_t*)(p + 2);
+            float* y = out + b * 256;
+            for (int ib = 0; ib < 8; ib++) {
+                const uint32_t gw = (uint32_t)qs[4 * ib] | ((uint32_t)qs[4 * ib + 1] << 16);
+                const uint32_t aw = (uint32_t)qs[4 * ib + 2] | ((uint32_t)qs[4 * ib + 3] << 16);
+                const float db = d * (0.5f + (float)((aw >> 28) & 0xFu)) * 0.25f;
+                for (int l = 0; l < 4; l++) {
+                    const uint32_t gi = (gw >> (8 * l)) & 0xFFu;
+                    const uint32_t sidx = (aw >> (7 * l)) & 127u;
+                    const uint8_t sg =
+                        (uint8_t)(kIq3xxsTbl[256 + (sidx >> 2)] >> ((sidx & 3) * 8));
+                    const uint32_t g0 = kIq3xxsTbl[292 + 2 * gi], g1 = kIq3xxsTbl[293 + 2 * gi];
+                    for (int j = 0; j < 8; j++) {
+                        const uint8_t gb = (j < 4) ? (uint8_t)(g0 >> (8 * j))
+                                                   : (uint8_t)(g1 >> (8 * (j - 4)));
+                        y[ib * 32 + l * 8 + j] = db * (float)gb * ((sg >> j) & 1u ? -1.f : 1.f);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (type == 17) { // IQ2_XS: d[2] qs[64] scales[8]
         static const uint8_t ksigns[128] = {
             0, 129, 130, 3, 132, 5, 6, 135, 136, 9, 10, 139, 12, 141, 142, 15,

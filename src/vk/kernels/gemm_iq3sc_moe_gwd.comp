@@ -1,0 +1,233 @@
+#version 450
+// Expert-grouped WIDE-ROW kernel for the compact IQ3_S experts (fmt 22).
+//
+// Same shape as gemm_iq2_moe_gwd: one lane owns one output row, a 16-entry
+// activation block is staged in LDS once per 512-value pass, and the row's
+// weight words are decoded once per block instead of once per entry. It serves
+// both the down projection (K = n_ff_exp = 512, one pass) and gate/up
+// (K = n_embd = 2048, four passes).
+//
+// Compact IQ3_S layout (docs/KERNEL_ABI.md, repack_blob.cpp): the q blob holds
+// 6 uvec4 = 24 words per 256 values, 3 words per 32-value group
+// ([qs0 4 idx][qs1 4 idx][signs 4]); the side data lives in WSC as 4 u32 per
+// (row, 256-value block): [0..1] qh bytes for groups 0..7, [2] eight 4-bit
+// scale codes, [3] f16 d in the low half. The 512-entry code grid is staged in
+// LDS (2 KB) because the inner loop does random 4 B gathers.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+uint comp(uvec4 a, uvec4 b, uint i) {
+    if (i < 4u) return (i == 0u) ? a.x : ((i == 1u) ? a.y : ((i == 2u) ? a.z : a.w));
+    uint j = i - 4u;
+    return (j == 0u) ? b.x : ((j == 1u) ? b.y : ((j == 2u) ? b.z : b.w));
+}
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 27) readonly buffer GRID { uint grid[]; };
+layout(std430, binding = 29) readonly buffer WSC { uint wsc[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint map_off;  // u32 units into dyn (see moe_sort_b)
+    uint sc_off;   // u32 units into WSC (compact side data)
+    uint cols;     // K (512 * npass, npass >= 1)
+    uint out_off;
+    uint rows;     // per-entry output rows
+    uint flags;    // bit1 per-entry activation row, bit2 per-entry out, bit3 rw
+    uint nslot;
+    uint stride;   // uvec4 per expert
+} pc;
+
+#define NTOK 16u              // routed entries staged per block (8 KB of aq)
+#define NW 32u                // uvec4 of aq staged per entry per 512-value pass
+#define NT  16u               // sasc halfs per entry per pass (512/32)
+
+shared uint sgrid[512];
+shared uvec4 saq[NTOK * NW];       // 8 KB: staged activation words
+shared float16_t sasc[NTOK * NT];  // 512 B: per-32-value activation scales
+
+#define PAIR(L, ACC, A0, A1)                                                                   \
+    {                                                                                          \
+        uint qsb = ((L) < 2u) ? qs0 : qs1;                                                     \
+        uint shq = ((L) & 1u) * 16u;                                                           \
+        uint q0 = (qsb >> shq) & 0xFFu;                                                        \
+        uint q1 = (qsb >> (shq + 8u)) & 0xFFu;                                                 \
+        uint i0 = q0 | ((qh << (8u - 2u * (L))) & 0x100u);                                     \
+        uint i1 = q1 | ((qh << (7u - 2u * (L))) & 0x100u);                                     \
+        uint g0 = sgrid[i0], g1 = sgrid[i1];                                                    \
+        uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
+        int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
+        int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
+        int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                                \
+        int v6 = int((g1 >> 16u) & 0xFFu), v7 = int(g1 >> 24u);                                \
+        if ((sgb & 1u) != 0u) v0 = -v0;                                                        \
+        if ((sgb & 2u) != 0u) v1 = -v1;                                                        \
+        if ((sgb & 4u) != 0u) v2 = -v2;                                                        \
+        if ((sgb & 8u) != 0u) v3 = -v3;                                                        \
+        if ((sgb & 16u) != 0u) v4 = -v4;                                                       \
+        if ((sgb & 32u) != 0u) v5 = -v5;                                                       \
+        if ((sgb & 64u) != 0u) v6 = -v6;                                                       \
+        if ((sgb & 128u) != 0u) v7 = -v7;                                                      \
+        uint p0 = (uint(v0) & 0xFFu) | ((uint(v1) & 0xFFu) << 8u) |                            \
+                  ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                   \
+        uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                            \
+                  ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                   \
+        ACC += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+    }
+
+// One staged entry (T) against the 32 values of group (B) in block (BL) of the
+// current 512-value pass. B and BL are runtime loop variables.
+#define ENTRY(T, ACC)                                                                          \
+    {                                                                                          \
+        uint s0 = (T)*NW + bl * 16u + b * 2u;                                                  \
+        uvec4 av = saq[s0], bv = saq[s0 + 1u];                                                 \
+        int dot = 0;                                                                           \
+        PAIR(0u, dot, av.x, av.y)                                                              \
+        PAIR(1u, dot, av.z, av.w)                                                              \
+        PAIR(2u, dot, bv.x, bv.y)                                                              \
+        PAIR(3u, dot, bv.z, bv.w)                                                              \
+        ACC += float(dot) * db * float(sasc[(T)*NT + bl * 8u + b]);                            \
+    }
+
+#define ALL16                                                                                  \
+    ENTRY(0u, acc0) ENTRY(1u, acc1) ENTRY(2u, acc2) ENTRY(3u, acc3)                            \
+    ENTRY(4u, acc4) ENTRY(5u, acc5) ENTRY(6u, acc6) ENTRY(7u, acc7)                            \
+    ENTRY(8u, acc8) ENTRY(9u, acc9) ENTRY(10u, acc10) ENTRY(11u, acc11)                        \
+    ENTRY(12u, acc12) ENTRY(13u, acc13) ENTRY(14u, acc14) ENTRY(15u, acc15)
+
+#define OUTW(T, ACC)                                                                           \
+    if ((T) < jn) {                                                                            \
+        uint entry = dyn[listb + st + j0 + (T)];                                               \
+        float o_ = (ACC);                                                                      \
+        if ((pc.flags & 8u) != 0u) o_ *= uintBitsToFloat(dyn[16u + 2u * entry + 1u]);           \
+        act[pc.out_off + entry * pc.rows + row] = o_;                                          \
+    }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint npass = pc.cols / 512u;
+    if (npass == 0u || (pc.cols % 512u) != 0u) return; // host gates on cols%512==0
+
+    for (uint i = tid; i < 512u; i += 256u) sgrid[i] = grid[i];
+    barrier();
+
+    const uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list
+    if (gl_WorkGroupID.x >= dyn[co_]) return;
+    const uint e = dyn[co_ + 1u + gl_WorkGroupID.x];
+    const uint st = dyn[pc.map_off + 1u + e];
+    const uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+
+    const uint row = gl_WorkGroupID.y * 256u + tid;
+    if (row >= pc.rows) return;
+
+    const uint nblk = pc.cols / 256u;
+    const uint row_q = pc.wq_off + e * pc.stride + row * nblk * 6u;      // uvec4
+    const uint row_s = pc.sc_off + (e * pc.rows + row) * nblk * 4u;      // u32
+    const uint aqstride = pc.cols / 16u;
+    const uint asstride = pc.cols / 32u;
+
+    for (uint j0 = 0u; j0 < cnt; j0 += NTOK) {
+        const uint jn = min(NTOK, cnt - j0);
+        float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+        float acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+        float acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+        float acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
+        for (uint kw = 0u; kw < npass; kw++) {
+            // stage this pass's 512 activation values for the 16 entries
+            for (uint i = tid; i < NTOK * NW; i += 256u) {
+                uint t = i / NW, w = i - t * NW;
+                if (t < jn) {
+                    uint entry = dyn[listb + st + j0 + t];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    saq[i] = aq[aqo * aqstride + kw * NW + w];
+                } else {
+                    saq[i] = uvec4(0u);
+                }
+            }
+            for (uint i = tid; i < NTOK * NT; i += 256u) {
+                uint t = i / NT, s = i - t * NT;
+                if (t < jn) {
+                    uint entry = dyn[listb + st + j0 + t];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    sasc[i] = asc[aqo * asstride + kw * NT + s];
+                } else {
+                    sasc[i] = float16_t(0.0);
+                }
+            }
+            barrier();
+
+            for (uint bl = 0u; bl < 2u; bl++) {
+                const uint sd = row_s + (kw * 2u + bl) * 4u;
+                const uint sdv0 = wsc[sd], sdv1 = wsc[sd + 1u];
+                const uint sw = wsc[sd + 2u];
+                const float d = unpackHalf2x16(wsc[sd + 3u] & 0xFFFFu).x;
+                for (uint b = 0u; b < 8u; b++) {
+                    uint wi = bl * 24u + b * 3u;
+                    uint u0 = row_q + kw * 12u + (wi >> 2u);
+                    uvec4 ra = wq_load(u0), rb = wq_load(u0 + 1u);
+                    uint c = wi & 3u;
+                    uint qs0 = comp(ra, rb, c);
+                    uint qs1 = comp(ra, rb, c + 1u);
+                    uint sg = comp(ra, rb, c + 2u);
+                    uint qh = (((b >> 2u) == 0u) ? sdv0 : sdv1) >> (8u * (b & 3u));
+                    float db = d * (1.0 + 2.0 * float((sw >> (4u * b)) & 0xFu));
+                    ALL16
+                }
+            }
+            barrier(); // next pass overwrites the stage
+        }
+        OUTW(0u, acc0) OUTW(1u, acc1) OUTW(2u, acc2) OUTW(3u, acc3)
+        OUTW(4u, acc4) OUTW(5u, acc5) OUTW(6u, acc6) OUTW(7u, acc7)
+        OUTW(8u, acc8) OUTW(9u, acc9) OUTW(10u, acc10) OUTW(11u, acc11)
+        OUTW(12u, acc12) OUTW(13u, acc13) OUTW(14u, acc14) OUTW(15u, acc15)
+        barrier(); // next chunk overwrites the stage
+    }
+}
