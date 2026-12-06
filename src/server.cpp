@@ -40,6 +40,12 @@
 namespace aul {
 
 std::atomic<bool> g_stop{false};
+// Generation stop is epoch-based: /api/stop marks the current epoch, and each
+// generation only obeys stops issued after it started. A title/summary request
+// starting later can no longer clear the stop of the answer that is running
+// (the old global bool was reset by the next gen_run, so Stop was ignored).
+std::atomic<uint64_t> g_gen_epoch{0};
+std::atomic<uint64_t> g_gen_stop{0};
 
 namespace fs = std::filesystem;
 
@@ -316,8 +322,11 @@ int serve(const ServeOptions& opt_in) {
     svr.set_default_headers({{"Access-Control-Allow-Origin", "*"}});
     svr.set_read_timeout(60, 0);
     svr.set_write_timeout(0, 0);
+    // Keep idle keep-alive workers short-lived: the UI polls /metrics and the
+    // load status, and an exhausted pool made POST /api/stop wait behind them.
+    svr.set_keep_alive_timeout(5);
     svr.set_payload_max_length(4 * 1024 * 1024);
-    svr.new_task_queue = [] { return new httplib::ThreadPool(8); };
+    svr.new_task_queue = [] { return new httplib::ThreadPool(16); };
 
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
         // Prefer the web/ folder shipped next to the exe (edits apply without a
@@ -487,7 +496,7 @@ int serve(const ServeOptions& opt_in) {
     });
 
     svr.Post("/api/stop", [](const httplib::Request&, httplib::Response& res) {
-        g_stop = true;
+        g_gen_stop.store(g_gen_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
         res.set_content("{\"ok\":true}", "application/json");
     });
 

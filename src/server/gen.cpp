@@ -297,16 +297,16 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         }
         flush(false);
     };
+    const uint64_t my_epoch = g_gen_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
     auto stop = [&]() {
         // a client that hangs up (Stop button, closed window) does not make
         // sink.write() fail for a long time: the tiny SSE chunks just sit in
         // the socket buffer and generation keeps the engine busy for the whole
         // answer. The provider passes a peer check that polls the socket.
-        if (g_stop.load()) g.aborted = true;
+        if (g_gen_stop.load(std::memory_order_relaxed) >= my_epoch) g.aborted = true;
         if (!g.aborted && peer_alive && !peer_alive()) g.aborted = true;
         return g.aborted;
     };
-    g_stop = false;
     e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop);
     flush_reason(true);
     flush(true);
