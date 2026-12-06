@@ -11,6 +11,7 @@
       ? location.origin
       : 'http://127.0.0.1:8080',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    weightsRam: 100,
     nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
@@ -49,6 +50,8 @@
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
       ctxNote: 'Changing reloads the model with a new KV cache.',
+      weightsRam: 'Weights in RAM',
+      weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
       copy: 'Copy', copied: 'Copied',
       apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -91,6 +94,8 @@
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       ctxNote: 'Zmena znovu načíta model s novou KV cache.',
+      weightsRam: 'Váhy v RAM',
+      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -131,10 +136,11 @@
   // v7 defaults to direct answers: on a local iGPU a thinking pass can take
   // minutes before the first visible word; reasoning stays opt-in in settings.
   // v8: 16k default context, adjustable with the slider in the Models modal.
-  const SET_VER = 8;
+  // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
+  const SET_VER = 9;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -159,6 +165,7 @@
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
+  let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
@@ -414,7 +421,9 @@
     modelId = j.model || modelId;
     modelPath = j.model_path || modelPath;
     if (j.ctx) ctxLimit = j.ctx;
+    if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
+    syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
     if (j.models_dir) modelsDir = j.models_dir;
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
@@ -527,6 +536,10 @@
   function updateLoadBanner(st) {
     if (!st) return;
     loadInfo = st;
+    if (typeof st.weights_ram === 'number') {
+      weightsRamLimit = st.weights_ram;
+      syncWeightsSlider(st.weights_ram);
+    }
     if (st.state === 'error') {
       loading = false;
       if ($('#loadBanner')) $('#loadBanner').hidden = true;
@@ -566,16 +579,24 @@
     updateLoadStrip(st);
   }
 
-  async function startLoad(path, wantCtx) {
+  async function startLoad(path, wantCtx, wantWeightsRam) {
     if (!path || loading) return false;
     lastLoadPath = path;
     setLoading(true, path.split(/[\\/]/).pop());
     try {
       const r = await fetch(settings.api + '/api/load', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: path, ctx: wantCtx || settings.ctx || 16384 })
+        body: JSON.stringify({
+          model: path,
+          ctx: wantCtx || settings.ctx || 16384,
+          weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100
+        })
       });
       const j = await r.json().catch(() => ({}));
+      if (typeof j.weights_ram === 'number') {
+        weightsRamLimit = j.weights_ram;
+        syncWeightsSlider(j.weights_ram);
+      }
       if (!r.ok || !j.ok) {
         setLoading(false);
         toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
@@ -619,6 +640,10 @@
       if (j.current) modelId = j.current;
       if (j.current_path) modelPath = j.current_path;
       if (j.ctx) ctxLimit = j.ctx;
+      if (typeof j.weights_ram === 'number') {
+        weightsRamLimit = j.weights_ram;
+        syncWeightsSlider(j.weights_ram);
+      }
       const cur = models.find(m => m.name === modelId);
       if (!selectedPath || !models.some(m => m.path === selectedPath))
         selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
@@ -720,6 +745,7 @@
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
+    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
   }
 
 
@@ -887,6 +913,30 @@
       settings.ctx = v; saveSettings();
       const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
       if (path && !loading) await startLoad(path, v);
+    });
+  }
+
+  // Weights-in-RAM slider (Models modal): how much of the weights stays in RAM;
+  // the rest streams from disk. Changing it reloads the model.
+  const weightsSlider = $('#weightsSlider');
+  function syncWeightsSlider(v) {
+    if (!weightsSlider) return;
+    const n = Number(v);
+    if (document.activeElement !== weightsSlider && Number.isFinite(n) && n >= 10)
+      weightsSlider.value = String(n);
+    const lab = $('#weightsSliderVal');
+    if (lab) lab.textContent = (+weightsSlider.value) + '%';
+  }
+  if (weightsSlider) {
+    weightsSlider.addEventListener('input', () => {
+      const lab = $('#weightsSliderVal');
+      if (lab) lab.textContent = (+weightsSlider.value) + '%';
+    });
+    weightsSlider.addEventListener('change', async () => {
+      const v = +weightsSlider.value;
+      settings.weightsRam = v; saveSettings();
+      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
+      if (path && !loading) await startLoad(path, ctxLimit || settings.ctx, v);
     });
   }
 
@@ -1234,6 +1284,8 @@
       lang: settings.lang,
       anim: $('#anim').checked,
       theme: $('#dark').checked ? 'dark' : 'light',
+      ctx: settings.ctx,
+      weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
     };

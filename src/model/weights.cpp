@@ -374,15 +374,6 @@ void Engine::wq_load_sidecars() {
 // crash in the middle of a multi-GB repack can never be mistaken for a valid cache.
 void Engine::wq_commit_cache() {
     if (!wq_file_mode_ || !wq_view_) return;
-    if (!wq_store_sidecars()) {
-        logi("[mem] big-model cache: sidecar write failed; NOT setting ready=1");
-        return;
-    }
-#ifdef _WIN32
-    // sidecars must be durable before ready=1, otherwise a crash during the
-    // multi-GB view flush leaves a cache that claims to be complete
-    if (wq_file_) FlushFileBuffers((HANDLE)wq_file_);
-#endif
 #ifdef _WIN32
     if (!wq_file_) return;
     HANDLE h = (HANDLE)wq_file_;
@@ -392,6 +383,13 @@ void Engine::wq_commit_cache() {
     if (!ReadFile(h, &hh, sizeof(hh), &got, nullptr) || got != sizeof(hh)) return;
     if (memcmp(hh.magic, "AULTRAIB", 8) != 0) return;
     FlushViewOfFile(wq_view_, 0); // every blob page on disk before the ready flag
+    if (!wq_store_sidecars()) {
+        logi("[mem] big-model cache: sidecar write failed; NOT setting ready=1");
+        return;
+    }
+    // sidecars durable before ready=1; the view was flushed above, so this is
+    // a small flush, not a second pass over the whole multi-GB blob
+    if (!FlushFileBuffers(h)) return;
     hh.ready = 1;
     SetFilePointer(h, 0, nullptr, FILE_BEGIN);
     DWORD wr = 0;
@@ -405,6 +403,10 @@ void Engine::wq_commit_cache() {
     // msync(MS_SYNC)+fsync: every blob page is durable before ready=1.
     if (!plat::flush_file(wq_map_info_, err)) {
         logi("[mem] big-model cache: flush failed (%s); NOT setting ready=1", err.c_str());
+        return;
+    }
+    if (!wq_store_sidecars()) {
+        logi("[mem] big-model cache: sidecar write failed; NOT setting ready=1");
         return;
     }
     WqCacheHdr hh{};
@@ -1177,6 +1179,25 @@ void Engine::alloc_buffers() {
         if (nchunks > kWqChunks)
             fail("weights need %.1f GiB but the engine supports %.0f GiB (Q8_0 blob)",
                  q8_bytes / 1073741824.0, (double)kWqChunks * 2.0);
+        // A partial residency is not possible with the current host-import
+        // backend: the whole q blob is pinned (or copied) as one resident set.
+        // Refuse a budget that cannot cover it instead of silently exceeding it.
+        if (stream_weights_ && weight_cache_gb_ > 0) {
+            const uint64_t kv_bytes =
+                (uint64_t)kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2;
+            const uint64_t min_resident = q8_bytes + s_bytes + (4ull << 20) + wsc_bytes_ +
+                                          (uint64_t)act_off_.total * 4 +
+                                          (uint64_t)wf_floats * 4 + kv_bytes + (256ull << 20);
+            const uint64_t budget = (uint64_t)weight_cache_gb_ << 30;
+            if (budget < min_resident)
+                fail("weights budget %d GB is below the minimum resident set %.1f GB "
+                     "(blob %.1f + sidecars %.1f + KV %.1f + act %.1f + wf %.1f). "
+                     "The current backend cannot stream a partial blob; use a budget >= %.0f GB "
+                     "or --weights-ram 100. The expert-slot cache (planned) removes this limit.",
+                     weight_cache_gb_, min_resident / 1e9, q8_bytes / 1e9,
+                     (s_bytes + (4ull << 20) + wsc_bytes_) / 1e9, kv_bytes / 1e9,
+                     act_off_.total * 4.0 / 1e9, wf_floats * 4.0 / 1e9, min_resident / 1e9);
+        }
         if (wq_open_cache(q8_bytes, s_bytes + (4ull << 20), (uint64_t)wf_floats * 4)) {
             logi("[mem] weight blob: %.2f GiB file-backed (mmap), %d window(s) of %.2f GiB",
                  q8_bytes / 1073741824.0, nchunks, chunk / 1073741824.0);

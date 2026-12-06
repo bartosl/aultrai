@@ -3,7 +3,9 @@
 #include "server/models.h"
 #include "server/tools.h"
 #include "model.h"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -31,6 +33,7 @@ struct App {
     std::string load_target, load_error, load_current, load_path;
     double load_started = 0;
     int load_ctx = 0;
+    int load_weights_ram = -1; // % of weights kept in RAM for the current/last load (<0 = use opt)
     std::thread load_thread;
 
     std::string models_dir_get() {
@@ -46,7 +49,7 @@ struct App {
         return load_current; // published under load_mu; never races model_name
     }
 
-    bool start_load(const std::string& path, int want_ctx) {
+    bool start_load(const std::string& path, int want_ctx, int want_ram = -1) {
         std::lock_guard<std::mutex> start_lk(start_mu);
         if (load_state.load() == 1) return false;
         if (load_thread.joinable()) load_thread.join();
@@ -58,9 +61,10 @@ struct App {
             load_error.clear();
             load_started = now_ms();
             load_ctx = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : opt.ctx;
+            load_weights_ram = want_ram < 0 ? opt.weights_ram_pct : std::max(0, std::min(100, want_ram));
             load_state.store(1); // publish state together with the fields
         }
-        load_thread = std::thread([this, path, want_ctx]() {
+        load_thread = std::thread([this, path, want_ctx, want_ram]() {
             std::string err;
             bool ok = false;
             {
@@ -73,6 +77,7 @@ struct App {
                 }
                 if (want_ctx >= 1024 && want_ctx <= 131072) opt.ctx = want_ctx;
                 else if (want_ctx == 0) opt.ctx = 0; // re-run auto sizing for the new model
+                if (want_ram >= 0) opt.weights_ram_pct = std::max(0, std::min(100, want_ram));
                 ok = load(path, &err);
             }
             {
@@ -81,6 +86,7 @@ struct App {
                 load_current = model_name;
                 load_path = model_path;
                 load_ctx = opt.ctx;
+                load_weights_ram = opt.weights_ram_pct;
                 // A failed load that restored the previous model is not an error
                 // state for chat: only "no engine at all" is fatal.
                 load_state.store(ok ? 0 : (engine ? 0 : 2));
@@ -99,12 +105,13 @@ struct App {
         std::lock_guard<std::mutex> lk(load_mu);
         char buf[768];
         const double elapsed = state == 1 ? (now_ms() - load_started) : 0.0;
+        const int ram = load_weights_ram >= 0 ? load_weights_ram : opt.weights_ram_pct;
         snprintf(buf, sizeof(buf),
                  "{\"state\":\"%s\",\"target\":%s,\"error\":%s,\"elapsed_ms\":%.0f,"
-                 "\"current\":%s,\"ctx\":%d}",
+                 "\"current\":%s,\"ctx\":%d,\"weights_ram\":%d}",
                  state == 1 ? "loading" : (state == 2 ? "error" : "idle"),
                  jstr(load_target).c_str(), jstr(load_error).c_str(), elapsed,
-                 jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx);
+                 jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx, ram);
         return buf;
     }
 
@@ -129,9 +136,25 @@ struct App {
         eo.prefill_chunk = opt.prefill_chunk;
         eo.mtp = opt.mtp;
         eo.mtp_n = opt.mtp_n;
-        eo.stream_weights = opt.stream_weights;
-        eo.weight_cache_gb = opt.weight_cache_gb;
-        eo.auto_memory = opt.auto_memory;
+        const int ram_pct = std::max(0, std::min(100, opt.weights_ram_pct));
+        if (ram_pct < 100) {
+            // Explicit memory split: keep `ram_pct` of the on-disk weights in
+            // RAM and stream the rest. auto_memory would otherwise pick its own
+            // policy, so it is forced off.
+            std::error_code ec;
+            const auto sz = fs::file_size(path, ec);
+            const double file_gb = ec ? 0.0 : (double)sz / 1073741824.0;
+            eo.stream_weights = true;
+            eo.weight_cache_gb = std::max(1, (int)std::llround(file_gb * ram_pct / 100.0));
+            eo.auto_memory = false;
+            logi("[mem] weights split: %d%% in RAM (~%d GB budget), %d%% from disk", ram_pct,
+                 eo.weight_cache_gb, 100 - ram_pct);
+        } else {
+            // 100% (the default) keeps the historical behaviour untouched.
+            eo.stream_weights = opt.stream_weights;
+            eo.weight_cache_gb = opt.weight_cache_gb;
+            eo.auto_memory = opt.auto_memory;
+        }
         eo.verbose = true;
         try {
             e->init(eo);

@@ -54,6 +54,7 @@ void usage() {
   "  --stream-weights  keep the weights on disk (models larger than RAM)\n"
   "  --auto-memory     fit the model into --cache-gb (RAM if it fits, else disk)\n"
   "  --cache-gb N      RAM budget in that mode (0 = half of RAM)\n"
+  "  --weights-ram P   % of weights kept in RAM; the rest streams from disk (0-100, default 100)\n"
         "  --no-native-q4k dequantize Q4_K to Q8_0 (default keeps 4-bit weights, 40% faster decode)\n"
         "  --prefill-chunk N  tokens per batched prefill pass (default 512)\n"
         "  --pp N          number of prompt tokens for --bench-prefill (default 512)\n"

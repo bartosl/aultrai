@@ -508,10 +508,12 @@ int serve(const ServeOptions& opt_in) {
         JV j;
         std::string name;
         int want_ctx = 0;
+        int want_ram = -1;
         if (json_parse(req.body, j)) {
             auto* m = j.get("model");
             if (m) name = m->s();
             if (auto* c = j.get("ctx")) want_ctx = (int)c->n(0);
+            if (auto* w = j.get("weights_ram")) want_ram = (int)w->n(100);
         }
         if (name.empty()) {
             res.status = 400;
@@ -531,7 +533,7 @@ int serve(const ServeOptions& opt_in) {
         // A bigger context only takes effect on reload (the KV/SSM buffers are
         // sized at init). Loading runs on a worker thread; the UI polls
         // /api/info or /api/load/status for the loader state.
-        if (!app.start_load(path, want_ctx)) {
+        if (!app.start_load(path, want_ctx, want_ram)) {
             res.status = 409;
             res.set_content(
                 "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
@@ -539,9 +541,12 @@ int serve(const ServeOptions& opt_in) {
             return;
         }
         const int applied = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : app.opt.ctx;
+        const int applied_ram =
+            std::max(0, std::min(100, want_ram < 0 ? app.opt.weights_ram_pct : want_ram));
         res.set_content("{\"ok\":true,\"state\":\"loading\",\"model\":" +
                             jstr(fs::path(path).filename().string()) + ",\"ctx\":" +
-                            std::to_string(applied) + "}",
+                            std::to_string(applied) + ",\"weights_ram\":" +
+                            std::to_string(applied_ram) + "}",
                         "application/json");
     });
 
@@ -639,7 +644,7 @@ int serve(const ServeOptions& opt_in) {
     write_server_state(opt_in.host, chosen_port, url);
 
     if (!boot_model_path.empty()) {
-        if (!app.start_load(boot_model_path, app.opt.ctx)) {
+        if (!app.start_load(boot_model_path, app.opt.ctx, app.opt.weights_ram_pct)) {
             clear_server_state();
             plat::release_single_instance_lock();
             fail("cannot start loading model '%s'", boot_model_path.c_str());

@@ -44,6 +44,7 @@ int real_main(int argc, char** argv) {
     bool opt_stream = getenv("AULTRAI_STREAM_WEIGHTS") != nullptr;
     bool opt_auto = getenv("AULTRAI_AUTO_MEMORY") != nullptr;
     int opt_cache_gb = 0;
+    int opt_weights_ram = 100;
     bool opt_open = false;
     bool opt_defer_load = false;
     std::string dump_x_path;
@@ -83,6 +84,11 @@ int real_main(int argc, char** argv) {
         else if (a == "--stream-weights" || a == "--weights-on-disk") opt_stream = true;
         else if (a == "--auto-memory") opt_auto = true;
         else if ((a == "--cache-gb" || a == "--ram-budget") && i + 1 < argc) opt_cache_gb = atoi(argv[++i]);
+        else if (a == "--weights-ram" && i + 1 < argc) {
+            opt_weights_ram = atoi(argv[++i]);
+            if (opt_weights_ram < 0) opt_weights_ram = 0;
+            if (opt_weights_ram > 100) opt_weights_ram = 100;
+        }
         else if (a == "--mtp-test") { cmd = "mtptest"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--test-prefill") { cmd = "testprefill"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--bw-bench") cmd = "bwbench";
@@ -186,6 +192,7 @@ int real_main(int argc, char** argv) {
             so.stream_weights = opt_stream;
             so.weight_cache_gb = opt_cache_gb;
             so.auto_memory = opt_auto || (opt_cache_gb > 0 && !opt_stream);
+            so.weights_ram_pct = opt_weights_ram;
             so.open_browser = opt_open;
             so.defer_load = opt_defer_load;
             return serve(so);
