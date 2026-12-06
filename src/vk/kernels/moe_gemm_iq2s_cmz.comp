@@ -1,0 +1,240 @@
+#version 450
+// Expert-grouped cooperative-matrix MoE DOWN for native IQ2_S weights.
+//
+// Experiment 1a (prefill plan): the IQ2_S expert down (E=2048 output rows x
+// K=n_ff_exp=512) runs through the same shape as the Q4_K coopmat down
+// (moe_gemm_q4k_cmz): one workgroup = 4 subgroups = 16 routed entries x 64
+// output rows, K split into 128-value tiles. The weights are dequantized from
+// the native IQ2_S blocks straight into an FP16 shared tile (no global f16
+// scratch traffic) and the MMA runs f16 x f16 -> f32 cooperative matrices.
+//
+// Layout notes (IQ2_S, 6 uvec4 per 256-value block, row stride nblk*6 uvec4):
+//   record r (32 values) = words 3r..3r+2:
+//     w0 = 4 grid indices (8 bit)       w1 = 4 sign bytes
+//     w2 = [qh 8][code 8][f16 d high 16]
+//   gi = low8 | ((qh << shift) & 0x300), grid row = tbl[1828 + 2*gi] (u64),
+//   db0 = d*(0.5 + (code&15))*0.25 for the first 16 values, db1 for the rest.
+// This mirrors the int8 dp4a decode in gemm_iq2_moe_gwd.comp (same table, same
+// d/scale packing); only the final per-value multiply is done in f16 here.
+//
+// NOT bit-identical to the int8 dp4a path (f16 weight/activation rounding), so
+// this kernel is gated off for M<64 (decode/MTP-verify stay on int8). The host
+// gates it behind coopmat + AULTRAI_MOE_NO_CM_IQ2S.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_integer_dot_product : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+// [1828..3875] of the shared IQ table blob is the IQ2_S grid (1024 x u64).
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 offset of expert 0
+    uint map_off;  // u32 offset of the sorted expert map (see moe_sort_b)
+    uint cols;     // K (512 here)
+    uint out_off;  // act offset of the per-entry partials
+    uint rows;     // output rows (n_embd)
+    uint flags;    // bit1 per-entry activation row, bit3 fold routing weight
+    uint nslot;
+    uint stride;   // uvec4 per expert
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+uint comp(uvec4 a, uvec4 b, uint i) {
+    if (i < 4u) return (i == 0u) ? a.x : ((i == 1u) ? a.y : ((i == 2u) ? a.z : a.w));
+    uint j = i - 4u;
+    return (j == 0u) ? b.x : ((j == 1u) ? b.y : ((j == 2u) ? b.z : b.w));
+}
+
+#define NK 16u  // routed entries per workgroup
+#define BN 64u  // output rows per workgroup
+#define BK 128u // K per tile (half a 256-value IQ2_S block)
+#define KP 136u // padded shared stride
+
+shared float16_t sA[NK * KP];
+shared float16_t sB[BN * KP];
+shared float stage[4u * 256u];
+
+// ---- activations (entry-major Q8 rows), same as the q4k cmz kernel ----
+void stage_a(uint kb, uint j0base, uint jn, uint st, uint listb) {
+    uint tid = gl_LocalInvocationID.x;
+    for (uint i = tid; i < NK * BK; i += 256u) {
+        uint r = i / BK;
+        uint k = i - r * BK;
+        if (r < jn) {
+            uint entry = dyn[listb + st + j0base + r];
+            uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+            uint idx = aqo * pc.cols + kb + k;
+            uvec4 av = aq[idx >> 4u];
+            uint w = av[(idx >> 2u) & 3u];
+            int qq = int((w >> ((idx & 3u) * 8u)) & 0xFFu);
+            qq = (qq << 24) >> 24;
+            sA[r * KP + k] = float16_t(float(asc[idx >> 5u]) * float(qq));
+        } else {
+            sA[r * KP + k] = float16_t(0.0);
+        }
+    }
+}
+
+// Sign-extend a grid table byte (the int8 dp4a path sees it as signed).
+int grid_sv(uint gbyte) {
+    int v = int(gbyte & 0xFFu);
+    return (v >= 128) ? (v - 256) : v;
+}
+
+// Write 8 dequantized IQ2_S values (one grid row) into the FP16 B tile.
+void put_grid8(uint base, uint koff, uint g0, uint g1, uint sgb, float scale) {
+    for (uint j = 0u; j < 8u; j++) {
+        uint gb = (j < 4u) ? ((g0 >> (8u * j)) & 0xFFu) : ((g1 >> (8u * (j - 4u))) & 0xFFu);
+        int sv = grid_sv(gb);
+        if ((sgb & (1u << j)) != 0u) sv = -sv;
+        sB[base + koff + j] = float16_t(float(sv) * scale);
+    }
+}
+
+coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> mma16(
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc) {
+    uint sg = gl_SubgroupID;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    for (uint kk = 0u; kk < BK; kk += 16u) {
+        coopMatLoad(am, sA, kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(bm, sB, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+        acc = coopMatMulAdd(am, bm, acc);
+    }
+    return acc;
+}
+
+void flush(coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm,
+           uint j0base, uint jn, uint st, uint listb) {
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row0 = gl_WorkGroupID.y * BN;
+    coopMatStore(cm, stage, sg * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for (uint i = lane; i < 256u; i += 64u) {
+        uint r = i / 16u;
+        uint c = i - r * 16u;
+        if (r < jn) {
+            uint entry = dyn[listb + st + j0base + r];
+            float rw = ((pc.flags & 8u) != 0u) ? uintBitsToFloat(dyn[16u + 2u * entry + 1u]) : 1.0;
+            act[pc.out_off + entry * pc.rows + row0 + sg * 16u + c] = stage[sg * 256u + i] * rw;
+        }
+    }
+    barrier();
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint row0 = gl_WorkGroupID.y * BN;
+
+    uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list + tile worklist
+    if (gl_WorkGroupID.x >= dyn[co_ + 512u]) return;
+    uint desc = dyn[co_ + 513u + gl_WorkGroupID.x];
+    uint e = desc & 0xFFFFu;
+    const uint j0 = (desc >> 16u) * NK;
+    uint st = dyn[pc.map_off + 1u + e];
+    uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+    const uint nblk = pc.cols / 256u;
+
+    {
+        uint jn = min(NK, cnt - j0);
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm;
+        cm = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+        for (uint kb = 0u; kb < pc.cols; kb += BK) {
+            // Weights: 64 rows x 128 IQ2_S values = 64 rows x 4 records.
+            // One thread dequantizes one record of one row (256 tasks).
+            {
+                uint r = tid / 4u;
+                uint rec_local = tid % 4u;
+                uint row = row0 + r;
+                if (row < pc.rows) {
+                    uint blk = kb / 256u;
+                    uint rec = (kb % 256u) / 32u + rec_local; // record 0..7
+                    uint sboff = pc.wq_off + e * pc.stride + row * nblk * 6u + blk * 6u;
+                    uint w0off = 3u * rec;
+                    uint u0 = sboff + (w0off >> 2u);
+                    uint i0 = w0off & 3u;
+                    uvec4 a0 = wq_load(u0);
+                    uvec4 a1 = wq_load(u0 + 1u);
+                    uint w0 = comp(a0, a1, i0);
+                    uint w1 = comp(a0, a1, i0 + 1u);
+                    uint w2 = comp(a0, a1, i0 + 2u);
+                    uint qh = w2 & 0xFFu;
+                    uint code = (w2 >> 8u) & 0xFFu;
+                    float d = unpackHalf2x16(w2 >> 16u).x;
+                    uint gi0 = (w0 & 0xFFu) | ((qh << 8u) & 0x300u);
+                    uint gi1 = ((w0 >> 8u) & 0xFFu) | ((qh << 6u) & 0x300u);
+                    uint gi2 = ((w0 >> 16u) & 0xFFu) | ((qh << 4u) & 0x300u);
+                    uint gi3 = ((w0 >> 24u) & 0xFFu) | ((qh << 2u) & 0x300u);
+                    uint sg0 = w1 & 0xFFu;
+                    uint sg1 = (w1 >> 8u) & 0xFFu;
+                    uint sg2 = (w1 >> 16u) & 0xFFu;
+                    uint sg3 = w1 >> 24u;
+                    float db0 = d * (0.5 + float(code & 0xFu)) * 0.25;
+                    float db1 = d * (0.5 + float(code >> 4u)) * 0.25;
+                    uint base = r * KP + rec_local * 32u;
+                    uint o0 = 1828u + 2u * gi0, o1 = 1828u + 2u * gi1;
+                    uint o2 = 1828u + 2u * gi2, o3 = 1828u + 2u * gi3;
+                    put_grid8(base, 0u, tbl[o0], tbl[o0 + 1u], sg0, db0);
+                    put_grid8(base, 8u, tbl[o1], tbl[o1 + 1u], sg1, db0);
+                    put_grid8(base, 16u, tbl[o2], tbl[o2 + 1u], sg2, db1);
+                    put_grid8(base, 24u, tbl[o3], tbl[o3 + 1u], sg3, db1);
+                }
+            }
+            stage_a(kb, j0, jn, st, listb);
+            barrier();
+            cm = mma16(cm);
+            barrier();
+        }
+
+        flush(cm, j0, jn, st, listb);
+    }
+}

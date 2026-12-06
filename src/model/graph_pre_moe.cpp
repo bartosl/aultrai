@@ -267,6 +267,19 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             const bool cm_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") && grouped_gu &&
                                (E % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_DN") == nullptr &&
                                (L.fmt_de == 4 || (L.fmt_de == 1 && p_moe_q4k_cmz_ != VK_NULL_HANDLE));
+            // Experiment 1a: IQ2_S expert DOWN on the f16 coopmat kernel
+            // (moe_gemm_iq2s_cmz). Same shape/plumbing as the Q4_K cm down:
+            // per-entry partials with the routing weight folded in, then
+            // moe_reduce_b sums the k slots into X. Gated to M>=64: the f16
+            // round-off is not bit-identical to the int8 dp4a path, so decode
+            // (M=1) and the MTP verify pass (M=2..5) must stay on int8, and
+            // tiny chunks gain nothing. Escape hatch: AULTRAI_MOE_NO_CM_IQ2S.
+            const bool cm_iq2s_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") &&
+                                    !getenv("AULTRAI_MOE_CM_NO_DN") &&
+                                    getenv("AULTRAI_MOE_NO_CM_IQ2S") == nullptr &&
+                                    grouped_gu && L.fmt_de == 9 && nfe == 512u &&
+                                    (E % 64u) == 0u && M >= 64 &&
+                                    p_moe_iq2s_cmz_ != VK_NULL_HANDLE;
             const bool m8_dn = p_moe_q6k_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 4 &&
                                getenv("AULTRAI_MOE_DN_M8") != nullptr;
                                // Back to opt-in 2026-11-02 evening: the micro
@@ -392,6 +405,33 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                               "pre moe cm down");
                 }
                 }
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else if (cm_iq2s_dn) {
+                // IQ2_S down: dequant the native blocks once into the FP16
+                // shared tile per (expert, 16-entry tile) workgroup and run the
+                // 16x16x16 f16 cooperative-matrix MAC. The per-entry partials
+                // carry the routing weight (flags bit3); moe_reduce_b folds the
+                // k slots into X exactly like the Q4_K cm down.
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[2] = nfe; // K = 512
+                m.u[3] = act_off_.MOE_DNP;
+                m.u[4] = (uint32_t)E;
+                m.u[5] = 2u | 8u; // bit1 per-entry activation row, bit3 fold rw
+                m.u[6] = (uint32_t)cfg.n_expert_used;
+                m.u[7] = (uint32_t)L.de_stride;
+                const uint32_t tc = (uint32_t)std::min<size_t>(
+                    512, (size_t)cfg.n_expert +
+                             ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                dispatch2(p_moe_iq2s_cmz_, tc, ((uint32_t)E + 63u) / 64u, m,
+                          "pre moe iq2s cm down");
                 PC pc{};
                 pc.u[0] = act_off_.MOE_DNP;
                 pc.u[1] = act_off_.X;

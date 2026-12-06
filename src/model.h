@@ -388,6 +388,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // skew experiment variants (one 16-token block per workgroup via grid.z),
     // created only with AULTRAI_MOE_SPLITZ for paired A/B against the grouped form
     VkPipeline p_moe_q4k_cmz_ = VK_NULL_HANDLE, p_moe_q6k_cmz_ = VK_NULL_HANDLE;
+    // Experiment 1a: f16 coopmat expert DOWN for native IQ2_S (E x 512),
+    // dequant-once into shared tiles (moe_gemm_iq2s_cmz). Optional: absent in a
+    // stale build -> the int8 grouped wide-row down stays in use.
+    VkPipeline p_moe_iq2s_cmz_ = VK_NULL_HANDLE;
     // grouped dp4a gate/up: coopmat is a 2.25 TMAC/s ceiling on RDNA3 for BOTH f16
     // and s8, dp4a measured 94.5 TMAC/s - AULTRAI_MOE_M8 arms this path
     VkPipeline p_moe_q4k_m8_ = VK_NULL_HANDLE;

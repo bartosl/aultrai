@@ -244,6 +244,9 @@ void Engine::create_pipelines() {
         p_gemm_iq3sc_moe_gwd_ = vk.make_pipeline_optional("gemm_iq3sc_moe_gwd", 32);
         if (coopmat_) p_moe_q4k_cm_ = vk.make_pipeline("moe_gemm_q4k_cm", 32);
         if (coopmat_) p_moe_q6k_cm_ = vk.make_pipeline("moe_gemm_q6k_cm", 32);
+        // Experiment 1a: f16 coopmat down for native IQ2_S experts. Optional so
+        // an older/partial shader build simply falls back to the int8 gwd path.
+        p_moe_iq2s_cmz_ = vk.make_pipeline_optional("moe_gemm_iq2s_cmz", 32);
         // skew-split (z-dim chunks of 16 entries): default ON since 2026-10-31 —
         // measured with Q4_K down routed through it: pp512 3150 ms -> 2350 ms
         // (160 -> 215 t/s, Distill). Whole-expert workgroups serialized hot
