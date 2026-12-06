@@ -356,11 +356,12 @@ historical in-RAM load).
 
 Quantization: Q8_0, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
 
-**Qwen4-35B-A3B GGUF** (community quants):
-[mradermacher/Qwen4-35B-A3B-GGUF](https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF) —
-architecture `qwen4exp`; ~25 GB (Q2_K) to ~60 GB (Q8_0). Choose a quant that fits
-your AMD VRAM/RAM. MTP speculative decoding is validated for this model (on by
-default, `--no-mtp` disables); 1M context is not claimed.
+**Qwen4-35B-A3B GGUF** (official GSQ-RCO quants):
+[ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) -
+architecture `qwen4exp`; split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB). Pick
+the model file and pass the n-gram/PLE shard with `--ple`. Choose a quant that
+fits your AMD VRAM/RAM. MTP speculative decoding is validated for this model (on
+by default, `--no-mtp` disables); 1M context is not claimed.
 
 Run `aultrai.exe --info --model file.gguf` to see what the engine read before
 any weights are allocated. More in [models/README.md](models/README.md).

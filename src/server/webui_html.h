@@ -745,9 +745,9 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
     <div class="model-suggest">
       <div class="mc-main">
         <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
-        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.</div>
+        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. The ISTA-DASLab repo ships split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB); pick the model file and pass the n-gram/PLE shard (--ple). No auto-download; MTP speculative decoding is on by default and context is limited by memory - run --info first.</div>
       </div>
-      <a class="chip ghost" href="https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
+      <a class="chip ghost" href="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
     </div>
 )HTML"
 R"HTML(    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>

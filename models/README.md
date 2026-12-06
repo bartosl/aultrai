@@ -25,11 +25,11 @@ Tested families:
 
 Quantization: Q8_0, Q4_K, Q5_K, Q6_K, IQ1/IQ2/IQ3 variants (native kernels), F16.
 
-**Qwen4-35B-A3B (`qwen4exp`) — community GGUF:**
-[mradermacher/Qwen4-35B-A3B-GGUF](https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF)
-(Q2_K ~25 GB, Q3_K_S ~27 GB, IQ4_XS ~31 GB, Q4_K_S ~35 GB, Q4_K_M ~36 GB,
-Q8_0 ~60 GB). Choose a quant that fits your AMD VRAM/RAM; MTP and 1M context
-are not claimed.
+**Qwen4-35B-A3B (`qwen4exp`) - official GSQ-RCO GGUF:**
+[ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
+(split GGUFs; IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB). The n-gram/PLE shard is
+separate: pass it with `--ple` (or pick it in the Load dialog). Choose a quant
+that fits your AMD VRAM/RAM; MTP is on by default and 1M context is not claimed.
 
 If a model fails to load, run `--info` first; it prints architecture, layers,
 head dims and quantization before allocating weights.

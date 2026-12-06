@@ -39,12 +39,11 @@ The API base URL can be changed in the UI settings (default
   ready). Primary action opens a native file dialog (`/api/pick-model`);
   absolute path + Load is the fallback, and folder scan sits behind Advanced.
   A Qwen4 card links to
-  `https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF`
-  (`Qwen4-35B-A3B — GGUF (qwen4exp)`): architecture `qwen4exp` is supported;
-  choose a quant for your AMD VRAM/RAM (Q2_K ~25.1 GB, Q3_K_S ~27.4 GB,
-  IQ4_XS ~31.3 GB, Q4_K_S ~34.8 GB, Q4_K_M ~36.2 GB, Q8_0 ~60.1 GB). Link
-  only, no auto-download. MTP and 1M context are not claimed; `--info` is the
-  first check.
+  `https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`
+  (`Qwen4-35B-A3B - GGUF (qwen4exp)`): architecture `qwen4exp` is supported;
+  the repo ships split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB) and the
+  n-gram/PLE shard is picked separately (`--ple`). Link only, no auto-download.
+  MTP is on by default; 1M context is not claimed; `--info` is the first check.
 - **editor connection panel**: the OpenAI-compatible base URL, model id and
   context size, with copy buttons and ready-made snippets for Continue
   (VS Code / JetBrains), Cline / Roo Code and cURL,
