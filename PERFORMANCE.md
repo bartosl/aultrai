@@ -55,6 +55,26 @@ measured before the HC/PLE scale-offset fix and the batched prefill path; they
 were not re-measured on the current build. Batched prefill is now the default for
 the IQ1/IQ2 expert formats and is token-for-token equal to the sequential path.
 
+### MTP speculative decoding (optional, off by default)
+
+The model ships a nextn/MTP block. `--mtp --mtp-n N` drafts N tokens with it and
+verifies them in one batched trunk pass; the target's own sampler decides every
+row, so greedy output is token-for-token identical to the non-MTP path (checked
+over 96 tokens at N=1 and N=2). It requires the host-RAM PLE table (the default;
+with `AULTRAI_PLE_MMAP=1` the per-token page faults cancel the gain) and stays
+opt-in.
+
+| Mode | Greedy acceptance | Tokens per pass | Decode @16k |
+|---|---:|---:|---:|
+| no MTP | - | 1.00 | 19.1-19.8 t/s |
+| `--mtp --mtp-n 1` | 83-88% | 1.83-1.88 | ~1.3-1.4x (26-27 t/s on a quiet machine) |
+| `--mtp --mtp-n 2` | 68-70% | 2.36-2.39 | ~1.2-1.27x (23.4 t/s) |
+
+One trunk pass reads the active expert weights once, so the win grows with how
+memory-bound the machine is: on a busy desktop the absolute rates drop
+(13.5-17 t/s observed) while the MTP/base ratio holds. The draft costs ~20-25 ms
+per round, and at N=2 the extra verify row eats most of the second draft.
+
 Long-context caveat: contexts above ~2k tokens are served with dense attention.
 The model's sparse indexer path is not implemented yet, so quality above that
 range is not validated; 64k fits in memory but is not a speed-tested setting.
