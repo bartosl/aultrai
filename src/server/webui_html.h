@@ -630,6 +630,14 @@ R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
       <span class="muted-note ctx-note" data-i18n="ctxNote">Changing reloads the model with a new KV cache.</span>
     </div>
 
+    <div class="models-dir-row ctx-row">
+      <label class="field grow">
+        <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
+        <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
+      </label>
+      <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
+    </div>
+
     <div class="loader" id="loader" hidden>
       <div class="loader-head">
         <span class="loader-title" id="loaderTitle">Loading model…</span>
@@ -717,6 +725,7 @@ R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
       ? location.origin
       : 'http://127.0.0.1:8080',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    weightsRam: 100,
     nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
@@ -753,15 +762,17 @@ R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
       active: 'active', unsupported: 'unsupported',
       connectTitle: 'Use it from your editor',
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
-      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
+)HTML"
+R"HTML(      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
       ctxNote: 'Changing reloads the model with a new KV cache.',
+      weightsRam: 'Weights in RAM',
+      weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
       copy: 'Copy', copied: 'Copied',
       apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-compatible',
       snippetCurl: 'cURL / OpenAI SDK',
-)HTML"
-R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
+      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
       phaseGraphs: 'Building Vulkan graphs...', phaseWarm: 'Warming up...', phaseAlmost: 'Almost there...',
       seconds: 's',
       loadingBanner: 'Loading'
@@ -798,6 +809,8 @@ R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking w
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       ctxNote: 'Zmena znovu načíta model s novou KV cache.',
+      weightsRam: 'Váhy v RAM',
+      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -838,10 +851,11 @@ R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking w
   // v7 defaults to direct answers: on a local iGPU a thinking pass can take
   // minutes before the first visible word; reasoning stays opt-in in settings.
   // v8: 16k default context, adjustable with the slider in the Models modal.
-  const SET_VER = 8;
+  // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
+  const SET_VER = 9;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -866,6 +880,7 @@ R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking w
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
+  let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
@@ -1000,7 +1015,8 @@ R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking w
   function traceHtml(list) {
     if (!list || !list.length) return '';
     return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
-      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
+)HTML"
+R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
         (t.result !== null && t.result !== undefined ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre>…</pre>') +
         '</div>').join('') + '</details>';
   }
@@ -1009,8 +1025,7 @@ R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking w
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
     turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
-)HTML"
-R"HTML(    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
+    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
@@ -1122,7 +1137,9 @@ R"HTML(    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty
     modelId = j.model || modelId;
     modelPath = j.model_path || modelPath;
     if (j.ctx) ctxLimit = j.ctx;
+    if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
+    syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
     if (j.models_dir) modelsDir = j.models_dir;
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
@@ -1235,6 +1252,10 @@ R"HTML(    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty
   function updateLoadBanner(st) {
     if (!st) return;
     loadInfo = st;
+    if (typeof st.weights_ram === 'number') {
+      weightsRamLimit = st.weights_ram;
+      syncWeightsSlider(st.weights_ram);
+    }
     if (st.state === 'error') {
       loading = false;
       if ($('#loadBanner')) $('#loadBanner').hidden = true;
@@ -1263,7 +1284,8 @@ R"HTML(    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty
     if ($('#loader')) $('#loader').hidden = false;
     if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label + ' · ' + secs + ' ' + t.seconds;
     if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
-    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
+)HTML"
+R"HTML(    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
     if ($('#loaderPhase')) $('#loaderPhase').textContent = phaseFor(st.elapsed_ms || 0);
     $('#modelName').textContent = t.loadingModel + '…';
     $('#sideModel').textContent = t.loadingModel + ' ' + label;
@@ -1274,21 +1296,28 @@ R"HTML(    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty
     updateLoadStrip(st);
   }
 
-  async function startLoad(path, wantCtx) {
+  async function startLoad(path, wantCtx, wantWeightsRam) {
     if (!path || loading) return false;
     lastLoadPath = path;
     setLoading(true, path.split(/[\\/]/).pop());
     try {
       const r = await fetch(settings.api + '/api/load', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: path, ctx: wantCtx || settings.ctx || 16384 })
+        body: JSON.stringify({
+          model: path,
+          ctx: wantCtx || settings.ctx || 16384,
+          weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100
+        })
       });
       const j = await r.json().catch(() => ({}));
+      if (typeof j.weights_ram === 'number') {
+        weightsRamLimit = j.weights_ram;
+        syncWeightsSlider(j.weights_ram);
+      }
       if (!r.ok || !j.ok) {
         setLoading(false);
         toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
-)HTML"
-R"HTML(        await loadModels();
+        await loadModels();
         return false;
       }
       for (;;) {
@@ -1328,6 +1357,10 @@ R"HTML(        await loadModels();
       if (j.current) modelId = j.current;
       if (j.current_path) modelPath = j.current_path;
       if (j.ctx) ctxLimit = j.ctx;
+      if (typeof j.weights_ram === 'number') {
+        weightsRamLimit = j.weights_ram;
+        syncWeightsSlider(j.weights_ram);
+      }
       const cur = models.find(m => m.name === modelId);
       if (!selectedPath || !models.some(m => m.path === selectedPath))
         selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
@@ -1429,6 +1462,7 @@ R"HTML(        await loadModels();
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
+    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
   }
 
 
@@ -1524,7 +1558,8 @@ R"HTML(        await loadModels();
 
   async function growCtx() {
     if (loading) return;
-    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
+)HTML"
+R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
@@ -1562,8 +1597,7 @@ R"HTML(        await loadModels();
       const sum = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (sum) {
         c.msgs = [
-)HTML"
-R"HTML(          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
+          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
           { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
         saveChats(); renderList(); renderChat();
@@ -1597,6 +1631,30 @@ R"HTML(          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]
       settings.ctx = v; saveSettings();
       const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
       if (path && !loading) await startLoad(path, v);
+    });
+  }
+
+  // Weights-in-RAM slider (Models modal): how much of the weights stays in RAM;
+  // the rest streams from disk. Changing it reloads the model.
+  const weightsSlider = $('#weightsSlider');
+  function syncWeightsSlider(v) {
+    if (!weightsSlider) return;
+    const n = Number(v);
+    if (document.activeElement !== weightsSlider && Number.isFinite(n) && n >= 10)
+      weightsSlider.value = String(n);
+    const lab = $('#weightsSliderVal');
+    if (lab) lab.textContent = (+weightsSlider.value) + '%';
+  }
+  if (weightsSlider) {
+    weightsSlider.addEventListener('input', () => {
+      const lab = $('#weightsSliderVal');
+      if (lab) lab.textContent = (+weightsSlider.value) + '%';
+    });
+    weightsSlider.addEventListener('change', async () => {
+      const v = +weightsSlider.value;
+      settings.weightsRam = v; saveSettings();
+      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
+      if (path && !loading) await startLoad(path, ctxLimit || settings.ctx, v);
     });
   }
 
@@ -1741,7 +1799,8 @@ R"HTML(          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]
           if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; updateTurn(el, assistant); }
           if (d.content) {
             assistant.content += d.content; ntok++;
-            const dt = (performance.now() - t0) / 1000;
+)HTML"
+R"HTML(            const dt = (performance.now() - t0) / 1000;
             $('#hint').textContent = ntok + ' tok · ' + (ntok / dt).toFixed(1) + ' t/s';
             updateTurn(el, assistant);
           }
@@ -1803,8 +1862,7 @@ R"HTML(          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '';
     for (;;) {
-)HTML"
-R"HTML(      const { value, done } = await reader.read();
+      const { value, done } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
       let i;
@@ -1945,6 +2003,8 @@ R"HTML(      const { value, done } = await reader.read();
       lang: settings.lang,
       anim: $('#anim').checked,
       theme: $('#dark').checked ? 'dark' : 'light',
+      ctx: settings.ctx,
+      weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
     };
@@ -2025,7 +2085,8 @@ R"HTML(      const { value, done } = await reader.read();
     if (!b) return;
     const input = document.getElementById(b.dataset.copy || '');
     if (!input) return;
-    const text = input.value;
+)HTML"
+R"HTML(    const text = input.value;
     try { await navigator.clipboard.writeText(text); }
     catch {
       input.select();
@@ -2102,8 +2163,7 @@ R"HTML(      const { value, done } = await reader.read();
     const init = () => {
       ps = Array.from({ length: 60 }, () => ({
         x: Math.random() * W, y: Math.random() * H,
-)HTML"
-R"HTML(        r: 2.0 + Math.random() * 6.5,
+        r: 2.0 + Math.random() * 6.5,
         vx: (Math.random() - .5) * .14, vy: .05 + Math.random() * .18,
         a: .10 + Math.random() * .22,
         h: Math.random() < .70 ? 212 : (Math.random() < .65 ? 190 : 36)
