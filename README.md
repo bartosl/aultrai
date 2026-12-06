@@ -47,6 +47,12 @@ discrete GPU. Exact files, commands and both options:
 [VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not listed: it was
 not re-measured on the current build.
 
+**Optional MTP (lossless speculative decoding):** **~27 t/s** on the integrated
+780M in quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at
+depth 1). Off by default; enable with `--mtp --mtp-n 1`. It needs the host-RAM
+PLE table (the default); with `AULTRAI_PLE_MMAP=1` the page faults eat the gain.
+Details and the lossless check: [VALIDATION.md](VALIDATION.md).
+
 ### Reproducible Qwen4 setup
 
 The Qwen4 row is measured on exactly this setup (full detail:

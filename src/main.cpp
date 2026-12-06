@@ -38,7 +38,8 @@ int real_main(int argc, char** argv) {
     bool model_set = false, native_q4k = true;
     float temp = 0.0f, top_p = 0.9f;
     bool no_think = false, validation = false, profile = false, nobarrier = false, debug_dump = false;
-    // MTP is a measured regression today (see Engine::Options::mtp) - off by default.
+    // MTP is opt-in: lossless, and faster on qwen4 with the host-RAM PLE path
+    // (see Engine::Options::mtp); still off by default.
     bool opt_mtp = false;
     int opt_mtp_n = 1;
     bool opt_stream = getenv("AULTRAI_STREAM_WEIGHTS") != nullptr;

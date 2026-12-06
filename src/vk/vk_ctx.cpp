@@ -622,6 +622,22 @@ void VkCtx::invalidate(GpuBuffer& b) {
     VKCHK(vkInvalidateMappedMemoryRanges(dev, 1, &r));
 }
 
+void VkCtx::invalidate_range(GpuBuffer& b, uint64_t off, uint64_t bytes) {
+    if (b.coherent || !b.mem || bytes == 0) return;
+    uint64_t atom = (uint64_t)props.limits.nonCoherentAtomSize;
+    if (atom == 0) atom = 1;
+    uint64_t lo = off - off % atom;
+    uint64_t hi = off + bytes;
+    hi = (hi + atom - 1) / atom * atom;
+    if (hi > b.size) hi = b.size;
+    if (lo >= hi) return;
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = b.mem;
+    r.offset = lo;
+    r.size = hi - lo;
+    VKCHK(vkInvalidateMappedMemoryRanges(dev, 1, &r));
+}
+
 void VkCtx::barrier(VkCommandBuffer cb) {
     // AULTRAI_BARRIER_LIGHT: narrower access masks. The COMPUTE->COMPUTE stage
     // dependency already orders completion of prior dispatches; the full

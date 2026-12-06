@@ -7,7 +7,7 @@ be reproducible: same engine commit, same model files, same commands.
 
 | | |
 |---|---|
-| Commit | `e0baeab` (grouped prefill + M=1 decode fix) |
+| Commit | `81aea6c` + `4bacf27` (grouped prefill, chunked attention, UI `--ple`, MTP) |
 | Build | 149 (2026-12-06) |
 | Runtime | Windows 11 x64, Vulkan 1.4.359, AMD Adrenalin (Windows driver 32.0.32029.2010) |
 | GPU | **integrated** Radeon 780M, 12 CU, UMA (deliberately weak hardware; no discrete GPU) |
@@ -50,7 +50,16 @@ aultrai.exe --gen "The capital of France is" -n 64 --no-think --temp 0 --top-k 1
 aultrai.exe --bench-prefill --pp 512 --runs 3 ^
   --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
   --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --ctx 4096
+
+:: MTP speculative decoding (opt-in; n=1 or 2)
+aultrai.exe --mtp --mtp-n 1 --gen-raw "The capital of France is" -n 64 ^
+  --temp 0 --top-k 1 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --ctx 16384
 ```
+
+`AU_MTP_STATS=1` prints drafts accepted / tokens per pass; `AU_GEN_IDS=1` prints
+the greedy token ids so two runs can be diffed (MTP and non-MTP must be equal).
 
 ## Measured (780M, 16k context, greedy, no-thinking)
 
@@ -71,6 +80,17 @@ choice beyond the page-cache effect.
   country's primary political, cultural, and economic center...`
 - GPU memory: 13.9 GB at 16k, 14.9 GB at 64k (64k fits, not speed-tested).
 
+MTP (`--mtp`, off by default; same model files, host-RAM PLE table):
+
+| Mode | Greedy acceptance | Tokens per pass | Decode @16k | vs non-MTP |
+|---|---:|---:|---:|---:|
+| `--mtp --mtp-n 1` | 82.9-88.2% | 1.83-1.88 | 17.2-27.0 t/s | 1.24-1.35x |
+| `--mtp --mtp-n 2` | 67.9-69.5% | 2.36-2.39 | 16.4-23.4 t/s | 1.19-1.27x |
+
+The spread is machine load: the ratio holds, the absolute rate does not. Greedy
+output is token-for-token identical to the non-MTP path over 96 tokens at both
+depths (compare `AU_GEN_IDS=1` runs).
+
 ## What is validated and what is not
 
 Validated:
@@ -81,13 +101,15 @@ Validated:
   152-165 t/s pp512 @4k, 153-163 @16k, while decode stays on the batched M=1
   path (19.1-19.8 t/s);
 - the 4k LDS limit in decode attention is gone (KV is streamed in 4096-key
-  chunks with an online softmax).
+  chunks with an online softmax);
+- MTP draft/verify (qwen4exp) is token-for-token equal to the non-MTP greedy
+  path and faster on this machine when the PLE table is in RAM.
 
 Not yet:
 - **Qwen Sparse Attention indexer is not implemented**: above ~2k tokens the
   engine runs dense attention. That is correct up to the trained sparse budget
   but is an approximation beyond it; long-context quality is not validated.
-- MTP speculative decoding is not enabled (layer 40 is loaded only with `--mtp`,
-  not implemented for qwen4exp yet).
+- MTP is opt-in and tuned for qwen4exp only: other architectures pay the draft
+  cost without the measured win.
 - Other AMD GPUs (discrete cards, Strix Point/Halo) need the device-local memory
   work tracked in the private backlog.
