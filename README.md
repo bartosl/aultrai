@@ -216,7 +216,8 @@ aultrai.exe --selftest --model model.gguf
 | `--ctx N` | context length |
 | `--layers N` | load only the first N layers |
 | `--auto-memory` | choose in-memory vs disk streaming automatically |
-| `--cache-gb N` | RAM budget for the weight cache (`0` = half of RAM) |
+| `--cache-gb N` | RAM budget for the weight cache (`0` = half of RAM); enforced fail-closed |
+| `--weights-ram P` | % of the weights kept in RAM; the rest streams from disk (`0`-`100`, default `100`) |
 | `--stream-weights` | force disk streaming (`--weights-on-disk` alias) |
 | `--ram-budget N` | hard RAM budget in GB |
 | `--mtp` / `--no-mtp` | enable/disable MTP speculative decoding |
@@ -278,6 +279,14 @@ How it works:
 
 Trade-off: the first pass and every cache miss are slower, but the model runs.
 The packed cache is reused on later starts; deleting it forces a rebuild.
+
+The RAM budget is **enforced fail-closed**: if it cannot cover the resident set
+(weights + scales + KV cache + activations), the load is refused with the
+minimum size instead of silently exceeding the budget. A partial split ("keep
+X% of the weights in RAM") needs the planned expert-slot cache; until then a
+budget only makes sense for models that are larger than RAM. `--weights-ram P`
+is the same budget expressed as a percentage of the GGUF file (P=100 keeps the
+historical in-RAM load).
 
 ---
 
