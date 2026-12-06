@@ -322,6 +322,8 @@ private:
     uint64_t wq_import_align_ = 1;   // Vk host-pointer alignment (A)
     plat::MappedFile wq_map_info_{}; // POSIX mapping + fd for unmap/flush
     int wq_lock_fd_ = -1;            // POSIX flock() holder
+    uint64_t wq_side_off_ = 0, wq_wsc_off_ = 0; // cache-file offsets of the sidecars
+    uint64_t wq_side_bytes_ = 0;                // ws_ sidecar length (padded s_bytes)
     bool wq_file_mode_ = false;
     bool wq_cache_valid_ = false; // cache file already holds the repacked blob
     bool stream_weights_ = false;
@@ -340,6 +342,8 @@ private:
     void stop_ram_guard();
     bool wq_open_cache(uint64_t q, uint64_t s, uint64_t wf);
     void wq_commit_cache();
+    bool wq_store_sidecars();
+    void wq_load_sidecars();
     void wq_import_chunks();
     void wq_close_cache();
     uint8_t* wq_ptr(uint64_t off);
