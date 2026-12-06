@@ -18,10 +18,10 @@ in RAM: weights can stay **on disk and stream through the GPU**, layers can be
 split between GPU and CPU, and the whole runtime is **one native executable**
 with no Python, no framework and no external inference library.
 
-**Scope:** **AMD GPUs only** — Windows 10/11 x64 and Linux (Ubuntu/Xubuntu 24.04+,
-Vulkan 1.4 with Mesa RADV). **NVIDIA, Intel and Apple/MoltenVK are explicitly not
-supported.** The runtime and its kernels are tuned for AMD hardware; a ROCm/HIP
-backend for AMD Instinct / Ryzen AI is next on the roadmap.
+**Scope:** **AMD GPUs** on Windows 10/11 x64 and Linux (Ubuntu/Xubuntu 24.04+,
+Vulkan 1.4 with Mesa RADV), plus **macOS via MoltenVK** (planned). **NVIDIA and
+Intel are not supported.** The runtime and its kernels are tuned for AMD
+hardware; a ROCm/HIP backend for AMD Instinct / Ryzen AI is next on the roadmap.
 
 **New:** native Inkling 2 Mini (`inkling2_loop`), Qwen3.8-Flash-Next and
 Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
@@ -375,6 +375,7 @@ portable tarball).
 3. More architectures and quantization formats.
 4. Device-local memory for discrete AMD GPUs and larger APUs (Strix Point /
    Strix Halo), so weights and KV stay in VRAM instead of the host heap.
+5. macOS / MoltenVK builds (needs the wave32-generic kernel mappings).
 
 
 ## Disclaimer
