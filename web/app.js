@@ -329,7 +329,10 @@
     if (!el) return;
     const body = el.querySelector('.body');
     if (body) {
-      const text = msg.display !== undefined ? msg.display : (msg.content || '');
+      let text = msg.display !== undefined ? msg.display : (msg.content || '');
+      if (!text.includes('```') && /<tool_call>|<function\s*=/i.test(text)) {
+        text = '\u26a0\ufe0f The model tried to call a tool, but no tool was executed. Turn off Tools for code tasks and retry.';
+      }
       // Streamed deltas are appended as plain text (textContent never parses
       // HTML). The finished turn is re-rendered with the safe markdown renderer.
       if (el.classList.contains('streaming') && msg.role === 'assistant') {
@@ -779,7 +782,9 @@
       const last = j.last, tot = j.total;
       const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) { $('#metrics').textContent = tr.noReq; return; }
-      $('#metrics').textContent = `ttft ${last.ttft_ms.toFixed(0)} ms · prefill ${last.prefill_tps.toFixed(0)} t/s · decode ${last.decode_tps.toFixed(1)} t/s  ·  ${tot.requests} req / ${tot.tokens_out} tok`;
+      const pt = last.prompt_tokens || 0;
+      const prefill = pt >= 128 ? ` · prefill ${last.prefill_tps.toFixed(0)} t/s` : '';
+      $('#metrics').textContent = `ttft ${last.ttft_ms.toFixed(0)} ms${prefill} · decode ${last.decode_tps.toFixed(1)} t/s  ·  ${tot.requests} req / ${tot.tokens_out} tok`;
     } catch { $('#metrics').textContent = '—'; }
   }
 

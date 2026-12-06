@@ -10,6 +10,8 @@ struct ModelInfo {
     bool mixed = false; // no type owns half of the weight bytes
     double gb = 0;
     bool supported = false;
+    bool shard = false;     // n-gram/PLE table; use as --ple, not as a model
+    bool needs_ple = false; // split model: the n-gram/PLE shard must also be passed
 };
 
 ModelInfo inspect_model(const std::string& path);

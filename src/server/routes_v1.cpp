@@ -37,6 +37,16 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
         auto models = list_models(app.models_dir_get());
         std::string out = "{\"object\":\"list\",\"data\":[";
         bool first = true, have_current = false;
+        if (!cur_name.empty() && cur_state == 0) {
+            // Stable alias for OpenAI-compatible clients (OpenCode/Continue):
+            // the loaded model is advertised as "aultrai" as well as its file name.
+            out += std::string("{\"id\":\"aultrai\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"") +
+                   ",\"context_length\":" + std::to_string(app.opt.ctx) +
+                   ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
+                   ",\"supported\":true,\"reason\":\"alias for the loaded model\"" +
+                   ",\"loaded\":true}";
+            first = false;
+        }
         auto emit = [&](const ModelInfo& m) {
             if (!first) out += ",";
             first = false;
@@ -121,7 +131,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             return;
         }
         std::vector<ChatMsg> msgs;
-        bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false;
+        bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
+             qwen35_template = false;
         {
             // Parsing needs the tokenizer flags, but a concurrent /api/load
             // resets app.engine. Hold the engine briefly (try-lock: never wait
@@ -138,6 +149,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             inkling = app.engine->tok.inkling;
             lfm2 = app.engine->tok.lfm2;
             qwen35moe = app.engine->tok.qwen35moe;
+            qwen35_template = app.engine->tok.qwen35_template;
         }
         parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling);
         int max_tokens = 512;
@@ -221,7 +233,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 }
                 system_block = system_block_lfm(sys, tools,
                                                  app.engine->tok.lfm_instructions(!no_think));
-            } else if (qwen35moe) {
+            } else if (qwen35moe || qwen35_template) {
+                // Qwen3.5 / Qwen4 share the <tools> JSON + <tool_call><function=..>
+                // template; the generic xml renderer is Qwen3-Coder-Next style.
                 system_block = system_block_qwen35moe(sys, tools);
             } else {
                 system_block = system_block_with_tools(sys, tools, xml_tools);

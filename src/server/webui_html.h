@@ -1656,7 +1656,10 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
     const body = el.querySelector('.body');
     if (body) {
 )HTML"
-R"HTML(      const text = msg.display !== undefined ? msg.display : (msg.content || '');
+R"HTML(      let text = msg.display !== undefined ? msg.display : (msg.content || '');
+      if (!text.includes('```') && /<tool_call>|<function\s*=/i.test(text)) {
+        text = '\u26a0\ufe0f The model tried to call a tool, but no tool was executed. Turn off Tools for code tasks and retry.';
+      }
       // Streamed deltas are appended as plain text (textContent never parses
       // HTML). The finished turn is re-rendered with the safe markdown renderer.
       if (el.classList.contains('streaming') && msg.role === 'assistant') {
@@ -1961,13 +1964,13 @@ R"HTML(      const text = msg.display !== undefined ? msg.display : (msg.content
         applyInfo(info);
         if (!info.load || info.load.state !== 'loading') {
           setLoading(false);
-          const failed = !!(info.load && info.load.state === 'error');
+)HTML"
+R"HTML(          const failed = !!(info.load && info.load.state === 'error');
           if (failed) {
             toast(L().loadFailed + ' ' + (info.load.error || ''), true);
           } else {
             toast(L().modelReady);
-)HTML"
-R"HTML(            $('#modelsModal').classList.remove('open'); // first-run chooser closes
+            $('#modelsModal').classList.remove('open'); // first-run chooser closes
           }
           await loadModels();
           if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
@@ -2107,7 +2110,9 @@ R"HTML(            $('#modelsModal').classList.remove('open'); // first-run choo
       const last = j.last, tot = j.total;
       const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) { $('#metrics').textContent = tr.noReq; return; }
-      $('#metrics').textContent = `ttft ${last.ttft_ms.toFixed(0)} ms · prefill ${last.prefill_tps.toFixed(0)} t/s · decode ${last.decode_tps.toFixed(1)} t/s  ·  ${tot.requests} req / ${tot.tokens_out} tok`;
+      const pt = last.prompt_tokens || 0;
+      const prefill = pt >= 128 ? ` · prefill ${last.prefill_tps.toFixed(0)} t/s` : '';
+      $('#metrics').textContent = `ttft ${last.ttft_ms.toFixed(0)} ms${prefill} · decode ${last.decode_tps.toFixed(1)} t/s  ·  ${tot.requests} req / ${tot.tokens_out} tok`;
     } catch { $('#metrics').textContent = '—'; }
   }
 
@@ -2231,14 +2236,14 @@ R"HTML(            $('#modelsModal').classList.remove('open'); // first-run choo
       const sum = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (sum) {
         c.msgs = [
-          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
+)HTML"
+R"HTML(          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
           { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
         saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
         showCtxBar(false);
-)HTML"
-R"HTML(      }
+      }
     } catch (e) { /* ignore */ }
     btn.disabled = false;
     btn.textContent = 'Kompaktovat kontext';
@@ -2498,13 +2503,13 @@ R"HTML(      }
         buf += dec.decode(value, { stream: true });
         let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
-          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+)HTML"
+R"HTML(          const block = buf.slice(0, i); buf = buf.slice(i + 2);
           let data = '';
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
-)HTML"
-R"HTML(          // server-side stream errors (e.g. context overflow) arrive without
+          // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
@@ -2772,7 +2777,8 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
     try {
       const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.ok) {
+)HTML"
+R"HTML(      if (!r.ok || !j.ok) {
         const msg = j.error || ('HTTP ' + r.status);
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
         return;
@@ -2782,8 +2788,7 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
         startLoad(j.path, ctxLimit);
       }
     } catch (e) {
-)HTML"
-R"HTML(      toast(location.protocol === 'file:' ? L().needServedUi
+      toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
     } finally {
       if (btn) btn.disabled = false;

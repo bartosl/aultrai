@@ -97,9 +97,13 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     // trailing bytes that could still become "<tool_call>"
     auto held_tag = [](const std::string& s, size_t n) -> size_t {
         static const char kTag[] = "<tool_call>";
+        static const char kFn[] = "<function=";
+        size_t best = 0;
         for (size_t k = std::min<size_t>(sizeof(kTag) - 2, n); k > 0; k--)
-            if (s.compare(n - k, k, kTag, k) == 0) return k;
-        return 0;
+            if (s.compare(n - k, k, kTag, k) == 0) { best = k; break; }
+        for (size_t k = std::min<size_t>(sizeof(kFn) - 2, n); k > best; k--)
+            if (s.compare(n - k, k, kFn, k) == 0) { best = k; break; }
+        return best;
     };
     // same for LFM2's (control) tool-call marker
     auto held_lfm = [](const std::string& s, size_t n) -> size_t {
@@ -172,19 +176,51 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 }
             }
         }
+        auto push_call = [&](ToolCallOut& tc) {
+            tc.id = "call_" + std::to_string(++n_calls);
+            g.calls.push_back(tc);
+            if (on_tool && !on_tool(tc)) g.aborted = true;
+        };
         for (;;) {
             size_t p = buf.find("<tool_call>");
-            if (p == std::string::npos) {
-                size_t n = utf8_safe_len(buf);
-                if (!final) {
-                    size_t hold = held_tag(buf, n);
-                    hold = std::max(hold, std::min(stop_hold, n));
-                    n -= hold;
+            size_t pf = buf.find("<function=");
+            bool bare = false;
+            if (p == std::string::npos || (pf != std::string::npos && pf < p)) {
+                if (pf == std::string::npos) {
+                    size_t n = utf8_safe_len(buf);
+                    if (!final) {
+                        size_t hold = held_tag(buf, n);
+                        hold = std::max(hold, std::min(stop_hold, n));
+                        n -= hold;
+                    }
+                    if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                    return;
                 }
-                if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
-                return;
+                p = pf;
+                bare = true;
             }
             if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
+            if (bare) {
+                // Some Qwen-family models emit the inner <function=..> block
+                // without the <tool_call> wrapper; accept it instead of leaking
+                // the raw XML into the answer.
+                size_t q = buf.find("</function>");
+                if (q == std::string::npos) {
+                    if (!final) return; // wait for the closing tag
+                    std::string body = buf;
+                    ToolCallOut tc;
+                    if (parse_tool_call(body, tc)) push_call(tc);
+                    else emit(body);
+                    buf.clear();
+                    return;
+                }
+                std::string body = buf.substr(0, q + 11);
+                buf.erase(0, q + 11);
+                ToolCallOut tc;
+                if (parse_tool_call(body, tc)) push_call(tc);
+                else emit(body);
+                continue;
+            }
             size_t q = buf.find("</tool_call>");
             if (q == std::string::npos) {
                 if (final) {
@@ -193,11 +229,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                     // "</parameter></function></to ol_call>" in the chat).
                     std::string body = buf.substr(11);
                     ToolCallOut tc;
-                    if (parse_tool_call(body, tc)) {
-                        tc.id = "call_" + std::to_string(++n_calls);
-                        g.calls.push_back(tc);
-                        if (on_tool && !on_tool(tc)) g.aborted = true;
-                    }
+                    if (parse_tool_call(body, tc)) push_call(tc);
                     buf.clear();
                 }
                 return;
@@ -205,13 +237,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             std::string body = buf.substr(11, q - 11);
             buf.erase(0, q + 12);
             ToolCallOut tc;
-            if (parse_tool_call(body, tc)) {
-                tc.id = "call_" + std::to_string(++n_calls);
-                g.calls.push_back(tc);
-                if (on_tool && !on_tool(tc)) g.aborted = true;
-            } else {
-                emit("<tool_call>" + body + "</tool_call>");
-            }
+            if (parse_tool_call(body, tc)) push_call(tc);
+            else emit("<tool_call>" + body + "</tool_call>");
         }
     };
     auto on_token = [&](int32_t t, bool) {

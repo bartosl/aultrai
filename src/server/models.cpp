@@ -22,10 +22,25 @@ ModelInfo inspect_model(const std::string& path) {
 
     GGUF g;
     try {
-        g.open(path, true);
+        g.open(path, true, true);
     } catch (const std::exception& ex) {
         mi.reason = ex.what();
         return mi;
+    }
+    // The n-gram/PLE table is a standalone GGUF (one per_layer_token_embd.weight
+    // tensor, usually no token_embd). It is not a model: pass it with --ple.
+    const bool has_tok = g.find("token_embd.weight") != nullptr;
+    if (!has_tok && g.find("per_layer_token_embd.weight") != nullptr) {
+        mi.shard = true;
+        mi.reason = "n-gram/PLE shard: pass it with --ple";
+        return mi;
+    }
+    // Split models ship the n-gram table as the second file. They are loadable
+    // only together with --ple, so mark them supported with that hint instead of
+    // failing the scan (the old path logged FATAL and showed "unsupported").
+    if (g.get<int64_t>("split.count", 1) > 1) {
+        mi.needs_ple = true;
+        mi.reason = "split GGUF: also pass the n-gram/PLE shard with --ple";
     }
     mi.arch = g.get<std::string>("general.architecture", "?");
 
@@ -113,7 +128,9 @@ std::vector<ModelInfo> list_models(const std::string& dir) {
         if (!de.is_regular_file()) continue;
         std::string p = de.path().string();
         if (!ends_with(de.path().filename().string(), ".gguf")) continue;
-        out.push_back(inspect_model(p));
+        ModelInfo mi = inspect_model(p);
+        if (mi.shard) continue; // n-gram/PLE tables are not models
+        out.push_back(mi);
     }
     std::sort(out.begin(), out.end(), [](const ModelInfo& a, const ModelInfo& b) { return a.name < b.name; });
     return out;

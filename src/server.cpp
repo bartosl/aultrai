@@ -358,6 +358,14 @@ int serve(const ServeOptions& opt_in) {
             !send_web_file(dir, "app.js", "application/javascript; charset=utf-8", res))
             res.status = 404;
     });
+    svr.Get("/highlight.js", [](const httplib::Request&, httplib::Response& res) {
+        // The dev web/ folder keeps the renderer in its own file; the embedded
+        // page inlines it, but serving /highlight.js keeps both paths working.
+        const std::string dir = web_dir();
+        if (dir.empty() ||
+            !send_web_file(dir, "highlight.js", "application/javascript; charset=utf-8", res))
+            res.status = 404;
+    });
     svr.Get("/logo.svg", [](const httplib::Request&, httplib::Response& res) {
         const std::string dir = web_dir();
         if (dir.empty() || !send_web_file(dir, "logo.svg", "image/svg+xml", res))
