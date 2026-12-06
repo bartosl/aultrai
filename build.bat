@@ -1,6 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 set ROOT=%~dp0
+cd /d "%ROOT%"
 set BUILD=%ROOT%build
 rem optional output path: build.bat [path\to\aultrai.exe]
 set "OUT=%ROOT%aultrai.exe"
@@ -37,6 +38,17 @@ del /f /q "%BUILD%\*.obj" >nul 2>&1
 del /f /q "%BUILD%\aultrai.pdb" >nul 2>&1
 for %%d in ("%OUT%") do if not exist "%%~dpd" mkdir "%%~dpd" >nul 2>&1
 echo [build] cleaned stale outputs (exe, dist/, build objects)
+
+rem ---- build stamp: number + date/time ----
+set "BUILD_NO=0"
+for /f "usebackq delims=" %%i in (`git rev-list --count HEAD 2^>nul`) do set "BUILD_NO=%%i"
+set "BUILD_STAMP="
+for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'"`) do set "BUILD_STAMP=%%i"
+if not defined BUILD_STAMP set "BUILD_STAMP=%DATE% %TIME%"
+> "%BUILD%\build_id.h" echo #pragma once
+>> "%BUILD%\build_id.h" echo #define AULTRAI_BUILD_NO %BUILD_NO%
+>> "%BUILD%\build_id.h" echo #define AULTRAI_BUILD_STAMP "%BUILD_STAMP%"
+echo [build] build %BUILD_NO% - %BUILD_STAMP%
 
 rem ---- shaders: compile .comp -> .spv -> embedded header ----
 if exist "%ROOT%src\vk\kernels\*.comp" (

@@ -392,6 +392,8 @@ body.dark .fc-badge{background:rgba(47,129,247,.12);border-color:#21262d}
 .empty-brand em{font-style:normal;font-weight:500;letter-spacing:0;text-transform:none;color:var(--muted)}
 body.dark .empty-brand{background:rgba(47,129,247,.12);border-color:#21262d}
 
+.build-stamp{margin:14px 0 2px;font-size:11px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;letter-spacing:.02em;opacity:.85}
+
 /* ---------------- scrollbars ---------------- */
 *{scrollbar-width:thin;scrollbar-color:#2a3644 transparent}
 *::-webkit-scrollbar{width:10px;height:10px}

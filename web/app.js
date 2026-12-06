@@ -429,6 +429,11 @@
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
+    const bs = $('#buildStamp');
+    if (bs) {
+      const no = j.build_no ? j.build_no : 'dev';
+      bs.textContent = 'build ' + no + (j.build_stamp && j.build_stamp !== 'dev' ? ' · ' + j.build_stamp : '');
+    }
     updateLoadBanner(j.load);
     renderApiChip();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);

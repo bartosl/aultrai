@@ -406,6 +406,8 @@ body.dark .fc-badge{background:rgba(47,129,247,.12);border-color:#21262d}
 .empty-brand em{font-style:normal;font-weight:500;letter-spacing:0;text-transform:none;color:var(--muted)}
 body.dark .empty-brand{background:rgba(47,129,247,.12);border-color:#21262d}
 
+.build-stamp{margin:14px 0 2px;font-size:11px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;letter-spacing:.02em;opacity:.85}
+
 /* ---------------- scrollbars ---------------- */
 *{scrollbar-width:thin;scrollbar-color:#2a3644 transparent}
 *::-webkit-scrollbar{width:10px;height:10px}
@@ -518,11 +520,11 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
   <div class="main">
     <header class="top">
       <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
-      <div class="crumb">
+)HTML"
+R"HTML(      <div class="crumb">
         <span class="chip clickable" id="modelName" title="Models">-</span>
         <span class="chip ghost" id="ctxChip">ctx -</span>
-)HTML"
-R"HTML(      </div>
+      </div>
       <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
       <button id="lang" class="chip" title="Language">EN</button>
       <div class="spacer"></div>
@@ -715,6 +717,8 @@ R"HTML(      </div>
         <pre><code id="snipCurl"></code></pre>
       </details>
     </div>
+
+    <div class="build-stamp" id="buildStamp">build -</div>
   </div>
 </div>
 
@@ -763,10 +767,10 @@ R"HTML(      </div>
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
-      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
-      openLink: 'Open',
 )HTML"
-R"HTML(      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
+R"HTML(      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
+      openLink: 'Open',
+      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
@@ -998,7 +1002,8 @@ R"HTML(      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supporte
       t.textContent = chatLabel(c);
 
       // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
-      const x = document.createElement('button');
+)HTML"
+R"HTML(      const x = document.createElement('button');
       x.type = 'button';
       x.className = 'del';
       x.textContent = '×';
@@ -1006,8 +1011,7 @@ R"HTML(      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supporte
       x.setAttribute('aria-label', L().del);
       x.onclick = (e) => {
         e.stopPropagation();
-)HTML"
-R"HTML(        if (x.dataset.armed === '1') { deleteChat(c); return; }
+        if (x.dataset.armed === '1') { deleteChat(c); return; }
         x.dataset.armed = '1';
         x.classList.add('armed');
         x.title = L().delConfirm;
@@ -1157,6 +1161,11 @@ R"HTML(        if (x.dataset.armed === '1') { deleteChat(c); return; }
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
+    const bs = $('#buildStamp');
+    if (bs) {
+      const no = j.build_no ? j.build_no : 'dev';
+      bs.textContent = 'build ' + no + (j.build_stamp && j.build_stamp !== 'dev' ? ' · ' + j.build_stamp : '');
+    }
     updateLoadBanner(j.load);
     renderApiChip();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
@@ -1265,7 +1274,8 @@ R"HTML(        if (x.dataset.armed === '1') { deleteChat(c); return; }
     if (!st) return;
     loadInfo = st;
     if (typeof st.weights_ram === 'number') {
-      weightsRamLimit = st.weights_ram;
+)HTML"
+R"HTML(      weightsRamLimit = st.weights_ram;
       syncWeightsSlider(st.weights_ram);
     }
     if (st.state === 'error') {
@@ -1280,8 +1290,7 @@ R"HTML(        if (x.dataset.armed === '1') { deleteChat(c); return; }
     if (!on) {
       if (loading) setLoading(false);
       else {
-)HTML"
-R"HTML(        if ($('#loadBanner')) $('#loadBanner').hidden = true;
+        if ($('#loadBanner')) $('#loadBanner').hidden = true;
         if ($('#loader')) $('#loader').hidden = true;
         applyChatGate(false);
       }
@@ -1539,7 +1548,8 @@ R"HTML(        if ($('#loadBanner')) $('#loadBanner').hidden = true;
   });
 
   /* ---------------------------------------------------------------- context */
-  function showCtxBar(on) {
+)HTML"
+R"HTML(  function showCtxBar(on) {
     const b = $('#ctxBar');
     if (b) b.style.display = on ? 'flex' : 'none';
   }
@@ -1551,8 +1561,7 @@ R"HTML(        if ($('#loadBanner')) $('#loadBanner').hidden = true;
     showCtxBar(used > ctxLimit * 0.85);
   }
   function makeThumb(url) {
-)HTML"
-R"HTML(    return new Promise((res) => {
+    return new Promise((res) => {
       const img = new Image();
       img.onload = () => {
         const max = 220;
@@ -1799,7 +1808,8 @@ R"HTML(    return new Promise((res) => {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: 'x', messages: msgs, tools, tool_choice: 'auto',
-          max_tokens: settings.maxtok, temperature: settings.temp,
+)HTML"
+R"HTML(          max_tokens: settings.maxtok, temperature: settings.temp,
           top_p: settings.topp, top_k: settings.topk, stream: true,
           no_think: !!settings.nothink
         }),
@@ -1810,8 +1820,7 @@ R"HTML(    return new Promise((res) => {
       let buf = '', tcs = [], fin = null;
       for (;;) {
         const { value, done } = await reader.read();
-)HTML"
-R"HTML(        if (done) break;
+        if (done) break;
         buf += dec.decode(value, { stream: true });
         let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
@@ -2072,7 +2081,8 @@ R"HTML(        if (done) break;
   $('#lang').onclick = () => {
     settings.lang = settings.lang === 'sk' ? 'en' : 'sk';
     saveSettings(); applyI18n(); renderList(); renderChat();
-    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
+)HTML"
+R"HTML(    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
     updateLoadBanner(loadInfo);
   };
 
@@ -2085,8 +2095,7 @@ R"HTML(        if (done) break;
     if (loading) return;
     const btn = $('#pickModel');
     if (btn) btn.disabled = true;
-)HTML"
-R"HTML(    try {
+    try {
       const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {

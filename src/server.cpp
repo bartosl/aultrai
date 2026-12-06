@@ -13,6 +13,16 @@
 #include "platform.h"
 #include "platform.h"
 
+#if __has_include("build_id.h")
+#include "build_id.h"
+#endif
+#ifndef AULTRAI_BUILD_NO
+#define AULTRAI_BUILD_NO 0
+#endif
+#ifndef AULTRAI_BUILD_STAMP
+#define AULTRAI_BUILD_STAMP "dev"
+#endif
+
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
 #endif
@@ -590,6 +600,8 @@ int serve(const ServeOptions& opt_in) {
         std::string out = "{\"root_url\":" + jstr(root) + ",\"base_url\":" + jstr(root + "/v1") +
                           ",\"model\":" + jstr(cur) + ",\"model_path\":" + jstr(path) +
                           ",\"ctx\":" + std::to_string(ctx) +
+                          ",\"build_no\":" + std::to_string(AULTRAI_BUILD_NO) +
+                          ",\"build_stamp\":" + jstr(AULTRAI_BUILD_STAMP) +
                           ",\"api_key_required\":false,\"models_dir\":" +
                           jstr(app.models_dir_get()) + ",\"load\":" + app.load_status_json() + "}";
         res.set_header("Cache-Control", "no-cache");
