@@ -990,8 +990,7 @@ void Engine::alloc_buffers() {
                              ggml_type_block_bytes(temb->type) &&
                              (temb->ne[0] % ggml_type_block_elems(temb->type)) == 0;
         if (emb_raw) {
-            const uint64_t rb = (temb->ne[0] / ggml_type_block_elems(temb->type)) * ggml_type_block_bytes(temb->type);
-            q8_bytes += (temb->ne[1] * rb + 15) & ~(uint64_t)15;
+            // token_embd stays in the GGUF mmap (host row lookup), not the blob
         } else {
             add("token_embd.weight", true);
         }

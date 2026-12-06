@@ -97,10 +97,24 @@ void Engine::repack_weights() {
         if ((int)t->n_elements != count)
             fail("Tensor %s: expected %d values, got %llu", name.c_str(), count,
                  (unsigned long long)t->n_elements);
-        if (t->type != 1) fail("Tensor %s: expected F16", name.c_str());
+        if (t->type != 1 && t->type != 30 && t->type != 0)
+            fail("Tensor %s: expected F16/BF16/F32", name.c_str());
         off = (uint32_t)wfcur;
-        const uint16_t* h = (const uint16_t*)gguf.tensor_data(*t);
-        for (int i = 0; i < count; i++) wf[wfcur + (uint64_t)i] = half_to_float(h[i]);
+        const uint8_t* src = gguf.tensor_data(*t);
+        if (t->type == 0) {
+            memcpy(wf + wfcur, src, (size_t)count * 4);
+        } else if (t->type == 1) {
+            const uint16_t* h = (const uint16_t*)src;
+            for (int i = 0; i < count; i++) wf[wfcur + (uint64_t)i] = half_to_float(h[i]);
+        } else { // BF16: the 4B checkpoint is F16, the 35B one BF16
+            const uint16_t* h = (const uint16_t*)src;
+            for (int i = 0; i < count; i++) {
+                const uint32_t bits = (uint32_t)h[i] << 16;
+                float f;
+                memcpy(&f, &bits, 4);
+                wf[wfcur + (uint64_t)i] = f;
+            }
+        }
         wfcur += (uint64_t)count;
     };
 
@@ -403,15 +417,17 @@ void Engine::repack_weights() {
                              (t->ne[0] % ggml_type_block_elems(t->type)) == 0;
         if (emb_raw) {
             const uint64_t rb = (t->ne[0] / ggml_type_block_elems(t->type)) * ggml_type_block_bytes(t->type);
-            emb_q_ = qcur;
+            // One row per token is all the CPU lookup needs: keep the table in
+            // the GGUF mmap (system memory) instead of copying ~1 GB into VRAM.
+            emb_q_ = 0;
             emb_s_ = 0;
             emb_fmt_ = 2;
             emb_type_ = (uint8_t)t->type;
             emb_rowbytes_ = (uint32_t)rb;
-            wq_write(qcur, gguf.tensor_data(*t), (size_t)(t->ne[1] * rb));
-            qcur += (t->ne[1] * rb + 15) & ~(uint64_t)15;
-            logi("[mem] token_embd: raw %s (%.0f MB, CPU row dequant)", ggml_type_name(t->type),
-                 (double)t->ne[1] * rb / 1048576.0);
+            emb_file_off_ = t->offset; // GGUF tensor offsets are absolute file offsets
+            emb_host_ = nullptr; // mapped after the repack releases the GGUF
+            logi("[mem] token_embd: host mmap %s (%.0f MB, CPU row dequant)",
+                 ggml_type_name(t->type), (double)t->ne[1] * rb / 1048576.0);
         } else {
             append_q8("token_embd.weight", emb_q_, emb_s_, &emb_fmt_, true);
         }

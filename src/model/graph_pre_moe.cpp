@@ -76,6 +76,10 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         : (fmt == 20) ? p_gemv_iq3xxs_c_moe_b_
                         : (fmt == 22) ? p_gemv_iq3s_c_moe_b_
                         : (fmt == 7)  ? p_gemv_iq2xxs_moe_b_
+                        : (fmt == 8)  ? p_gemv_iq2xs_moe_b_
+                        : (fmt == 9)  ? p_gemv_iq2s_moe_b_
+                        : (fmt == 11) ? p_gemv_iq1s_moe_b_
+                        : (fmt == 12) ? p_gemv_iq1m_moe_b_
                         : (fmt == 5)  ? p_gemv_iq4xs_moe_b_
                                       : p_gemv_q8_moe_b_;
         dispatch2(pl, (uint32_t)M, (rows + 3) / 4, pc, label);

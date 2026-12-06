@@ -115,6 +115,7 @@ void Engine::selftest() {
     if (caps_.shortconv) selftest_lfm();
     const int E = cfg.n_embd;
     const int rows = 4;
+    if (emb_fmt_ != 2) { // raw host-mapped embedding has no GPU Q8 table
     std::vector<float> x((size_t)E);
     for (int i = 0; i < E; i++) x[(size_t)i] = sinf((float)i * 0.01f) * 2.0f + 0.3f;
     float* a = (float*)act_.ptr;
@@ -203,6 +204,7 @@ void Engine::selftest() {
         logi("       scale: gpu_d0=%.8f cpu_d0=%.8f | gpu_scale0=%.8f", (double)gs[0], da[0],
              half_to_float(gs[0]));
     }
+    } // emb_fmt_ != 2
     // Native Q4_K path: compare the 4-bit GEMV with a CPU dequant reference
     selftest_q4k((int)E);
 

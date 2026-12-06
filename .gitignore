@@ -28,8 +28,12 @@ __pycache__/
 models/*.gguf
 models/*.jns
 *.gguf
+*.gguf_file
 *.jns
 *.part
+*.crdownload
+# local model downloads (Qwen4 splits, ngram tables, etc.)
+llm/
 
 # logs / caches
 *.log

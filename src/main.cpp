@@ -376,7 +376,7 @@ int real_main(int argc, char** argv) {
         }
         if (cmd == "info" || cmd == "dump" || cmd == "tokenize" || cmd == "tokenize-file" || cmd == "chat") {
             GGUF g;
-            g.open(model_path);
+            g.open(model_path, false, !ple_path.empty());
             Tokenizer tok;
             tok.load(g);
             if (cmd == "info") {

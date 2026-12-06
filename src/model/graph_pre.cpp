@@ -223,6 +223,23 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
                 return;
             }
         }
+        if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && ostride == n_rows && cols >= 256 &&
+            caps_.qwen4 && !getenv("AULTRAI_NO_Q8_GEMV")) {
+            // Q8_0 GEMV instead of the 8-row int8 GEMM tile. The HC/PLE/head
+            // mixers are narrow (cols 256..8192) and the GEMM tile is
+            // overhead-bound at M=1.
+            PC gv{};
+            gv.u[0] = (uint32_t)(wq_off / 16);
+            gv.u[1] = (uint32_t)(ws_off / 2);
+            gv.u[2] = 0; // aq
+            gv.u[3] = 0; // asc
+            gv.u[4] = cols;
+            gv.u[5] = out_off;
+            gv.u[6] = n_rows;
+            gv.u[7] = 0; // no accumulate
+            dispatch(p_gemv_, (n_rows + 3) / 4, gv, label);
+            return;
+        }
         if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && ostride == n_rows) {
             PC gv{};
             gv.u[0] = (uint32_t)(wq_off / 16);
@@ -410,7 +427,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
         pc.u[6] = stride;
         dispatch(p_rms_, (uint32_t)M, pc, "pre hc norm");
     };
-    auto hc_mix_step = [&](uint64_t up_q, uint64_t dn_q, uint8_t fup, uint8_t fdn,
+    auto hc_mix_step = [&](uint64_t up_q, uint64_t up_s, uint64_t dn_q, uint64_t dn_s,
+                           uint8_t fup, uint8_t fdn,
                            uint32_t norm_off, uint32_t inj_off) {
         const int hc = cfg.hc_count;
         const int rank = cfg.hc_low_rank;
@@ -420,7 +438,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
                       norm_off + (uint32_t)s * (uint32_t)E, (uint32_t)E,
                       (uint32_t)(hc * E));
         quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
-        gemm(dn_q, 0, (uint32_t)(rank + hc), (uint32_t)(hc * E), act_off_.HC_LOW,
+        gemm(dn_q, dn_s, (uint32_t)(rank + hc), (uint32_t)(hc * E), act_off_.HC_LOW,
              (uint32_t)(rank + hc), "pre hc down", fdn);
         {
             PC pc{};
@@ -435,7 +453,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
             dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc act");
         }
         quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
-        gemm(up_q, 0, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
+        gemm(up_q, up_s, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
              (uint32_t)(hc * E), "pre hc up", fup);
         {
             PC pc{};
@@ -489,7 +507,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
                       ohc_norm_ + (uint32_t)s * (uint32_t)E, (uint32_t)E,
                       (uint32_t)(hc * E));
         quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
-        gemm(ohc_dn_q_, 0, (uint32_t)rank, (uint32_t)(hc * E), act_off_.HC_LOW,
+        gemm(ohc_dn_q_, ohc_dn_s_, (uint32_t)rank, (uint32_t)(hc * E), act_off_.HC_LOW,
              (uint32_t)rank, "pre hc head down", fmt_ohc_dn_);
         {
             PC pc{};
@@ -504,7 +522,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
             dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc head act");
         }
         quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
-        gemm(ohc_up_q_, 0, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
+        gemm(ohc_up_q_, ohc_up_s_, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
              (uint32_t)(hc * E), "pre hc head up", fmt_ohc_up_);
         {
             PC pc{};
@@ -522,9 +540,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
         const int C = hc * E;
         const int hist_len = (cfg.ple_conv - 1) * cfg.ple_ngram;
         quantize(act_off_.PLE_EMB, (uint32_t)M * (uint32_t)E);
-        gemm(L.ple_key_q, 0, (uint32_t)C, (uint32_t)E, act_off_.PLE_KEY, (uint32_t)C,
+        gemm(L.ple_key_q, L.ple_key_s, (uint32_t)C, (uint32_t)E, act_off_.PLE_KEY, (uint32_t)C,
              "pre ple key", L.fmt_ple_key);
-        gemm(L.ple_value_q, 0, (uint32_t)E, (uint32_t)E, act_off_.PLE_VAL, (uint32_t)E,
+        gemm(L.ple_value_q, L.ple_value_s, (uint32_t)E, (uint32_t)E, act_off_.PLE_VAL, (uint32_t)E,
              "pre ple value", L.fmt_ple_value);
         for (int s = 0; s < hc; s++)
             rmsnorm_s(act_off_.PLE_KEY + (uint32_t)s * (uint32_t)E,
@@ -700,8 +718,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
         if (caps_.qwen4 && i == cfg.ple_layer && !getenv("AULTRAI_Q4_NO_PLE")) ple_step(L);
         if (caps_.qwen4 && i == cfg.ple_layer) dbg_copy(act_off_.HC, 128 + 8192, 8192); // HC after PLE
         if (caps_.qwen4)
-            hc_mix_step(L.hca_up_q, L.hca_dn_q, L.fmt_hca_up, L.fmt_hca_dn, L.hca_norm,
-                        act_off_.HC_INJA);
+            hc_mix_step(L.hca_up_q, L.hca_up_s, L.hca_dn_q, L.hca_dn_s, L.fmt_hca_up, L.fmt_hca_dn,
+                        L.hca_norm, act_off_.HC_INJA);
         else
             rms_q8(act_off_.X, act_off_.XB, L.attn_norm, (uint32_t)E, UINT32_MAX);
         if (i == 0) { // DEBUG: layer-0 HC mix values (AULTRAI_DBG_HC)
@@ -877,8 +895,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
             if (i == 0) { dbg_copy(act_off_.RES, 32, 8); dbg_copy(act_off_.HC, 40, 8);
                           dbg_copy(act_off_.HC, 128 + 2 * 8192, 8192); }
             zero_f(act_off_.X, (uint32_t)M * (uint32_t)E);
-            hc_mix_step(L.hcf_up_q, L.hcf_dn_q, L.fmt_hcf_up, L.fmt_hcf_dn, L.hcf_norm,
-                        act_off_.HC_INJF);
+            if (!getenv("AULTRAI_SKIP_FFN_HC"))
+            hc_mix_step(L.hcf_up_q, L.hcf_up_s, L.hcf_dn_q, L.hcf_dn_s, L.fmt_hcf_up, L.fmt_hcf_dn,
+                        L.hcf_norm, act_off_.HC_INJF);
             if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // quantized FFN activation
                 PC pc{};
                 pc.u[0] = act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)E +
@@ -918,7 +937,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
              L.fmt_wd);
         if (!caps_.qwen4) residual((uint32_t)E);
         }
-        if (caps_.qwen4) hc_combine(act_off_.HC_INJF, act_off_.X);
+        if (caps_.qwen4 && !getenv("AULTRAI_SKIP_FFN_HC")) hc_combine(act_off_.HC_INJF, act_off_.X);
         if (caps_.qwen4 && i == 0) { // DEBUG: FFN block output and final residual
             dbg_copy(act_off_.X, 48, 8);
             dbg_copy(act_off_.HC, 56, 8);

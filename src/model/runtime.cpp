@@ -15,12 +15,18 @@ void Engine::embed_to(int32_t token, uint32_t off) {
     const int blocks = E / 32;
     float* out = (float*)act_.ptr + off;
     if (emb_fmt_ == 2) { // raw quantized rows, dequantized on the CPU (one row/token)
+        const uint8_t* src = nullptr;
         std::vector<uint8_t> row((size_t)emb_rowbytes_);
-        wq_read(row.data(), emb_q_ + (uint64_t)token * emb_rowbytes_, emb_rowbytes_);
-        dequant_blocks(emb_type_, row.data(), E, out);
+        if (emb_host_) {
+            src = emb_host_ + (size_t)token * emb_rowbytes_;
+        } else {
+            wq_read(row.data(), emb_q_ + (uint64_t)token * emb_rowbytes_, emb_rowbytes_);
+            src = row.data();
+        }
+        dequant_blocks(emb_type_, src, E, out);
         if (getenv("AULTRAI_DBG_EMB"))
             logi("[dbg] emb tok=%d type=%d rb=%u raw=%02x%02x%02x%02x out=%.4f %.4f %.4f %.4f",
-                 token, (int)emb_type_, emb_rowbytes_, row[0], row[1], row[2], row[3], out[0], out[1],
+                 token, (int)emb_type_, emb_rowbytes_, src[0], src[1], src[2], src[3], out[0], out[1],
                  out[2], out[3]);
         return;
     }
@@ -183,8 +189,8 @@ bool Engine::moe_batch_ok() const {
             // qwen4 PLE/HC state still drifts from the decode path, so the
             // sequential (decode-equivalent) prefill stays the default.
             const bool q2k_ok = (f == 10) && getenv("AULTRAI_MOE_BATCH_Q2K");
-            if (!q2k_ok && f != 0 && f != 1 && f != 2 && f != 4 && f != 5 && f != 7 && f != 13 &&
-                f != 20 && f != 22) {
+            if (!q2k_ok && f != 0 && f != 1 && f != 2 && f != 4 && f != 5 && f != 7 && f != 8 &&
+                f != 9 && f != 11 && f != 12 && f != 13 && f != 20 && f != 22) {
                 if (getenv("AULTRAI_MOE_B_DEBUG")) logi("[moe] batch disabled: fmt %u", (unsigned)f);
                 return false;
             }
@@ -208,7 +214,8 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     // same GEMM kernel, and the per-layer X comparison matches, so the batched
     // path is the default again. AULTRAI_NO_BATCHED_PREFILL=1 forces the old
     // token-by-token prefill (slower, but a useful A/B switch).
-    if (caps_.hybrid && getenv("AULTRAI_NO_BATCHED_PREFILL")) {
+    if (caps_.hybrid && (getenv("AULTRAI_NO_BATCHED_PREFILL") ||
+                         (tokens.size() < 32 && !getenv("AULTRAI_FORCE_BATCH_PREFILL")))) {
         for (size_t i = 0; i < tokens.size(); i++)
             ingest(tokens[i], need_logits && i + 1 == tokens.size());
         return;

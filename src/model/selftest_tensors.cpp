@@ -285,9 +285,17 @@ void Engine::selftest_full_tensor(const std::string& name) {
     const char* moe_env = getenv("AULTRAI_VERIFY_MOE");
     const bool use_moe = moe_env != nullptr;
     const uint32_t expert = use_moe ? (uint32_t)strtoul(moe_env, nullptr, 10) : 0u;
+    uint32_t mrows = 1, moe_nsl = 1, moe_flags = 0;
+    if (use_moe) {
+        if (const char* s = getenv("AULTRAI_VERIFY_MOE_M")) mrows = (uint32_t)atoi(s);
+        if (const char* s = getenv("AULTRAI_VERIFY_MOE_N")) moe_nsl = (uint32_t)atoi(s);
+        if (const char* s = getenv("AULTRAI_VERIFY_MOE_F")) moe_flags = (uint32_t)atoi(s);
+        if (mrows < 1) mrows = 1;
+        if (moe_nsl < 1) moe_nsl = 1;
+    }
     if (use_moe || use_gemm) {
         uint32_t* d = (uint32_t*)dyn_.ptr;
-        d[4] = 1;
+        d[4] = mrows;
         vk.flush(dyn_);
     }
     // Fill the activation quants with a deterministic non-trivial pattern: with an
@@ -295,21 +303,29 @@ void Engine::selftest_full_tensor(const std::string& name) {
     {
         int8_t* qa = (int8_t*)aq_.ptr;
         uint16_t* da = (uint16_t*)asc_.ptr;
-        for (uint32_t i = 0; i < (uint32_t)cols; i++)
-            qa[i] = (int8_t)((int)((i * 37u + 11u) % 255u) - 127);
-        for (uint32_t b = 0; b < (uint32_t)cols / 32u; b++) {
-            da[b] = float_to_half(0.0007f + 0.000013f * (float)(b % 97u));
-        }
-        // the native Q4_K kernels use the per-16 block sums, so they must match aq
         int* as = (int*)asum_.ptr;
-        for (uint32_t b = 0; b < (uint32_t)cols / 16u; b++) {
-            int sum = 0;
-            for (uint32_t i = 0; i < 16; i++) sum += (int)qa[(size_t)b * 16u + i];
-            as[b] = sum;
+        for (uint32_t t = 0; t < mrows; t++) {
+            int8_t* qa_t = qa + (size_t)t * cols;
+            uint16_t* da_t = da + (size_t)t * (size_t)(cols / 32);
+            int* as_t = as + (size_t)t * (size_t)(cols / 16);
+            for (uint32_t i = 0; i < (uint32_t)cols; i++)
+                qa_t[i] = (int8_t)((int)((i * 37u + 11u + t * 13u) % 255u) - 127);
+            for (uint32_t b = 0; b < (uint32_t)cols / 32u; b++)
+                da_t[b] = float_to_half(0.0007f + 0.000013f * (float)((b + t * 7u) % 97u));
+            // the native Q4_K kernels use the per-16 block sums, so they must match aq
+            for (uint32_t b = 0; b < (uint32_t)cols / 16u; b++) {
+                int sum = 0;
+                for (uint32_t i = 0; i < 16; i++) sum += (int)qa_t[(size_t)b * 16u + i];
+                as_t[b] = sum;
+            }
         }
         vk.flush(aq_);
         vk.flush(asc_);
         vk.flush(asum_);
+        if (use_moe && (moe_flags & 5u)) { // accumulated output: start from a known zero
+            memset((float*)act_.ptr + scratch, 0, (size_t)mrows * moe_nsl * rows * 4u);
+            vk.flush(act_);
+        }
     }
     VkCommandBuffer cb = vk.begin(true);
     PC pc{};
@@ -367,15 +383,18 @@ void Engine::selftest_full_tensor(const std::string& name) {
         const bool use_moe_b = getenv("AULTRAI_VERIFY_MOE_B") != nullptr;
         if (use_moe_b) {
             uint32_t* d2 = (uint32_t*)dyn_.ptr;
-            d2[4] = 1;
-            d2[16] = expert;
-            uint32_t nsl = 1, fl = 0;
-            if (const char* s = getenv("AULTRAI_VERIFY_MOE_N")) nsl = (uint32_t)atoi(s);
-            if (const char* s = getenv("AULTRAI_VERIFY_MOE_F")) fl = (uint32_t)atoi(s);
-            for (uint32_t j = 1; j < nsl; j++) d2[16 + 2 * j] = expert;
+            d2[4] = mrows;
+            float one = 1.0f;
+            uint32_t one_bits = 0;
+            memcpy(&one_bits, &one, 4);
+            for (uint32_t t = 0; t < mrows; t++)
+                for (uint32_t j = 0; j < moe_nsl; j++) {
+                    d2[16 + 2 * (t * moe_nsl + j)] = expert;
+                    d2[16 + 2 * (t * moe_nsl + j) + 1] = one_bits;
+                }
             vk.flush(dyn_);
-            m.u[5] = fl;
-            m.u[6] = nsl;
+            m.u[5] = moe_flags;
+            m.u[6] = moe_nsl;
         }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                           use_moe_b ? moe_pipe_batch((uint8_t)fmt)
@@ -383,7 +402,7 @@ void Engine::selftest_full_tensor(const std::string& name) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, m.u);
         if (use_moe_b)
-            vkCmdDispatch(cb, 1, (uint32_t)((rows + 3) / 4), 1);
+            vkCmdDispatch(cb, mrows, (uint32_t)((rows + 3) / 4), 1);
         else
             vkCmdDispatch(cb, (uint32_t)((rows + 3) / 4), 1, 1);
     } else {
@@ -405,7 +424,7 @@ void Engine::selftest_full_tensor(const std::string& name) {
     const size_t rbytes = (size_t)(cols / ggml_type_block_elems(t->type)) *
                           ggml_type_block_bytes(t->type);
     std::vector<float> w((size_t)cols);
-    std::vector<double> refv((size_t)rows, 0.0);
+    std::vector<double> refv((size_t)mrows * (size_t)rows, 0.0);
     int bad = 0, first_bad = -1;
     double worst = 0;
     for (int r = 0; r < rows; r++) {
@@ -413,24 +432,31 @@ void Engine::selftest_full_tensor(const std::string& name) {
             gguf.tensor_data(*t) + ((size_t)expert * (size_t)rows + (size_t)r) * rbytes;
         if (!dll_dequant((int)t->type, srow, cols, w.data()))
             dequant_blocks(t->type, srow, cols, w.data());
-        double ref = 0;
-        for (int b = 0; b < cols / 32; b++) {
-            double acc = 0;
-            for (int i = 0; i < 32; i++)
-                acc += (double)w[(size_t)(b * 32 + i)] * (double)qa[(size_t)b * 32 + i];
-            ref += acc * half_to_float(da[b]);
+        for (uint32_t tk = 0; tk < mrows; tk++) {
+            const int8_t* qa_t = qa + (size_t)tk * cols;
+            const uint16_t* da_t = da + (size_t)tk * (size_t)(cols / 32);
+            double ref = 0;
+            for (int b = 0; b < cols / 32; b++) {
+                double acc = 0;
+                for (int i = 0; i < 32; i++)
+                    acc += (double)w[(size_t)(b * 32 + i)] * (double)qa_t[(size_t)b * 32 + i];
+                ref += acc * half_to_float(da_t[b]);
+            }
+            const size_t oi = (size_t)tk * (size_t)rows + (size_t)r;
+            refv[oi] = ref;
+            const size_t gi = ((moe_flags & 4u) ? (size_t)tk * moe_nsl * rows : (size_t)tk * rows) +
+                              (size_t)r;
+            double rel = fabs((double)gpu[gi] - ref) / std::max(1e-6, fabs(ref));
+            if (rel > worst) worst = rel;
+            if (rel > 2e-3) { if (first_bad < 0) first_bad = (int)oi; bad++; }
         }
-        refv[(size_t)r] = ref;
-        double rel = fabs((double)gpu[r] - ref) / std::max(1e-6, fabs(ref));
-        if (rel > worst) worst = rel;
-        if (rel > 2e-3) { if (first_bad < 0) first_bad = r; bad++; }
     }
     if (bad && !use_moe && !use_gemm)
         logi("[full] %s rows 0..2 gpu %+.6f %+.6f %+.6f | ref %+.6f %+.6f %+.6f", name.c_str(),
              gpu[0], gpu[1], gpu[2], refv[0], refv[1], refv[2]);
-    logi("[full] %-24s fmt %d %6dx%-6d %s e%u rows_bad %d first %d worst rel %.2e %s", name.c_str(), fmt,
-         cols, rows, use_moe ? "MOE" : (use_gemm ? "GEMM" : "GEMV"), expert, bad, first_bad, worst,
-         bad == 0 ? "OK" : "MISMATCH");
+    logi("[full] %-24s fmt %d %6dx%-6d %s e%u M%u fl%u rows_bad %d first %d worst rel %.2e %s",
+         name.c_str(), fmt, cols, rows, use_moe ? "MOE" : (use_gemm ? "GEMM" : "GEMV"), expert,
+         mrows, moe_flags, bad, first_bad, worst, bad == 0 ? "OK" : "MISMATCH");
 }
 
 // Verifies every row of one native Q4_K tensor against the CPU dequant reference.
