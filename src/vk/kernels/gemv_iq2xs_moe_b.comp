@@ -5,6 +5,7 @@
 // Batched twin of gemv_iq2xs_moe.comp; the 4 KiB grid is staged in LDS.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -95,12 +96,17 @@ void main() {
     uint wave = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
     const uint tok = gl_WorkGroupID.x;
-    uint row = gl_WorkGroupID.y * 4u + wave;
-    if (row >= pc.rows || tok >= dyn[4]) return;
-
+    // bit4: cols=512 wide mode, 4 output rows per warp (16 lanes per row).
     uint nblk = pc.cols / 256u;
-    uint sb = lane / 8u;
-    uint g = lane % 8u;
+    const bool wide = (pc.accumulate & 16u) != 0u && nblk == 2u;
+    const uint rpw = wide ? 4u : 1u;
+    const uint lpr = 64u / rpw;
+    const uint rowg = lane / lpr;
+    const uint lin = lane - rowg * lpr;
+    uint sb = lin / 8u;
+    uint g = lin % 8u;
+    uint row = (gl_WorkGroupID.y * 4u + wave) * rpw + rowg;
+    if (row >= pc.rows || tok >= dyn[4]) return;
     const uint ibase = 16u + 2u * tok * pc.nslot;
     const uint aqob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 16u);
     const uint asob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 32u);
@@ -133,16 +139,23 @@ void main() {
             PAIR(gi3, w2 & 0xFFu, dot1, bv.z, bv.w)
             acc += (float(dot0) * db0 + float(dot1) * db1) * float(asc[asco + vbase / 32u]);
         }
-        acc = subgroupAdd(acc);
+        if (wide) {
+            acc += subgroupShuffleXor(acc, 8u);
+            acc += subgroupShuffleXor(acc, 4u);
+            acc += subgroupShuffleXor(acc, 2u);
+            acc += subgroupShuffleXor(acc, 1u);
+        } else {
+            acc = subgroupAdd(acc);
+        }
         float rw = ((pc.accumulate & 8u) != 0u) ? uintBitsToFloat(dyn[ibase + slot * 2u + 1u]) : 1.0;
         float contrib = acc * rw;
         if ((pc.accumulate & 4u) != 0u) {
-            if (lane == 0u) act[pc.out_off + obase + slot * pc.rows + row] = contrib;
+            if (lin == 0u) act[pc.out_off + obase + slot * pc.rows + row] = contrib;
         } else {
             tot += contrib;
         }
     }
-    if ((pc.accumulate & 4u) == 0u && lane == 0u) {
+    if ((pc.accumulate & 4u) == 0u && lin == 0u) {
         if ((pc.accumulate & 1u) != 0u) act[pc.out_off + obase + row] += tot;
         else act[pc.out_off + obase + row] = tot;
     }

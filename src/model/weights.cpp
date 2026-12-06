@@ -849,12 +849,13 @@ void Engine::alloc_buffers() {
                 wsc_bytes_ += rows * nblk * (tt->type == 18 ? 8u : 16u);
                 return;
             }
+            const bool dense_iq4 = (tt->type == 23) && caps_.qwen4 && !getenv("AULTRAI_NO_DENSE_IQ4XS");
             if (native_q4k_ && !force_q8 && native_row_bytes(tt->type) && (cols % 256) == 0 &&
                 (tt->type != 14 || cfg.n_expert) &&
-                // IQ4_XS GEMM is a 32-token kernel: keep the (bulky) expert tensors
-                // native (batched MoE kernels take any M) but expand the few dense
-                // ones to Q8_0 so prefill uses the fast multi-token GEMM.
-                (tt->type != 23 || expert)) {
+                // IQ4_XS GEMM is a 32-token kernel: keep expert tensors native;
+                // qwen4exp keeps dense ones native too (decode dominates), others
+                // expand them to Q8_0 for the fast multi-token prefill GEMM.
+                (tt->type != 23 || expert || dense_iq4)) {
                 q8_bytes += rows * (cols / 256) * native_row_bytes(tt->type);
                 if (tt->type == 14) s_bytes += rows * (cols / 256) * 2;
                 return;

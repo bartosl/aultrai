@@ -390,6 +390,11 @@ void Engine::selftest_full_tensor(const std::string& name) {
                                                                              : native_row_bytes(t->type))) /
                             16);
         const bool use_moe_b = getenv("AULTRAI_VERIFY_MOE_B") != nullptr || use_moe_g;
+        // main: 4-rows-per-warp batched down arm (decode);
+        // this branch: grouped / wide-row verification modes.
+        const bool moe_wide = use_moe_b && cols == 512 &&
+                              (fmt == 8 || fmt == 9 || fmt == 11 || fmt == 12 || fmt == 22) &&
+                              getenv("AULTRAI_VERIFY_MOE_WIDE") != nullptr;
         if (use_moe_b) {
             uint32_t* d2 = (uint32_t*)dyn_.ptr;
             d2[4] = mrows;
@@ -402,7 +407,7 @@ void Engine::selftest_full_tensor(const std::string& name) {
                     d2[16 + 2 * (t * moe_nsl + j) + 1] = one_bits;
                 }
             vk.flush(dyn_);
-            m.u[5] = moe_flags;
+            m.u[5] = moe_flags | (moe_wide ? 16u : 0u);
             m.u[6] = moe_nsl;
         }
         if (use_moe_g) {
@@ -456,7 +461,8 @@ void Engine::selftest_full_tensor(const std::string& name) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, m.u);
         if (use_moe_b)
-            vkCmdDispatch(cb, mrows, (uint32_t)((rows + 3) / 4), 1);
+            vkCmdDispatch(cb, mrows, moe_wide ? (uint32_t)((rows + 15) / 16)
+                                              : (uint32_t)((rows + 3) / 4), 1);
         else
             vkCmdDispatch(cb, (uint32_t)((rows + 3) / 4), 1, 1);
         }

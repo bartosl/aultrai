@@ -363,6 +363,7 @@ private:
     VkPipeline p_gemv_ = VK_NULL_HANDLE, p_quant_ = VK_NULL_HANDLE, p_rms_ = VK_NULL_HANDLE,
                p_rope_ = VK_NULL_HANDLE, p_kvstore_ = VK_NULL_HANDLE, p_attn_ = VK_NULL_HANDLE,
                p_swiglu_ = VK_NULL_HANDLE, p_add_ = VK_NULL_HANDLE, p_argmax_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q8_n16_ = VK_NULL_HANDLE; // narrow-cols Q8 GEMV (multi-row/warp)
     // prefill (batched) pipelines
     VkPipeline p_gemv_q4k_ = VK_NULL_HANDLE, p_gemm_q4k_ = VK_NULL_HANDLE;
 VkPipeline p_gemv_q4k_m_ = VK_NULL_HANDLE; // Q4_K GEMV for a 1..5-row verify batch

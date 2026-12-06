@@ -237,7 +237,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
             gv.u[5] = out_off;
             gv.u[6] = n_rows;
             gv.u[7] = 0; // no accumulate
-            dispatch(p_gemv_, (n_rows + 3) / 4, gv, label);
+            if ((cols == 256u || cols == 512u) && p_gemv_q8_n16_ != VK_NULL_HANDLE &&
+                !getenv("AULTRAI_NO_Q8_N16")) {
+                const uint32_t rpw = 8u / (cols / 256u);
+                dispatch(p_gemv_q8_n16_, (n_rows + 4u * rpw - 1u) / (4u * rpw), gv, label);
+            } else {
+                dispatch(p_gemv_, (n_rows + 3) / 4, gv, label);
+            }
             return;
         }
         if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && ostride == n_rows) {

@@ -105,6 +105,7 @@ VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
 
 void Engine::create_pipelines() {
     p_gemv_ = vk.make_pipeline("gemv_q8_0", 32);
+    p_gemv_q8_n16_ = vk.make_pipeline_optional("gemv_q8_0_n16", 32);
     p_quant_ = vk.make_pipeline("quantize_q8_0", 32);
     p_rms_q8_ = vk.make_pipeline("rms_q8", 32);
     p_moe_q8_m8_ = vk.make_pipeline("moe_gemm_q8_m8", 32);
