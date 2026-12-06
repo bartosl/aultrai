@@ -443,3 +443,8 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 .msg-attach{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .msg-attach img{max-width:200px;max-height:200px;border-radius:10px;border:1px solid rgba(255,255,255,.22);display:block}
 .msg-attach .file{font-size:11.5px;padding:2px 8px;border-radius:8px;background:rgba(255,255,255,.16)}
+
+/* context slider (Models modal) */
+input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
+.ctx-row { align-items: center; }
+.ctx-note { max-width: 240px; }

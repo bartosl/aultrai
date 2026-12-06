@@ -9,7 +9,7 @@ struct ServeOptions {
     std::string models_dir = "models";
     std::string host = "127.0.0.1";
     int port = 8080;
-    int ctx = 4096;
+    int ctx = 16384; // 0 = auto: fit the memory budget (min 4k, cap 128k)
     bool validation = false;
     int prefill_chunk = 512;
     bool mtp = false;    // MTP speculative decoding - off until it measures faster

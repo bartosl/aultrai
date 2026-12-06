@@ -35,7 +35,7 @@ class Engine {
 public:
     struct Options {
         std::string model;
-        int ctx = 4096;
+        int ctx = 16384; // 0 = auto: largest KV that fits the memory budget (see weights.cpp)
         bool validation = false;
         bool verbose = true;
         bool profile = false;
@@ -186,7 +186,7 @@ public:
     struct Cfg {
         int n_layers = 0, n_embd = 0, n_ff = 0, n_heads = 0, n_kv_heads = 0, head_dim = 0;
         int n_rot = 0; // rotated dims (partial RoPE, e.g. 64 of 256)
-        int n_vocab = 0, ctx = 4096;
+        int n_vocab = 0, ctx = 0; // 0 = auto, resolved at load
         // qwen35 hybrid (gated delta net) parameters
         int ssm_inner = 0, ssm_state = 0, ssm_dt_rank = 0, ssm_group = 0, ssm_conv = 0;
         int n_expert = 0, n_expert_used = 0, n_ff_exp = 0; // MoE (qwen3moe / qwen3next)
@@ -358,6 +358,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_q3k_ = VK_NULL_HANDLE, p_gemm_q3k_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q3k_moe_b_ = VK_NULL_HANDLE, p_gemv_q3k_moe_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_q3k_moe_g_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_q2k_moe_g_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q6k_ = VK_NULL_HANDLE, p_gemv_q6k_moe_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_q6k_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_q6k_cm_ = VK_NULL_HANDLE, p_cvt_q8_f16_ = VK_NULL_HANDLE;
@@ -402,6 +403,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_shexp_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_moe_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_c_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q2k_moe_ = VK_NULL_HANDLE, p_gemv_q2k_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq4xs_moe_ = VK_NULL_HANDLE, p_gemv_iq4xs_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q4k_moe_ = VK_NULL_HANDLE, p_gemv_q8_moe_ = VK_NULL_HANDLE,
                p_moe_route_ = VK_NULL_HANDLE;
@@ -432,6 +434,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_shortconv_dyn_ = VK_NULL_HANDLE, p_rel_bias_ = VK_NULL_HANDLE,
                p_logscale_ = VK_NULL_HANDLE, p_mix_ = VK_NULL_HANDLE,
                p_mix_batch_ = VK_NULL_HANDLE, p_loop_ctrl_ = VK_NULL_HANDLE,
+               p_loop_norm_ = VK_NULL_HANDLE, p_loop_down_ = VK_NULL_HANDLE,
+               p_loop_apply_ = VK_NULL_HANDLE,
                p_softcap_ = VK_NULL_HANDLE, p_gemv_f32_ = VK_NULL_HANDLE,
                p_gemm_f32_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq1s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_ = VK_NULL_HANDLE,
@@ -544,6 +548,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t KRAW = 0, VRAW = 0, KCONV = 0, VCONV = 0, REL = 0, SINK = 0, TAU = 0;
         uint32_t NIN = 0, CTRL = 0, MIX = 0, MIX_CUR = 0, BNK = 0, MSGB = 0, MSGB_OUT = 0;
         uint32_t MSG = 0, BIAS = 0, SAVE = 0, AOUT = 0, FOUT = 0;
+        uint32_t LCTRL = 0; // loop-control scratch: [2E] gate + [rank] down
         uint32_t TRACE = 0; // optional per-layer residual trace (AULTRAI_X_TRACE)
         uint32_t LOOP_DBG = 0; // optional pass-1/2 stage arena (AULTRAI_INK_LOOP_DUMP)
         uint32_t total = 0;
