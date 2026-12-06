@@ -35,6 +35,7 @@ weights plus a separate IQ4_NL ngram table mmap'd from disk, 16k context):
 | Test | Result |
 |---|---:|
 | decode, 16k ctx | ~19.5 t/s (51.4 ms/token, warm 64-token run) |
+| decode, fresh process (first chat) | ~16.5 t/s until the host-embedding paging fix lands |
 | prefill pp512 @4k | ~118 t/s (single warm run) |
 | load, warm weights cache | ~12 s |
 | GPU memory, 16k | 13.9 GB |
