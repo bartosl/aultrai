@@ -26,15 +26,17 @@ Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
 on the GPU, the default context is 16k (adjustable in the UI), and the web UI
 answers directly unless thinking is enabled in settings.
 
-**Current numbers (December 2026), one AMD Radeon 780M (12 CU, 48 GB DDR5,
-Windows 11, Vulkan 1.4):**
+**Current numbers (December 2026), one AMD Radeon 780M (12 CU, 64 GB DDR5,
+16 GB reserved for the iGPU, Windows 11, Vulkan 1.4):**
 
 | Model | Quantization | Decode | Prefill pp512 |
 |---|---|---:|---:|
 | 35B-A3B hybrid (20.2 GB) | Q4_K_M | 27-29.5 t/s | 182-188 t/s |
-| Qwen4-Exp 4B, 256 experts top-8 | mixed Q2_K-Q6_K | 17.4 t/s | 21.4 t/s |
+| Qwen4-35B-A3B (`qwen4exp`, 12.6 GB) | GSQ-RCO IQ2_S 2.75 bpw | 19.5 t/s | 118 t/s |
 | Inkling-2-Mini, 128 experts top-8 | IQ3_S | 12.3-13.8 t/s | 11.5 t/s |
 | Qwen3-0.6B dense | Q8_0 | 66 t/s | 1549 t/s |
+
+Qwen4 numbers: decode at 16k context, pp512 at 4k, ngram table mmap'd from disk.
 
 Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 
