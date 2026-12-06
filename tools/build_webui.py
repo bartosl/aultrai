@@ -17,6 +17,7 @@ WEB = ROOT / "web"
 html = (WEB / "index.html").read_text(encoding="utf-8")
 css = (WEB / "style.css").read_text(encoding="utf-8")
 js = (WEB / "app.js").read_text(encoding="utf-8")
+hl = (WEB / "highlight.js").read_text(encoding="utf-8")
 svg = (WEB / "logo.svg").read_bytes()
 
 logo = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
@@ -24,6 +25,11 @@ logo = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
 html = re.sub(
     r'<link rel="stylesheet" href="style\.css[^"]*">',
     lambda m: "<style>\n" + css + "\n</style>",
+    html,
+)
+html = re.sub(
+    r'<script src="highlight\.js[^"]*"></script>',
+    lambda m: "<script>\n" + hl + "\n</script>",
     html,
 )
 html = re.sub(
@@ -38,6 +44,8 @@ if ")HTML\"" in html:
     raise SystemExit("web bundle contains the raw-string terminator )HTML\"")
 if "</script>" in js:
     raise SystemExit("app.js contains </script>, which would close the inline tag")
+if "</script>" in hl:
+    raise SystemExit("highlight.js contains </script>, which would close the inline tag")
 
 
 def chunks(text: str, size: int = 12000):

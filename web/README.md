@@ -1,13 +1,14 @@
 # Web UI (standalone)
 
-A standalone HTML chat UI for the `aultrai` server. Nothing is built — it is
-three files plus a logo:
+A standalone HTML chat UI for the `aultrai` server. Nothing is built - it is
+four source files plus a logo:
 
 | file | purpose |
 |---|---|
 | `index.html` | page structure |
 | `style.css` | the whole visual style; colors and radii live in `:root` |
 | `app.js` | logic: conversations, streaming, attachments, settings |
+| `highlight.js` | safe markdown rendering, syntax highlighting, Copy/Download |
 | `logo.svg` | logo and favicon |
 
 ## Running it
@@ -20,9 +21,9 @@ browser).
 
 **Option C** — open `http://127.0.0.1:8080/` on a running engine. The server
 serves the same UI itself, so no separate web server is needed. `build.bat`
-runs `tools/build_webui.py`, which embeds `index.html`, `style.css`, `app.js`
-and `logo.svg` into `src/server/webui_html.h`, so `/` always serves the current
-version of this UI.
+runs `tools/build_webui.py`, which embeds `index.html`, `style.css`, `app.js`,
+`highlight.js` and `logo.svg` into `src/server/webui_html.h`, so `/` always
+serves the current version of this UI.
 
 The API base URL can be changed in the UI settings (default
 `http://127.0.0.1:8080`).

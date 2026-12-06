@@ -186,28 +186,10 @@
   function current() { return chats.find(c => c.id === active) || null; }
 
   /* ---------------------------------------------------------------- markdown */
-  function esc(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-  function md(text) {
-    const parts = String(text || '').split(/```/);
-    let out = '';
-    for (let i = 0; i < parts.length; i++) {
-      if (i % 2 === 1) {
-        const body = parts[i].replace(/^[a-zA-Z0-9_+-]*\n/, '');
-        out += '<pre><code>' + esc(body.replace(/\n$/, '')) + '</code></pre>';
-      } else {
-        let t = esc(parts[i]);
-        t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-        t = t.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
-        t = t.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-        t = t.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-        t = t.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-        out += t;
-      }
-    }
-    return out;
-  }
+  // web/highlight.js owns escaping, fenced-code rendering, syntax highlighting
+  // and the Copy/Download buttons. It is loaded before this file.
+  function esc(s) { return AulRender.esc(s); }
+  function md(text) { return AulRender.md(text); }
 
   /* ---------------------------------------------------------------- chats */
   let chatQuery = '';
@@ -345,7 +327,18 @@
   function updateTurn(el, msg) {
     if (!el) return;
     const body = el.querySelector('.body');
-    if (body) body.innerHTML = md(msg.display !== undefined ? msg.display : (msg.content || ''));
+    if (body) {
+      const text = msg.display !== undefined ? msg.display : (msg.content || '');
+      // Streamed deltas are appended as plain text (textContent never parses
+      // HTML). The finished turn is re-rendered with the safe markdown renderer.
+      if (el.classList.contains('streaming') && msg.role === 'assistant') {
+        body.textContent = text;
+        body.classList.add('stream-text');
+      } else {
+        body.innerHTML = md(text);
+        body.classList.remove('stream-text');
+      }
+    }
     const wrap = el.querySelector('.think');
     if (wrap) {
       if (msg.reasoning) {
