@@ -140,8 +140,15 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             const bool no_group_iq = getenv("AULTRAI_MOE_NO_GROUP_IQ") != nullptr;
             const bool old_ge = L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 ||
                                 L.fmt_ge == 13 || L.fmt_ge == 10;
+            // The decode graph is this same batched builder with M=1 ("decode:
+            // M=1 grids, batched numerics" in model.cpp), so grouping MUST be
+            // gated on M: with one entry per expert the sort + per-entry
+            // partial/reduce passes only add work, and they bypass the batched
+            // kernels' 4-rows-per-warp wide down (a 16-entry grouped stage
+            // underfills completely at one entry per expert). Measured: decode
+            // 19.4 -> 18.3 t/s while the fmt 8/9/11/12 layers were grouped at M=1.
             const bool grouped_gu =
-                (L.fmt_ge == L.fmt_ue) &&
+                M >= 2 && (L.fmt_ge == L.fmt_ue) &&
                 moe_pipe_grouped(L.fmt_ge) != VK_NULL_HANDLE &&
                 (no_group_iq ? old_ge : true) &&
                 getenv("AULTRAI_MOE_NO_GROUP") == nullptr;
