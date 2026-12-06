@@ -70,6 +70,11 @@ layout(std430, binding = 27) readonly buffer GRID { uint grid[]; };
 
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 29) readonly buffer WSC { uint wsc[]; };
+// IQ3_S code grid, copied to LDS once per workgroup: the inner loop gathers
+// eight random entries per 32 values, and a random 4 B gather over a 2 KB SSBO
+// region splits across 128 B L1 lines (~4 unique lines per warp access). LDS
+// has no line granularity and fits the whole table in 32 banks.
+shared uint sgrid[512];
 layout(push_constant) uniform PC {
     uint wq_off;   // uvec4 units
     uint sc_off;   // u32 units into WSC (side data)
@@ -90,7 +95,7 @@ layout(push_constant) uniform PC {
         uint q1 = (qsb >> (shq + 8u)) & 0xFFu;                                                 \
         uint i0 = q0 | ((qh << (8u - 2u * (L))) & 0x100u);                                     \
         uint i1 = q1 | ((qh << (7u - 2u * (L))) & 0x100u);                                     \
-        uint g0 = grid[i0], g1 = grid[i1];                                                     \
+        uint g0 = sgrid[i0], g1 = sgrid[i1];                                                  \
         uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
         int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
         int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
@@ -114,6 +119,8 @@ layout(push_constant) uniform PC {
 void main() {
     uint wave = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
+    for (uint ci = gl_LocalInvocationID.x; ci < 512u; ci += 256u) sgrid[ci] = grid[ci];
+    barrier();
     uint nblk = pc.cols / 256u;
     // 8 lanes per 256-value block; pack several rows into one warp when the row
     // is shorter than 2048 columns (expert down: 512 columns -> 4 rows/warp).

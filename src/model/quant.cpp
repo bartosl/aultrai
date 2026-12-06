@@ -226,6 +226,35 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         }
         return;
     }
+    if (type == 10) { // Q2_K: 84 B = scales[16] + qs[64] + f16 d + f16 dmin
+        const int nb = n / 256;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 84;
+            const float d = half_to_float(*(const uint16_t*)(p + 80));
+            const float dmin = half_to_float(*(const uint16_t*)(p + 82));
+            const uint8_t* qs = p + 16;
+            float* y = out + b * 256;
+            int is = 0;
+            for (int half = 0; half < 2; half++) {
+                const uint8_t* q = qs + 32 * half;
+                int shift = 0;
+                for (int j = 0; j < 4; j++) {
+                    uint8_t sc = p[is++];
+                    float dl = d * (float)(sc & 0xF), ml = dmin * (float)(sc >> 4);
+                    for (int l = 0; l < 16; l++)
+                        y[half * 128 + j * 32 + l] = dl * (float)((q[l] >> shift) & 3) - ml;
+                    sc = p[is++];
+                    dl = d * (float)(sc & 0xF);
+                    ml = dmin * (float)(sc >> 4);
+                    for (int l = 0; l < 16; l++)
+                        y[half * 128 + j * 32 + 16 + l] =
+                            dl * (float)((q[16 + l] >> shift) & 3) - ml;
+                    shift += 2;
+                }
+            }
+        }
+        return;
+    }
     if (type == 11) { // Q3_K: 110 B = hmask[32] + qs[64] + scales[12] + f16 d
         const int nb = n / 256;
         for (int b = 0; b < nb; b++) {
@@ -436,7 +465,7 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         return;
     }
     if (dll_dequant(type, src, n, out)) return;
-    fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q2_0, Q3_K, "
+    fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q2_0, Q2_K, Q3_K, "
          "Q4_K, Q5_K, Q6_K, IQ3_S, IQ4_NL, IQ4_XS; IQ1_S/IQ2_*/IQ3_XXS are native-only)",
          ggml_type_name(type));
 }

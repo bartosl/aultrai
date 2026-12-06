@@ -11,6 +11,7 @@ VkPipeline Engine::moe_pipe_batch(uint8_t fmt) const {
         case 4: return p_gemv_q6k_moe_b_;
         case 2: return p_gemv_q5k_moe_b_;      // Q5_K
         case 13: return p_gemv_q3k_moe_b_;     // Q3_K
+        case 10: return p_gemv_q2k_moe_b_;     // Q2_K
         case 20: return p_gemv_iq3xxs_c_moe_b_;
         case 22: return p_gemv_iq3s_c_moe_b_;
         case 7: return p_gemv_iq2xxs_moe_b_;   // IQ2_XXS native (80 B blocks)
@@ -25,6 +26,7 @@ VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
         case 4: return p_gemv_q6k_moe_;    // Q6_K
         case 2: return p_gemv_q5k_moe_;    // Q5_K
         case 13: return p_gemv_q3k_moe_;   // Q3_K
+        case 10: return p_gemv_q2k_moe_;   // Q2_K
         case 6: return p_gemv_iq3xxs_moe_; // IQ3_XXS (128 B blocks)
         case 3: return p_gemv_iq3s_moe_;   // IQ3_S   (128 B blocks)
         case 20: return p_gemv_iq3xxs_c_moe_; // IQ3_XXS compact (96 B + side)
@@ -186,6 +188,8 @@ void Engine::create_pipelines() {
         p_gemv_q4k_moe_b_ = vk.make_pipeline("gemv_q4k_moe_b", 32);
         p_gemv_q3k_moe_ = vk.make_pipeline("gemv_q3k_moe", 32);
         p_gemv_q3k_moe_b_ = vk.make_pipeline("gemv_q3k_moe_b", 32);
+        p_gemv_q2k_moe_ = vk.make_pipeline("gemv_q2k_moe", 32);
+        p_gemv_q2k_moe_b_ = vk.make_pipeline("gemv_q2k_moe_b", 32);
         p_gemv_q5k_moe_ = vk.make_pipeline("gemv_q5k_moe", 32);
         p_gemv_q6k_moe_b_ = vk.make_pipeline("gemv_q6k_moe_b", 32);
         p_gemv_q5k_moe_b_ = vk.make_pipeline("gemv_q5k_moe_b", 32);
@@ -199,6 +203,7 @@ void Engine::create_pipelines() {
         p_gemm_iq2xxs_moe_g_ = vk.make_pipeline("gemm_iq2xxs_moe_g", 32);
         p_gemm_q4k_moe_g_ = vk.make_pipeline("gemm_q4k_moe_g", 32);
         p_gemm_q3k_moe_g_ = vk.make_pipeline("gemm_q3k_moe_g", 32);
+        p_gemm_q2k_moe_g_ = vk.make_pipeline("gemm_q2k_moe_g", 32);
         p_gemm_q5k_moe_g_ = vk.make_pipeline("gemm_q5k_moe_g", 32);
         if (coopmat_) p_moe_q4k_cm_ = vk.make_pipeline("moe_gemm_q4k_cm", 32);
         if (coopmat_) p_moe_q6k_cm_ = vk.make_pipeline("moe_gemm_q6k_cm", 32);
@@ -296,6 +301,9 @@ void Engine::create_pipelines() {
     p_mix_ = vk.make_pipeline_optional("mix", 32);
     p_mix_batch_ = vk.make_pipeline_optional("mix_batch", 32);
     p_loop_ctrl_ = vk.make_pipeline_optional("loop_ctrl", 32);
+    p_loop_norm_ = vk.make_pipeline_optional("loop_norm", 32);
+    p_loop_down_ = vk.make_pipeline_optional("loop_down", 32);
+    p_loop_apply_ = vk.make_pipeline_optional("loop_apply", 32);
     p_softcap_ = vk.make_pipeline_optional("softcap", 32);
     p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
     p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);

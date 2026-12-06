@@ -147,6 +147,48 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
     };
     auto ctrl = [&](uint32_t cur, uint32_t msg, uint32_t down, uint32_t gain, uint32_t forget,
                     uint32_t out) {
+        // Split into three coalesced stages (2026-12-05). The single-workgroup
+        // loop_ctrl read 2.36 MB of F32 controller weights with a 256 B lane
+        // stride: 0.45 ms x 95 dispatches = 43 ms/token, the largest kernel item
+        // in the Inkling decode profile. Fall back to it for unusual ranks.
+        const uint32_t rank = (uint32_t)cfg.ink.loop_gate_rank;
+        if (p_loop_norm_ != VK_NULL_HANDLE && p_loop_down_ != VK_NULL_HANDLE &&
+            p_loop_apply_ != VK_NULL_HANDLE && rank > 0u && rank <= 64u) {
+            const uint32_t gate_off = act_off_.LCTRL;
+            const uint32_t down_off = act_off_.LCTRL + 2u * (uint32_t)E;
+            const float eps = 1.0e-6f; // llama.cpp control() uses the fixed 1e-6
+            {
+                PC pc{};
+                pc.u[0] = cur;
+                pc.u[1] = msg;
+                pc.u[2] = gate_off;
+                pc.u[3] = (uint32_t)E;
+                memcpy(&pc.u[4], &eps, 4);
+                dispatch(p_loop_norm_, 1, pc, "inkling loop norm");
+            }
+            {
+                PC pc{};
+                pc.u[0] = gate_off;
+                pc.u[1] = down;
+                pc.u[2] = down_off;
+                pc.u[3] = (uint32_t)E;
+                pc.u[4] = rank;
+                dispatch(p_loop_down_, rank, pc, "inkling loop down");
+            }
+            {
+                PC pc{};
+                pc.u[0] = cur;
+                pc.u[1] = msg;
+                pc.u[2] = down_off;
+                pc.u[3] = gain;
+                pc.u[4] = forget;
+                pc.u[5] = out;
+                pc.u[6] = (uint32_t)E;
+                pc.u[7] = rank;
+                dispatch(p_loop_apply_, (uint32_t)E, pc, "inkling loop apply");
+            }
+            return;
+        }
         PC pc{};
         pc.u[0] = cur;
         pc.u[1] = msg;

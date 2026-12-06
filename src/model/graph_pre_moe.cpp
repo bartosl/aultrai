@@ -53,6 +53,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         VkPipeline pl = (fmt == 1) ? p_gemm_q4k_moe_g_
                         : (fmt == 2) ? p_gemm_q5k_moe_g_
                         : (fmt == 13) ? p_gemm_q3k_moe_g_
+                        : (fmt == 10) ? p_gemm_q2k_moe_g_
                                      : p_gemm_iq2xxs_moe_g_;
         dispatch2(pl, egrid, (rows + 3) / 4, pc, "pre moe grouped");
     };
@@ -71,6 +72,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         : (fmt == 4)  ? p_gemv_q6k_moe_b_
                         : (fmt == 2)  ? p_gemv_q5k_moe_b_
                         : (fmt == 13) ? p_gemv_q3k_moe_b_
+                        : (fmt == 10) ? p_gemv_q2k_moe_b_
                         : (fmt == 20) ? p_gemv_iq3xxs_c_moe_b_
                         : (fmt == 22) ? p_gemv_iq3s_c_moe_b_
                         : (fmt == 7)  ? p_gemv_iq2xxs_moe_b_
@@ -120,11 +122,16 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // Expert grouping: sort the (token,slot) pairs by expert once, then run
             // one grouped pass per matrix. The grouped kernel reads an expert's
             // weights once for all of its tokens instead of once per token.
-            // Grouped prefill kernels exist for IQ2_XXS and native Q4_K (Ornith).
+            // Grouped prefill kernels exist for IQ2_XXS, native Q4_K/Q5_K/Q3_K and
+            // Q2_K (qwen4exp).
             const bool grouped_gu =
-                (L.fmt_ge == L.fmt_ue) && (L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 || L.fmt_ge == 13) &&
+                (L.fmt_ge == L.fmt_ue) &&
+                (L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 || L.fmt_ge == 13 ||
+                 L.fmt_ge == 10) &&
                 getenv("AULTRAI_MOE_NO_GROUP") == nullptr;
-            const bool grouped_dn = grouped_gu && L.fmt_de == L.fmt_ge &&
+            const bool grouped_dn = grouped_gu &&
+                                    (L.fmt_de == L.fmt_ge ||
+                                     (L.fmt_ge == 10 && L.fmt_de == 13)) &&
                                     getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
             if (grouped_gu) {
                 PC pc{};

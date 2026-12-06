@@ -1,0 +1,38 @@
+#version 450
+// Inkling-2 loop control, stage 3/3: out = (1-forget)*cur + gain*msg.
+// One warp per output element: the rank entries of the gain/forget rows are
+// adjacent in wf_ ([E][rank]), so a warp reads both 256 B rows coalesced
+// instead of one lane striding rank*4 B (the old single-workgroup path).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint cur_off;    // [E] current state
+    uint msg_off;    // [E] cross-pass message
+    uint down_off;   // [rank] projection result
+    uint gain_off;   // wf float offset of [E][rank]
+    uint forget_off; // wf float offset of [E][rank]
+    uint out_off;    // [E]
+    uint E;
+    uint rank;
+} pc;
+
+void main() {
+    const uint e = gl_WorkGroupID.x;
+    if (e >= pc.E) return;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint rank = pc.rank;
+    const bool live = lane < rank;
+    const float dv = live ? act[pc.down_off + lane] : 0.0;
+    const float ge = live ? dv * wf[pc.gain_off + e * rank + lane] : 0.0;
+    const float fe = live ? dv * wf[pc.forget_off + e * rank + lane] : 0.0;
+    const float g = subgroupAdd(ge);
+    const float f = subgroupAdd(fe);
+    if (lane == 0u)
+        act[pc.out_off + e] =
+            act[pc.cur_off + e] * (1.0 - tanh(f)) + act[pc.msg_off + e] * tanh(g);
+}
