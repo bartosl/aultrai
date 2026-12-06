@@ -496,6 +496,13 @@ int serve(const ServeOptions& opt_in) {
     });
 
     svr.Post("/api/stop", [](const httplib::Request&, httplib::Response& res) {
+        // Stop everything that is running now, and any request the tool loop
+        // tries to start afterwards, until the next user message calls /api/resume.
+        g_gen_stop.store(~0ull, std::memory_order_relaxed);
+        res.set_content("{\"ok\":true}", "application/json");
+    });
+    svr.Post("/api/resume", [](const httplib::Request&, httplib::Response& res) {
+        // Clear a previous stop-all so the next user message can generate.
         g_gen_stop.store(g_gen_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
         res.set_content("{\"ok\":true}", "application/json");
     });
