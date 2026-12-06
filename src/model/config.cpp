@@ -365,10 +365,31 @@ void Engine::load_config() {
         ple_type_ = pt->type;
         ple_row_bytes_ = (pt->ne[0] / be) * bb;
         ple_tok_.clear();
+        // The n-gram table is read as 16 random rows/token. A cold file-backed
+        // mapping costs milliseconds per token; copy it to anonymous RAM when it
+        // fits the host (opt out with AULTRAI_PLE_MMAP=1). Huge tables stay mmap.
+        const uint64_t ple_bytes = ple_rows_ * ple_row_bytes_;
+        const bool ple_ram = !getenv("AULTRAI_PLE_MMAP") && ple_bytes <= (16ull << 30);
+        if (ple_ram) {
+            try {
+                ple_ram_.resize((size_t)ple_bytes);
+                memcpy(ple_ram_.data(), ple_table_, (size_t)ple_bytes);
+                ple_table_ = ple_ram_.data();
+                if (ple_external_) ple_gguf_.release_data();
+                logi("[model] qwen4exp PLE table: %.1f MB copied to host RAM (no paging)",
+                     (double)ple_bytes / 1048576.0);
+            } catch (const std::bad_alloc&) {
+                ple_ram_.clear();
+                logi("[model] qwen4exp PLE table: %.1f MB RAM copy failed, using mmap",
+                     (double)ple_bytes / 1048576.0);
+            }
+        }
         logi("[model] qwen4exp PLE table: %llu rows x %llu (%s, %.1f MB, row %llu B, %s)",
              (unsigned long long)ple_rows_, (unsigned long long)pt->ne[0],
              ggml_type_name(pt->type), (double)ple_rows_ * ple_row_bytes_ / 1048576.0,
-             (unsigned long long)ple_row_bytes_, ple_external_ ? "external mmap" : "main GGUF");
+             (unsigned long long)ple_row_bytes_,
+             ple_ram && !ple_ram_.empty() ? "host RAM" :
+             (ple_external_ ? "external mmap" : "main GGUF"));
     }
     if (!cfg.n_layers || !cfg.n_embd || !cfg.n_heads || !cfg.head_dim || !cfg.n_kv_heads)
         fail("Bad %s metadata", arch_.c_str());

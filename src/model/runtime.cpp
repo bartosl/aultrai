@@ -119,7 +119,9 @@ void Engine::run_token(int32_t token, bool need_logits) {
     double t0 = now_ms();
     embed_row(token);
     if (caps_.qwen4) ple_row(token, act_off_.PLE_EMB);
-    vk.flush(act_);
+    vk.flush_range(act_, (uint64_t)act_off_.X * 4, (uint64_t)cfg.n_embd * 4);
+    if (caps_.qwen4)
+        vk.flush_range(act_, (uint64_t)act_off_.PLE_EMB * 4, (uint64_t)cfg.n_embd * 4);
     if (getenv("AULTRAI_DBG_X")) {
         const float* a = (const float*)act_.ptr;
         logi("[dbg] X after embed+flush: %.5f %.5f %.5f %.5f", a[act_off_.X], a[act_off_.X + 1],
@@ -214,8 +216,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     // same GEMM kernel, and the per-layer X comparison matches, so the batched
     // path is the default again. AULTRAI_NO_BATCHED_PREFILL=1 forces the old
     // token-by-token prefill (slower, but a useful A/B switch).
-    if (caps_.hybrid && (getenv("AULTRAI_NO_BATCHED_PREFILL") ||
-                         (tokens.size() < 32 && !getenv("AULTRAI_FORCE_BATCH_PREFILL")))) {
+    if (caps_.hybrid && (getenv("AULTRAI_NO_BATCHED_PREFILL") || tokens.size() < 2)) {
         for (size_t i = 0; i < tokens.size(); i++)
             ingest(tokens[i], need_logits && i + 1 == tokens.size());
         return;
@@ -238,6 +239,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     static const bool ph = getenv("AULTRAI_PHASES") != nullptr; // phase timing (diag)
     size_t off = 0;
     bool prefill_head_ran = false; // which graph the chunks actually submitted
+    VkCommandBuffer ran_cb = VK_NULL_HANDLE;
     while (off < use.size()) {
         const int m = std::min<int>(prefill_chunk_, (int)(use.size() - off));
         const bool last = (off + (size_t)m == use.size());
@@ -247,7 +249,10 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
             for (int r = 0; r < m; r++)
                 ple_row(use[off + (size_t)r], act_off_.PLE_EMB + (uint32_t)r * (uint32_t)cfg.n_embd);
         double tB = ph ? now_ms() : 0.0;
-        vk.flush(act_);
+        vk.flush_range(act_, (uint64_t)act_off_.X * 4, (uint64_t)m * (uint64_t)cfg.n_embd * 4);
+        if (caps_.qwen4)
+            vk.flush_range(act_, (uint64_t)act_off_.PLE_EMB * 4,
+                           (uint64_t)m * (uint64_t)cfg.n_embd * 4);
         double tC = ph ? now_ms() : 0.0;
         if (getenv("AULTRAI_DBG_X")) {
             const float* a = (const float*)act_.ptr;
@@ -264,8 +269,13 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         const bool head = need_logits && tail < 0 && last;
         prefill_head_ran = prefill_head_ran || head;
         double tD = ph ? now_ms() : 0.0;
-        vk.submit(head ? cmd_pre_ : cmd_pre_nohead_);
+        VkCommandBuffer gcb = head ? cmd_pre_ : cmd_pre_nohead_;
+        if (!head && m <= 32 && cmd_pre_small_ != VK_NULL_HANDLE &&
+            !getenv("AULTRAI_NO_SMALL_PREFILL"))
+            gcb = cmd_pre_small_;
+        vk.submit(gcb);
         vk.wait();
+        ran_cb = gcb;
         if (ph) logi("[phases] chunk m=%d embed=%.1f flushAct=%.1f dynFlush=%.1f submit+wait=%.1f ms",
                      m, tB - tA, tC - tB, tD - tC, now_ms() - tD);
 
@@ -299,9 +309,9 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     // kernel times. Dump the graph that ACTUALLY ran - with tail-decode cmd_pre_
     // was never submitted, and vkGetQueryPoolResults(WAIT_BIT) on its unretired
     // queries hangs forever (this was the "--profile freezes prefill" bug).
-    if (profile_pre_ && profile_ && !profile_done_ && !getenv("AULTRAI_PROFILE_DEC")) {
+    if (profile_pre_ && profile_ && !profile_done_ && !getenv("AULTRAI_PROFILE_DEC") && ran_cb) {
         profile_done_ = true;
-        dump_profile(prefill_head_ran ? cmd_pre_ : cmd_pre_nohead_);
+        dump_profile(ran_cb);
     }
     if (tail >= 0) ingest(tail, true);
 }
@@ -312,7 +322,7 @@ void Engine::reset() {
         const uint32_t hist_n = (uint32_t)((cfg.ple_conv - 1) * cfg.ple_ngram) *
                                 (uint32_t)cfg.hc_count * (uint32_t)cfg.n_embd;
         memset((float*)act_.ptr + act_off_.PLE_HIST, 0, (size_t)hist_n * 4);
-        vk.flush(act_);
+        vk.flush_range(act_, (uint64_t)act_off_.PLE_HIST * 4, (size_t)hist_n * 4);
     }
     ple_tok_.clear();
     // qwen35 recurrent state must start from zero for every sequence
@@ -329,7 +339,7 @@ void Engine::reset() {
         const uint32_t n = act_off_.total - act_off_.SC_STATE;
         if (n) {
             memset((float*)act_.ptr + act_off_.SC_STATE, 0, (size_t)n * 4);
-            vk.flush(act_);
+            vk.flush_range(act_, (uint64_t)act_off_.SC_STATE * 4, (size_t)n * 4);
         }
     }
     // Inkling loop conv state: [n_cache_slots][3][n_sconv_channels], one slice
@@ -339,14 +349,14 @@ void Engine::reset() {
                            (uint64_t)cfg.ink.n_sconv_channels;
         if (n) {
             memset((float*)act_.ptr + act_off_.SC_STATE, 0, (size_t)n * 4);
-            vk.flush(act_);
+            vk.flush_range(act_, (uint64_t)act_off_.SC_STATE * 4, (size_t)n * 4);
         }
     }
     // The MTP block is trained with a zero-padded h for the first position; leaving a
     // stale h here cost the first drafts after prefill their accuracy (rank 22+ misses).
     if (has_mtp_) {
-        memset((float*)act_.ptr + act_off_.MTP_H, 0, (size_t)cfg.n_embd * 4);
-        vk.flush(act_);
+        memset((float*)act_.ptr + act_off_.MTP_H, 0, (size_t)cfg.n_embd * (caps_.qwen4 ? cfg.hc_count : 1) * 4);
+        vk.flush_range(act_, (uint64_t)act_off_.MTP_H * 4, (size_t)cfg.n_embd * (caps_.qwen4 ? cfg.hc_count : 1) * 4);
     }
 }
 

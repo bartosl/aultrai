@@ -38,7 +38,17 @@ void VkCtx::init(bool enable_validation) {
     app.applicationVersion = 1;
     app.pEngineName = "aultrai";
     app.engineVersion = 1;
-    app.apiVersion = VK_API_VERSION_1_3;
+    // Never request more than the loader supports: a 1.2-only loader would
+    // otherwise fail instance creation before we can fall back.
+    uint32_t loader_api = VK_API_VERSION_1_0;
+    auto enum_instance_version = (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(
+        nullptr, "vkEnumerateInstanceVersion");
+    if (enum_instance_version) enum_instance_version(&loader_api);
+    app.apiVersion = std::min(VK_API_VERSION_1_3, loader_api);
+    const uint32_t inst_api = app.apiVersion;
+    if (inst_api < VK_API_VERSION_1_2)
+        fail("Vulkan loader/instance 1.2 or newer is required (got %u.%u)", 
+             VK_API_VERSION_MAJOR(inst_api), VK_API_VERSION_MINOR(inst_api));
 
     std::vector<const char*> layers, exts;
     if (validation) {
@@ -100,37 +110,13 @@ void VkCtx::init(bool enable_validation) {
     if (chosen < 0) fail("No compute queue");
     qfam = (uint32_t)chosen;
 
-    // features
-    VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
-    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR cmf{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    f2.pNext = &f11;
-    f11.pNext = &f12;
-    f12.pNext = &f13;
-    f13.pNext = &cmf;
-    vkGetPhysicalDeviceFeatures2(gpu, &f2);
-
-    if (!f11.storageBuffer16BitAccess) fail("Device lacks storageBuffer16BitAccess");
-    if (!f13.shaderIntegerDotProduct) fail("Device lacks shaderIntegerDotProduct (required)");
-    if (!f12.shaderFloat16) logi("[vk] warning: no shaderFloat16 (kv cache stays f16 storage only)");
-    int8dot = true;
-    f11.storageBuffer16BitAccess = VK_TRUE;
-    f12.storageBuffer8BitAccess = VK_TRUE;
-    f13.synchronization2 = VK_TRUE;
-
-    float prio = 1.0f;
-    float prios[2] = {1.0f, 1.0f};
-    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qci.queueFamilyIndex = qfam;
-    qci.queueCount = 2; // two hardware compute queues (AMD exposes 8) for parallel work
-    qci.pQueuePriorities = prios;
-
-    const char* dev_exts[3] = {nullptr, nullptr, nullptr};
+    // Extension support must be known BEFORE querying features: chaining an
+    // extension's feature struct on a device that does not advertise the
+    // extension is invalid usage (same for core-1.3 structs on a 1.2 device).
+    const char* dev_exts[4] = {nullptr, nullptr, nullptr, nullptr};
     int n_dev_exts = 0;
     bool use_pipeline_binary = false, use_host_mem = false, use_coopmat = false;
+    bool use_khr_dot = false;
     {
         uint32_t en = 0;
         vkEnumerateDeviceExtensionProperties(gpu, nullptr, &en, nullptr);
@@ -140,7 +126,55 @@ void VkCtx::init(bool enable_validation) {
             if (strcmp(e.extensionName, VK_KHR_PIPELINE_BINARY_EXTENSION_NAME) == 0) use_pipeline_binary = true;
             if (strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) use_host_mem = true;
             if (strcmp(e.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0) use_coopmat = true;
+            if (strcmp(e.extensionName, VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME) == 0)
+                use_khr_dot = true;
         }
+    }
+
+    // features: the Vulkan13 struct only exists on a 1.3 device. On a 1.2
+    // device int8 dot comes from VK_KHR_shader_integer_dot_product instead.
+    const bool api13 = props.apiVersion >= VK_API_VERSION_1_3 && inst_api >= VK_API_VERSION_1_3;
+    VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR dot12{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR};
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR cmf{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    f2.pNext = &f11;
+    f11.pNext = &f12;
+    if (api13) {
+        f12.pNext = &f13;
+        f13.pNext = use_coopmat ? &cmf : nullptr;
+    } else {
+        if (!use_khr_dot)
+            fail("Device is Vulkan 1.2 without VK_KHR_shader_integer_dot_product (required)");
+        f12.pNext = &dot12;
+        dot12.pNext = use_coopmat ? &cmf : nullptr;
+    }
+    vkGetPhysicalDeviceFeatures2(gpu, &f2);
+
+    if (!f11.storageBuffer16BitAccess) fail("Device lacks storageBuffer16BitAccess");
+    if (!f12.storageBuffer8BitAccess) fail("Device lacks storageBuffer8BitAccess (required)");
+    const bool has_dot = api13 ? f13.shaderIntegerDotProduct : dot12.shaderIntegerDotProduct;
+    if (!has_dot) fail("Device lacks shaderIntegerDotProduct (required)");
+    if (!f12.shaderFloat16) logi("[vk] warning: no shaderFloat16 (kv cache stays f16 storage only)");
+    int8dot = true;
+    f11.storageBuffer16BitAccess = VK_TRUE;
+    f12.storageBuffer8BitAccess = VK_TRUE;
+    if (api13) f13.shaderIntegerDotProduct = VK_TRUE;
+    else dot12.shaderIntegerDotProduct = VK_TRUE;
+
+    // The engine only ever submits to queue 0; asking for 2 broke on drivers
+    // that expose a single compute queue (RADV/ANV). Request exactly one.
+    float prios[1] = {1.0f};
+    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    qci.queueFamilyIndex = qfam;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = prios;
+
+    {
         // fp16 cooperative matrices are the prefill lever: llama.cpp uses them,
         // our GEMMs use int8 DP4A. Only enable when the driver reports both the
         // extension and a 16x16x16 f16->f32 config.
@@ -197,20 +231,22 @@ void VkCtx::init(bool enable_validation) {
         }
         if (use_pipeline_binary) dev_exts[n_dev_exts++] = VK_KHR_PIPELINE_BINARY_EXTENSION_NAME;
         if (use_host_mem) dev_exts[n_dev_exts++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+        if (!api13) dev_exts[n_dev_exts++] = VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME;
     }
-    if (!coopmat) f13.pNext = nullptr; // don't pass the KHR struct without the extension
+    if (!coopmat) {  // don't pass the KHR struct without the extension
+        if (api13) f13.pNext = nullptr;
+        else dot12.pNext = nullptr;
+    }
 
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = use_pipeline_binary ? 1u : 0u;
     dci.ppEnabledExtensionNames = n_dev_exts ? dev_exts : nullptr;
     dci.enabledExtensionCount = (uint32_t)n_dev_exts;
     r = vkCreateDevice(gpu, &dci, nullptr, &dev);
     if (r != VK_SUCCESS) fail("vkCreateDevice: %s", vk_result_str(r));
     vkGetDeviceQueue(dev, qfam, 0, &queue);
-    vkGetDeviceQueue(dev, qfam, 1, &queue2);
 
     VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -555,6 +591,25 @@ void VkCtx::flush(GpuBuffer& b) {
     r.memory = b.mem;
     r.offset = 0;
     r.size = VK_WHOLE_SIZE;
+    VKCHK(vkFlushMappedMemoryRanges(dev, 1, &r));
+}
+
+// Flush only the host-written slice. The activation arena is hundreds of MB;
+// flushing the whole thing after an 8 KB embedding write dominated the
+// per-token CPU time on a cold host cache.
+void VkCtx::flush_range(GpuBuffer& b, uint64_t off, uint64_t bytes) {
+    if (b.coherent || !b.mem || bytes == 0) return;
+    uint64_t atom = (uint64_t)props.limits.nonCoherentAtomSize;
+    if (atom == 0) atom = 1;
+    uint64_t lo = off - off % atom;
+    uint64_t hi = off + bytes;
+    hi = (hi + atom - 1) / atom * atom;
+    if (hi > b.size) hi = b.size;
+    if (lo >= hi) return;
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = b.mem;
+    r.offset = lo;
+    r.size = hi - lo;
     VKCHK(vkFlushMappedMemoryRanges(dev, 1, &r));
 }
 

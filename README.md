@@ -39,10 +39,11 @@ answers directly unless thinking is enabled in settings.
 | Inkling-2-Mini, 128 experts top-8 | IQ3_S | 12.3-13.8 t/s | 11.5 t/s |
 | Qwen3-0.6B dense | Q8_0 | 66 t/s | 1549 t/s |
 
-Qwen4 numbers: decode at 16k context (warm weights cache, 64-token run); pp512
-at 4k context, single run. The ngram table is mmap'd from disk. A fresh process
-can start lower (~16.5 t/s) until the host-embedding paging fix lands. Qwen4-Exp
-4B is supported but not listed: it was not re-measured on the current build.
+Qwen4 numbers: IQ2_S + the IQ4_NL ngram table (daily config); decode at 16k,
+warm, 64-token run; pp512 at 4k. The official ISTA Q8 table gives ~17.5 t/s
+(higher ngram fidelity, more page-cache misses). Exact files, commands and both
+options: [VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not
+listed: it was not re-measured on the current build.
 
 Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 

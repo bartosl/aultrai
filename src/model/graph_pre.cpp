@@ -5,7 +5,7 @@
 #include <cstring>
 
 namespace aul {
-void Engine::build_prefill_graph(bool with_head, int mrows) {
+void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst) {
     if (caps_.inkling) {
         // M1 prefill is token-by-token ingest() through the decode graph.
         return;
@@ -36,7 +36,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows) {
 
     if (getenv("AULTRAI_CHECK_GRAPH")) graph_used_.clear();
     VkCommandBuffer cb = vk.begin(false);
-    if (mrows > 0) cmd_verify_ = cb;
+    if (dst) *dst = cb;
+    else if (mrows > 0) cmd_verify_ = cb;
     else if (mrows == -1) (with_head ? cmd_dec_ : cmd_dec_nohead_) = cb;
     else if (with_head) cmd_pre_ = cb; else cmd_pre_nohead_ = cb;
     prof_idx_ = 0;

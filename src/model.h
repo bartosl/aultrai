@@ -266,7 +266,7 @@ private:
     void repack_weights();
     void create_pipelines();
     void build_graph(bool with_head);
-    void build_prefill_graph(bool with_head, int mrows = 0);
+    void build_prefill_graph(bool with_head, int mrows = 0, VkCommandBuffer* dst = nullptr);
     // Inkling-2 loop graph (model/graph_inkling.cpp): mrows -1 = decode, -2 = prefill.
     void build_inkling_graph(bool with_head, int mrows);
     struct Layer;  // declared below; needed by the block emitters' signatures
@@ -302,6 +302,7 @@ private:
     VkCommandBuffer cmd_nohead_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_pre_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_pre_nohead_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_pre_small_ = VK_NULL_HANDLE; // M=32 chunk for short prompts
     // Same batched graph captured for M=1: decode steps run through it so they
     // are bit-consistent with prefill rows (the seq gemv path drifts ~0.06/layer).
     VkCommandBuffer cmd_dec_ = VK_NULL_HANDLE;
@@ -580,7 +581,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint64_t emb_q_ = 0, emb_s_ = 0;      // token_embd (embedding lookup)
     uint64_t emb_file_off_ = 0;           // host mmap: absolute file offset of token_embd
     const uint8_t* emb_host_ = nullptr;   // host row-lookup pointer (raw quantized table)
-    plat::MappedFile emb_map_;            // host mapping for emb_host_
+    std::vector<uint8_t> emb_ram_;        // anonymous-RAM copy (no page faults/token)
+    plat::MappedFile emb_map_;            // transient mapping used to build emb_ram_
     uint64_t head_q_ = 0, head_s_ = 0;    // output.weight if present, else token_embd
     uint8_t head_fmt_ = 0;                // 0 = Q8_0, 1 = native Q4_K (smaller lm_head)
     uint8_t emb_fmt_ = 0;                 // 0 = Q8_0, 1 = native Q4_K, 2 = raw quant (CPU dequant)
@@ -593,6 +595,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint32_t ohc_norm_ = 0;
     // qwen4exp PLE raw table (kept in the GGUF mapping) + token n-gram history
     const uint8_t* ple_table_ = nullptr;
+    std::vector<uint8_t> ple_ram_;  // host-RAM copy of the n-gram table (when it fits)
     uint64_t ple_row_bytes_ = 0, ple_rows_ = 0;
     uint32_t ple_type_ = 0;
     std::vector<int32_t> ple_tok_;
