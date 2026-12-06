@@ -463,6 +463,18 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .ctx-row { align-items: center; }
 .ctx-note { max-width: 240px; }
 
+/* corner brand on the empty screen: out of the centered content, subtle */
+.empty-brand.corner{
+  position:fixed; right:16px; bottom:104px; margin:0; z-index:4;
+  padding:5px 10px 5px 6px; font-size:10px; letter-spacing:.14em;
+  opacity:.72; background:transparent; border-color:transparent;
+}
+.empty-brand.corner:hover{opacity:1; border-color:var(--line); background:rgba(47,129,247,.07); transform:none}
+.empty-brand.corner em{display:none}
+.empty-brand.corner .fc-mark{width:16px;height:16px;flex:0 0 16px;border-radius:5px;font-size:9px}
+body.dark .empty-brand.corner{background:transparent;border-color:transparent}
+body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color:#21262d}
+
 </style>
 </head>
 <body class="dark">
@@ -509,7 +521,8 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
       <div class="crumb">
         <span class="chip clickable" id="modelName" title="Models">-</span>
         <span class="chip ghost" id="ctxChip">ctx -</span>
-      </div>
+)HTML"
+R"HTML(      </div>
       <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
       <button id="lang" class="chip" title="Language">EN</button>
       <div class="spacer"></div>
@@ -529,8 +542,7 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
     <footer class="composer">
       <div class="ctxbar" id="ctxBar">
         <span class="ctxmsg">Kontext sa blíži k limitu — čo ďalej?</span>
-)HTML"
-R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
+        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
         <button class="chip" id="ctxCompact">Kompaktovať kontext</button>
       </div>
       <div class="attach-preview" id="attachPreview"></div>
@@ -753,7 +765,8 @@ R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
       qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
       openLink: 'Open',
-      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
+)HTML"
+R"HTML(      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
@@ -762,8 +775,7 @@ R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
       active: 'active', unsupported: 'unsupported',
       connectTitle: 'Use it from your editor',
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
-)HTML"
-R"HTML(      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
+      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
       ctxNote: 'Changing reloads the model with a new KV cache.',
       weightsRam: 'Weights in RAM',
       weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
@@ -994,7 +1006,8 @@ R"HTML(      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 
       x.setAttribute('aria-label', L().del);
       x.onclick = (e) => {
         e.stopPropagation();
-        if (x.dataset.armed === '1') { deleteChat(c); return; }
+)HTML"
+R"HTML(        if (x.dataset.armed === '1') { deleteChat(c); return; }
         x.dataset.armed = '1';
         x.classList.add('armed');
         x.title = L().delConfirm;
@@ -1015,8 +1028,7 @@ R"HTML(      baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 
   function traceHtml(list) {
     if (!list || !list.length) return '';
     return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
-)HTML"
-R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
+      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
         (t.result !== null && t.result !== undefined ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre>…</pre>') +
         '</div>').join('') + '</details>';
   }
@@ -1043,7 +1055,7 @@ R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> 
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div><a class="empty-brand corner" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -1268,7 +1280,8 @@ R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> 
     if (!on) {
       if (loading) setLoading(false);
       else {
-        if ($('#loadBanner')) $('#loadBanner').hidden = true;
+)HTML"
+R"HTML(        if ($('#loadBanner')) $('#loadBanner').hidden = true;
         if ($('#loader')) $('#loader').hidden = true;
         applyChatGate(false);
       }
@@ -1284,8 +1297,7 @@ R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> 
     if ($('#loader')) $('#loader').hidden = false;
     if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label + ' · ' + secs + ' ' + t.seconds;
     if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
-)HTML"
-R"HTML(    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
+    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
     if ($('#loaderPhase')) $('#loaderPhase').textContent = phaseFor(st.elapsed_ms || 0);
     $('#modelName').textContent = t.loadingModel + '…';
     $('#sideModel').textContent = t.loadingModel + ' ' + label;
@@ -1539,7 +1551,8 @@ R"HTML(    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.s
     showCtxBar(used > ctxLimit * 0.85);
   }
   function makeThumb(url) {
-    return new Promise((res) => {
+)HTML"
+R"HTML(    return new Promise((res) => {
       const img = new Image();
       img.onload = () => {
         const max = 220;
@@ -1558,8 +1571,7 @@ R"HTML(    if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.s
 
   async function growCtx() {
     if (loading) return;
-)HTML"
-R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
+    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
@@ -1798,7 +1810,8 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
       let buf = '', tcs = [], fin = null;
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) break;
+)HTML"
+R"HTML(        if (done) break;
         buf += dec.decode(value, { stream: true });
         let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
@@ -1809,8 +1822,7 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
           let j; try { j = JSON.parse(data); } catch { continue; }
           // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
-)HTML"
-R"HTML(          if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
+          if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
           if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }
@@ -2073,7 +2085,8 @@ R"HTML(          if (j.error) throw new Error(j.error.message || j.error.code ||
     if (loading) return;
     const btn = $('#pickModel');
     if (btn) btn.disabled = true;
-    try {
+)HTML"
+R"HTML(    try {
       const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {
@@ -2089,8 +2102,7 @@ R"HTML(          if (j.error) throw new Error(j.error.message || j.error.code ||
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
     } finally {
-)HTML"
-R"HTML(      if (btn) btn.disabled = false;
+      if (btn) btn.disabled = false;
     }
   };
   $('#toggleAdvanced').onclick = () => {
