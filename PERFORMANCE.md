@@ -35,12 +35,16 @@ weights, 16k context). The ngram/PLE table is a lookup table passed with
 
 | Test | IQ4_NL (daily) | ISTA Q8 (official) |
 |---|---:|---:|
-| decode, 16k, no-thinking | **19.2-19.6 t/s** | 17.45 t/s |
-| prefill pp512 @4k | 117-123 t/s | 117-126 t/s |
-| prefill pp512 @16k | 114-117 t/s | 121-122 t/s |
+| decode, 16k, no-thinking | **19.1-19.8 t/s** | 17.45 t/s |
+| prefill pp512 @4k | **152-165 t/s** | not re-measured |
+| prefill pp512 @16k | **153-163 t/s** | not re-measured |
 | `embed` CPU | 0.02 ms/token | 5.66 ms/token |
-| load, warm weights cache | ~12 s | ~12 s |
+| load, warm weights cache | ~12 s | ~49 s (PLE table copied to RAM) |
 | GPU memory, 16k / 64k | 13.9 / 14.9 GB | same |
+
+Measured on the **integrated Radeon 780M (12 CU, UMA, 64 GB DDR5)** - deliberately
+weak hardware, no discrete GPU. `AULTRAI_PLE_MMAP=1` keeps the PLE table mmap'd
+instead of copying it to RAM (faster load, slower per-token lookups).
 
 Full files and commands: [VALIDATION.md](VALIDATION.md). The IQ4_NL table
 (11.5 GB) stays in the page cache; the official 21.8 GB Q8 table costs

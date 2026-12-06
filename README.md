@@ -35,15 +35,42 @@ answers directly unless thinking is enabled in settings.
 | Model | Quantization | Decode | Prefill pp512 |
 |---|---|---:|---:|
 | 35B-A3B hybrid (20.2 GB) | Q4_K_M | 27-29.5 t/s | 182-188 t/s |
-| Qwen4-35B-A3B (`qwen4exp`, 12.6 GB) | GSQ-RCO IQ2_S 2.75 bpw | ~19.5 t/s | ~118 t/s |
+| Qwen4-35B-A3B (`qwen4exp`, 12.6 GB) | GSQ-RCO IQ2_S 2.75 bpw | ~19.1-19.8 t/s | ~152-165 t/s |
 | Inkling-2-Mini, 128 experts top-8 | IQ3_S | 12.3-13.8 t/s | 11.5 t/s |
 | Qwen3-0.6B dense | Q8_0 | 66 t/s | 1549 t/s |
 
 Qwen4 numbers: IQ2_S + the IQ4_NL ngram table (daily config); decode at 16k,
 warm, 64-token run; pp512 at 4k. The official ISTA Q8 table gives ~17.5 t/s
-(higher ngram fidelity, more page-cache misses). Exact files, commands and both
-options: [VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not
-listed: it was not re-measured on the current build.
+(higher ngram fidelity, more page-cache misses). Measured on the **integrated
+Radeon 780M (12 CU, UMA, 64 GB DDR5)** - deliberately weak hardware, not a
+discrete GPU. Exact files, commands and both options:
+[VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not listed: it was
+not re-measured on the current build.
+
+### Reproducible Qwen4 setup
+
+The Qwen4 row is measured on exactly this setup (full detail:
+[VALIDATION.md](VALIDATION.md)):
+
+| Item | Value |
+|---|---|
+| Main model | `Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf` (2.75 bpw, 13.4 GB) from [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| N-gram table (`--ple`) | official `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (21.8 GB, higher fidelity) **or** [unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) `Qwen4-35B-A3B-engram-IQ4_NL.gguf` (11.5 GB, stays in page cache, faster) |
+| Base model | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) |
+| Engine | commit `e0baeab` (build 149; grouped prefill + M=1 decode fix); Windows 11, Vulkan 1.4.359, **integrated** 780M |
+| Decode | 19.1-19.8 t/s (IQ4_NL) / 17.45 t/s (official Q8) at 16k, no-thinking |
+| Prefill / memory | pp512 152-165 t/s @4k, 153-163 @16k; 13.9 GB @16k, 14.9 GB @64k |
+
+```bat
+aultrai.exe --serve --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --ctx 16384
+```
+
+Both n-gram tables are lookup tables read one row per token, not matrix
+products; the Q8 table is more faithful but costs ~5.7 ms/token in page faults
+on a 64 GB machine, which is why the IQ4_NL table is faster in practice.
+
+Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 
 Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 
