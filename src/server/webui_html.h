@@ -1684,6 +1684,20 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
     ].filter(Boolean);
   }
 
+  function stripHtml(s) {
+    return String(s)
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&#x?[0-9a-f]+;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   async function runTool(tc) {
     const name = tc.function && tc.function.name;
     let args = {};
@@ -1695,11 +1709,11 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
       const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
-      return (await r.text()).slice(0, 16000);
+      return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
       const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
-      return (await r.text()).slice(0, 16000);
+      return stripHtml(await r.text()).slice(0, 12000);
     }
     return 'unknown tool';
   }
@@ -1731,7 +1745,10 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
       const j = await res.json();
       const s = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (s.trim()) return s.trim() + '\n\n[plny vystup nastroja je v trace paneli]';
-    } catch (e) { /* fall through */ }
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      /* fall through */
+    }
     return text.slice(0, 4000);
   }
 
@@ -1760,8 +1777,10 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
       if (!assistant.metrics)
         el.querySelector('.meta-line').textContent = label + ' · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s';
     }, 500);
+    const seenTools = new Set();
     try {
-    for (let round = 0; round < 4; round++) {
+    for (let round = 0; round < 3; round++) {
+      if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
       const res = await fetch(settings.api + '/v1/chat/completions', {
@@ -1790,7 +1809,8 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
           let j; try { j = JSON.parse(data); } catch { continue; }
           // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
-          if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
+)HTML"
+R"HTML(          if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
           if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }
@@ -1799,8 +1819,7 @@ R"HTML(    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
           if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; updateTurn(el, assistant); }
           if (d.content) {
             assistant.content += d.content; ntok++;
-)HTML"
-R"HTML(            const dt = (performance.now() - t0) / 1000;
+            const dt = (performance.now() - t0) / 1000;
             $('#hint').textContent = ntok + ' tok · ' + (ntok / dt).toFixed(1) + ' t/s';
             updateTurn(el, assistant);
           }
@@ -1821,6 +1840,13 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
       for (const tc of tcs) {
         const tname = (tc.function && tc.function.name) || 'tool';
+        const callKey = tname + '|' + ((tc.function && tc.function.arguments) || '');
+        if (seenTools.has(callKey)) {
+          msgs.push({ role: 'tool', tool_call_id: tc.id,
+                      content: 'This exact call was already made. Use the previous result and answer the user without tools.' });
+          continue;
+        }
+        seenTools.add(callKey);
         label = '🔧 ' + tname + '…';
         $('#hint').textContent = label;
         const entry = { name: tname, args: (tc.function && tc.function.arguments) || '', result: null };
@@ -1828,10 +1854,15 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
         let out;
-        try { out = await runTool(tc); } catch (e) { out = 'tool error: ' + e.message; }
+        try { out = await runTool(tc); } catch (e) {
+          if (e.name === 'AbortError') return;
+          out = 'tool error: ' + e.message;
+        }
+        if (!ctrl || ctrl.signal.aborted) return;
         entry.result = out.slice(0, 4000);
         updateTurn(el, assistant);
         const forModel = await condenseToolResult(tname, out);
+        if (!ctrl || ctrl.signal.aborted) return;
         msgs.push({ role: 'tool', tool_call_id: tc.id, content: forModel });
       }
       // next tool round streams a fresh answer into the same bubble
@@ -1839,6 +1870,8 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
       assistant.reasoning = '';
       updateTurn(el, assistant);
     }
+    if (!assistant.content.trim() && !assistant.reasoning.trim())
+      assistant.error = 'The model kept calling tools without answering. Turn tools off or retry.';
     } finally {
       clearInterval(timer);
       el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
@@ -1894,6 +1927,11 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
     }
   }
 
+  async function resumeStop() {
+    // Clear a previous stop-all before a new user message starts generating.
+    try { await fetch(settings.api + '/api/resume', { method: 'POST' }); } catch {}
+  }
+
   async function send() {
     const raw = $('#input').value.trim();
     const c = current();
@@ -1920,6 +1958,7 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
 
     const el = $('#chat').lastElementChild;
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    await resumeStop();
     ctrl = new AbortController();
     if (el) el.classList.add('streaming');
 
@@ -1952,9 +1991,10 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
     delete assistant.metrics;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
-    ctrl = new AbortController();
     if (el) el.classList.add('streaming');
     (async () => {
+      await resumeStop();
+      ctrl = new AbortController();
       try {
         if (settings.raw) await streamOnce(c, assistant, el);
         else await toolLoop(c, assistant, el);
@@ -2049,7 +2089,8 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
     } finally {
-      if (btn) btn.disabled = false;
+)HTML"
+R"HTML(      if (btn) btn.disabled = false;
     }
   };
   $('#toggleAdvanced').onclick = () => {
@@ -2085,8 +2126,7 @@ R"HTML(            const dt = (performance.now() - t0) / 1000;
     if (!b) return;
     const input = document.getElementById(b.dataset.copy || '');
     if (!input) return;
-)HTML"
-R"HTML(    const text = input.value;
+    const text = input.value;
     try { await navigator.clipboard.writeText(text); }
     catch {
       input.select();
