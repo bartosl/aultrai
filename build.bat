@@ -21,6 +21,23 @@ set "GLSLC=%VULKAN_SDK%\Bin\glslc.exe"
 
 if not exist "%BUILD%" mkdir "%BUILD%"
 
+rem ---- fail fast if a previous server is running: the link cannot replace it ----
+tasklist /FI "IMAGENAME eq aultrai.exe" 2>nul | find /I "aultrai.exe" >nul
+if not errorlevel 1 (
+  echo [build] aultrai.exe is running - close the server first
+  exit /b 1
+)
+
+rem ---- clean stale outputs: a failed build must not leave a runnable old binary ----
+if exist "%OUT%" del /f /q "%OUT%" >nul 2>&1
+if exist "%ROOT%dist" rmdir /s /q "%ROOT%dist"
+if exist "%BUILD%\spv" rmdir /s /q "%BUILD%\spv"
+del /f /q "%BUILD%\shaders_spv.h" >nul 2>&1
+del /f /q "%BUILD%\*.obj" >nul 2>&1
+del /f /q "%BUILD%\aultrai.pdb" >nul 2>&1
+for %%d in ("%OUT%") do if not exist "%%~dpd" mkdir "%%~dpd" >nul 2>&1
+echo [build] cleaned stale outputs (exe, dist/, build objects)
+
 rem ---- shaders: compile .comp -> .spv -> embedded header ----
 if exist "%ROOT%src\vk\kernels\*.comp" (
   if not exist "%BUILD%\spv" mkdir "%BUILD%\spv"
