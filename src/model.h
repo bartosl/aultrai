@@ -51,11 +51,11 @@ public:
         // MTP (nextn) speculative decoding, llama.cpp style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
         // Greedy output is token-for-token identical to the non-MTP path (verified
-        // 96 tokens at n=1 and n=2). On qwen4exp/780M it is a win only when the PLE
+        // 96 tokens at n=1 and n=2). On qwen4exp/780M it is a win when the PLE
         // table lives in host RAM (the default): 27.0 t/s at mtp_n=1 and 23.4 at 2
-        // vs 20.0 without. With AULTRAI_PLE_MMAP=1 the per-token page faults eat the
-        // gain, so it stays opt-in; other architectures still see extra draft cost.
-        bool mtp = false;
+        // vs 20.0 without. On by default; models without a nextn block simply log
+        // one line and decode normally (see Engine::init).
+        bool mtp = true;
         int mtp_n = 1;          // draft tokens per round (1..kMaxDraft)
         // Janas-style big-model mode: keep the packed weights on disk (mmap'd
         // cache next to the .gguf, imported into Vulkan as host memory) and let
@@ -90,6 +90,9 @@ public:
     uint32_t position() const { return pos_; }
     std::string tok_str(int32_t id) const { return tok.token_str(id); }
     void mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_row = 0);
+    // True when the loaded file has a nextn/MTP block and it survived the layer
+    // load: i.e. speculation is actually active (requested + available).
+    bool mtp_active() const { return mtp_on_; }
     // Draft logits of the most recent mtp_draft() step (diagnostics: rank of the real token)
     const float* mtp_draft_logits() const { return (const float*)act_.ptr + act_off_.MTP_LOGITS; }
 
@@ -550,7 +553,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     std::vector<Layer> layers_;
     Layer mtp_;                 // blk.<n_layers> (nextn / MTP block)
     bool has_mtp_ = false;
-    bool mtp_on_ = false;       // opt-in at runtime (--mtp)
+    bool mtp_on_ = false;       // active speculation: requested and block present
     int spec_n_draft_ = 1;      // draft tokens per round (Options::mtp_n, clamped)
     int spec_vm_ = 2;           // rows in the batched verify pass = spec_n_draft_ + 1
     bool mtp_h_raw_ = true;     // feed the MTP block the raw final hidden state (HF/llama.cpp)

@@ -546,12 +546,17 @@ int serve(const ServeOptions& opt_in) {
         std::string name, ple;
         int want_ctx = 0;
         int want_ram = -1;
+        int want_mtp = -1;  // -1 = server default (on; auto-off without a nextn block)
+        int want_mtp_n = 0; // 0 = server default (1)
         if (json_parse(req.body, j)) {
             auto* m = j.get("model");
             if (m) name = m->s();
             if (auto* p = j.get("ple")) ple = p->s();
             if (auto* c = j.get("ctx")) want_ctx = (int)c->n(0);
             if (auto* w = j.get("weights_ram")) want_ram = (int)w->n(100);
+            if (auto* t = j.get("mtp"))
+                want_mtp = t->type == JV::BOOL ? (t->b ? 1 : 0) : (t->n(1) != 0 ? 1 : 0);
+            if (auto* d = j.get("mtp_n")) want_mtp_n = (int)d->n(0);
         }
         if (name.empty()) {
             res.status = 400;
@@ -584,22 +589,28 @@ int serve(const ServeOptions& opt_in) {
         // A bigger context only takes effect on reload (the KV/SSM buffers are
         // sized at init). Loading runs on a worker thread; the UI polls
         // /api/info or /api/load/status for the loader state.
-        if (!app.start_load(path, want_ctx, want_ram, ple_path)) {
+        const int applied = (want_ctx >= 1024 && want_ctx <= 1048576) ? want_ctx : app.opt.ctx;
+        const int applied_ram =
+            std::max(0, std::min(100, want_ram < 0 ? app.opt.weights_ram_pct : want_ram));
+        const int applied_mtp = want_mtp < 0 ? (app.opt.mtp ? 1 : 0) : want_mtp;
+        const int applied_mtp_n =
+            want_mtp_n < 1 ? app.opt.mtp_n
+                           : std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
+        if (!app.start_load(path, want_ctx, want_ram, ple_path, want_mtp, want_mtp_n)) {
             res.status = 409;
             res.set_content(
                 "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
                 "application/json");
             return;
         }
-        const int applied = (want_ctx >= 1024 && want_ctx <= 1048576) ? want_ctx : app.opt.ctx;
-        const int applied_ram =
-            std::max(0, std::min(100, want_ram < 0 ? app.opt.weights_ram_pct : want_ram));
         res.set_content("{\"ok\":true,\"state\":\"loading\",\"model\":" +
                             jstr(fs::path(path).filename().string()) + ",\"ple\":" +
                             jstr(ple_path.empty() ? std::string()
                                                   : fs::path(ple_path).filename().string()) +
                             ",\"ctx\":" + std::to_string(applied) + ",\"weights_ram\":" +
-                            std::to_string(applied_ram) + "}",
+                            std::to_string(applied_ram) +
+                            ",\"mtp\":" + (applied_mtp ? "true" : "false") +
+                            ",\"mtp_n\":" + std::to_string(applied_mtp_n) + "}",
                         "application/json");
     });
 

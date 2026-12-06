@@ -701,6 +701,21 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
     </div>
 
+    <div class="models-dir-row ctx-row">
+      <label class="switch">
+        <input type="checkbox" id="mtpToggle" checked>
+        <span data-i18n="mtpOpt">MTP speculative decoding</span>
+      </label>
+      <label class="field">
+        <span data-i18n="mtpDepth">Draft depth</span>
+        <select id="mtpDepth">
+          <option value="1" selected>1</option>
+          <option value="2">2</option>
+        </select>
+      </label>
+      <span class="muted-note ctx-note" id="mtpNote" data-i18n="mtpNote">On by default for models with a nextn/MTP block; the engine turns it off automatically for files without one. Changing reloads the model.</span>
+    </div>
+
     <div class="loader" id="loader" hidden>
       <div class="loader-head">
         <span class="loader-title" id="loaderTitle">Loading model…</span>
@@ -734,7 +749,8 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
       </div>
       <a class="chip ghost" href="https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
     </div>
-    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>
+)HTML"
+R"HTML(    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>
 
     <div class="conn">
       <div class="tools-head">
@@ -746,8 +762,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
           <div class="copy-row"><input id="connBase" readonly><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
         </label>
         <label class="field"><span data-i18n="modelId">Model</span>
-)HTML"
-R"HTML(          <div class="copy-row"><input id="connModel" readonly><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
+          <div class="copy-row"><input id="connModel" readonly><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
         </label>
         <label class="field"><span data-i18n="apiKey">API key</span>
           <div class="copy-row"><input id="connKey" readonly value="not-needed"><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
@@ -852,7 +867,8 @@ R"HTML(          <div class="copy-row"><input id="connModel" readonly><button cl
     json: { label: 'JSON', file: 'data.json', special: 'json' },
     yaml: { label: 'YAML', file: 'config.yaml', kw: '', line: '#', special: 'yaml' },
     toml: { label: 'TOML', file: 'config.toml', kw: '', line: '#', special: 'toml' },
-    dockerfile: { label: 'Dockerfile', file: 'Dockerfile', kw: '', line: '#', special: 'dockerfile', ci: true },
+)HTML"
+R"HTML(    dockerfile: { label: 'Dockerfile', file: 'Dockerfile', kw: '', line: '#', special: 'dockerfile', ci: true },
     makefile: { label: 'Makefile', file: 'Makefile', kw: '', line: '#', special: 'makefile' },
     ini: { label: 'INI', file: 'config.ini', kw: '', line: [';', '#'], special: 'ini' },
     html: { label: 'HTML', file: 'page.html', special: 'html', ci: true },
@@ -860,8 +876,7 @@ R"HTML(          <div class="copy-row"><input id="connModel" readonly><button cl
     css: { label: 'CSS', file: 'styles.css', special: 'css' },
     markdown: { label: 'Markdown', file: 'notes.md', special: 'markdown' },
     text: { label: 'Text', file: 'notes.txt', plain: true },
-)HTML"
-R"HTML(    generic: { label: 'Code', file: 'notes.txt', kw: GENERIC_KW, line: ['//', '#'], block: true, template: true }
+    generic: { label: 'Code', file: 'notes.txt', kw: GENERIC_KW, line: ['//', '#'], block: true, template: true }
   };
 
   const ALIASES = {
@@ -1141,7 +1156,8 @@ R"HTML(    generic: { label: 'Code', file: 'notes.txt', kw: GENERIC_KW, line: ['
     return '<div class="code-block" data-lang="' + esc(lang || 'generic') + '">' +
       '<div class="code-head"><span class="code-lang">' + esc(label) + '</span>' +
       '<span class="code-actions">' +
-      '<button type="button" class="code-btn code-copy" aria-label="Copy code">Copy</button>' +
+)HTML"
+R"HTML(      '<button type="button" class="code-btn code-copy" aria-label="Copy code">Copy</button>' +
       '<button type="button" class="code-btn code-dl" title="Download ' + esc(file) + '" aria-label="Download ' + esc(file) + '">Download</button>' +
       '</span></div>' +
       '<pre><code class="language-' + esc(lang || 'text') + '">' + highlight(code, tag) + '</code></pre></div>\n';
@@ -1157,8 +1173,7 @@ R"HTML(    generic: { label: 'Code', file: 'notes.txt', kw: GENERIC_KW, line: ['
     }
 
     while (i < lines.length) {
-)HTML"
-R"HTML(      const line = lines[i];
+      const line = lines[i];
       const fm = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (fm) {
         closeList();
@@ -1324,6 +1339,7 @@ R"HTML(      const line = lines[i];
       : 'http://127.0.0.1:8080',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
+    mtp: true, mtpN: 1,
     nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
@@ -1351,7 +1367,7 @@ R"HTML(      const line = lines[i];
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
-      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25-60 GB: Q2_K..Q8_0). No auto-download; MTP speculative decoding is on by default for this model and context is limited by memory - run --info first.',
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
@@ -1398,11 +1414,12 @@ R"HTML(      const line = lines[i];
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
       firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
-      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP zatiaľ nie je zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
+      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
-      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+)HTML"
+R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
@@ -1413,8 +1430,7 @@ R"HTML(      const line = lines[i];
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
       weightsRam: 'Váhy v RAM',
-)HTML"
-R"HTML(      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
+      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -1639,7 +1655,8 @@ R"HTML(      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta
     if (!el) return;
     const body = el.querySelector('.body');
     if (body) {
-      const text = msg.display !== undefined ? msg.display : (msg.content || '');
+)HTML"
+R"HTML(      const text = msg.display !== undefined ? msg.display : (msg.content || '');
       // Streamed deltas are appended as plain text (textContent never parses
       // HTML). The finished turn is re-rendered with the safe markdown renderer.
       if (el.classList.contains('streaming') && msg.role === 'assistant') {
@@ -1658,8 +1675,7 @@ R"HTML(      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta
         if (pre) pre.textContent = msg.reasoning;
         const det = wrap.querySelector('details');
         if (det && !wrap.dataset.opened) {
-)HTML"
-R"HTML(          det.open = true; // open once while thinking; the user can collapse it
+          det.open = true; // open once while thinking; the user can collapse it
           wrap.dataset.opened = '1';
         }
       } else {
@@ -1737,6 +1753,16 @@ R"HTML(          det.open = true; // open once while thinking; the user can coll
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
     syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
+    {
+      const ld = j.load;
+      const note = $('#mtpNote');
+      if (ld && typeof ld.mtp_active === 'boolean' && note) {
+        note.textContent = ld.mtp_active
+          ? 'MTP is active for this model (draft depth ' + (ld.mtp_n || 1) + ').'
+          : (ld.mtp ? 'This file has no nextn/MTP block - running without speculation.'
+                    : 'MTP is off for this load.');
+      }
+    }
     if (j.models_dir) modelsDir = j.models_dir;
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
@@ -1912,6 +1938,8 @@ R"HTML(          det.open = true; // open once while thinking; the user can coll
           model: path,
           ctx: wantCtx || settings.ctx || 16384,
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
+          mtp: settings.mtp !== false,
+          mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
           ple: (plePathInput && plePathInput.value || '').trim() || undefined
         })
       });
@@ -1938,7 +1966,8 @@ R"HTML(          det.open = true; // open once while thinking; the user can coll
             toast(L().loadFailed + ' ' + (info.load.error || ''), true);
           } else {
             toast(L().modelReady);
-            $('#modelsModal').classList.remove('open'); // first-run chooser closes
+)HTML"
+R"HTML(            $('#modelsModal').classList.remove('open'); // first-run chooser closes
           }
           await loadModels();
           if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
@@ -1976,8 +2005,7 @@ R"HTML(          det.open = true; // open once while thinking; the user can coll
     } catch (e) {
       models = [];
       renderModels(true);
-)HTML"
-R"HTML(      return null;
+      return null;
     }
   }
 
@@ -2209,7 +2237,8 @@ R"HTML(      return null;
         saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
         showCtxBar(false);
-      }
+)HTML"
+R"HTML(      }
     } catch (e) { /* ignore */ }
     btn.disabled = false;
     btn.textContent = 'Kompaktovat kontext';
@@ -2245,8 +2274,7 @@ R"HTML(      return null;
       updateCtxApply();
     });
     ctxSlider.addEventListener('change', () => {
-)HTML"
-R"HTML(      settings.ctx = +ctxSlider.value;
+      settings.ctx = +ctxSlider.value;
       saveSettings();
       // No reload here: with a model loaded, Apply appears; without one, the
       // saved value is used by the next load.
@@ -2295,6 +2323,36 @@ R"HTML(      settings.ctx = +ctxSlider.value;
       if (path && !loading) await startLoad(path, ctxLimit || settings.ctx, v);
     });
   }
+
+  // MTP speculative decoding (Models modal): on by default; the engine turns it
+  // off automatically for files without a nextn/MTP block. Toggling reloads.
+  const mtpToggle = $('#mtpToggle');
+  const mtpDepth = $('#mtpDepth');
+  function syncMtpControls() {
+    if (mtpToggle) mtpToggle.checked = settings.mtp !== false;
+    if (mtpDepth) {
+      mtpDepth.value = String(settings.mtpN === 2 ? 2 : 1);
+      mtpDepth.disabled = settings.mtp === false;
+    }
+  }
+  function reloadForMtp() {
+    const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
+    if (path && !loading) return startLoad(path, ctxLimit || settings.ctx);
+    return Promise.resolve(false);
+  }
+  if (mtpToggle) {
+    mtpToggle.addEventListener('change', async () => {
+      settings.mtp = mtpToggle.checked; saveSettings(); syncMtpControls();
+      await reloadForMtp();
+    });
+  }
+  if (mtpDepth) {
+    mtpDepth.addEventListener('change', async () => {
+      settings.mtpN = +mtpDepth.value === 2 ? 2 : 1; saveSettings(); syncMtpControls();
+      if (settings.mtp !== false) await reloadForMtp();
+    });
+  }
+  syncMtpControls();
 
   /* ---------------------------------------------------------------- send */
   function history(c, skip) {
@@ -2445,7 +2503,8 @@ R"HTML(      settings.ctx = +ctxSlider.value;
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
-          // server-side stream errors (e.g. context overflow) arrive without
+)HTML"
+R"HTML(          // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
@@ -2492,8 +2551,7 @@ R"HTML(      settings.ctx = +ctxSlider.value;
         updateTurn(el, assistant);
         let out;
         try { out = await runTool(tc); } catch (e) {
-)HTML"
-R"HTML(          if (e.name === 'AbortError') return;
+          if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
         }
         if (!ctrl || ctrl.signal.aborted) return;
@@ -2724,7 +2782,8 @@ R"HTML(          if (e.name === 'AbortError') return;
         startLoad(j.path, ctxLimit);
       }
     } catch (e) {
-      toast(location.protocol === 'file:' ? L().needServedUi
+)HTML"
+R"HTML(      toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
     } finally {
       if (btn) btn.disabled = false;
@@ -2786,8 +2845,7 @@ R"HTML(          if (e.name === 'AbortError') return;
     const text = input.value;
     try { await navigator.clipboard.writeText(text); }
     catch {
-)HTML"
-R"HTML(      input.select();
+      input.select();
       try { document.execCommand('copy'); } catch {}
     }
     const old = b.textContent;

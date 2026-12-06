@@ -14,6 +14,7 @@
       : 'http://127.0.0.1:8080',
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
+    mtp: true, mtpN: 1,
     nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
@@ -41,7 +42,7 @@
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
-      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25-60 GB: Q2_K..Q8_0). No auto-download; MTP speculative decoding is on by default for this model and context is limited by memory - run --info first.',
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
@@ -88,7 +89,7 @@
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
       firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
-      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP zatiaľ nie je zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
+      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
@@ -425,6 +426,16 @@
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
     syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
+    {
+      const ld = j.load;
+      const note = $('#mtpNote');
+      if (ld && typeof ld.mtp_active === 'boolean' && note) {
+        note.textContent = ld.mtp_active
+          ? 'MTP is active for this model (draft depth ' + (ld.mtp_n || 1) + ').'
+          : (ld.mtp ? 'This file has no nextn/MTP block - running without speculation.'
+                    : 'MTP is off for this load.');
+      }
+    }
     if (j.models_dir) modelsDir = j.models_dir;
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
@@ -600,6 +611,8 @@
           model: path,
           ctx: wantCtx || settings.ctx || 16384,
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
+          mtp: settings.mtp !== false,
+          mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
           ple: (plePathInput && plePathInput.value || '').trim() || undefined
         })
       });
@@ -981,6 +994,36 @@
       if (path && !loading) await startLoad(path, ctxLimit || settings.ctx, v);
     });
   }
+
+  // MTP speculative decoding (Models modal): on by default; the engine turns it
+  // off automatically for files without a nextn/MTP block. Toggling reloads.
+  const mtpToggle = $('#mtpToggle');
+  const mtpDepth = $('#mtpDepth');
+  function syncMtpControls() {
+    if (mtpToggle) mtpToggle.checked = settings.mtp !== false;
+    if (mtpDepth) {
+      mtpDepth.value = String(settings.mtpN === 2 ? 2 : 1);
+      mtpDepth.disabled = settings.mtp === false;
+    }
+  }
+  function reloadForMtp() {
+    const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
+    if (path && !loading) return startLoad(path, ctxLimit || settings.ctx);
+    return Promise.resolve(false);
+  }
+  if (mtpToggle) {
+    mtpToggle.addEventListener('change', async () => {
+      settings.mtp = mtpToggle.checked; saveSettings(); syncMtpControls();
+      await reloadForMtp();
+    });
+  }
+  if (mtpDepth) {
+    mtpDepth.addEventListener('change', async () => {
+      settings.mtpN = +mtpDepth.value === 2 ? 2 : 1; saveSettings(); syncMtpControls();
+      if (settings.mtp !== false) await reloadForMtp();
+    });
+  }
+  syncMtpControls();
 
   /* ---------------------------------------------------------------- send */
   function history(c, skip) {

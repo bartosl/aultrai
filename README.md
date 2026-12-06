@@ -53,10 +53,12 @@ discrete GPU. Exact files, commands and both options:
 [VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not listed: it was
 not re-measured on the current build.
 
-**Optional MTP (lossless speculative decoding):** **~27 t/s** on the integrated
-780M in quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at
-depth 1). Off by default; enable with `--mtp --mtp-n 1`. It needs the host-RAM
-PLE table (the default); with `AULTRAI_PLE_MMAP=1` the page faults eat the gain.
+**MTP (lossless speculative decoding):** **~27 t/s** on the integrated 780M in
+quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
+**On by default when the file has a nextn/MTP block** (Qwen4-35B-A3B); `--no-mtp`
+disables it, and files without the block log one line and decode normally.
+`--mtp-n 1` is the recommended depth. It needs the host-RAM PLE table (the
+default); with `AULTRAI_PLE_MMAP=1` the page faults eat the gain.
 Details and the lossless check: [VALIDATION.md](VALIDATION.md).
 
 ### Reproducible Qwen4 setup
@@ -268,7 +270,7 @@ aultrai.exe --selftest --model model.gguf
 | `--weights-ram P` | % of the weights kept in RAM; the rest streams from disk (`0`-`100`, default `100`) |
 | `--stream-weights` | force disk streaming (`--weights-on-disk` alias) |
 | `--ram-budget N` | hard RAM budget in GB |
-| `--mtp` / `--no-mtp` | enable/disable MTP speculative decoding |
+| `--mtp` / `--no-mtp` | MTP speculative decoding is on by default for files with a nextn block; `--no-mtp` disables |
 | `--profile` | per-dispatch timings |
 | `--selftest` | kernel checks against CPU references |
 | `--bench-prefill` | prefill throughput |
@@ -347,7 +349,7 @@ historical in-RAM load).
 | Qwen3-Next | `qwen3next` | hybrid SSM + attention |
 | Qwen3.5 | `qwen35` | SSM layers, partial support |
 | Qwen3.5 MoE | `qwen35moe` | hybrid, separate alpha/beta |
-| Qwen3.8-Flash-Next / Qwen4-35B-A3B (Qwen4-class) | `qwen4exp` | hybrid GDN + attention, hyper-connections, PLE n-gram embeddings, 256-expert MoE; MTP/1M context not claimed |
+| Qwen3.8-Flash-Next / Qwen4-35B-A3B (Qwen4-class) | `qwen4exp` | hybrid GDN + attention, hyper-connections, PLE n-gram embeddings, 256-expert MoE; MTP validated (`--no-mtp` opts out), 1M context not claimed |
 | LFM2.5 | `lfm2moe` | shortconv + attention |
 | Flint-style | `flint` | dense + 256-expert MoE |
 | Inkling 2 Mini | `inkling2_loop` | 24 layers (20 SWA + 4 full), 128 experts top-8, 3-pass loop (6..18 ×3), 48 KV/conv slots. M1 is validated against a q8 reference; exact f16/f32 parity is Planned (M2 INK-061) |
@@ -357,7 +359,8 @@ Quantization: Q8_0, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K, IQ1/IQ2/IQ3 variants, F16.
 **Qwen4-35B-A3B GGUF** (community quants):
 [mradermacher/Qwen4-35B-A3B-GGUF](https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF) —
 architecture `qwen4exp`; ~25 GB (Q2_K) to ~60 GB (Q8_0). Choose a quant that fits
-your AMD VRAM/RAM. MTP and 1M context are not claimed.
+your AMD VRAM/RAM. MTP speculative decoding is validated for this model (on by
+default, `--no-mtp` disables); 1M context is not claimed.
 
 Run `aultrai.exe --info --model file.gguf` to see what the engine read before
 any weights are allocated. More in [models/README.md](models/README.md).

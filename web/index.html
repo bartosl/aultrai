@@ -189,6 +189,21 @@
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
     </div>
 
+    <div class="models-dir-row ctx-row">
+      <label class="switch">
+        <input type="checkbox" id="mtpToggle" checked>
+        <span data-i18n="mtpOpt">MTP speculative decoding</span>
+      </label>
+      <label class="field">
+        <span data-i18n="mtpDepth">Draft depth</span>
+        <select id="mtpDepth">
+          <option value="1" selected>1</option>
+          <option value="2">2</option>
+        </select>
+      </label>
+      <span class="muted-note ctx-note" id="mtpNote" data-i18n="mtpNote">On by default for models with a nextn/MTP block; the engine turns it off automatically for files without one. Changing reloads the model.</span>
+    </div>
+
     <div class="loader" id="loader" hidden>
       <div class="loader-head">
         <span class="loader-title" id="loaderTitle">Loading model…</span>

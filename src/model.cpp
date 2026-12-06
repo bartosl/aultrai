@@ -78,8 +78,8 @@ void Engine::init(const Options& opt) {
     layers_override_ = opt.layers;
     nobarrier_ = opt.nobarrier;
     layers_loaded_ = (opt.layers > 0 && opt.layers < cfg.n_layers) ? opt.layers : cfg.n_layers;
-    mtp_on_ = opt.mtp;
     has_mtp_ = opt.mtp && (cfg.n_layers_all > cfg.n_layers) && layers_loaded_ == cfg.n_layers;
+    mtp_on_ = has_mtp_; // requested and actually available
     // Draft length: the MTP block runs mtp_n times, one batched trunk pass then
     // verifies mtp_n + 1 rows (the pending token + the drafts). On a bandwidth-bound
     // GPU the win comes from reading the weights once for several tokens.
@@ -92,9 +92,15 @@ void Engine::init(const Options& opt) {
     weight_cache_gb_ = opt.weight_cache_gb;
     auto_memory_ = opt.auto_memory || getenv("AULTRAI_AUTO_MEMORY") != nullptr;
     if (const char* e = getenv("AULTRAI_WEIGHT_CACHE_GB")) weight_cache_gb_ = atoi(e);
-    if (opt.mtp && !has_mtp_)
-        logi("[mtp] requested but unavailable: nextn block %s, layers %d/%d",
-             cfg.n_layers_all > cfg.n_layers ? "present" : "absent", layers_loaded_, cfg.n_layers);
+    if (opt.mtp && !has_mtp_) {
+        // On by default, so every non-qwen4 model lands here: say so once and run
+        // the normal decode path. Requesting MTP must never fail a load.
+        if (cfg.n_layers_all <= cfg.n_layers)
+            logi("[mtp] off: this file has no nextn/MTP block - decoding without speculation");
+        else
+            logi("[mtp] off: nextn block present but layers %d/%d loaded",
+                 layers_loaded_, cfg.n_layers);
+    }
     if (layers_loaded_ != cfg.n_layers)
         logi("[model] partial load: %d of %d layers (output will NOT match the full model)",
              layers_loaded_, cfg.n_layers);

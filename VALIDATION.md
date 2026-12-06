@@ -51,9 +51,14 @@ aultrai.exe --bench-prefill --pp 512 --runs 3 ^
   --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
   --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --ctx 4096
 
-:: MTP speculative decoding (opt-in; n=1 or 2)
+:: MTP speculative decoding (on by default; --no-mtp compares the plain path)
 aultrai.exe --mtp --mtp-n 1 --gen-raw "The capital of France is" -n 64 ^
   --temp 0 --top-k 1 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --ctx 16384
+
+:: same load with speculation disabled
+aultrai.exe --no-mtp --gen-raw "The capital of France is" -n 64 --temp 0 --top-k 1 ^
   --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
   --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --ctx 16384
 ```
@@ -80,12 +85,12 @@ choice beyond the page-cache effect.
   country's primary political, cultural, and economic center...`
 - GPU memory: 13.9 GB at 16k, 14.9 GB at 64k (64k fits, not speed-tested).
 
-MTP (`--mtp`, off by default; same model files, host-RAM PLE table):
+MTP (on by default for qwen4exp; `--no-mtp` disables; same model files, host-RAM PLE table):
 
 | Mode | Greedy acceptance | Tokens per pass | Decode @16k | vs non-MTP |
 |---|---:|---:|---:|---:|
-| `--mtp --mtp-n 1` | 82.9-88.2% | 1.83-1.88 | 17.2-27.0 t/s | 1.24-1.35x |
-| `--mtp --mtp-n 2` | 67.9-69.5% | 2.36-2.39 | 16.4-23.4 t/s | 1.19-1.27x |
+| `--mtp-n 1` (default) | 82.9-88.2% | 1.83-1.88 | 17.2-27.0 t/s | 1.24-1.35x |
+| `--mtp-n 2` | 67.9-69.5% | 2.36-2.39 | 16.4-23.4 t/s | 1.19-1.27x |
 
 The spread is machine load: the ratio holds, the absolute rate does not. Greedy
 output is token-for-token identical to the non-MTP path over 96 tokens at both
@@ -103,13 +108,14 @@ Validated:
 - the 4k LDS limit in decode attention is gone (KV is streamed in 4096-key
   chunks with an online softmax);
 - MTP draft/verify (qwen4exp) is token-for-token equal to the non-MTP greedy
-  path and faster on this machine when the PLE table is in RAM.
+  path, is on by default where a nextn block exists, and is faster on this
+  machine when the PLE table is in RAM.
 
 Not yet:
 - **Qwen Sparse Attention indexer is not implemented**: above ~2k tokens the
   engine runs dense attention. That is correct up to the trained sparse budget
   but is an approximation beyond it; long-context quality is not validated.
-- MTP is opt-in and tuned for qwen4exp only: other architectures pay the draft
-  cost without the measured win.
+- MTP is tuned for qwen4exp; files without a nextn block log one line and decode
+  normally, so there is no draft cost elsewhere.
 - Other AMD GPUs (discrete cards, Strix Point/Halo) need the device-local memory
   work tracked in the private backlog.

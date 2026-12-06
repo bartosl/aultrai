@@ -36,6 +36,9 @@ struct App {
     double load_started = 0;
     int load_ctx = 0;
     int load_weights_ram = -1; // % of weights kept in RAM for the current/last load (<0 = use opt)
+    int load_mtp = -1;         // MTP requested for the current/last load (<0 = use opt)
+    int load_mtp_n = 0;        // draft depth requested (<1 = use opt)
+    int load_mtp_active = -1;  // 1 = engine speculates, 0 = off (no nextn block or disabled)
     std::thread load_thread;
 
     std::string models_dir_get() {
@@ -52,7 +55,7 @@ struct App {
     }
 
     bool start_load(const std::string& path, int want_ctx, int want_ram = -1,
-                    const std::string& ple = "") {
+                    const std::string& ple = "", int want_mtp = -1, int want_mtp_n = 0) {
         std::lock_guard<std::mutex> start_lk(start_mu);
         if (load_state.load() == 1) return false;
         if (load_thread.joinable()) load_thread.join();
@@ -65,9 +68,13 @@ struct App {
             load_started = now_ms();
             load_ctx = (want_ctx >= 1024 && want_ctx <= 1048576) ? want_ctx : opt.ctx;
             load_weights_ram = want_ram < 0 ? opt.weights_ram_pct : std::max(0, std::min(100, want_ram));
+            load_mtp = want_mtp < 0 ? (opt.mtp ? 1 : 0) : (want_mtp ? 1 : 0);
+            load_mtp_n = want_mtp_n < 1 ? opt.mtp_n
+                                        : std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
+            load_mtp_active = -1;
             load_state.store(1); // publish state together with the fields
         }
-        load_thread = std::thread([this, path, want_ctx, want_ram, ple]() {
+        load_thread = std::thread([this, path, want_ctx, want_ram, ple, want_mtp, want_mtp_n]() {
             std::string err;
             bool ok = false;
             {
@@ -81,6 +88,9 @@ struct App {
                 if (want_ctx >= 1024 && want_ctx <= 1048576) opt.ctx = want_ctx;
                 else if (want_ctx == 0) opt.ctx = 0; // re-run auto sizing for the new model
                 if (want_ram >= 0) opt.weights_ram_pct = std::max(0, std::min(100, want_ram));
+                if (want_mtp >= 0) opt.mtp = want_mtp != 0;
+                if (want_mtp_n >= 1)
+                    opt.mtp_n = std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
                 ok = load(path, ple, &err);
             }
             {
@@ -90,6 +100,9 @@ struct App {
                 load_path = model_path;
                 load_ctx = opt.ctx;
                 load_weights_ram = opt.weights_ram_pct;
+                load_mtp = opt.mtp ? 1 : 0;
+                load_mtp_n = opt.mtp_n;
+                load_mtp_active = (ok && engine && engine->mtp_active()) ? 1 : 0;
                 // A failed load that restored the previous model is not an error
                 // state for chat: only "no engine at all" is fatal.
                 load_state.store(ok ? 0 : (engine ? 0 : 2));
@@ -106,15 +119,19 @@ struct App {
     std::string load_status_json() {
         const int state = load_state.load();
         std::lock_guard<std::mutex> lk(load_mu);
-        char buf[768];
+        char buf[900];
         const double elapsed = state == 1 ? (now_ms() - load_started) : 0.0;
         const int ram = load_weights_ram >= 0 ? load_weights_ram : opt.weights_ram_pct;
         snprintf(buf, sizeof(buf),
                  "{\"state\":\"%s\",\"target\":%s,\"error\":%s,\"elapsed_ms\":%.0f,"
-                 "\"current\":%s,\"ctx\":%d,\"weights_ram\":%d}",
+                 "\"current\":%s,\"ctx\":%d,\"weights_ram\":%d,"
+                 "\"mtp\":%s,\"mtp_n\":%d,\"mtp_active\":%s}",
                  state == 1 ? "loading" : (state == 2 ? "error" : "idle"),
                  jstr(load_target).c_str(), jstr(load_error).c_str(), elapsed,
-                 jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx, ram);
+                 jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx, ram,
+                 (load_mtp < 0 ? opt.mtp : load_mtp != 0) ? "true" : "false",
+                 load_mtp_n < 1 ? opt.mtp_n : load_mtp_n,
+                 load_mtp_active == 1 ? "true" : "false");
         return buf;
     }
 

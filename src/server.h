@@ -12,7 +12,7 @@ struct ServeOptions {
     int ctx = 16384; // 0 = auto: fit the memory budget (min 4k, cap 128k)
     bool validation = false;
     int prefill_chunk = 512;
-    bool mtp = false;    // MTP speculative decoding - off until it measures faster
+    bool mtp = true;     // MTP speculative decoding; auto-off on files without a nextn block
     int mtp_n = 1;       // draft tokens per round
     bool stream_weights = false; // force the packed weights onto disk (testing)
     int weight_cache_gb = 0;     // RAM kept for them; 0 = half of physical RAM
