@@ -45,13 +45,16 @@ int inkling_slot_phys(const Engine::Cfg& cfg, int slot) {
 
 struct WqCacheHdr {
     char magic[8];      // "AULTRAIB"
-    uint32_t version;   // 2
+    uint32_t version;   // 3
     uint32_t hdr_bytes; // 64 KiB (keeps the blob 64 KiB aligned)
     uint64_t q_bytes, s_bytes, wf_bytes;
     uint64_t key;
     uint32_t chunk_bytes;
     uint32_t ready;     // 1 = repack finished; a partial file is not reused
     uint64_t blob_offset; // 0 = legacy 65536; else multiple of host-import align
+    uint64_t side_off;  // file offset of the ws_ scale sidecar (s_bytes)
+    uint64_t wsc_off;   // file offset of the wsc_ sidecar (wsc_bytes)
+    uint64_t wsc_bytes; // compact expert side-data bytes
 };
 static uint64_t total_phys_bytes() {
     return plat::total_ram_bytes();
@@ -88,7 +91,12 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
              GetLastError());
         return false;
     }
-    const uint64_t want = hdr + q;
+    const uint64_t side_off = hdr + q;
+    const uint64_t wsc_off = side_off + s;
+    const uint64_t want = wsc_off + wsc_bytes_;
+    wq_side_off_ = side_off;
+    wq_wsc_off_ = wsc_off;
+    wq_side_bytes_ = s;
     bool valid = false;
     LARGE_INTEGER sz{};
     if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart >= want) {
@@ -96,9 +104,11 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         DWORD got = 0;
         SetFilePointer(h, 0, nullptr, FILE_BEGIN);
         if (ReadFile(h, &hh, sizeof(hh), &got, nullptr) && got == sizeof(hh) &&
-            !memcmp(hh.magic, "AULTRAIB", 8) && hh.version == 2 && hh.ready == 1 &&
+            !memcmp(hh.magic, "AULTRAIB", 8) && hh.version == 3 && hh.ready == 1 &&
             hh.hdr_bytes == (uint32_t)hdr &&
             hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key &&
+            hh.side_off == side_off && hh.wsc_off == wsc_off &&
+            hh.wsc_bytes == wsc_bytes_ &&
             (hh.blob_offset == 0 || hh.blob_offset == hdr))
             valid = true;
     }
@@ -114,7 +124,7 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         }
         WqCacheHdr hh{};
         memcpy(hh.magic, "AULTRAIB", 8);
-        hh.version = 2;
+        hh.version = 3;
         hh.hdr_bytes = (uint32_t)hdr;
         hh.q_bytes = q;
         hh.s_bytes = s;
@@ -123,6 +133,9 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         hh.chunk_bytes = (uint32_t)kWqChunkBytes;
         hh.ready = 0; // set by wq_commit_cache() once repack has written every tensor
         hh.blob_offset = hdr;
+        hh.side_off = side_off;
+        hh.wsc_off = wsc_off;
+        hh.wsc_bytes = wsc_bytes_;
         DWORD wr = 0;
         SetFilePointer(h, 0, nullptr, FILE_BEGIN);
         if (!WriteFile(h, &hh, sizeof(hh), &wr, nullptr)) {
@@ -169,7 +182,12 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         logi("[mem] weight cache: cache size overflow -> RAM blob");
         return false;
     }
-    const uint64_t want = blob_start + q_pad;
+    const uint64_t side_off = blob_start + q_pad;
+    const uint64_t wsc_off = side_off + s;
+    const uint64_t want = wsc_off + wsc_bytes_;
+    wq_side_off_ = side_off;
+    wq_wsc_off_ = wsc_off;
+    wq_side_bytes_ = s;
 
     int lock_fd = ::open(wq_cache_path_.c_str(), O_RDWR | O_CREAT, 0644);
     if (lock_fd < 0) {
@@ -191,9 +209,10 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         const ssize_t got = ::pread(lock_fd, &hh, sizeof(hh), 0);
         const uint64_t recorded = hh.blob_offset ? hh.blob_offset : hdr;
         if (got == (ssize_t)sizeof(hh) && !memcmp(hh.magic, "AULTRAIB", 8) &&
-            hh.version == 2 && hh.ready == 1 && hh.hdr_bytes == (uint32_t)hdr &&
+            hh.version == 3 && hh.ready == 1 && hh.hdr_bytes == (uint32_t)hdr &&
             hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key &&
-            hh.chunk_bytes == (uint32_t)kWqChunkBytes && recorded == blob_start)
+            hh.chunk_bytes == (uint32_t)kWqChunkBytes && recorded == blob_start &&
+            hh.side_off == side_off && hh.wsc_off == wsc_off && hh.wsc_bytes == wsc_bytes_)
             valid = true;
     }
     if (!valid) {
@@ -218,7 +237,7 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         }
         WqCacheHdr hh{};
         memcpy(hh.magic, "AULTRAIB", 8);
-        hh.version = 2;
+        hh.version = 3;
         hh.hdr_bytes = (uint32_t)hdr;
         hh.q_bytes = q;
         hh.s_bytes = s;
@@ -227,6 +246,9 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         hh.chunk_bytes = (uint32_t)kWqChunkBytes;
         hh.ready = 0;
         hh.blob_offset = blob_start;
+        hh.side_off = side_off;
+        hh.wsc_off = wsc_off;
+        hh.wsc_bytes = wsc_bytes_;
         if (::pwrite(lock_fd, &hh, sizeof(hh), 0) != (ssize_t)sizeof(hh) ||
             ::fsync(lock_fd) != 0) {
             logi("[mem] weight cache: cannot write header of %s (%s) -> RAM blob",
@@ -272,10 +294,90 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     return true;
 }
 
+// Sidecar arrays (Q6_K/Q8_0 scales in ws_, IQ3 compact expert data in wsc_) are
+// written by the repack but live outside the q blob. Persist them in the cache
+// file; otherwise a reuse load skips the repack and runs with zeroed scales.
+bool Engine::wq_store_sidecars() {
+    if (!wq_file_mode_) return true;
+    auto wr = [&](uint64_t off, const void* src, uint64_t n) -> bool {
+        if (!n) return true;
+#ifdef _WIN32
+        HANDLE h = (HANDLE)wq_file_;
+        if (!h) return false;
+        LARGE_INTEGER li{};
+        li.QuadPart = (LONGLONG)off;
+        if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) return false;
+        const uint8_t* p = (const uint8_t*)src;
+        while (n) {
+            DWORD chunk = (DWORD)std::min<uint64_t>(n, 256ull << 20);
+            DWORD done = 0;
+            if (!WriteFile(h, p, chunk, &done, nullptr) || done != chunk) return false;
+            p += done;
+            n -= done;
+        }
+#else
+        const uint8_t* p = (const uint8_t*)src;
+        while (n) {
+            ssize_t w = ::pwrite(wq_lock_fd_, p, (size_t)n, (off_t)off);
+            if (w <= 0) return false;
+            p += w;
+            n -= (uint64_t)w;
+            off += (uint64_t)w;
+        }
+#endif
+        return true;
+    };
+    return wr(wq_side_off_, ws_.ptr, wq_side_bytes_) &&
+           wr(wq_wsc_off_, wsc_.ptr, wsc_bytes_);
+}
+
+void Engine::wq_load_sidecars() {
+    if (!wq_file_mode_ || !wq_cache_valid_) return;
+    auto rd = [&](uint64_t off, void* dst, uint64_t n) {
+        if (!n) return;
+#ifdef _WIN32
+        HANDLE h = (HANDLE)wq_file_;
+        if (!h) fail("weight cache: no file handle for sidecars");
+        LARGE_INTEGER li{};
+        li.QuadPart = (LONGLONG)off;
+        if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN))
+            fail("weight cache: seek failed (%s); delete the .aultrai cache",
+                 wq_cache_path_.c_str());
+        uint8_t* p = (uint8_t*)dst;
+        while (n) {
+            DWORD chunk = (DWORD)std::min<uint64_t>(n, 256ull << 20);
+            DWORD got = 0;
+            if (!ReadFile(h, p, chunk, &got, nullptr) || got != chunk)
+                fail("weight cache: sidecar read failed (%s); delete the .aultrai cache",
+                     wq_cache_path_.c_str());
+            p += got;
+            n -= got;
+        }
+#else
+        uint8_t* p = (uint8_t*)dst;
+        while (n) {
+            ssize_t g = ::pread(wq_lock_fd_, p, (size_t)n, (off_t)off);
+            if (g <= 0)
+                fail("weight cache: sidecar read failed (%s); delete the .aultrai cache",
+                     wq_cache_path_.c_str());
+            p += g;
+            n -= (uint64_t)g;
+            off += (uint64_t)g;
+        }
+#endif
+    };
+    rd(wq_side_off_, ws_.ptr, wq_side_bytes_);
+    rd(wq_wsc_off_, wsc_.ptr, wsc_bytes_);
+}
+
 // Rewrite the header with ready=1 only after every tensor has been written, so a
 // crash in the middle of a multi-GB repack can never be mistaken for a valid cache.
 void Engine::wq_commit_cache() {
     if (!wq_file_mode_ || !wq_view_) return;
+    if (!wq_store_sidecars()) {
+        logi("[mem] big-model cache: sidecar write failed; NOT setting ready=1");
+        return;
+    }
 #ifdef _WIN32
     if (!wq_file_) return;
     HANDLE h = (HANDLE)wq_file_;
@@ -1070,7 +1172,7 @@ void Engine::alloc_buffers() {
         if (nchunks > kWqChunks)
             fail("weights need %.1f GiB but the engine supports %.0f GiB (Q8_0 blob)",
                  q8_bytes / 1073741824.0, (double)kWqChunks * 2.0);
-        if (wq_open_cache(q8_bytes, s_bytes, (uint64_t)wf_floats * 4)) {
+        if (wq_open_cache(q8_bytes, s_bytes + (4ull << 20), (uint64_t)wf_floats * 4)) {
             logi("[mem] weight blob: %.2f GiB file-backed (mmap), %d window(s) of %.2f GiB",
                  q8_bytes / 1073741824.0, nchunks, chunk / 1073741824.0);
         } else {
@@ -1092,6 +1194,7 @@ void Engine::alloc_buffers() {
     ws_ = vk.alloc(s_bytes, "ws");
     if (wsc_bytes_) logi("[mem] compact expert side data: %.1f MB", wsc_bytes_ / 1048576.0);
     wsc_ = vk.alloc(std::max<uint64_t>(wsc_bytes_, 64), "wsc");
+    wq_load_sidecars();
     wf_ = vk.alloc(wf_floats * 4, "wf");
     act_ = vk.alloc((uint64_t)act_off_.total * 4, "act", true);
     if (sc_state_floats) { // shortconv state lives at the tail, past the 64 MiB zeroing
