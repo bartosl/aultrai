@@ -558,6 +558,25 @@ void VkCtx::flush(GpuBuffer& b) {
     VKCHK(vkFlushMappedMemoryRanges(dev, 1, &r));
 }
 
+// Flush only the host-written slice. The activation arena is hundreds of MB;
+// flushing the whole thing after an 8 KB embedding write dominated the
+// per-token CPU time on a cold host cache.
+void VkCtx::flush_range(GpuBuffer& b, uint64_t off, uint64_t bytes) {
+    if (b.coherent || !b.mem || bytes == 0) return;
+    uint64_t atom = (uint64_t)props.limits.nonCoherentAtomSize;
+    if (atom == 0) atom = 1;
+    uint64_t lo = off - off % atom;
+    uint64_t hi = off + bytes;
+    hi = (hi + atom - 1) / atom * atom;
+    if (hi > b.size) hi = b.size;
+    if (lo >= hi) return;
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = b.mem;
+    r.offset = lo;
+    r.size = hi - lo;
+    VKCHK(vkFlushMappedMemoryRanges(dev, 1, &r));
+}
+
 void VkCtx::invalidate(GpuBuffer& b) {
     if (b.coherent || !b.mem) return;
     VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};

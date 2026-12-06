@@ -146,9 +146,15 @@ void Engine::init(const Options& opt) {
                                      emb_map_, merr))
             fail("token_embd: host mmap failed (%s + %llu)", merr.c_str(),
                  (unsigned long long)emb_file_off_);
-        emb_host_ = emb_map_.data;
-        logi("[mem] token_embd: mapped %.0f MB from the model file (host, one row per token)",
-             (double)emb_map_.size / 1048576.0);
+        // A random 4 KiB row fault on a 12 GB mapping costs milliseconds on a cold
+        // cache. Copy the (small) table into anonymous RAM once: every later row
+        // read is a plain memory access. ~1 GB host RAM, still zero VRAM.
+        emb_ram_.resize((size_t)temb->nbytes);
+        memcpy(emb_ram_.data(), emb_map_.data, (size_t)temb->nbytes);
+        plat::unmap_file(emb_map_);
+        emb_host_ = emb_ram_.data();
+        logi("[mem] token_embd: copied %.0f MB to anonymous RAM (host, one row/token)",
+             (double)emb_ram_.size() / 1048576.0);
     }
     {
         std::vector<GpuBuffer*> bl = {&wq_, &ws_, &wf_, &act_, &aq_, &asc_, &dyn_, &kc_, &vc_};
@@ -188,6 +194,7 @@ void Engine::init(const Options& opt) {
     build_prefill_graph(false, -2);
     build_prefill_graph(true, -1);  // decode: M=1 grids, batched numerics
     build_prefill_graph(false, -1);
+    if (!caps_.inkling) build_prefill_graph(false, 32, &cmd_pre_small_); // short prompts
     }
 
     start_ram_guard();
