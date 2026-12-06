@@ -683,15 +683,18 @@ void Engine::alloc_buffers() {
         push(act_off_.SAVE, (uint64_t)M * E);
         push(act_off_.AOUT, (uint64_t)M * E);
         push(act_off_.FOUT, (uint64_t)M * E);
+        // loop-control split kernels: [2E] normalized concat + [rank] projection
+        push(act_off_.LCTRL, 2ull * (uint64_t)M * E + (uint64_t)cfg.ink.loop_gate_rank);
         if (getenv("AULTRAI_INK_LOOP_DUMP"))
             push(act_off_.LOOP_DBG, 6ull * 16ull * (uint64_t)E + 2ull * (uint64_t)E);
         logi("[act] inkling KRAW %u VRAW %u KCONV %u VCONV %u REL %u SINK %u TAU %u | "
              "NIN %u CTRL %u MIX %u MIX_CUR %u BNK %u MSGB %u MSG %u BIAS %u | "
-             "SAVE %u AOUT %u FOUT %u SC_STATE %u total %u",
+             "SAVE %u AOUT %u FOUT %u LCTRL %u SC_STATE %u total %u",
              act_off_.KRAW, act_off_.VRAW, act_off_.KCONV, act_off_.VCONV, act_off_.REL,
              act_off_.SINK, act_off_.TAU, act_off_.NIN, act_off_.CTRL, act_off_.MIX,
              act_off_.MIX_CUR, act_off_.BNK, act_off_.MSGB, act_off_.MSG, act_off_.BIAS,
-             act_off_.SAVE, act_off_.AOUT, act_off_.FOUT, act_off_.SC_STATE, act_off_.total);
+             act_off_.SAVE, act_off_.AOUT, act_off_.FOUT, act_off_.LCTRL, act_off_.SC_STATE,
+             act_off_.total);
     }
     if (getenv("AULTRAI_X_TRACE")) { // per-layer residual dump for prefill==decode checks
         // Inkling visits the 12-layer core several times: the trace needs one row
@@ -966,6 +969,51 @@ void Engine::alloc_buffers() {
              gguf.tensors.size());
     }
 
+    // Auto context (cfg.ctx <= 0): size the KV cache to the memory budget so a
+    // machine with plenty of RAM gets a usable context instead of a fixed small
+    // one. Explicit --ctx always wins. Cap 128k (server/UI limit), the model's
+    // trained length, and one Vulkan allocation per K/V buffer.
+    if (cfg.ctx <= 0) {
+        uint64_t heap = 0;
+        for (uint32_t h = 0; h < vk.memprops.memoryHeapCount; h++)
+            if (vk.memprops.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                heap = std::max(heap, (uint64_t)vk.memprops.memoryHeaps[h].size);
+        if (!heap) heap = total_phys_bytes();
+        const uint64_t kv_per_tok = kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+        const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
+        const uint64_t fixed =
+            (stream_weights_ ? (1ull << 30) : q8_bytes) + s_bytes + (uint64_t)wf_floats * 4 +
+            (uint64_t)act_off_.total * 4 +
+            (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 * hist +
+            (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1) * 4 * hist + (2ull << 30);
+        uint64_t fit = heap > fixed ? (heap - fixed) / kv_per_tok : 0;
+        fit = (fit / 1024) * 1024;
+        uint64_t cap = 131072;
+        const int64_t trained = gguf.get<int64_t>(arch_ + ".context_length", 0);
+        if (trained > 0) cap = std::min<uint64_t>(cap, (uint64_t)trained);
+        if (vk.max_alloc) cap = std::min<uint64_t>(cap, vk.max_alloc / (kv_per_tok / 2));
+        cfg.ctx = (int)std::min<uint64_t>(cap, std::max<uint64_t>(4096, fit));
+        logi("[mem] auto ctx: heap %.1f GB - fixed %.1f GB, kv %.0f B/tok -> ctx %d%s",
+             heap / 1e9, fixed / 1e9, (double)kv_per_tok, cfg.ctx,
+             cfg.ctx < 32768 ? " (low memory: below the 32k comfort minimum)" : "");
+    }
+    // Even an explicit --ctx / UI slider must respect the per-buffer Vulkan
+    // allocation limit. Inkling keeps 48 KV slots (loop visits), so its K/V grows
+    // ~6x faster per token than a dense model: a ctx that fits one model exceeds
+    // max_alloc on another and aborts the load, which looks like "the previous
+    // model was never freed". Clamp instead of dying.
+    {
+        const uint64_t kv_per_tok = kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+        if (vk.max_alloc && kv_per_tok) {
+            const uint64_t cap = (vk.max_alloc / (kv_per_tok / 2)) & ~1023ull;
+            if (cap && (uint64_t)cfg.ctx > cap) {
+                logi("[mem] ctx %d needs %.1f GiB per K/V buffer (> max alloc %.1f GiB) -> clamped to %llu",
+                     cfg.ctx, (double)cfg.ctx * (kv_per_tok / 2) / 1073741824.0,
+                     (double)vk.max_alloc / 1073741824.0, (unsigned long long)cap);
+                cfg.ctx = (int)std::max<uint64_t>(1024, cap);
+            }
+        }
+    }
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
          (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
          (double)kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2 / 1048576.0,

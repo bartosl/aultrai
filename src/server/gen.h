@@ -30,7 +30,10 @@ struct GenOut {
 
 void note_gen_stats(App& app, const GenOut& g);  // record into app.st (UI /metrics)
 
-std::string ctx_check(App& app, size_t prompt_tokens, int max_tokens);
+// max_tokens is a cap, not a reservation: clamp it to the room left in the KV
+// cache so a client asking for more than fits still gets an answer. Only a
+// prompt that alone fills the context is an error. Clamps in place.
+std::string ctx_check(App& app, size_t prompt_tokens, int& max_tokens);
 void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float temp, int top_k,
              float top_p, uint64_t seed, const std::vector<std::string>& stops,
              const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools = false,

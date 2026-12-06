@@ -36,15 +36,19 @@ bool finish_stream(httplib::DataSink& sink) {
     return true;
 }
 
-std::string ctx_check(App& app, size_t prompt_tokens, int max_tokens) {
+std::string ctx_check(App& app, size_t prompt_tokens, int& max_tokens) {
     const int ctx = app.opt.ctx;
-    if ((int)prompt_tokens + max_tokens <= ctx) return std::string();
-    char b[320];
-    snprintf(b, sizeof(b),
-             "context length exceeded: prompt %zu tokens + max_tokens %d > ctx %d. "
-             "Start the server with a bigger --ctx (e.g. --ctx 16384) or send less history.",
-             prompt_tokens, max_tokens, ctx);
-    return std::string(b);
+    const int room = ctx - (int)prompt_tokens;
+    if (room <= 0) {
+        char b[320];
+        snprintf(b, sizeof(b),
+                 "context length exceeded: prompt %zu tokens >= ctx %d. "
+                 "Start the server with a bigger --ctx (e.g. --ctx 16384) or send less history.",
+                 prompt_tokens, ctx);
+        return std::string(b);
+    }
+    if (max_tokens > room) max_tokens = room;
+    return std::string();
 }
 
 void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float temp,

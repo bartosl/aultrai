@@ -366,8 +366,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     chunk("{\"content\":\"empty prompt\"}", "stop");
                     return finish_stream(sink);
                 }
-                logi("[api] chat(stream): prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx, max_tokens);
-                if (std::string ce = ctx_check(app, ids.size(), max_tokens); !ce.empty()) {
+                int mt = max_tokens; // lambda capture is const; ctx_check clamps in place
+                logi("[api] chat(stream): prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx, mt);
+                if (std::string ce = ctx_check(app, ids.size(), mt); !ce.empty()) {
                     std::string ev = "data: {\"error\":{\"message\":" + jstr(ce) + "}}\n\n";
                     sink.write(ev.data(), ev.size());
                     const char d[] = "data: [DONE]\n\n";
@@ -376,7 +377,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 }
                 try {
                     GenOut g;
-                    bool think_done = false;
+                    // no_think prompts already contain the closed think block, so
+                    // everything the model generates now is answer, not reasoning.
+                    bool think_done = no_think;
                     std::string pend;
                     auto on_d = [&](const std::string& d) {
                         ka_stop(); // first real data: stop the keepalive pings
@@ -428,7 +431,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                         ka_stop();
                         return chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr);
                     };
-                    gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, *stops_p, on_d, g, tools_enabled, on_t,
+                    gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, tools_enabled, on_t,
                             [&sink] { return sink.is_writable(); }, on_reason);
                     note_gen_stats(app, g);  // UI context panel reads /metrics
                     logi("[gen] stream: prompt=%zu gen=%d calls=%zu finish=%s chars=%zu", ids.size(),
@@ -562,9 +565,10 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                     chunk("empty prompt", "stop");
                     return finish_stream(sink);
                 }
+                int mt = max_tokens; // lambda capture is const; ctx_check clamps in place
                 logi("[api] completions(stream): prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx,
-                     max_tokens);
-                if (std::string ce = ctx_check(app, ids.size(), max_tokens); !ce.empty()) {
+                     mt);
+                if (std::string ce = ctx_check(app, ids.size(), mt); !ce.empty()) {
                     std::string ev = "data: {\"error\":{\"message\":" + jstr(ce) + "}}\n\n";
                     sink.write(ev.data(), ev.size());
                     const char d[] = "data: [DONE]\n\n";
@@ -574,7 +578,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                 try {
                     GenOut g;
                     auto on_d = [&](const std::string& d) { return chunk(d, nullptr); };
-                    gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, *stops_p, on_d, g, false, nullptr,
+                    gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, false, nullptr,
                             [&sink] { return sink.is_writable(); });
                     note_gen_stats(app, g);  // /v1 must update /metrics too
                     chunk("", g.hit_limit ? "length" : "stop");

@@ -458,6 +458,11 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
 .msg-attach img{max-width:200px;max-height:200px;border-radius:10px;border:1px solid rgba(255,255,255,.22);display:block}
 .msg-attach .file{font-size:11.5px;padding:2px 8px;border-radius:8px;background:rgba(255,255,255,.16)}
 
+/* context slider (Models modal) */
+input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
+.ctx-row { align-items: center; }
+.ctx-note { max-width: 240px; }
+
 </style>
 </head>
 <body class="dark">
@@ -524,11 +529,11 @@ body.dark .chat-error{background:#2a1618;border-color:#5a2a2e;color:#ffb3b3}
     <footer class="composer">
       <div class="ctxbar" id="ctxBar">
         <span class="ctxmsg">Kontext sa blíži k limitu — čo ďalej?</span>
-        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
+)HTML"
+R"HTML(        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
         <button class="chip" id="ctxCompact">Kompaktovať kontext</button>
       </div>
-)HTML"
-R"HTML(      <div class="attach-preview" id="attachPreview"></div>
+      <div class="attach-preview" id="attachPreview"></div>
       <div class="load-strip" id="loadStrip" hidden aria-live="polite">
         <span class="ls-spinner" aria-hidden="true"></span>
         <div class="ls-body">
@@ -617,6 +622,14 @@ R"HTML(      <div class="attach-preview" id="attachPreview"></div>
       <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
 
+    <div class="models-dir-row ctx-row">
+      <label class="field grow">
+        <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
+        <input id="ctxSlider" type="range" min="4096" max="131072" step="4096" value="16384">
+      </label>
+      <span class="muted-note ctx-note" data-i18n="ctxNote">Changing reloads the model with a new KV cache.</span>
+    </div>
+
     <div class="loader" id="loader" hidden>
       <div class="loader-head">
         <span class="loader-title" id="loaderTitle">Loading model…</span>
@@ -703,8 +716,8 @@ R"HTML(      <div class="attach-preview" id="attachPreview"></div>
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
       : 'http://127.0.0.1:8080',
-    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120,
-    nothink: false, raw: false, lang: 'en', anim: true, theme: 'dark',
+    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -741,13 +754,16 @@ R"HTML(      <div class="attach-preview" id="attachPreview"></div>
       connectTitle: 'Use it from your editor',
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
+      ctxNote: 'Changing reloads the model with a new KV cache.',
       copy: 'Copy', copied: 'Copied',
       apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-compatible',
       snippetCurl: 'cURL / OpenAI SDK',
-      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
+)HTML"
+R"HTML(      phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
       phaseGraphs: 'Building Vulkan graphs...', phaseWarm: 'Warming up...', phaseAlmost: 'Almost there...',
+      seconds: 's',
       loadingBanner: 'Loading'
     },
     sk: {
@@ -755,8 +771,7 @@ R"HTML(      <div class="attach-preview" id="attachPreview"></div>
       send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
-)HTML"
-R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
+      api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
@@ -782,6 +797,7 @@ R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset:
       connectTitle: 'Použitie z editora',
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
+      ctxNote: 'Zmena znovu načíta model s novou KV cache.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -789,6 +805,7 @@ R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset:
       snippetCurl: 'cURL / OpenAI SDK',
       phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
       phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
+      seconds: 's',
       loadingBanner: 'Načítavam'
     }
   };
@@ -818,10 +835,13 @@ R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset:
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
   // budget (512 cut long answers mid-sentence; 8k wasted KV on typical chats).
-  const SET_VER = 6;
+  // v7 defaults to direct answers: on a local iGPU a thinking pass can take
+  // minutes before the first visible word; reasoning stays opt-in in settings.
+  // v8: 16k default context, adjustable with the slider in the Models modal.
+  const SET_VER = 8;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, maxtok: 5120, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -845,7 +865,7 @@ R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset:
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
-  let ctxLimit = 8192, modelId = '', modelPath = '';
+  let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
@@ -989,7 +1009,8 @@ R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset:
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
     turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
-    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
+)HTML"
+R"HTML(    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
@@ -1007,8 +1028,7 @@ R"HTML(      api: 'API server', model: 'model', load: 'Načítať model', reset:
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-)HTML"
-R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div><a class="empty-brand" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -1102,6 +1122,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     modelId = j.model || modelId;
     modelPath = j.model_path || modelPath;
     if (j.ctx) ctxLimit = j.ctx;
+    syncCtxSlider(j.ctx || settings.ctx);
     if (j.models_dir) modelsDir = j.models_dir;
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
@@ -1260,13 +1281,14 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     try {
       const r = await fetch(settings.api + '/api/load', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
+        body: JSON.stringify({ model: path, ctx: wantCtx || settings.ctx || 16384 })
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {
         setLoading(false);
         toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
-        await loadModels();
+)HTML"
+R"HTML(        await loadModels();
         return false;
       }
       for (;;) {
@@ -1287,8 +1309,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
           if ($('#modelsModal').classList.contains('open')) await fetchModels(modelsDir);
           return !failed;
         }
-)HTML"
-R"HTML(      }
+      }
     } catch (e) {
       setLoading(false);
       toast(L().loadFailed + ' ' + e.message, true);
@@ -1390,7 +1411,7 @@ R"HTML(      }
       'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
       '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
       '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
-      '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 8192);
+      '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 32768);
     if ($('#snipCline')) $('#snipCline').textContent =
       'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
     if ($('#snipCurl')) $('#snipCurl').textContent =
@@ -1407,6 +1428,7 @@ R"HTML(      }
     if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
+    syncCtxSlider(ctxLimit || settings.ctx);
   }
 
 
@@ -1512,6 +1534,7 @@ R"HTML(      }
     btn.disabled = false;
     btn.textContent = label;
     if (ok) {
+      settings.ctx = next; saveSettings(); syncCtxSlider(next);
       showCtxBar(false);
       toast(L().modelReady);
     }
@@ -1539,7 +1562,8 @@ R"HTML(      }
       const sum = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (sum) {
         c.msgs = [
-          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
+)HTML"
+R"HTML(          { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
           { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
         saveChats(); renderList(); renderChat();
@@ -1553,14 +1577,36 @@ R"HTML(      }
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
 
+  // Context slider (Models modal): picking a value reloads the model with that
+  // KV size; the choice is persisted so restarts keep it.
+  const ctxSlider = $('#ctxSlider');
+  const ctxK = (v) => (v / 1024) + 'k';
+  function syncCtxSlider(v) {
+    if (!ctxSlider) return;
+    if (document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
+    const lab = $('#ctxSliderVal');
+    if (lab) lab.textContent = ctxK(+ctxSlider.value);
+  }
+  if (ctxSlider) {
+    ctxSlider.addEventListener('input', () => {
+      const lab = $('#ctxSliderVal');
+      if (lab) lab.textContent = ctxK(+ctxSlider.value);
+    });
+    ctxSlider.addEventListener('change', async () => {
+      const v = +ctxSlider.value;
+      settings.ctx = v; saveSettings();
+      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
+      if (path && !loading) await startLoad(path, v);
+    });
+  }
+
   /* ---------------------------------------------------------------- send */
   function history(c, skip) {
     const sys = {
       role: 'system',
       content: settings.lang === 'sk'
         ? 'Odpovedaj v slovenčine, ak používateľ píše po slovensky. Buď stručný a konkrétny.'
-)HTML"
-R"HTML(        : 'Answer in English unless the user writes in another language. Be concise and concrete.'
+        : 'Answer in English unless the user writes in another language. Be concise and concrete.'
     };
     const out = settings.raw ? [] : [sys];
     for (const m of c.msgs) {
@@ -1684,6 +1730,9 @@ R"HTML(        : 'Answer in English unless the user writes in another language. 
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
+          // server-side stream errors (e.g. context overflow) arrive without
+          // choices; surface them instead of silently ending with an empty bubble
+          if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
           if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }
@@ -1754,7 +1803,8 @@ R"HTML(        : 'Answer in English unless the user writes in another language. 
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '';
     for (;;) {
-      const { value, done } = await reader.read();
+)HTML"
+R"HTML(      const { value, done } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
       let i;
@@ -1798,8 +1848,7 @@ R"HTML(        : 'Answer in English unless the user writes in another language. 
     for (const a of attached) atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null });
     $('#input').value = '';
     autoGrow();
-)HTML"
-R"HTML(    for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
+    for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
     attached = [];
     renderAttach();
 
@@ -2053,7 +2102,8 @@ R"HTML(    for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
     const init = () => {
       ps = Array.from({ length: 60 }, () => ({
         x: Math.random() * W, y: Math.random() * H,
-        r: 2.0 + Math.random() * 6.5,
+)HTML"
+R"HTML(        r: 2.0 + Math.random() * 6.5,
         vx: (Math.random() - .5) * .14, vy: .05 + Math.random() * .18,
         a: .10 + Math.random() * .22,
         h: Math.random() < .70 ? 212 : (Math.random() < .65 ? 190 : 36)

@@ -1036,23 +1036,15 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
         return chat_prompt_qwen35moe(msgs, add_generation_prompt, enable_thinking, system_block);
     std::string out;
     size_t start = 0;
-    // Qwen3.5/3.8 default (thinking) template injects the reasoning-effort system prompt.
-    static const char* kReasoning =
-        "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, "
-        "consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.";
+    // NOTE: the GGUF chat template has no reasoning-effort block. Injecting an
+    // "xhigh" system prompt here made small models deliberate for thousands of
+    // tokens on trivial questions (minutes of visible "thinking" before any
+    // answer), so the system message is passed through unchanged.
     if (!system_block.empty()) {
         // Fully rendered system message (used when the client sends tools, whose
         // rendering depends on the model family).
         out += system_block;
         if (!msgs.empty() && msgs[0].role == "system") start = 1;
-    } else if (enable_thinking && qwen35_template) {
-        out += "<|im_start|>system\n";
-        out += kReasoning;
-        if (!msgs.empty() && msgs[0].role == "system") {
-            out += "\n\n" + msgs[0].content;
-            start = 1;
-        }
-        out += "<|im_end|>\n";
     } else if (!msgs.empty() && msgs[0].role == "system") {
         out += "<|im_start|>system\n" + msgs[0].content + "<|im_end|>\n";
         start = 1;

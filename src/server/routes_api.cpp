@@ -102,15 +102,17 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                         sse(sink, "error", "{\"error\":\"empty prompt\"}");
                         return finish_stream(sink);
                     }
-                    if ((int)ids.size() + req_ptr->n_predict > app.opt.ctx) {
+                    const int room = app.opt.ctx - (int)ids.size();
+                    if (room <= 0) {
                         char b[360];
                         snprintf(b, sizeof(b),
-                                 "{\"error\":\"context length exceeded: prompt %zu tokens + n_predict %d > ctx %d. "
+                                 "{\"error\":\"context length exceeded: prompt %zu tokens >= ctx %d. "
                                  "Start the server with a bigger --ctx (e.g. --ctx 16384) or clear the chat.\"}",
-                                 ids.size(), req_ptr->n_predict, app.opt.ctx);
+                                 ids.size(), app.opt.ctx);
                         sse(sink, "error", b);
                         return finish_stream(sink);
                     }
+                    if (req_ptr->n_predict > room) req_ptr->n_predict = room;
                     logi("[api] chat(inkling): prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx,
                          req_ptr->n_predict);
                     sse(sink, "meta",
@@ -148,15 +150,17 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 }
                 // same guard as /v1: a prompt + n_predict that does not fit the KV
                 // cache would run off its end and hang/crash the server
-                if ((int)ids.size() + req_ptr->n_predict > app.opt.ctx) {
+                const int room = app.opt.ctx - (int)ids.size();
+                if (room <= 0) {
                     char b[360];
                     snprintf(b, sizeof(b),
-                             "{\"error\":\"context length exceeded: prompt %zu tokens + n_predict %d > ctx %d. "
+                             "{\"error\":\"context length exceeded: prompt %zu tokens >= ctx %d. "
                              "Start the server with a bigger --ctx (e.g. --ctx 16384) or clear the chat.\"}",
-                             ids.size(), req_ptr->n_predict, app.opt.ctx);
+                             ids.size(), app.opt.ctx);
                     sse(sink, "error", b);
                     return finish_stream(sink);
                 }
+                if (req_ptr->n_predict > room) req_ptr->n_predict = room;
                 logi("[api] chat: prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx, req_ptr->n_predict);
                 sse(sink, "meta",
                     "{\"prompt_tokens\":" + std::to_string(ids.size()) + ",\"model\":" +
@@ -164,7 +168,9 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
 
                 std::vector<int32_t> out_ids;
                 std::string all, pend;
-                bool think_done = false;
+                // no_think prompts already contain the closed think block: the
+                // generated text is answer, not reasoning.
+                bool think_done = req_ptr->no_think;
                 bool aborted = false;
                 auto emit_ev = [&](bool think, const std::string& s) {
                     std::string c = utf8_clean(s);

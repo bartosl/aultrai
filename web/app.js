@@ -10,8 +10,8 @@
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
       : 'http://127.0.0.1:8080',
-    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120,
-    nothink: false, raw: false, lang: 'en', anim: true, theme: 'dark',
+    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -48,6 +48,7 @@
       connectTitle: 'Use it from your editor',
       connectNote: 'OpenAI-compatible API. No API key required. From another device use this PC LAN IP instead of 127.0.0.1.',
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
+      ctxNote: 'Changing reloads the model with a new KV cache.',
       copy: 'Copy', copied: 'Copied',
       apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -55,6 +56,7 @@
       snippetCurl: 'cURL / OpenAI SDK',
       phaseRead: 'Reading the GGUF header...', phaseWeights: 'Repacking weights to GPU layouts...',
       phaseGraphs: 'Building Vulkan graphs...', phaseWarm: 'Warming up...', phaseAlmost: 'Almost there...',
+      seconds: 's',
       loadingBanner: 'Loading'
     },
     sk: {
@@ -88,6 +90,7 @@
       connectTitle: 'Použitie z editora',
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
+      ctxNote: 'Zmena znovu načíta model s novou KV cache.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -95,6 +98,7 @@
       snippetCurl: 'cURL / OpenAI SDK',
       phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
       phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
+      seconds: 's',
       loadingBanner: 'Načítavam'
     }
   };
@@ -124,10 +128,13 @@
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
   // budget (512 cut long answers mid-sentence; 8k wasted KV on typical chats).
-  const SET_VER = 6;
+  // v7 defaults to direct answers: on a local iGPU a thinking pass can take
+  // minutes before the first visible word; reasoning stays opt-in in settings.
+  // v8: 16k default context, adjustable with the slider in the Models modal.
+  const SET_VER = 8;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, maxtok: 5120, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -151,7 +158,7 @@
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
-  let ctxLimit = 8192, modelId = '', modelPath = '';
+  let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let models = [], modelsDir = '', selectedPath = '';
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
@@ -407,6 +414,7 @@
     modelId = j.model || modelId;
     modelPath = j.model_path || modelPath;
     if (j.ctx) ctxLimit = j.ctx;
+    syncCtxSlider(j.ctx || settings.ctx);
     if (j.models_dir) modelsDir = j.models_dir;
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
@@ -565,7 +573,7 @@
     try {
       const r = await fetch(settings.api + '/api/load', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: path, ctx: wantCtx || ctxLimit })
+        body: JSON.stringify({ model: path, ctx: wantCtx || settings.ctx || 16384 })
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {
@@ -694,7 +702,7 @@
       'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
       '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
       '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
-      '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 8192);
+      '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 32768);
     if ($('#snipCline')) $('#snipCline').textContent =
       'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
     if ($('#snipCurl')) $('#snipCurl').textContent =
@@ -711,6 +719,7 @@
     if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
+    syncCtxSlider(ctxLimit || settings.ctx);
   }
 
 
@@ -816,6 +825,7 @@
     btn.disabled = false;
     btn.textContent = label;
     if (ok) {
+      settings.ctx = next; saveSettings(); syncCtxSlider(next);
       showCtxBar(false);
       toast(L().modelReady);
     }
@@ -856,6 +866,29 @@
   }
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
+
+  // Context slider (Models modal): picking a value reloads the model with that
+  // KV size; the choice is persisted so restarts keep it.
+  const ctxSlider = $('#ctxSlider');
+  const ctxK = (v) => (v / 1024) + 'k';
+  function syncCtxSlider(v) {
+    if (!ctxSlider) return;
+    if (document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
+    const lab = $('#ctxSliderVal');
+    if (lab) lab.textContent = ctxK(+ctxSlider.value);
+  }
+  if (ctxSlider) {
+    ctxSlider.addEventListener('input', () => {
+      const lab = $('#ctxSliderVal');
+      if (lab) lab.textContent = ctxK(+ctxSlider.value);
+    });
+    ctxSlider.addEventListener('change', async () => {
+      const v = +ctxSlider.value;
+      settings.ctx = v; saveSettings();
+      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
+      if (path && !loading) await startLoad(path, v);
+    });
+  }
 
   /* ---------------------------------------------------------------- send */
   function history(c, skip) {
@@ -987,6 +1020,9 @@
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
+          // server-side stream errors (e.g. context overflow) arrive without
+          // choices; surface them instead of silently ending with an empty bubble
+          if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
           if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }

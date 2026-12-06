@@ -29,7 +29,7 @@ int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
     std::string cmd, text, lz4_path, lz4_raw;
-    int n_predict = 64, top_k = 40, ctx = 4096, runs = 3, n_layers = 0;
+    int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
     int pp_tokens = 512;
     int port = 8080;

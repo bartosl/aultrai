@@ -72,6 +72,7 @@ struct App {
                     return;
                 }
                 if (want_ctx >= 1024 && want_ctx <= 131072) opt.ctx = want_ctx;
+                else if (want_ctx == 0) opt.ctx = 0; // re-run auto sizing for the new model
                 ok = load(path, &err);
             }
             {
@@ -138,6 +139,7 @@ struct App {
             if (err) *err = ex.what();
             return false;
         }
+        opt.ctx = e->cfg.ctx; // publish the auto-resolved context to routes/UI
         engine = std::move(e);
         model_path = path;
         model_name = fs::path(path).filename().string();
