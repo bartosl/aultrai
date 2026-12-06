@@ -641,7 +641,7 @@ R"HTML(      <button id="menu" class="icon-btn" title="Konverzácie">☰</button
     <div class="models-dir-row ctx-row">
       <label class="field grow">
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
-        <input id="ctxSlider" type="range" min="4096" max="131072" step="4096" value="16384">
+        <input id="ctxSlider" type="range" min="4096" max="1048576" step="4096" value="16384">
       </label>
       <button class="ghost ctx-apply" id="ctxApply" data-i18n="apply" hidden>Apply</button>
       <span class="muted-note ctx-note" data-i18n="ctxNote">Move the slider, then Apply to reload with the new KV cache.</span>
@@ -1585,7 +1585,7 @@ R"HTML(    const files = [...e.clipboardData.items].filter(it => it.kind === 'fi
 
   async function growCtx() {
     if (loading) return;
-    const next = Math.min(131072, Math.max(16384, ctxLimit * 2));
+    const next = Math.min(1048576, Math.max(16384, ctxLimit * 2));
     const btn = $('#ctxGrow');
     const label = btn.textContent;
     btn.disabled = true;
@@ -1641,7 +1641,7 @@ R"HTML(    const files = [...e.clipboardData.items].filter(it => it.kind === 'fi
   // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
-  const ctxK = (v) => (v / 1024) + 'k';
+  const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
   let ctxPending = false;
   function updateCtxApply() {
     if (!ctxApply || !ctxSlider) return;

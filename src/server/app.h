@@ -62,7 +62,7 @@ struct App {
             load_path = path;
             load_error.clear();
             load_started = now_ms();
-            load_ctx = (want_ctx >= 1024 && want_ctx <= 131072) ? want_ctx : opt.ctx;
+            load_ctx = (want_ctx >= 1024 && want_ctx <= 1048576) ? want_ctx : opt.ctx;
             load_weights_ram = want_ram < 0 ? opt.weights_ram_pct : std::max(0, std::min(100, want_ram));
             load_state.store(1); // publish state together with the fields
         }
@@ -77,7 +77,7 @@ struct App {
                     load_state.store(0);
                     return;
                 }
-                if (want_ctx >= 1024 && want_ctx <= 131072) opt.ctx = want_ctx;
+                if (want_ctx >= 1024 && want_ctx <= 1048576) opt.ctx = want_ctx;
                 else if (want_ctx == 0) opt.ctx = 0; // re-run auto sizing for the new model
                 if (want_ram >= 0) opt.weights_ram_pct = std::max(0, std::min(100, want_ram));
                 ok = load(path, &err);
