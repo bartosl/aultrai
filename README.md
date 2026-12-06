@@ -19,8 +19,9 @@ split between GPU and CPU, and the whole runtime is **one native executable**
 with no Python, no framework and no external inference library.
 
 **Scope:** **AMD GPUs** on Windows 10/11 x64 and Linux (Ubuntu/Xubuntu 24.04+,
-Vulkan 1.4 with Mesa RADV), plus **macOS via MoltenVK** (planned). **NVIDIA and
-Intel are not supported.** The runtime and its kernels are tuned for AMD
+Vulkan 1.4 with Mesa RADV) are the current implementation target. **macOS via
+MoltenVK is a possible later port**, not part of the current work. **NVIDIA and
+Intel are not a target.** The runtime and its kernels are tuned for AMD
 hardware; a ROCm/HIP backend for AMD Instinct / Ryzen AI is next on the roadmap.
 
 **New:** native Inkling 2 Mini (`inkling2_loop`), Qwen3.8-Flash-Next and
@@ -375,7 +376,7 @@ portable tarball).
 3. More architectures and quantization formats.
 4. Device-local memory for discrete AMD GPUs and larger APUs (Strix Point /
    Strix Halo), so weights and KV stay in VRAM instead of the host heap.
-5. macOS / MoltenVK builds (needs the wave32-generic kernel mappings).
+5. macOS / MoltenVK (later; needs the wave32-generic kernel mappings).
 
 
 ## Disclaimer
