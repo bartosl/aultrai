@@ -16,6 +16,8 @@ namespace aul {
 namespace fs = std::filesystem;
 
 extern std::atomic<bool> g_stop;
+extern std::atomic<uint64_t> g_gen_epoch;
+extern std::atomic<uint64_t> g_gen_stop;
 
 struct App {
     std::timed_mutex eng; // serializes generation and model (re)loads; requests queue instead of 429

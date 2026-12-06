@@ -220,17 +220,17 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     if (!aborted) flush_pend(false);
                 };
 
+                const uint64_t my_epoch = g_gen_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
                 auto stop = [&]() {
                     // A client that hangs up (Stop button, closed window) does not
                     // make sink.write() fail for a long time: the tiny SSE chunks
                     // just sit in the socket buffer and generation would keep the
                     // engine busy for the whole answer. is_writable() polls the
                     // socket and reports the half-closed peer immediately.
-                    if (g_stop.load()) aborted = true;
+                    if (g_gen_stop.load(std::memory_order_relaxed) >= my_epoch) aborted = true;
                     if (!aborted && !sink.is_writable()) aborted = true;
                     return aborted;
                 };
-                g_stop = false;
                 e.generate(ids, req_ptr->n_predict, req_ptr->temp, req_ptr->top_k, req_ptr->top_p, 1234,
                            on_token, stop);
                 if (!aborted) flush_pend(true);
