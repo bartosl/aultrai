@@ -185,7 +185,7 @@ void Engine::repack_weights() {
                          ((const uint8_t*)ws)[2], ((const uint8_t*)ws)[3], ((const uint8_t*)ws)[4],
                          ((const uint8_t*)ws)[5], ((const uint8_t*)ws)[6], ((const uint8_t*)ws)[7]);
                 }
-                                if (r >= 1 && brows >= dt) {
+                                if (!wq_cache_valid_ && r >= 1 && brows >= dt) {
                     permute_q8_rows(L.al_q, L.al_s, bcols, brows, [&](uint32_t d) -> uint32_t {
                         if (d < dt) { // alpha[v]
                             return (d / r) * 2u * r + r + (d % r);
@@ -193,7 +193,7 @@ void Engine::repack_weights() {
                         const uint32_t v = d - dt; // beta[v]
                         return (v / r) * 2u * r + (v % r);
                     });
-                } else {
+                } else if (!wq_cache_valid_) {
                     logi("[model] ssm_ba: unexpected shape (%u x %u), no permutation", bcols, brows);
                 }
                 if (i == 0 && getenv("AULTRAI_DEBUG_SMBA")) {
