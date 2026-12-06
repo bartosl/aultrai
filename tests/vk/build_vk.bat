@@ -27,8 +27,8 @@ cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /EHsc /W3 /DNDEBUG /D_CRT_SECURE_NO_WARNI
   /I"%ROOT%\src" /I"%ROOT%\third_party" /I"%VSDK%\Include" /I"%BUILD%" ^
   /Fo"%BUILD%\vk\\" ^
   "%ROOT%\tests\vk\vk_main.cpp" "%ROOT%\tests\vk\vk_harness.cpp" !CASES! ^
-  "%ROOT%\src\vk\vk_ctx.cpp" "%ROOT%\src\model\quant.cpp" "%ROOT%\src\gguf.cpp" ^
-  /link /LIBPATH:"%VSDK%\Lib" vulkan-1.lib psapi.lib /OUT:"%BUILD%\vk\vk_main.exe" >"%BUILD%\vk\build.log" 2>&1
+  "%ROOT%\src\vk\vk_ctx.cpp" "%ROOT%\src\model\quant.cpp" "%ROOT%\src\gguf.cpp" "%ROOT%\src\platform_win.cpp" ^
+  /link /LIBPATH:"%VSDK%\Lib" vulkan-1.lib psapi.lib winhttp.lib shell32.lib user32.lib comdlg32.lib ole32.lib uuid.lib /OUT:"%BUILD%\vk\vk_main.exe" >"%BUILD%\vk\build.log" 2>&1
 if errorlevel 1 (
   echo [vk] BUILD FAILED:
   findstr /C:"error" "%BUILD%\vk\build.log"
