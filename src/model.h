@@ -50,11 +50,11 @@ public:
         std::string ple_path;
         // MTP (nextn) speculative decoding, llama.cpp style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
-        // Default OFF on purpose: measured on the 780M it is currently a large
-        // regression (decode 3.6 t/s vs 20.0 t/s with --no-mtp; greedy acceptance only
-        // 14.6% while mtptest says the drafter proposes the right token ~rank 1). So
-        // the bug is in spec_round's verify pass cost, not in the drafter. Keep --mtp
-        // for experiments; a switch that makes it 5x slower must not ship as default.
+        // Greedy output is token-for-token identical to the non-MTP path (verified
+        // 96 tokens at n=1 and n=2). On qwen4exp/780M it is a win only when the PLE
+        // table lives in host RAM (the default): 27.0 t/s at mtp_n=1 and 23.4 at 2
+        // vs 20.0 without. With AULTRAI_PLE_MMAP=1 the per-token page faults eat the
+        // gain, so it stays opt-in; other architectures still see extra draft cost.
         bool mtp = false;
         int mtp_n = 1;          // draft tokens per round (1..kMaxDraft)
         // Janas-style big-model mode: keep the packed weights on disk (mmap'd
@@ -282,6 +282,7 @@ private:
     // Inkling-2 loader (model/repack_inkling.cpp): manifest + gate_up split + wf tables.
     void repack_inkling();
     void build_mtp_graph(bool with_head);
+    void build_qwen4_mtp_graph(bool with_head);
     VkCommandBuffer cmd_mtp_ = VK_NULL_HANDLE;
     // Draft-only variant: the same MTP layer without the lm_head GEMV. mtp_ingest()
     // uses it because priming the draft's KV needs no logits - without this, every
@@ -522,6 +523,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint64_t eh_q = 0, eh_s = 0;    // nextn.eh_proj [2E -> E]
         uint8_t fmt_eh = 0;
         uint32_t mtp_enorm = 0, mtp_hnorm = 0, mtp_head_norm = 0; // wf offsets
+        // qwen4exp MTP draft head: hc_head_down (hc*E -> rank) / up (rank -> hc*E)
+        uint64_t mh_dn_q = 0, mh_dn_s = 0, mh_up_q = 0, mh_up_s = 0;
+        uint8_t fmt_mh_dn = 0, fmt_mh_up = 0;
         // Inkling-2 (design §6.3; everything below is a wf float offset unless noted)
         uint32_t attn_q_inp_norm = 0, attn_k_inp_norm = 0, attn_v_inp_norm = 0; // full-attn only
         uint32_t attn_rel = 0, attn_rel_bias = 0, attn_rel_clip = 0, attn_q_clip = 0;
@@ -591,6 +595,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint64_t ple_row_bytes_ = 0, ple_rows_ = 0;
     uint32_t ple_type_ = 0;
     std::vector<int32_t> ple_tok_;
+    std::vector<float> ple_hist_bak_; // spec rollback: PLE conv history snapshot
     GpuBuffer ple_hist_; // [ple_conv-1 * ple_ngram, hc*E] per sequence
     uint32_t invfreq_off_ = 0;
     uint32_t test_wf_off_ = 0;

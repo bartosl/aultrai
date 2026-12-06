@@ -827,12 +827,15 @@ void Engine::alloc_buffers() {
          act_off_.RES, act_off_.SQKV, act_off_.SGATE, act_off_.SAB, act_off_.SCONV, act_off_.SOUT,
          act_off_.MOE_LOG, act_off_.MOE_GU, act_off_.MOE_UP, act_off_.total);
     if (has_mtp_) {
+        const bool q4 = caps_.qwen4;
+        const uint32_t mtp_in = q4 ? 8u * (uint32_t)E : 2u * (uint32_t)E;
+        const uint32_t mtp_h = q4 ? 4u * (uint32_t)E : (uint32_t)E;
         act_off_.MTP_IN = act_off_.total;
-        act_off_.MTP_EMB = act_off_.MTP_IN + 2u * (uint32_t)E;
+        act_off_.MTP_EMB = act_off_.MTP_IN + mtp_in;
         act_off_.MTP_H = act_off_.MTP_EMB + (uint32_t)E;
-        act_off_.MTP_X = act_off_.MTP_H + (uint32_t)E;
-        act_off_.MTP_HB = act_off_.MTP_X + (uint32_t)E;
-        act_off_.MTP_LOGITS = act_off_.MTP_HB + (uint32_t)kPrefillMax * (uint32_t)E;
+        act_off_.MTP_X = act_off_.MTP_H + mtp_h;
+        act_off_.MTP_HB = act_off_.MTP_X + mtp_h;
+        act_off_.MTP_LOGITS = act_off_.MTP_HB + (uint32_t)kPrefillMax * mtp_h;
         act_off_.SPEC_LOGITS = act_off_.MTP_LOGITS + (uint32_t)cfg.n_vocab + 8;
         // one row of target logits per verified token (pending + drafts)
         act_off_.total = act_off_.SPEC_LOGITS + (uint32_t)spec_vm_ * (uint32_t)cfg.n_vocab;
@@ -997,6 +1000,36 @@ void Engine::alloc_buffers() {
         }
         if (has_mtp_) {
             std::string p = "blk." + std::to_string(cfg.n_layers) + ".";
+            if (caps_.qwen4) {
+                // qwen4exp MTP: a full HC decoder layer + the nextn HC head.
+                add(p + "attn_q.weight", fq8(p + "attn_q.weight"));
+                add(p + "attn_k.weight", fq8(p + "attn_k.weight"));
+                add(p + "attn_v.weight", true); // repack forces Q8 for MoE archs
+                add(p + "attn_output.weight", force_wo_q8(p));
+                if (cfg.n_expert) {
+                    add(p + "ffn_gate_inp.weight", true);
+                    add(p + "ffn_gate_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                    add(p + "ffn_up_exps.weight", false, (uint32_t)cfg.n_expert, true);
+                    add(p + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
+                    if (cfg.n_expert_shared) {
+                        add(p + "ffn_gate_inp_shexp.weight", true);
+                        add(p + "ffn_gate_shexp.weight", fq8(p + "ffn_gate_shexp.weight"));
+                        add(p + "ffn_up_shexp.weight", fq8(p + "ffn_up_shexp.weight"));
+                        add(p + "ffn_down_shexp.weight", fq8(p + "ffn_down_shexp.weight"));
+                    }
+                } else {
+                    add(p + "ffn_gate.weight", false);
+                    add(p + "ffn_up.weight", false);
+                    add(p + "ffn_down.weight", false);
+                }
+                add(p + "hc_attn_up.weight", false);
+                add(p + "hc_attn_down_inject.weight", false);
+                add(p + "hc_ffn_up.weight", false);
+                add(p + "hc_ffn_down_inject.weight", false);
+                add(p + "nextn.eh_proj.weight", false);
+                add(p + "nextn.hc_head_down.weight", false);
+                add(p + "nextn.hc_head_up.weight", false);
+            } else {
             add(p + "attn_q.weight", true);
             add(p + "attn_k.weight", true);
             add(p + "attn_v.weight", true);
@@ -1020,6 +1053,7 @@ void Engine::alloc_buffers() {
                 add(p + "ffn_down.weight", true);
             }
             add(p + "nextn.eh_proj.weight", true);
+            }
         }
         add("output.weight", getenv("AULTRAI_HEAD_Q8") != nullptr); // native when we have a kernel (raw copy, no requant)
         if (caps_.qwen4) {
@@ -1058,7 +1092,9 @@ void Engine::alloc_buffers() {
         }
         const uint64_t out_norm_off = wf_floats;
         wf_floats += caps_.qwen4 ? (uint64_t)E * (uint64_t)cfg.hc_count : (uint64_t)E;
-        if (has_mtp_) wf_floats += 5ull * (uint64_t)E + 2ull * (uint64_t)HD; // enorm/hnorm/head_norm + attn_norm/ffn_norm + q/k norms
+        if (has_mtp_) wf_floats += caps_.qwen4
+                                     ? 17ull * (uint64_t)E + 2ull * (uint64_t)HD // enorm/hnorm/head/hc norms + q/k
+                                     : 5ull * (uint64_t)E + 2ull * (uint64_t)HD; // enorm/hnorm/head_norm + attn_norm/ffn_norm + q/k norms
         test_wf_off_ = (uint32_t)wf_floats;
         wf_floats += 256; // scratch for self-tests (rope tables)
         invfreq_off_ = 0;

@@ -87,6 +87,7 @@ struct VkCtx {
     void flush(GpuBuffer& b);
     void flush_range(GpuBuffer& b, uint64_t off, uint64_t bytes);
     void invalidate(GpuBuffer& b);
+    void invalidate_range(GpuBuffer& b, uint64_t off, uint64_t bytes);
 
     void load_pipeline_cache(const char* path);
     void save_pipeline_cache(const char* path);

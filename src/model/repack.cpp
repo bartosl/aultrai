@@ -356,6 +356,64 @@ void Engine::repack_weights() {
         L.is_conv = false;
         L.is_moe = cfg.n_expert != 0;
         L.kv_slot = kv_idx++;
+        if (caps_.qwen4) {
+            // qwen4exp MTP: full HC decoder layer + nextn HC head.
+            append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, fq8(p + "attn_q.weight"));
+            append_q8(p + "attn_k.weight", L.k_q, L.k_s, &L.fmt_k, fq8(p + "attn_k.weight"));
+            append_q8(p + "attn_v.weight", L.v_q, L.v_s, &L.fmt_v, true);
+            append_q8(p + "attn_output.weight", L.wo_q, L.wo_s, &L.fmt_wo,
+                      fq8(p + "attn_output.weight"));
+            copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
+            copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
+            copy_float(p + "hc_attn_norm.weight", L.hca_norm, E * cfg.hc_count);
+            copy_float(p + "hc_ffn_norm.weight", L.hcf_norm, E * cfg.hc_count);
+            append_q8(p + "hc_attn_up.weight", L.hca_up_q, L.hca_up_s, &L.fmt_hca_up);
+            append_q8(p + "hc_attn_down_inject.weight", L.hca_dn_q, L.hca_dn_s, &L.fmt_hca_dn);
+            append_q8(p + "hc_ffn_up.weight", L.hcf_up_q, L.hcf_up_s, &L.fmt_hcf_up);
+            append_q8(p + "hc_ffn_down_inject.weight", L.hcf_dn_q, L.hcf_dn_s, &L.fmt_hcf_dn);
+            if (cfg.n_expert) {
+                append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
+                append_q8(p + "ffn_gate_exps.weight", L.ge_q, L.ge_s, &L.fmt_ge, false,
+                          (uint32_t)cfg.n_expert, true);
+                append_q8(p + "ffn_up_exps.weight", L.ue_q, L.ue_s, &L.fmt_ue, false,
+                          (uint32_t)cfg.n_expert, true);
+                append_q8(p + "ffn_down_exps.weight", L.de_q, L.de_s, &L.fmt_de, dnq8,
+                          (uint32_t)cfg.n_expert, true);
+                if (cfg.n_expert_shared) {
+                    append_q8(p + "ffn_gate_inp_shexp.weight", L.shg_q, L.shg_s, &L.fmt_shg, true);
+                    append_q8(p + "ffn_gate_shexp.weight", L.she_q, L.she_s, &L.fmt_she,
+                              fq8(p + "ffn_gate_shexp.weight"));
+                    append_q8(p + "ffn_up_shexp.weight", L.shu_q, L.shu_s, &L.fmt_shu,
+                              fq8(p + "ffn_up_shexp.weight"));
+                    append_q8(p + "ffn_down_shexp.weight", L.shd_q, L.shd_s, &L.fmt_shd,
+                              fq8(p + "ffn_down_shexp.weight"));
+                }
+                auto mstride_of = [&](const char* nm, uint32_t cols, uint32_t rows_per_exp) -> uint32_t {
+                    const GGUFTensor* tt = gguf.find(p + nm);
+                    const bool compact = (tt->type == 18 || tt->type == 21);
+                    const bool nat = native_q4k_ && native_row_bytes(tt->type) && (cols % 256) == 0;
+                    const uint64_t rowb = compact ? 96u : (uint64_t)native_row_bytes(tt->type);
+                    const uint64_t bytes =
+                        nat ? (uint64_t)(cols / 256) * rowb * rows_per_exp : (uint64_t)cols * rows_per_exp;
+                    return (uint32_t)(bytes / 16u);
+                };
+                L.ge_stride = mstride_of("ffn_gate_exps.weight", (uint32_t)E, (uint32_t)cfg.n_ff_exp);
+                L.ue_stride = mstride_of("ffn_up_exps.weight", (uint32_t)E, (uint32_t)cfg.n_ff_exp);
+                L.de_stride = dnq8 ? (uint32_t)((uint64_t)cfg.n_ff_exp * E / 16u)
+                          : mstride_of("ffn_down_exps.weight", (uint32_t)cfg.n_ff_exp, (uint32_t)E);
+            } else {
+                append_q8(p + "ffn_gate.weight", L.gu_q, L.gu_s, &L.fmt_gu, true);
+                append_q8(p + "ffn_up.weight", L.gu2_q, L.gu2_s, &L.fmt_gu2, true);
+                append_q8(p + "ffn_down.weight", L.wd_q, L.wd_s, &L.fmt_wd, true);
+            }
+            append_q8(p + "nextn.eh_proj.weight", L.eh_q, L.eh_s, &L.fmt_eh,
+                      fq8(p + "nextn.eh_proj.weight"));
+            copy_float(p + "nextn.enorm.weight", L.mtp_enorm, E);
+            copy_float(p + "nextn.hnorm.weight", L.mtp_hnorm, E * cfg.hc_count);
+            copy_float(p + "nextn.hc_head_norm.weight", L.mtp_head_norm, E * cfg.hc_count);
+            append_q8(p + "nextn.hc_head_down.weight", L.mh_dn_q, L.mh_dn_s, &L.fmt_mh_dn, false);
+            append_q8(p + "nextn.hc_head_up.weight", L.mh_up_q, L.mh_up_s, &L.fmt_mh_up, false);
+        } else {
         // The nextn block is a full decoder layer of the same kind the trunk uses: in a
         // MoE model it carries the router + every expert + the shared expert, and only
         // the (dense) attention projections are plain weights.
@@ -407,6 +465,9 @@ void Engine::repack_weights() {
         copy_float(p + "nextn.enorm.weight", L.mtp_enorm, E);
         copy_float(p + "nextn.hnorm.weight", L.mtp_hnorm, E);
         copy_float(p + "nextn.shared_head_norm.weight", L.mtp_head_norm, E);
+        }
+        logi("[mem] MTP block: blk.%d loaded (%s FFN, eh_proj %s, kv slot %d)", cfg.n_layers,
+             cfg.n_expert ? "MoE" : "dense", L.fmt_eh ? "native" : "Q8_0", L.kv_slot);
         logi("[mem] MTP block: blk.%d loaded (%s FFN, eh_proj %s, kv slot %d)", cfg.n_layers,
              cfg.n_expert ? "MoE" : "dense", L.fmt_eh ? "native" : "Q8_0", L.kv_slot);
     }
