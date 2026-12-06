@@ -3,6 +3,8 @@
   'use strict';
 
   const $ = (s) => document.querySelector(s);
+  const plePathInput = $('#plePathInput');
+  const pickPle = $('#pickPle');
   const LS_CHATS = 'aultrai_web_chats_v1';
   const LS_SET = 'aultrai_web_settings_v1';
 
@@ -32,12 +34,14 @@
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
       modelPath: 'Absolute path (fallback)', loadPath: 'Load',
+      plePath: 'N-gram/PLE shard (optional, --ple)', openPleFile: 'Open',
+      pleHint: 'For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.',
       openModelFile: 'Open model file…', advanced: 'Advanced: scan a folder',
       pickFailed: 'Could not open the file dialog:',
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
-      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.',
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
@@ -77,12 +81,14 @@
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
+      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
+      pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
       firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
-      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP a 1M kontext nie sú deklarované — najprv spusti --info.',
+      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP zatiaľ nie je zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
@@ -514,6 +520,8 @@
     if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
+    if (pickPle) pickPle.disabled = on;
+    if (plePathInput) plePathInput.disabled = on;
     applyChatGate(on);
     if (on) {
       updateLoadStrip({ state: 'loading', target: target || modelId || '', elapsed_ms: 0 });
@@ -583,6 +591,8 @@
     if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
+    if (pickPle) pickPle.disabled = true;
+    if (plePathInput) plePathInput.disabled = true;
     updateLoadStrip(st);
   }
 
@@ -596,7 +606,8 @@
         body: JSON.stringify({
           model: path,
           ctx: wantCtx || settings.ctx || 16384,
-          weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100
+          weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
+          ple: (plePathInput && plePathInput.value || '').trim() || undefined
         })
       });
       const j = await r.json().catch(() => ({}));
@@ -1404,6 +1415,26 @@
         $('#modelPathInput').value = j.path;
         startLoad(j.path, ctxLimit);
       }
+    } catch (e) {
+      toast(location.protocol === 'file:' ? L().needServedUi
+                                           : L().pickFailed + ' ' + e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+  pickPle.onclick = async () => {
+    if (loading) return;
+    const btn = pickPle;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch(settings.api + '/api/pick-ple', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        const msg = j.error || ('HTTP ' + r.status);
+        if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
+        return;
+      }
+      if (j.path && plePathInput) plePathInput.value = j.path;
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);

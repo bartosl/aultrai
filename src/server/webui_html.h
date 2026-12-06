@@ -638,6 +638,15 @@ R"HTML(      <button id="menu" class="icon-btn" title="Konverzácie">☰</button
       <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
 
+    <div class="models-dir-row">
+      <label class="field grow">
+        <span data-i18n="plePath">N-gram/PLE shard (optional, --ple)</span>
+        <input id="plePathInput" type="text" spellcheck="false" placeholder="C:\models\Qwen4-35B-A3B-engram-IQ4_NL.gguf_file">
+      </label>
+      <button class="ghost" id="pickPle" data-i18n="openPleFile">Open</button>
+    </div>
+    <div class="muted-note" data-i18n="pleHint">For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.</div>
+
     <div class="models-dir-row ctx-row">
       <label class="field grow">
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
@@ -684,7 +693,7 @@ R"HTML(      <button id="menu" class="icon-btn" title="Konverzácie">☰</button
     <div class="model-suggest">
       <div class="mc-main">
         <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
-        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.</div>
+        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.</div>
       </div>
       <a class="chip ghost" href="https://huggingface.co/mradermacher/Qwen4-35B-A3B-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
     </div>
@@ -736,6 +745,8 @@ R"HTML(      <button id="menu" class="icon-btn" title="Konverzácie">☰</button
   'use strict';
 
   const $ = (s) => document.querySelector(s);
+  const plePathInput = $('#plePathInput');
+  const pickPle = $('#pickPle');
   const LS_CHATS = 'aultrai_web_chats_v1';
   const LS_SET = 'aultrai_web_settings_v1';
 
@@ -759,19 +770,21 @@ R"HTML(      <button id="menu" class="icon-btn" title="Konverzácie">☰</button
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
       attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
-      search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
+)HTML"
+R"HTML(      search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
       modelPath: 'Absolute path (fallback)', loadPath: 'Load',
+      plePath: 'N-gram/PLE shard (optional, --ple)', openPleFile: 'Open',
+      pleHint: 'For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.',
       openModelFile: 'Open model file…', advanced: 'Advanced: scan a folder',
       pickFailed: 'Could not open the file dialog:',
-)HTML"
-R"HTML(      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
+      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
       firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
-      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP and 1M context are not claimed — run --info first.',
+      qwenNote: 'Architecture qwen4exp is supported. Choose a quant that fits your AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). No auto-download; MTP is not enabled yet and context is limited by memory — run --info first.',
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
@@ -811,12 +824,14 @@ R"HTML(      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), 
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
+      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
+      pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
       firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
-      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP a 1M kontext nie sú deklarované — najprv spusti --info.',
+      qwenNote: 'Architektúra qwen4exp je podporovaná. Vyber kvantizáciu, ktorá sa zmestí do AMD VRAM/RAM (~25–60 GB: Q2_K..Q8_0). Bez automatického sťahovania; MTP zatiaľ nie je zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
@@ -972,7 +987,8 @@ R"HTML(      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), 
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
     });
-    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
+)HTML"
+R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
 
     if (!shown.length) {
       if (q) {
@@ -997,8 +1013,7 @@ R"HTML(      needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), 
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
       pin.onclick = (e) => {
         e.stopPropagation();
-)HTML"
-R"HTML(        c.pinned = !c.pinned;
+        c.pinned = !c.pinned;
         saveChats();
         renderList();
       };
@@ -1246,9 +1261,12 @@ R"HTML(        c.pinned = !c.pinned;
     if (banner) banner.hidden = !on;
     if (loader) loader.hidden = !on;
     if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
-    if ($('#scanModels')) $('#scanModels').disabled = on;
+)HTML"
+R"HTML(    if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
+    if (pickPle) pickPle.disabled = on;
+    if (plePathInput) plePathInput.disabled = on;
     applyChatGate(on);
     if (on) {
       updateLoadStrip({ state: 'loading', target: target || modelId || '', elapsed_ms: 0 });
@@ -1269,8 +1287,7 @@ R"HTML(        c.pinned = !c.pinned;
   function phaseFor(ms) {
     const t = L(), s = (ms || 0) / 1000;
     if (s < 5) return t.phaseRead;
-)HTML"
-R"HTML(    if (s < 18) return t.phaseWeights;
+    if (s < 18) return t.phaseWeights;
     if (s < 32) return t.phaseGraphs;
     if (s < 60) return t.phaseWarm;
     return t.phaseAlmost;
@@ -1319,6 +1336,8 @@ R"HTML(    if (s < 18) return t.phaseWeights;
     if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
+    if (pickPle) pickPle.disabled = true;
+    if (plePathInput) plePathInput.disabled = true;
     updateLoadStrip(st);
   }
 
@@ -1332,7 +1351,8 @@ R"HTML(    if (s < 18) return t.phaseWeights;
         body: JSON.stringify({
           model: path,
           ctx: wantCtx || settings.ctx || 16384,
-          weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100
+          weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
+          ple: (plePathInput && plePathInput.value || '').trim() || undefined
         })
       });
       const j = await r.json().catch(() => ({}));
@@ -1520,7 +1540,8 @@ R"HTML(    if (s < 18) return t.phaseWeights;
         if (attached[i] && attached[i].url) URL.revokeObjectURL(attached[i].url);
         attached.splice(i, 1);
         renderAttach();
-      };
+)HTML"
+R"HTML(      };
     });
   }
   function addFiles(files) {
@@ -1547,8 +1568,7 @@ R"HTML(    if (s < 18) return t.phaseWeights;
   });
   document.addEventListener('paste', (e) => {
     if (!e.clipboardData) return;
-)HTML"
-R"HTML(    const files = [...e.clipboardData.items].filter(it => it.kind === 'file')
+    const files = [...e.clipboardData.items].filter(it => it.kind === 'file')
       .map(it => it.getAsFile()).filter(Boolean);
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
@@ -1800,7 +1820,8 @@ R"HTML(    const files = [...e.clipboardData.items].filter(it => it.kind === 'fi
         signal: ctrl ? ctrl.signal : undefined
       });
       const j = await res.json();
-      const s = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+)HTML"
+R"HTML(      const s = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (s.trim()) return s.trim() + '\n\n[plny vystup nastroja je v trace paneli]';
     } catch (e) {
       if (e.name === 'AbortError') throw e;
@@ -1820,8 +1841,7 @@ R"HTML(    const files = [...e.clipboardData.items].filter(it => it.kind === 'fi
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
         'If you need current information or internet access, call fetch_url / web_search.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-)HTML"
-R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
+        'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
     for (const m of c.msgs) {
       if (m === assistant) continue;
@@ -2060,7 +2080,8 @@ R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
       } finally {
         if (!assistant.error && !assistant.content && !assistant.reasoning)
           assistant.error = L().emptyResponse;
-        busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+)HTML"
+R"HTML(        busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
         if (el) el.classList.remove('streaming');
         updateTurn(el, assistant);
         c.updated = Date.now();
@@ -2091,8 +2112,7 @@ R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
   $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
-)HTML"
-R"HTML(  $('#saveSettings').onclick = () => {
+  $('#saveSettings').onclick = () => {
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
@@ -2143,6 +2163,26 @@ R"HTML(  $('#saveSettings').onclick = () => {
         $('#modelPathInput').value = j.path;
         startLoad(j.path, ctxLimit);
       }
+    } catch (e) {
+      toast(location.protocol === 'file:' ? L().needServedUi
+                                           : L().pickFailed + ' ' + e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+  pickPle.onclick = async () => {
+    if (loading) return;
+    const btn = pickPle;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch(settings.api + '/api/pick-ple', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        const msg = j.error || ('HTTP ' + r.status);
+        if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
+        return;
+      }
+      if (j.path && plePathInput) plePathInput.value = j.path;
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);

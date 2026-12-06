@@ -22,7 +22,7 @@ extern std::atomic<uint64_t> g_gen_stop;
 struct App {
     std::timed_mutex eng; // serializes generation and model (re)loads; requests queue instead of 429
     std::unique_ptr<Engine> engine;
-    std::string model_path, model_name, last_error;
+    std::string model_path, model_name, model_ple, last_error;
     std::string models_dir = "models";
     ServeOptions opt;
 
@@ -51,7 +51,8 @@ struct App {
         return load_current; // published under load_mu; never races model_name
     }
 
-    bool start_load(const std::string& path, int want_ctx, int want_ram = -1) {
+    bool start_load(const std::string& path, int want_ctx, int want_ram = -1,
+                    const std::string& ple = "") {
         std::lock_guard<std::mutex> start_lk(start_mu);
         if (load_state.load() == 1) return false;
         if (load_thread.joinable()) load_thread.join();
@@ -66,7 +67,7 @@ struct App {
             load_weights_ram = want_ram < 0 ? opt.weights_ram_pct : std::max(0, std::min(100, want_ram));
             load_state.store(1); // publish state together with the fields
         }
-        load_thread = std::thread([this, path, want_ctx, want_ram]() {
+        load_thread = std::thread([this, path, want_ctx, want_ram, ple]() {
             std::string err;
             bool ok = false;
             {
@@ -80,7 +81,7 @@ struct App {
                 if (want_ctx >= 1024 && want_ctx <= 1048576) opt.ctx = want_ctx;
                 else if (want_ctx == 0) opt.ctx = 0; // re-run auto sizing for the new model
                 if (want_ram >= 0) opt.weights_ram_pct = std::max(0, std::min(100, want_ram));
-                ok = load(path, &err);
+                ok = load(path, ple, &err);
             }
             {
                 std::lock_guard<std::mutex> lk(load_mu);
@@ -129,11 +130,11 @@ struct App {
     } st;
     double t_start = now_ms();
 
-    bool load_impl(const std::string& path, std::string* err) {
+    bool load_impl(const std::string& path, const std::string& ple, std::string* err) {
         auto e = std::make_unique<Engine>();
         Engine::Options eo;
         eo.model = path;
-        eo.ple_path = opt.ple_path;
+        eo.ple_path = ple.empty() ? opt.ple_path : ple;
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;
         eo.prefill_chunk = opt.prefill_chunk;
@@ -169,23 +170,24 @@ struct App {
         engine = std::move(e);
         model_path = path;
         model_name = fs::path(path).filename().string();
+        model_ple = ple;
         last_error.clear();
         return true;
     }
 
     // Frees the current model first (UMA machines cannot hold two of them),
     // and restores the previous one if the new file cannot be loaded.
-    bool load(const std::string& path, std::string* err) {
-        std::string prev = model_path;
+    bool load(const std::string& path, const std::string& ple, std::string* err) {
+        std::string prev = model_path, prev_ple = model_ple;
         if (engine) {
             engine->shutdown();
             engine.reset();
         }
         model_path.clear();
-        if (load_impl(path, err)) return true;
+        if (load_impl(path, ple, err)) return true;
         if (!prev.empty() && prev != path) {
             std::string e2;
-            load_impl(prev, &e2);
+            load_impl(prev, prev_ple, &e2);
         }
         return false;
     }
