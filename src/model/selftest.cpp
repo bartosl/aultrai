@@ -102,7 +102,18 @@ void Engine::selftest_embed() {
 void Engine::selftest() {
     if (const char* vt = getenv("AULTRAI_VERIFY_TENSOR")) {
         selftest_embed();
-        selftest_full_tensor(std::string(vt));
+        // Comma-separated list so one model load can verify several expert
+        // formats (e.g. IQ2_XS + IQ2_S + IQ1_S + IQ1_M grouped).
+        std::string list = vt;
+        size_t pos = 0;
+        while (pos <= list.size()) {
+            size_t c = list.find(',', pos);
+            std::string one =
+                list.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+            if (!one.empty()) selftest_full_tensor(one);
+            if (c == std::string::npos) break;
+            pos = c + 1;
+        }
         return;
     }
     selftest_embed();

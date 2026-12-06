@@ -3,6 +3,7 @@
 #include "model/internal.h"
 #include <cstdlib>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace aul {
@@ -50,12 +51,14 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[5] = flags;
         pc.u[6] = (uint32_t)cfg.n_expert_used;
         pc.u[7] = stride;
-        VkPipeline pl = (fmt == 1) ? p_gemm_q4k_moe_g_
-                        : (fmt == 2) ? p_gemm_q5k_moe_g_
-                        : (fmt == 13) ? p_gemm_q3k_moe_g_
-                        : (fmt == 10) ? p_gemm_q2k_moe_g_
-                                     : p_gemm_iq2xxs_moe_g_;
-        dispatch2(pl, egrid, (rows + 3) / 4, pc, "pre moe grouped");
+        VkPipeline pl = moe_pipe_grouped(fmt);
+        if (pl == VK_NULL_HANDLE) pl = p_gemm_iq2xxs_moe_g_;
+        // The format in the label keeps the profile usable with mixed-expert
+        // models (each grouped kernel/format has its own cost); 'd' marks the
+        // down shape (per-entry activations) vs 'u' gate/up.
+        char lab[32];
+        snprintf(lab, sizeof lab, "pre moe g%d%c", (int)fmt, (flags & 2u) ? 'd' : 'u');
+        dispatch2(pl, egrid, (rows + 3) / 4, pc, lab);
     };
     auto moe_gemv_b = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols, uint32_t out,
                           uint8_t fmt, uint32_t stride, uint32_t flags, const char* label) {
@@ -126,17 +129,23 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // Expert grouping: sort the (token,slot) pairs by expert once, then run
             // one grouped pass per matrix. The grouped kernel reads an expert's
             // weights once for all of its tokens instead of once per token.
-            // Grouped prefill kernels exist for IQ2_XXS, native Q4_K/Q5_K/Q3_K and
-            // Q2_K (qwen4exp).
+            // Grouped prefill kernels exist for IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S,
+            // IQ1_M, native Q4_K/Q5_K/Q3_K and Q2_K (qwen4exp).
+            // AULTRAI_MOE_NO_GROUP_IQ pins the pre-2026-12-06 set (no IQ2_XS/
+            // IQ2_S/IQ1_S/IQ1_M grouping) for an A/B of the new kernels.
+            const bool no_group_iq = getenv("AULTRAI_MOE_NO_GROUP_IQ") != nullptr;
+            const bool old_ge = L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 ||
+                                L.fmt_ge == 13 || L.fmt_ge == 10;
             const bool grouped_gu =
                 (L.fmt_ge == L.fmt_ue) &&
-                (L.fmt_ge == 7 || L.fmt_ge == 1 || L.fmt_ge == 2 || L.fmt_ge == 13 ||
-                 L.fmt_ge == 10) &&
+                moe_pipe_grouped(L.fmt_ge) != VK_NULL_HANDLE &&
+                (no_group_iq ? old_ge : true) &&
                 getenv("AULTRAI_MOE_NO_GROUP") == nullptr;
-            const bool grouped_dn = grouped_gu &&
-                                    (L.fmt_de == L.fmt_ge ||
-                                     (L.fmt_ge == 10 && L.fmt_de == 13)) &&
-                                    getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
+            const bool grouped_dn =
+                grouped_gu &&
+                (no_group_iq ? (L.fmt_de == L.fmt_ge || (L.fmt_ge == 10 && L.fmt_de == 13))
+                             : moe_pipe_grouped(L.fmt_de) != VK_NULL_HANDLE) &&
+                getenv("AULTRAI_MOE_NO_GROUP_DN") == nullptr;
             if (grouped_gu) {
                 PC pc{};
                 pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
@@ -351,7 +360,26 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             } else if (grouped_dn) {
                 // grouped down writes one partial per (token,slot); a reduce pass
                 // then sums the k slots into X
-                moe_gemv_g(L.de_q, (uint32_t)E, nfe, act_off_.MOE_DNP, L.de_stride, 14u, L.fmt_de);
+                const bool gwd = p_gemm_iq2_moe_gwd_ != VK_NULL_HANDLE && nfe == 512u &&
+                                 (L.fmt_de == 7 || L.fmt_de == 8 || L.fmt_de == 9) && M >= 32 &&
+                                 getenv("AULTRAI_MOE_NO_GDW") == nullptr;
+                if (gwd) {
+                    // wide-row down: one lane per output row, 16 staged entries
+                    PC m{};
+                    m.u[0] = (uint32_t)(L.de_q / 16);
+                    m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    m.u[2] = nfe;
+                    m.u[3] = act_off_.MOE_DNP;
+                    m.u[4] = (uint32_t)E;
+                    m.u[5] = 14u | (L.fmt_de == 9 ? 32u : 0u) | (L.fmt_de == 7 ? 64u : 0u);
+                    m.u[6] = (uint32_t)cfg.n_expert_used;
+                    m.u[7] = (uint32_t)L.de_stride;
+                    dispatch2(p_gemm_iq2_moe_gwd_, egrid, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe wd down");
+                } else {
+                    moe_gemv_g(L.de_q, (uint32_t)E, nfe, act_off_.MOE_DNP, L.de_stride, 14u,
+                               L.fmt_de);
+                }
                 PC pc{};
                 pc.u[0] = act_off_.MOE_DNP;
                 pc.u[1] = act_off_.X;
