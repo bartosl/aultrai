@@ -21,6 +21,9 @@ hl = (WEB / "highlight.js").read_text(encoding="utf-8")
 svg = (WEB / "logo.svg").read_bytes()
 
 logo = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
+fc_logo = "data:image/png;base64," + base64.b64encode(
+    (WEB / "forcecode.png").read_bytes()
+).decode("ascii")
 
 html = re.sub(
     r'<link rel="stylesheet" href="style\.css[^"]*">',
@@ -38,6 +41,7 @@ html = re.sub(
     html,
 )
 html = html.replace("logo.svg", logo)
+html = html.replace("forcecode.png", fc_logo)
 html = html.replace('<html lang="sk">', '<html lang="en">')
 
 if ")HTML\"" in html:

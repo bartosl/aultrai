@@ -15,7 +15,7 @@
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: true, raw: false, lang: 'en', anim: true, theme: 'dark',
+    nothink: true, raw: false, lang: 'en', anim: false, theme: 'light',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -125,7 +125,11 @@
     $('#send').innerHTML = t.send + ' <span class="arrow">↗</span>';
     $('#stop').textContent = t.stop;
     $('#attach').textContent = '📎 ' + t.attach;
-    $('#lang').textContent = settings.lang === 'sk' ? 'SK' : 'EN';
+    document.querySelectorAll('#lang [data-lang]').forEach(b => {
+      const on = b.dataset.lang === settings.lang;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     const search = $('#chatSearch');
     if (search) {
       search.placeholder = t.search;
@@ -146,10 +150,10 @@
   // minutes before the first visible word; reasoning stays opt-in in settings.
   // v8: 16k default context, adjustable with the slider in the Models modal.
   // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
-  const SET_VER = 9;
+  const SET_VER = 10;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: false, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -318,7 +322,7 @@
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div><a class="empty-brand corner" href="https://forcecode.sk" target="_blank" rel="noopener"><span class="fc-mark">F</span> FORCECODE <em>forcecode.sk</em></a>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -1428,12 +1432,15 @@
   $('#resetSettings').onclick = () => {
     settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); openSettings(); loadModels();
   };
-  $('#lang').onclick = () => {
-    settings.lang = settings.lang === 'sk' ? 'en' : 'sk';
-    saveSettings(); applyI18n(); renderList(); renderChat();
-    if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
-    updateLoadBanner(loadInfo);
-  };
+  document.querySelectorAll('#lang [data-lang]').forEach(b => {
+    b.onclick = () => {
+      if (settings.lang === b.dataset.lang) return;
+      settings.lang = b.dataset.lang;
+      saveSettings(); applyI18n(); renderList(); renderChat();
+      if ($('#modelsModal').classList.contains('open')) { renderModels(); syncConn(); }
+      updateLoadBanner(loadInfo);
+    };
+  });
 
   /* ---------------------------------------------------------------- models UI */
   $('#openModels').onclick = openModels;
