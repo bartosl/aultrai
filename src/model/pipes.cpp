@@ -162,11 +162,17 @@ void Engine::create_pipelines() {
     p_gemm_iq3_ = vk.make_pipeline("gemm_iq3_s", 32);
     p_gemv_iq4xs_ = vk.make_pipeline("gemv_iq4xs", 32);
     p_gemm_iq4xs_ = vk.make_pipeline("gemm_iq4xs", 32);
-    // Tiled IQ4_XS GEMM prototype (f16 coopmat, weight tile reused over 128
-    // token rows). Optional: a build without the shader falls back to the
-    // 32-token dp4a passes. Enabled by AULTRAI_TILED_GEMM at graph capture.
-    if (coopmat_)
+    // Tiled IQ4_XS GEMM prototype (weight tile reused over 128 token rows).
+    // Optional: a build without the shader falls back to the 32-token dp4a
+    // passes. Enabled by AULTRAI_TILED_GEMM at graph capture; the f16 coopmat
+    // arm is a separate experiment (AULTRAI_TILED_GEMM_F16) because it does not
+    // hold --test-prefill top1.
+    p_gemm_iq4xs_tiled_s8_ = vk.make_pipeline_optional("gemm_iq4xs_tiled_s8", 32);
+    if (coopmat_) {
         p_gemm_iq4xs_tiled_ = vk.make_pipeline_optional("gemm_iq4xs_tiled", 32);
+        p_gemm_iq4xs_tiled_cm8_ =
+            vk.make_pipeline_optional("gemm_iq4xs_tiled_cm8", 32);
+    }
     p_gemv_iq3xxs_ = vk.make_pipeline("gemv_iq3xxs", 32);
     p_gemm_iq3xxs_ = vk.make_pipeline("gemm_iq3xxs", 32);
     p_gemv_iq2xxs_ = vk.make_pipeline("gemv_iq2xxs", 32);

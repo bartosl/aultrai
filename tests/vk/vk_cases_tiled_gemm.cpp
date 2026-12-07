@@ -1,16 +1,18 @@
-// VK microtest: gemm_iq4xs_tiled (prefill prototype, AULTRAI_TILED_GEMM).
+// VK microtests: gemm_iq4xs_tiled (f16 coopmat) and gemm_iq4xs_tiled_s8 (dp4a).
 //
-// Proves the tiled IQ4_XS kernel against a CPU reference on a shape that
-// exercises: multiple K tiles (cols=512 -> 2 super-blocks), more than one
-// 128-row M tile plus a partial tail (M=200), and the real Q8 activation feed
-// (aq int8 + asc f16) rather than an f16 activation buffer.
+// Both kernels tile a 128-token x 64-row output block and dequantize each
+// 32-column IQ4_XS weight tile ONCE, instead of the 16 separate 32-token passes
+// of gemm_iq4xs that each re-read the whole matrix. The s8 arm keeps the exact
+// integer dot (default); the f16 arm is the faster experiment that does not
+// hold --test-prefill top1 (see PREFILL-TILED-GEMM-RESULTS.md).
 //
-// The fixture is the REPACKED 144 B IQ4_XS block the engine actually stores:
+// Shape: M=200, rows=128, cols=512 -> two 256-value IQ4_XS blocks, more than one
+// 128-row M tile plus a partial tail, and the real Q8 activation feed
+// (aq int8 + asc f16). The fixture is the REPACKED 144 B block:
 //   16 B header  [d f16 | sh u16 | sl u32 | --8--]
 //   8 x 16 B     qs, one 32-value sub-block each (low nibbles = values 0..15,
-//                high nibbles = values 16..31, same order as gemm_iq4xs).
-// kvalues_iq4nl must be present at tbl[288..291] (binding 28), exactly as the
-// engine's iq3xxs_tbl_ provides it.
+//                high nibbles = values 16..31).
+// kvalues_iq4nl is placed at tbl[288..291] (binding 28), as the engine does.
 #include "vk_harness.h"
 
 namespace aul {
@@ -35,7 +37,8 @@ static void deq_iq4xs_block(const uint8_t* p, float* y) {
     }
 }
 
-static bool c_gemm_iq4xs_tiled(H& h) {
+static bool tiled_case(H& h, const char* spv, const char* name, uint32_t bm, double tolrel,
+                       double tolabs) {
     const int M = 200, rows = 128, cols = 512;
     const int nblk = cols / 256;
 
@@ -80,52 +83,8 @@ static bool c_gemm_iq4xs_tiled(H& h) {
     pc.u[2] = cols;
     pc.u[3] = rows;
     pc.u[4] = rows;   // ostride
-    VkPipeline p = h.pipe("gemm_iq4xs_tiled");
-    const uint32_t gx = (M + 127) / 128, gy = rows / 64;
-    if (getenv("AULTRAI_VK_TILED_DEBUG")) {
-        PC dd = pc;
-        dd.u[1] = A_TMP;
-        dd.u[5] = 0xB4DBu;
-        std::vector<float> sent(14000, -12345.0f);
-        h.set_act(A_TMP, sent.data(), sent.size());
-        h.dispatch(p, gx, gy, 1, dd);
-        auto dump = h.get_act(A_TMP, 14000);
-        // Raw shared layout: sA[i], i = row*KP + k, KP=72 (k 0..63 used).
-        int nbada = 0, nsent = 0, first_a = -1, first_sent = -1;
-        double ma = 0;
-        for (int i = 0; i < 128 * 72; i++) {
-            int r = i / 72, k = i % 72;
-            if (k >= 64) continue;  // padding
-            if (dump[i] == -12345.0f) { nsent++; if (first_sent < 0) first_sent = i; continue; }
-            double e = fabs((double)dump[i] - xq[(size_t)r * cols + k]);
-            if (e > ma) ma = e;
-            if (e > 0.01 && nbada++ < 6)
-                printf("{\"m\":\"vk.gemm_iq4xs_tiled.badA\",\"i\":%d,\"r\":%d,\"k\":%d,"
-                       "\"dump\":%.6g,\"cpu\":%.6g}\n", i, r, k, dump[i],
-                       xq[(size_t)r * cols + k]);
-        }
-        int nbadb = 0, nsentb = 0, first_b = -1;
-        double mb = 0;
-        for (int i = 0; i < 64 * 72; i++) {
-            int r = i / 72, k = i % 72;
-            if (k >= 64) continue;
-            int o = 128 * 72 + i;
-            if (dump[o] == -12345.0f) { nsentb++; if (first_b < 0) first_b = o; continue; }
-            double e = fabs((double)dump[o] - (double)refw[(size_t)r * cols + k]);
-            if (e > mb) mb = e;
-            if (e > 0.01 && nbadb++ < 6)
-                printf("{\"m\":\"vk.gemm_iq4xs_tiled.badB\",\"i\":%d,\"r\":%d,\"k\":%d,"
-                       "\"dump\":%.6g,\"cpu\":%.6g}\n", i, r, k, dump[o],
-                       refw[(size_t)r * cols + k]);
-        }
-        printf("{\"m\":\"vk.gemm_iq4xs_tiled.stage\",\"a_max\":%.3e,\"a_bad\":%d,"
-               "\"a_sentinel\":%d,\"a_first_sent\":%d,\"b_max\":%.3e,\"b_bad\":%d,"
-               "\"b_sentinel\":%d,\"b_first_sent\":%d,\"dumpA0\":%.6g,\"cpuA0\":%.6g,"
-               "\"dumpA72\":%.6g,\"cpuA72\":%.6g}\n",
-               ma, nbada, nsent, first_sent, mb, nbadb, nsentb, first_b, dump[0], xq[0],
-               dump[72], xq[512]);
-        fflush(stdout);
-    }
+    VkPipeline p = h.pipe(spv);
+    const uint32_t gx = (M + (int)bm - 1) / (int)bm, gy = rows / 64;
     h.dispatch(p, gx, gy, 1, pc);
 
     auto got = h.get_act(A_OUT, (size_t)rows * M);
@@ -138,8 +97,23 @@ static bool c_gemm_iq4xs_tiled(H& h) {
             for (int k = 0; k < cols; k++) acc += (double)w[k] * a[k];
             ref[(size_t)t * rows + r] = acc;
         }
-    // Differential against the shipping dp4a kernel on the same bytes: if the
-    // two disagree the tiled kernel's staging/layout is wrong, not the reference.
+
+    bool ok = h.cmp(name, got.data(), ref.data(), ref.size(), tolrel, tolabs);
+    {
+        double mx = 0, sum = 0, mxv = 0;
+        for (size_t i = 0; i < ref.size(); i++) {
+            double e = fabs((double)got[i] - ref[i]);
+            mx = std::max(mx, e);
+            sum += e;
+            mxv = std::max(mxv, fabs(ref[i]));
+        }
+        printf("{\"m\":\"vk.%s.err\",\"max\":%.3e,\"mean\":%.3e,\"rel\":%.2e}\n", name, mx,
+               sum / ref.size(), mx / mxv);
+        fflush(stdout);
+    }
+
+    // Differential against the shipping dp4a kernel on the same bytes: a layout
+    // bug in the tiled staging shows up here as O(1) differences.
     {
         PC q{};
         q.u[0] = 0; q.u[1] = A_TMP; q.u[2] = cols; q.u[3] = rows; q.u[4] = rows;
@@ -149,29 +123,130 @@ static bool c_gemm_iq4xs_tiled(H& h) {
             h.dispatch(pl, (rows + 7) / 8, 1, 1, q);
         }
         auto gold = h.get_act(A_TMP, (size_t)rows * M);
-        bool agree = h.cmp_f("gemm_iq4xs_tiled_vs_legacy", got.data(), gold.data(),
-                             gold.size(), 2e-2, 1e-2);
-        h.cmp("gemm_iq4xs_legacy_vs_ref", gold.data(), ref.data(), ref.size(), 2e-2, 1e-2);
-        if (!agree) {
-            size_t bad = 0;
-            for (size_t i = 0; i < gold.size(); i++)
-                if (fabs((double)gold[i] - (double)got[i]) >
-                    1e-2 + 2e-2 * fabs((double)gold[i]))
-                    bad++;
-            printf("{\"m\":\"vk.gemm_iq4xs_tiled.diff\",\"bad\":%zu,\"n\":%zu,"
-                   "\"got0\":%.6g,\"gold0\":%.6g}\n", bad, gold.size(), got[0], gold[0]);
-        }
+        char dn[96];
+        snprintf(dn, sizeof(dn), "%s_vs_legacy", name);
+        h.cmp_f(dn, got.data(), gold.data(), gold.size(), tolrel, tolabs);
     }
-    // f16 weights + f16 activation staging, same band as the other f16 arms.
-    bool ok = h.cmp("gemm_iq4xs_tiled", got.data(), ref.data(), ref.size(), 2e-2, 1e-2);
 
     double ns = h.bench(p, gx, gy, 1, pc, h.iters);
-    h.report("gemm_iq4xs_tiled", ok, ns,
+    h.report(name, ok, ns,
              (double)rows * cols * 144.0 / 256 + (double)x.size() * 4 +
                  (double)ref.size() * 4);
     return ok;
 }
 
-VK_REGISTER_CASE("gemm_iq4xs_tiled", c_gemm_iq4xs_tiled);
+// f16 coopmat arm: f16 staging of weights and activations, so a near-zero
+// result from a large-cancellation dot can differ by a few 1e-2.
+static bool c_tiled_f16(H& h) {
+    return tiled_case(h, "gemm_iq4xs_tiled", "gemm_iq4xs_tiled", 128, 5e-2, 2e-1);
+}
+
+// dp4a arm: exact integer dots, the shipping numerics. Tight gate.
+static bool c_tiled_cm8(H& h) {
+    return tiled_case(h, "gemm_iq4xs_tiled_cm8", "gemm_iq4xs_tiled_cm8", 64, 5e-3, 1e-2);
+}
+static bool c_tiled_s8(H& h) {
+    return tiled_case(h, "gemm_iq4xs_tiled_s8", "gemm_iq4xs_tiled_s8", 128, 5e-3, 1e-2);
+}
+
+// Production-shape differential arms. Compare against the shipping dp4a kernel
+// on identical bytes (no 1G-MAC CPU reference), at the shapes the model uses:
+// 2048x2048 (ssm_out / gate class) and 2048x4096 (ssm_out cols), and report the
+// effective TMAC/s. The f16 arm uses the loose band; the s8 arm is exact.
+static bool prod_case(H& h, const char* spv, const char* name, int rows, int cols, int M,
+                      uint32_t bm, double tolrel, double tolabs) {
+    const int nblk = cols / 256;
+    {
+        uint32_t lut[4] = {0, 0, 0, 0};
+        memcpy(lut, kIq4nlTest, 16);
+        h.wr(h.one, 288 * 4, lut, sizeof(lut));
+    }
+    std::vector<uint8_t> blob((size_t)rows * nblk * 144);
+    for (int r = 0; r < rows; r++)
+        for (int b = 0; b < nblk; b++) {
+            uint8_t* p = blob.data() + ((size_t)r * nblk + b) * 144;
+            uint16_t d = float_to_half(0.004f + (float)(h.rnd() % 100) / 100000.0f);
+            uint16_t sh = (uint16_t)h.rnd();
+            uint32_t sl = h.rnd();
+            memcpy(p, &d, 2);
+            memcpy(p + 2, &sh, 2);
+            memcpy(p + 4, &sl, 4);
+            for (int j = 0; j < 128; j++) p[16 + j] = (uint8_t)h.rnd();
+        }
+    h.wr(h.wq, 0, blob.data(), blob.size());
+    std::vector<float> x((size_t)M * cols);
+    for (auto& v : x) v = h.rndf();
+    std::vector<double> xq;
+    h.feed_act_q8(x, xq);
+    uint32_t d[16] = {0};
+    d[4] = (uint32_t)M;
+    h.wr(h.dyn, 0, d, sizeof(d));
+
+    PC pc{};
+    pc.u[0] = 0; pc.u[1] = A_OUT; pc.u[2] = cols; pc.u[3] = rows; pc.u[4] = rows;
+    VkPipeline p = h.pipe(spv);
+    const uint32_t gx = (M + (int)bm - 1) / (int)bm, gy = rows / 64;
+    h.dispatch(p, gx, gy, 1, pc);
+    auto got = h.get_act(A_OUT, (size_t)rows * M);
+
+    PC q{};
+    q.u[0] = 0; q.u[1] = A_TMP; q.u[2] = cols; q.u[3] = rows; q.u[4] = rows;
+    VkPipeline pl = h.pipe("gemm_iq4xs");
+    for (uint32_t t0 = 0; t0 < (uint32_t)M; t0 += 32) {
+        q.u[5] = t0;
+        h.dispatch(pl, (rows + 7) / 8, 1, 1, q);
+    }
+    auto gold = h.get_act(A_TMP, (size_t)rows * M);
+    bool ok = h.cmp_f(name, got.data(), gold.data(), gold.size(), tolrel, tolabs);
+    {
+        double mx = 0, sum = 0, mxv = 0;
+        for (size_t i = 0; i < gold.size(); i++) {
+            double e = fabs((double)got[i] - gold[i]);
+            mx = std::max(mx, e);
+            sum += e;
+            mxv = std::max(mxv, fabs((double)gold[i]));
+        }
+        printf("{\"m\":\"vk.%s.err\",\"max\":%.3e,\"mean\":%.3e,\"rel\":%.2e}\n", name, mx,
+               sum / gold.size(), mx / mxv);
+        fflush(stdout);
+    }
+    double ns = h.bench(p, gx, gy, 1, pc, h.iters);
+    double gmac = (double)M * rows * cols / 1e9;
+    printf("{\"m\":\"vk.%s.tput\",\"ms\":%.3f,\"gmac_s\":%.1f,\"tmac_s\":%.3f}\n", name,
+           ns / 1e6, gmac / (ns / 1e9), gmac / (ns / 1e9) / 1000.0);
+    fflush(stdout);
+    h.report(name, ok, ns,
+             (double)rows * cols * 144.0 / 256 + (double)x.size() * 4 +
+                 (double)gold.size() * 4);
+    return ok;
+}
+
+static bool c_f16_prod_2k(H& h) {
+    return prod_case(h, "gemm_iq4xs_tiled", "tiled_f16_2048x2048", 2048, 2048, 256, 128, 5e-2, 5e-1);
+}
+static bool c_f16_prod_out(H& h) {
+    return prod_case(h, "gemm_iq4xs_tiled", "tiled_f16_2048x4096", 2048, 4096, 256, 128, 5e-2, 5e-1);
+}
+static bool c_s8_prod_2k(H& h) {
+    return prod_case(h, "gemm_iq4xs_tiled_s8", "tiled_s8_2048x2048", 2048, 2048, 256, 128, 5e-3, 1e-2);
+}
+static bool c_cm8_prod_2k(H& h) {
+    return prod_case(h, "gemm_iq4xs_tiled_cm8", "tiled_cm8_2048x2048", 2048, 2048, 256, 64,
+                     5e-3, 1e-2);
+}
+static bool c_cm8_prod_out(H& h) {
+    return prod_case(h, "gemm_iq4xs_tiled_cm8", "tiled_cm8_2048x4096", 2048, 4096, 256, 64,
+                     5e-3, 1e-2);
+}
+
+VK_REGISTER_CASE("gemm_iq4xs_tiled", c_tiled_f16);
+VK_REGISTER_CASE("gemm_iq4xs_tiled_s8", c_tiled_s8);
+VK_REGISTER_CASE("gemm_iq4xs_tiled_cm8", c_tiled_cm8);
+VK_REGISTER_CASE("tiled_cm8_2048x2048", c_cm8_prod_2k);
+VK_REGISTER_CASE("tiled_cm8_2048x4096", c_cm8_prod_out);
+VK_REGISTER_CASE("tiled_f16_2048x2048", c_f16_prod_2k);
+VK_REGISTER_CASE("tiled_f16_2048x4096", c_f16_prod_out);
+VK_REGISTER_CASE("tiled_s8_2048x2048", c_s8_prod_2k);
 
 }  // namespace aul
+

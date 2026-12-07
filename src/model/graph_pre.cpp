@@ -271,8 +271,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         }
         // Tiled IQ4_XS prototype (AULTRAI_TILED_GEMM=1). The decision + dispatch
         // live in model/tiled_gemm.h; false keeps the existing fallback chain.
-        if (emit_tiled_iq4xs_gemm(p_gemm_iq4xs_tiled_, coopmat_, fmt, M, wq_off, n_rows, cols,
-                                  out_off, ostride, dispatch2))
+        if (emit_tiled_iq4xs_gemm({p_gemm_iq4xs_tiled_, 128, 64},
+                                  {p_gemm_iq4xs_tiled_s8_, 128, 64},
+                                  {p_gemm_iq4xs_tiled_cm8_, 64, 64}, fmt, M, wq_off, n_rows,
+                                  cols, out_off, ostride, dispatch2))
             return;
         PC pc{};
         pc.u[0] = (uint32_t)(wq_off / 16);

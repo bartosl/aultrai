@@ -1,0 +1,192 @@
+#version 450
+// Tiled IQ4_XS GEMM, INT8 dp4a compute (exact-integer path).
+//
+// Same tiling as gemm_iq4xs_tiled.comp - one 32-column weight tile is loaded and
+// dequantized ONCE per 128 activation rows, instead of the 16 separate 32-token
+// passes of gemm_iq4xs that each re-read the whole matrix. The dot stays int8
+// (dotPacked4x8EXT) with the per-32 weight and activation scales applied in f32,
+// exactly like gemm_iq4xs. That is required: the f16-coopmat variant is ~14 %
+// faster at pp512 but its per-layer 2e-3 perturbation amplifies over 40 layers
+// and flips a near-tie in --test-prefill (measured).
+//
+// Workgroup = 256 threads. Output tile BM=128 tokens x BN=64 rows.
+// Each thread owns a 4x8 output block (32 m-blocks x 8 n-blocks = 256 threads).
+// Per 32-value K group: 32 dots x 8 dp4a = 256 dp4a, with 4x8 A words and 8x8 W
+// words read from LDS (0.375 LDS words per dp4a).
+//
+// LDS: sA 128*32 int8 = 4096 B, sW 64*32 int8 = 2048 B, scales 768 B.
+// Grid: (ceil(M/128), rows/64). Live rows are dyn[4].
+
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uint aqw[]; };
+layout(std430, binding = 5) readonly buffer ASC { uint ascw[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;  // uvec4
+    uint out_off;
+    uint cols;    // K
+    uint rows;    // N
+    uint ostride;
+    uint _a, _b, _c;
+} pc;
+
+#define BM 128u
+#define BN 64u
+#define BK 32u
+
+shared uint sA32[BM * 8u];   // 8 u32 = 32 int8 per token row
+shared uint sW32[BN * 8u];
+shared float sAS[BM];
+shared float sWS[BN];
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    return wq15[o];
+}
+
+// kvalues_iq4nl lives at tbl[288..291] (packed int8).
+int lutv(uint i) {
+    uint w = tbl[288u + (i >> 2u)];
+    return int(w << (24u - 8u * (i & 3u))) >> 24;
+}
+
+float asc_scale(uint i) {
+    uint w = ascw[i >> 1u];
+    return unpackHalf2x16((i & 1u) != 0u ? (w >> 16u) : (w & 0xFFFFu)).x;
+}
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = dyn[4];
+    if (token0 >= ntok) return;
+
+    const uint qstride = pc.cols / 4u;    // u32 per activation row
+    const uint sstride = pc.cols / 32u;   // f16 scales per activation row
+    const uint nblk = pc.cols / 256u;     // IQ4_XS super-blocks per weight row
+    const uint mb = tid & 31u;            // 32 blocks of 4 token rows
+    const uint nb = tid >> 5u;            // 8 blocks of 8 weight rows
+    const uint m0 = mb * 4u;
+    const uint n0 = nb * 8u;
+
+    float acc[4][8];
+    for (uint i = 0u; i < 4u; i++)
+        for (uint j = 0u; j < 8u; j++) acc[i][j] = 0.0;
+
+    for (uint g = 0u; g < pc.cols / BK; g++) {
+        // ---- A: 128 token rows x 32 int8 (4 u32 per thread) -----------------
+        for (uint q = 0u; q < 4u; q++) {
+            const uint wi = tid * 4u + q;
+            const uint row = wi >> 3u;
+            const uint kk = wi & 7u;
+            const uint t = token0 + row;
+            sA32[wi] = (t < ntok) ? aqw[t * qstride + g * 8u + kk] : 0u;
+        }
+        if (tid < BM) {
+            const uint t = token0 + tid;
+            sAS[tid] = (t < ntok) ? asc_scale(t * sstride + g) : 0.0;
+        }
+        // ---- W: 64 rows x 32 values -> int8 kvalues + per-32 scale -----------
+        if (tid < BN) {
+            const uint row = row0 + tid;
+            const uint s = g & 7u;
+            const uint blk = g >> 3u;
+            const uint sboff = pc.wq_off + row * nblk * 9u + blk * 9u;
+            const uvec4 hdr = wq_load(sboff);
+            const float d = unpackHalf2x16(hdr.x & 0xFFFFu).x;
+            const uint sh = hdr.x >> 16u;
+            const uint slw = hdr.y;
+            const uint ls = ((slw >> (8u * (s / 2u) + 4u * (s & 1u))) & 0xFu) |
+                            (((sh >> (2u * s)) & 3u) << 4u);
+            sWS[tid] = d * float(int(ls) - 32);
+            const uvec4 qsv = wq_load(sboff + 1u + s);
+            uint lo[4] = uint[4](0u, 0u, 0u, 0u), hi[4] = uint[4](0u, 0u, 0u, 0u);
+            for (uint j = 0u; j < 16u; j++) {
+                const uint b = byte_of(qsv, j);
+                const uint ul = uint(lutv(b & 0xFu)) & 0xFFu;
+                const uint uh = uint(lutv(b >> 4u)) & 0xFFu;
+                lo[j >> 2u] |= ul << ((j & 3u) * 8u);
+                hi[j >> 2u] |= uh << ((j & 3u) * 8u);
+            }
+            for (uint w = 0u; w < 4u; w++) {
+                sW32[tid * 8u + w] = lo[w];
+                sW32[tid * 8u + 4u + w] = hi[w];
+            }
+        }
+        barrier();
+
+        // ---- 4x8 outputs per thread ----------------------------------------
+        uint av[4][8];
+        for (uint i = 0u; i < 4u; i++)
+            for (uint w = 0u; w < 8u; w++) av[i][w] = sA32[(m0 + i) * 8u + w];
+        for (uint jh = 0u; jh < 2u; jh++) {
+            uint wv[4][8];
+            for (uint j = 0u; j < 4u; j++)
+                for (uint w = 0u; w < 8u; w++) wv[j][w] = sW32[(n0 + jh * 4u + j) * 8u + w];
+            for (uint i = 0u; i < 4u; i++) {
+                for (uint j = 0u; j < 4u; j++) {
+                    int dot = 0;
+                    for (uint w = 0u; w < 8u; w++)
+                        dot += dotPacked4x8EXT(int(av[i][w]), int(wv[j][w]));
+                    const uint jj = jh * 4u + j;
+                    // Same multiply order and per-32 grouping as gemm_iq4xs:
+                    // dot * weight_scale * act_scale, accumulated in f32.
+                    acc[i][jj] += (float(dot) * sWS[n0 + jj]) * sAS[m0 + i];
+                }
+            }
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < 4u; i++) {
+        const uint t = token0 + m0 + i;
+        if (t >= ntok) continue;
+        for (uint j = 0u; j < 8u; j++)
+            act[pc.out_off + t * pc.ostride + row0 + n0 + j] = acc[i][j];
+    }
+}

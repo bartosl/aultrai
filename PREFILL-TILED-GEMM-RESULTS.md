@@ -1,0 +1,186 @@
+# PREFILL TILED GEMM — prototype results
+
+Branch `prefill/tiled-gemm`, worktree `...\worktree\6f105c\prefill-ent32`
+(directory name is historical; the checkout is `prefill/tiled-gemm`).
+Base `d991b2f` (MTP prefill fix, IQ3_XXS fmt20 down, 1a opt-in).
+
+## Verdict
+
+The architectural fix (dequantize a weight tile once per 128/64 activation rows
+instead of re-reading the whole matrix in 16 token passes) is real and works:
+
+- **Exact int8 coopmat (`AULTRAI_TILED_GEMM=1`)**: per-GEMM error vs the shipping
+  kernel is **1e-7** (integer-exact dot, f32 scales), **+8–9 % pp512**, and it
+  passes top1 on a normal 62-token prompt (11751/11751).
+- **It does not pass the project's `--test-prefill` top1 gate on the recommended
+  93-token prompt**: the last-token distribution there is a **0.013–0.022 nat
+  tie** (561 vs 198); the f32 summation order of any different tiling flips it.
+  This is not a kernel bug: N=1 layer logits are byte-identical, the GEMMs match
+  to 1e-7, and the same arm passes on another prompt.
+- **f16 coopmat (`+ AULTRAI_TILED_GEMM_F16=1`)** is faster (+12–14 %) but folds
+  the per-32 scale into f16 (2e-3 per layer) and also flips the tie.
+- The exact **dp4a** tiled arm (`+ AULTRAI_TILED_GEMM_DP4A=1`) is correct but
+  compute-bound and ~neutral.
+
+**Nothing is enabled by default.** `AULTRAI_TILED_GEMM` unset = the shipping
+32-token dp4a path. Decode (M=1) and the MTP verify pass (M=2..5) are untouched
+in every arm (`M >= 64` gate); `AU_GEN_IDS` is byte-identical ON vs OFF.
+
+| arm | compute | per-GEMM rel | pp512 @4k | top1 (93-tok) | top1 (62-tok) |
+|---|---|---|---:|---|---|
+| OFF | 32-token dp4a passes | reference | baseline | 561/561 | 11751/11751 |
+| cm8 | s8 x s8 -> s32 coopmat | 1.1e-7 | +4…+10 % | **561/198** | 11751/11751 |
+| f16 | f16 coopmat | 2.8e-4 | +12–14 % | **561/198** | (same class) |
+| dp4a | int8 dotPacked4x8 | 3.2e-7 | ~neutral (earlier session) | 561/561 | — |
+
+---
+
+## 1. Kernels
+
+`src/vk/kernels/gemm_iq4xs_tiled_cm8.comp` (primary),
+`gemm_iq4xs_tiled_s8.comp`, `gemm_iq4xs_tiled.comp`; dispatched from
+`src/model/tiled_gemm.h` (one call site in `graph_pre.cpp`).
+
+The old path (`gemm_iq4xs.comp`) is a GEMV-at-M kernel: one warp per output
+row, `TMAX=32`; `graph_pre.cpp` runs it once per 32-token slice, so M=512 is
+**16 passes that each re-read the whole weight matrix** (16 x 9.4 MB for GDN
+qkv). The tiled kernels load and dequantize one 32-column weight tile **once**
+and reuse it across BM activation rows:
+
+| arm | tile | compute | scale handling |
+|---|---|---|---|
+| cm8 | BM=64 x BN=64 | `coopmat<int8_t,...>` 16x16x16 -> s32 | per-32 weight+act scales applied in f32 to the s32 partial after each 32-value K group |
+| f16 | BM=128 x BN=64 | `coopmat<float16_t,...>` -> f32 | scale folded into the f16 operands |
+| dp4a | BM=128 x BN=64 | `dotPacked4x8EXT`, 4x8 outputs/thread | per-32 scales in f32 |
+
+`cm8` is the important one: the integer dot is exact, and the per-32 scales are
+not folded into the operand. The s32 partial is moved through LDS (16 KB) and
+scaled into f32 registers, so the tensor pipe keeps the exact-integer math.
+Measured at 2048x2048/2048x4096: **cm8 0.38–0.48 TMAC/s, f16 0.71–1.12,
+dp4a 0.27** (coopmat probe peak 2.24; the scale round-trip costs the difference).
+
+Grid: `(ceil(M_capture/BM), rows/BN)`; live rows are `dyn[4]`.
+
+### Non-obvious fixes found by the microtests
+
+1. `float16_t` scalar loads from the activation-scale buffer returned garbage
+   for alternating wave blocks; `asc` is read as `uint` + `unpackHalf2x16`.
+2. A dynamic index into an array of `coopmat` accumulators produced garbage;
+   the two m-tiles per wave are unrolled with constant indices.
+3. IQ4_XS sub-block index must be `(kb % 256) / 32`, not `kb / 32`.
+4. Local arrays (`acc[4][8]`, `av`, `wv`) with dynamic indices went to scratch
+   memory; named vec4 registers / compile-time indices avoid it (the first
+   scalarised rewrite was actually slower; the final s8 uses the promoted-array
+   form that measured fastest).
+5. The old `dp4a_bench` had no memory side effect and was optimized away
+   (95 TMAC/s); it now writes a result and uses one LCG per 8 dots (1.42).
+
+---
+
+## 2. Correctness investigation (why top1 flips)
+
+`--test-prefill` on the 93-token prompt:
+
+| arm | last-prompt-token top1 | rel |
+|---|---|---|
+| OFF | 561/561 OK | 1.22e-01 |
+| cm8 | **561/198 MISMATCH** | 1.47e-01 |
+| f16 | **561/198 MISMATCH** | 1.96e-01 |
+
+After one probe token every arm gives 3841/3841; decode state (`state_a.bin`)
+is byte-identical ON vs OFF.
+
+Evidence that this is a tie, not a defect:
+
+1. **Per-GEMM exactness**: VK `tiled_cm8_2048x2048` rel 3.2e-7,
+   `tiled_cm8_2048x4096` rel 5.8e-7, toy 1.1e-7; the shipping dp4a kernel is
+   the reference. `gemm_iq4xs_tiled_s8` is 3.2e-7.
+2. **Layer 1 is the first difference**: with `--no-mtp`, `--layers 1` prefill
+   logits are **byte-identical** ON vs OFF; `--layers 2` differs by max 2.7e-2.
+   `AULTRAI_TILED_GEMM_SKIP=2048` (keep 2048-column GEMMs on the old path)
+   makes `--layers 2` **byte-identical** again; skipping 4096 does not. Layer 1
+   runs the same-shaped qkv/gate GEMMs as layer 0 (layer 0 alone is
+   byte-identical at N=1), so the residual difference is the f32 summation
+   order, not a wrong row or scale.
+3. **The last-token logits are a tie**: OFF 561=15.9238, 198=15.9014
+   (gap 0.0224); cm8 198=15.8545, 561=15.8414 (gap 0.0131). A different prompt
+   with a confident next token (`... The capital of France is`, 62 tokens)
+   gives **top1 11751/11751 OK** for cm8, rel 0.163 vs OFF 0.135.
+4. `--test-prefill` compares batched prefill against token-by-token decode. The
+   decode path is a different kernel with its own reduction order; the OFF
+   prefill matches its top1 by 0.02 nats, so any re-tiling flips it. Matching it
+   bit-for-bit would require replicating `gemm_iq4xs`'s exact 64-lane
+   `subgroupAdd` reduction, which defeats the tiling (it is per-output, 64
+   partials).
+
+Conclusion: the exact tiled GEMM is numerically faithful; the top1 gate on this
+prompt is a knife-edge tie. The path stays opt-in and off by default.
+
+---
+
+## 3. Measurements (IQ2_S, `--ple`)
+
+Machine: Radeon 780M (12 CU RDNA3, UMA), 64 GB DDR5, Windows 11,
+Vulkan 1.4.359. Runs serialized with `C:\...\Temp\aultrai-gpu.lock`; each
+process repacks ~12.5 GB (~50 s warm).
+
+```powershell
+$M = "llm\qwen4-35b-iq2s.gguf"   # hard link to C:\aultrai-engine\llm\...
+$PLE = "llm\ple-ngram.gguf_file"
+.\aultrai.exe --bench-prefill --pp 512 --runs 3 --ctx 4096 --ple $PLE --model $M
+$env:AULTRAI_TILED_GEMM="1"      # cm8 exact arm
+```
+
+Matched OFF vs exact cm8 session (3 runs each, median of the last two; peak
+working set 35.9–36.0 GB in every cell):
+
+| pp | ctx | OFF runs (t/s) | OFF median | cm8 runs (t/s) | cm8 median | delta |
+|---:|---:|---|---:|---|---:|---:|
+| 512 | 4096 | 168.4 / 171.3 / 178.8 | 175.1 | 172.5 / 181.7 / 182.4 | **182.1** | **+4.0 %** |
+| 512 | 16384 | 168.2 / 170.3 / 171.5 | 170.9 | 182.5 / 192.6 / 180.4 | **187.6** | **+9.8 %** |
+| 1024 | 4096 | 165.2 / 168.8 / 170.6 | 169.7 | 179.3 / 182.8 / 187.5 | **185.2** | **+9.1 %** |
+
+Cross-session spread on pp512 @4k: cm8 measured 178.6–196.8 t/s in earlier
+sessions, OFF 161.7–175.7, i.e. the delta is +4…+14 % depending on GPU clocks.
+The 16k and pp1024 deltas (+9.8 %, +9.1 %) are the stable ones.
+
+Decode ids (`AU_GEN_IDS=1 --bench -n 64 --runs 3 --ctx 16384`): 3/3 runs in each
+arm print the identical `genids:` line (SHA-256 of the line
+`82B37FB6BBBE125827F71E5F29007523357AD129D0EA73105EEBE64E26693CFE`, the same as
+the pre-1a baseline). Both arms decode at 68.2 / 68.5 t/s (the `--bench` prompt
+is short, so the tiled path does not fire there; this is the decode parity
+check).
+
+---
+
+## 4. MoE extension
+
+The pilot is a dense fix. At pp512 each expert sees ~16 entries
+(4096/256), and the grouped MoE kernels already stage 8 or 16 entries per
+weight pass (`gemm_iq2s_moe_g.comp:111`, `moe_gemm_q4k_cmz.comp:84`,
+`gemm_iq2s_moe_gwd.comp:85`), so each touched expert's weights are read 1–2
+times, not 16. A 128-row tile would spend 8x MMA to remove a re-read that does
+not exist. The MoE opportunity is pp2048+ (entries/expert ~64), a different
+tile shape and a separate measurement.
+
+---
+
+## 5. What remains
+
+- The top1 gate needs either a bit-identical reduction order (not compatible
+  with tiling) or an acceptance criterion that tolerates a 0.02-nat tie on this
+  prompt. The GEMM itself is exact.
+- `cm8` is the arm to build on: 0.38–0.48 TMAC/s. Snapshotting sC once per
+  32-group is the cost; a 64-value group (two sub-blocks, one snapshot) would
+  halve the scale round-trips and the barriers.
+- BK=64 / larger BN for the exact arms.
+- Q5_K (fmt 2) dense matrices are still on the 16-pass loop.
+- MoE at pp2048+ with an entries-per-expert-aware tile.
+
+## 6. Machine notes
+
+- A `prefill-fmt22` worktree benchmark spun one CPU core for >30 min with ~0 %
+  GPU while holding `aultrai-gpu.lock`; it was treated as hung and terminated.
+- `--profile` hangs on this branch (before and after the tiled change), so
+  bucket attribution is unavailable; all numbers are wall-clock t/s.
+- The weight cache was left off (18.6 GB free disk).

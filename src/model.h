@@ -430,7 +430,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq3_ = VK_NULL_HANDLE, p_gemm_iq3_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq4xs_ = VK_NULL_HANDLE, p_gemm_iq4xs_ = VK_NULL_HANDLE;
     // Tiled (M-reuse) IQ4_XS GEMM, prototype behind AULTRAI_TILED_GEMM.
+    // s8 = exact dp4a compute (default); f16 = faster coopmat experiment.
     VkPipeline p_gemm_iq4xs_tiled_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_iq4xs_tiled_s8_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_iq4xs_tiled_cm8_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_ = VK_NULL_HANDLE, p_gemm_iq3xxs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_ = VK_NULL_HANDLE, p_gemm_iq2xxs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xs_ = VK_NULL_HANDLE, p_gemm_iq2xs_ = VK_NULL_HANDLE;
