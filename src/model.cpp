@@ -189,6 +189,7 @@ void Engine::init(const Options& opt) {
         build_mtp_graph(false); // ingest: same layer, no lm_head read
         build_spec_graph();
         build_prefill_graph(false, spec_vm_); // one batched pass verifies pending + drafts
+        build_mtp_prime_graph();              // batched prompt KV prime (qwen4exp)
         logi("[mtp] speculative decoding on: %d draft(s), %d-row verify pass, h = %s",
              spec_n_draft_, spec_vm_, mtp_h_raw_ ? "raw (as trained)" : "output-normalized");
     }

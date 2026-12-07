@@ -289,11 +289,16 @@ private:
     void repack_inkling();
     void build_mtp_graph(bool with_head);
     void build_qwen4_mtp_graph(bool with_head);
+    // Batched prompt KV prime for the MTP block (qwen4exp): one pass over the
+    // chunk rows instead of one full M=1 MTP layer per prompt token.
+    void build_mtp_prime_graph();
     VkCommandBuffer cmd_mtp_ = VK_NULL_HANDLE;
     // Draft-only variant: the same MTP layer without the lm_head GEMV. mtp_ingest()
     // uses it because priming the draft's KV needs no logits - without this, every
     // prompt token paid for a full lm_head read (prefill 133 -> 62 t/s).
     VkCommandBuffer cmd_mtp_body_ = VK_NULL_HANDLE;
+    // KV prime graphs for prompt chunks (M=prefill_chunk_ and M=32 short prompts)
+    VkCommandBuffer cmd_mtp_prime_ = VK_NULL_HANDLE, cmd_mtp_prime_small_ = VK_NULL_HANDLE;
 
     void embed_to(int32_t token, uint32_t off);
     void dump_profile(VkCommandBuffer cb);
@@ -474,6 +479,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_zero_ = VK_NULL_HANDLE, p_copy_row_ = VK_NULL_HANDLE;
     VkPipeline p_ple_gate_ = VK_NULL_HANDLE, p_ple_conv_ = VK_NULL_HANDLE,
                p_ple_hist_ = VK_NULL_HANDLE, p_ple_apply_ = VK_NULL_HANDLE;
+    VkPipeline p_mtp_prep_ = VK_NULL_HANDLE; // MTP KV prime activation gather
 
     // per-layer weight offsets (bytes in wq_/ws_)
     struct Layer {
@@ -575,6 +581,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t MTP_IN = 0, MTP_EMB = 0, MTP_LOGITS = 0; // MTP draft buffers
         uint32_t SPEC_LOGITS = 0;                          // 2 rows for the verify batch
         uint32_t MTP_H = 0, MTP_X = 0, MTP_HB = 0;        // pending h, MTP stream, chunk h rows
+        // batched KV prime scratch: one row per chunk token
+        uint32_t MTP_E = 0;   // [kPrefillMax][E] token embeddings of the chunk
+        uint32_t MTP_INX = 0; // [kPrefillMax][2E] [enorm(emb) | hnorm(h_s)] per stream
         // Inkling-2 loop/mix arena (design §3.1). SC_STATE holds the per-slot conv state.
         uint32_t KRAW = 0, VRAW = 0, KCONV = 0, VCONV = 0, REL = 0, SINK = 0, TAU = 0;
         uint32_t NIN = 0, CTRL = 0, MIX = 0, MIX_CUR = 0, BNK = 0, MSGB = 0, MSGB_OUT = 0;

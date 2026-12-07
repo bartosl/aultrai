@@ -1,0 +1,52 @@
+#version 450
+// MTP KV prime prep (qwen4exp nextn block): build ONE [rows, 2E] activation row
+// per prompt token for the batched eh_proj GEMM:
+//   [0, E)  = RMSNorm(emb_row, nextn.enorm)
+//   [E, 2E) = h_norm of HC stream s (already RMS-normalized into HC_XN)
+// One workgroup per token row; the RMS reduction is over the E embedding values
+// only (the h half is copied from the pre-normalized HC_XN stream).
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint emb_off;   // [rows, n] token embeddings (chunk rows)
+    uint h_off;     // [rows, n] already-normalized h stream (stride h_stride)
+    uint out_off;   // [rows, 2n] destination
+    uint n;         // E
+    uint h_stride;  // floats between h rows (= hc*E)
+    uint enorm;     // nextn.enorm weights (wf floats)
+    uint rows;
+    uint eps_bits;
+    uint out_stride; // 2*E
+} pc;
+
+shared float red[256];
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint t = gl_LocalInvocationID.x;
+    float sum = 0.0;
+    if (row < pc.rows) {
+        uint eb = pc.emb_off + row * pc.n;
+        for (uint i = t; i < pc.n; i += 256u) {
+            float v = act[eb + i];
+            sum += v * v;
+        }
+    }
+    red[t] = sum;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (t < s) red[t] += red[t + s];
+        barrier();
+    }
+    if (row >= pc.rows) return;
+    float rstd = inversesqrt(red[0] / float(pc.n) + uintBitsToFloat(pc.eps_bits));
+    uint eb = pc.emb_off + row * pc.n;
+    uint hb = pc.h_off + row * pc.h_stride;
+    uint ob = pc.out_off + row * pc.out_stride;
+    for (uint i = t; i < pc.n; i += 256u) {
+        act[ob + i] = act[eb + i] * rstd * wf[pc.enorm + i];
+        act[ob + pc.n + i] = act[hb + i];
+    }
+}
