@@ -273,9 +273,15 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // moe_reduce_b sums the k slots into X. Gated to M>=64: the f16
             // round-off is not bit-identical to the int8 dp4a path, so decode
             // (M=1) and the MTP verify pass (M=2..5) must stay on int8, and
-            // tiny chunks gain nothing. Escape hatch: AULTRAI_MOE_NO_CM_IQ2S.
+            // tiny chunks gain nothing.
+            // OFF by default since 2026-12-07: it measured neutral-to-slower
+            // (pp512 10.7 ms/layer vs 3.8-4.6 per layer for the int8 wide-row
+            // down it replaces, and only 9/40 layers use fmt 9). Opt in with
+            // AULTRAI_MOE_CM_IQ2S=1 to re-run the experiment; the int8 path is
+            // also forced by AULTRAI_MOE_NO_CM_IQ2S.
             const bool cm_iq2s_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") &&
                                     !getenv("AULTRAI_MOE_CM_NO_DN") &&
+                                    getenv("AULTRAI_MOE_CM_IQ2S") != nullptr &&
                                     getenv("AULTRAI_MOE_NO_CM_IQ2S") == nullptr &&
                                     grouped_gu && L.fmt_de == 9 && nfe == 512u &&
                                     (E % 64u) == 0u && M >= 64 &&
