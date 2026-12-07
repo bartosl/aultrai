@@ -232,15 +232,23 @@ def main() -> int:
     lines.append("")
     lines.append(f"Last updated: {local_stamp()}, code commit {git_commit(args.commit)}")
     lines.append("")
-    lines.append("**Reference assets (not part of the automated-check total):**")
+    lines.append("### Reference assets")
     lines.append("")
-    lines.append("| Asset | Count | Notes |")
+    lines.append("These are test inputs, not test cases; they are not summed into the "
+                 "automated-check total.")
+    lines.append("")
+    lines.append("| Asset | Count | Used for |")
     lines.append("|---|---:|---|")
-    lines.append(f"| Numeric `.f32` fixtures | {len(f32_files)} | {f32_bytes / (1024 * 1024):.2f} MiB |")
-    lines.append(f"| JSON fixtures/manifests | {len(json_files)} | excludes `inventory_results.json` |")
-    lines.append(f"| Tiny GGUF fixtures | {len(gguf_files)} | `tests/reference/inkling/bad/*.gguf` |")
-    lines.append(f"| Inkling loader manifest entries | {run(results, 'loader', 'passed', 0)} | compared 1:1 by `loader_check` |")
-    lines.append(f"| GLSL compute shaders | {len(comp_files)} | `src/vk/kernels/*.comp`, production + tuning/debug |")
+    lines.append(f"| Numeric `.f32` fixtures | {len(f32_files)} | {f32_bytes / (1024 * 1024):.2f} MiB: "
+                 f"126 Inkling loop + 87 pass0 + 24 layer0 tensors compared by parity probes |")
+    lines.append(f"| JSON fixtures/manifests | {len(json_files)} | Case lists, reference manifests "
+                 f"and timing baselines read by the test runners |")
+    lines.append(f"| Tiny GGUF fixtures | {len(gguf_files)} | Malformed and positive loader fixtures; "
+                 f"no tensor data (703,440 bytes total) |")
+    lines.append(f"| Inkling loader manifest entries | {run(results, 'loader', 'passed', 0)} | "
+                 f"Expected tensor names/shapes compared 1:1 by `loader_check` |")
+    lines.append(f"| GLSL compute shaders | {len(comp_files)} | `.comp` sources compiled to SPIR-V; "
+                 f"production dispatch plus tuning/debug shaders |")
     lines.append("")
     lines.append(
         f"Source scan: {vk_total} VK cases ({registered} registered + {legacy} legacy), "

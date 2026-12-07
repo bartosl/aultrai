@@ -23,17 +23,19 @@ counts automated checks only; reference assets are listed separately.
 | **Web UI** | `web/`, bundled `webui_html.h` | no direct suite | 0/0 | ⬜⬜⬜⬜⬜ n/a | Served-path smoke exists only in the Linux hardware script, not in this checkout |
 | **TOTAL** | all architecture layers | VK cases + C++ check sites + script assertions + runtime probes | **333/351 automated checks** | 🟨🟨🟨🟨🟨 95% | checks only; reference assets are listed separately below |
 
-Last updated: 2026-12-07 07:14 Europe/Bratislava, code commit 43bcb90
+Last updated: 2026-12-07 07:16 Europe/Bratislava, code commit 43bcb90
 
-**Reference assets (not part of the automated-check total):**
+### Reference assets
 
-| Asset | Count | Notes |
+These are test inputs, not test cases; they are not summed into the automated-check total.
+
+| Asset | Count | Used for |
 |---|---:|---|
-| Numeric `.f32` fixtures | 237 | 7.16 MiB |
-| JSON fixtures/manifests | 21 | excludes `inventory_results.json` |
-| Tiny GGUF fixtures | 14 | `tests/reference/inkling/bad/*.gguf` |
-| Inkling loader manifest entries | 704 | compared 1:1 by `loader_check` |
-| GLSL compute shaders | 182 | `src/vk/kernels/*.comp`, production + tuning/debug |
+| Numeric `.f32` fixtures | 237 | 7.16 MiB: 126 Inkling loop + 87 pass0 + 24 layer0 tensors compared by parity probes |
+| JSON fixtures/manifests | 21 | Case lists, reference manifests and timing baselines read by the test runners |
+| Tiny GGUF fixtures | 14 | Malformed and positive loader fixtures; no tensor data (703,440 bytes total) |
+| Inkling loader manifest entries | 704 | Expected tensor names/shapes compared 1:1 by `loader_check` |
+| GLSL compute shaders | 182 | `.comp` sources compiled to SPIR-V; production dispatch plus tuning/debug shaders |
 
 Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 182 `.comp` shaders, 17 `--selftest` probe sites.
 Method: one automated check is one VK case, one C++ `CHECK`/`check`/`ok` source site, one script assertion, or one runtime probe. Reference assets are not summed into the total.

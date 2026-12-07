@@ -447,14 +447,15 @@ flowchart TD
   class C,WEB,F none
 ```
 
-Layer status snapshot: **333/351 automated checks pass**, 2026-12-07 07:14
-Europe/Bratislava, code commit `43bcb90`. Reference assets are listed separately:
-237 `.f32` fixtures, 21 JSON files, 14 tiny GGUF fixtures, 704 loader manifest
-entries and 182 shaders. The engine and shader rows are yellow because selftest
-probes were not run, prefill parity is not exact and not every shader has an
-individual case; the web UI has no direct suite. See
-[Architecture → Layer status](docs/ARCHITECTURE.md#layer-status) for the full
-table and [TESTING.md](TESTING.md) for the commands and gaps.
+Layer status snapshot: **333/351 automated checks pass**, 2026-12-07 07:16
+Europe/Bratislava, code commit `43bcb90`. Reference assets are not part of that
+total: 237 numeric `.f32` reference tensors, 21 JSON fixtures/manifests, 14 tiny
+GGUF fixtures, 704 Inkling loader manifest entries and 182 compute shaders.
+The engine and shader rows are yellow because selftest probes were not run,
+prefill parity is not exact and not every shader has an individual case; the web
+UI has no direct suite. See [Architecture → Layer status](docs/ARCHITECTURE.md#layer-status)
+for the full table, [Reference assets](TESTING.md#reference-assets) for the asset
+list and [TESTING.md](TESTING.md) for the commands and gaps.
 
 More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (request lifecycle,
 memory model, kernel dispatch, test pipeline).
