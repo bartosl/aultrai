@@ -19,10 +19,9 @@ split between GPU and CPU, and the whole runtime is **one native executable**
 with no Python, no framework and no external inference library.
 
 **Scope:** **AMD GPUs** on Windows 10/11 x64 and Linux (Ubuntu/Xubuntu 24.04+,
-Vulkan 1.4 with Mesa RADV) are the current implementation target. **macOS via the
-Vulkan-on-Metal path (KosmicKrisp / MoltenVK) is planned, conditional on
-available Mac hardware for validation**; it is not part of the current work and
-has no ETA. A native Metal backend is not planned separately. **NVIDIA and
+Vulkan 1.4 with Mesa RADV) are the current implementation target. **macOS via a
+Metal backend is planned, conditional on available Mac hardware for
+validation**; it is not part of the current work and has no ETA. **NVIDIA and
 Intel are not a target.** The runtime and its kernels are tuned for AMD
 hardware; a ROCm/HIP backend for AMD Instinct / Ryzen AI is next on the roadmap.
 
@@ -474,10 +473,8 @@ portable tarball).
 3. More architectures and quantization formats.
 4. Device-local memory for discrete AMD GPUs and larger APUs (Strix Point /
    Strix Halo), so weights and KV stay in VRAM instead of the host heap.
-5. **macOS / Metal**: the planned path is Vulkan-on-Metal via **KosmicKrisp**
-   (Mesa; MoltenVK is the fallback), conditional on available Mac hardware for
-   validation. It needs the wave32-generic kernel mappings; no ETA. A native
-   Metal backend is not planned separately.
+5. **macOS / Metal**: a Metal backend variant is planned, conditional on
+   available Mac hardware for validation; no ETA.
 
 
 ## Disclaimer
