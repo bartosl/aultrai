@@ -71,7 +71,7 @@ the greedy token ids so two runs can be diffed (MTP and non-MTP must be equal).
 | Configuration | ngram table | decode | pp512 @4k | pp512 @16k | `embed` CPU |
 |---|---|---:|---:|---:|---:|
 | Official ISTA pairing | ISTA Q8_0, 21.8 GB | 17.45 t/s (57.3 ms/tok) | 117–126 t/s (pre-grouped) | 121–122 t/s (pre-grouped) | 5.66 ms/tok |
-| Daily / fast | unsloth IQ4_NL, 11.5 GB | **19.1–19.8 t/s** (51–52 ms/tok) | **152–165 t/s** | **153–163 t/s** | 0.02 ms/tok |
+| Daily / fast | unsloth IQ4_NL, 11.5 GB | **19.1-19.8 t/s** (51-52 ms/tok) | **164-167 t/s** | **162-171 t/s** | 0.02 ms/tok |
 
 All decode/prefill numbers are on the **integrated Radeon 780M (12 CU, UMA)** —
 deliberately weak hardware, not a discrete GPU. The official Q8 prefill was not
@@ -102,9 +102,10 @@ Validated:
 - coherent text on short and long prompts (a 5497-token decode test passes after
   the chunked-attention fix);
 - batched prefill is token-for-token equal to the sequential path;
-- grouped expert prefill (IQ2_XS/IQ2_S/IQ1_S/IQ1_M and IQ3_S compact) gives
-  152-165 t/s pp512 @4k, 153-163 @16k, while decode stays on the batched M=1
-  path (19.1-19.8 t/s);
+- grouped expert prefill (IQ2_XS/IQ2_S/IQ1_S/IQ1_M and IQ3_S compact) plus the
+  MTP prompt-prime fix gives 164-167 t/s pp512 @4k and 162-171 @16k with MTP on
+  (medians 166.0/167.3, build 169), while decode stays on the batched M=1 path
+  (19.1-19.8 t/s no-MTP);
 - the 4k LDS limit in decode attention is gone (KV is streamed in 4096-key
   chunks with an online softmax);
 - MTP draft/verify (qwen4exp) is token-for-token equal to the non-MTP greedy

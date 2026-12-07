@@ -36,11 +36,15 @@ weights, 16k context). The ngram/PLE table is a lookup table passed with
 | Test | IQ4_NL (daily) | ISTA Q8 (official) |
 |---|---:|---:|
 | decode, 16k, no-thinking | **19.1-19.8 t/s** | 17.45 t/s |
-| prefill pp512 @4k | **152-165 t/s** | not re-measured |
-| prefill pp512 @16k | **153-163 t/s** | not re-measured |
+| prefill pp512 @4k | **164-167 t/s** | not re-measured |
+| prefill pp512 @16k | **162-171 t/s** | not re-measured |
 | `embed` CPU | 0.02 ms/token | 5.66 ms/token |
 | load, warm weights cache | ~12 s | ~49 s (PLE table copied to RAM) |
 | GPU memory, 16k / 64k | 13.9 / 14.9 GB | same |
+
+Qwen4 prefill is measured with **MTP on** (default) on build 169 after the MTP
+prompt-prime fix: 3 runs, median 166.0 t/s @4k and 167.3 t/s @16k. The decode
+row is the no-MTP baseline; with MTP it is 24.6-27 t/s.
 
 Measured on the **integrated Radeon 780M (12 CU, UMA, 64 GB DDR5)** - deliberately
 weak hardware, no discrete GPU. `AULTRAI_PLE_MMAP=1` keeps the PLE table mmap'd

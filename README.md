@@ -71,9 +71,9 @@ The Qwen4 row is measured on exactly this setup (full detail:
 | Main model | `Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf` (2.75 bpw, 13.4 GB) from [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
 | N-gram table (`--ple`) | official `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (21.8 GB, higher fidelity) **or** [unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) `Qwen4-35B-A3B-engram-IQ4_NL.gguf` (11.5 GB, stays in page cache, faster) |
 | Base model | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) |
-| Engine | commit `4934dcf` (MTP prompt prime; measured build 165; grouped prefill + M=1 decode fix); Windows 11, Vulkan 1.4.359, **integrated** 780M |
+| Engine | commit `4934dcf` (MTP prompt prime; build 169; grouped prefill + M=1 decode fix); Windows 11, Vulkan 1.4.359, **integrated** 780M |
 | Decode | 19.1-19.8 t/s no-MTP / 24.6-27 t/s MTP (IQ4_NL) at 16k, no-thinking; official Q8 ~17.5 t/s |
-| Prefill / memory | pp512 **164-171 t/s @4k, 161-162 @16k with MTP on** (3 runs, median 171.3/160.8); build 149 was 152-165/153-163; 13.9 GB @16k, 14.9 GB @64k |
+| Prefill / memory | pp512 **164-167 t/s @4k (median 166.0), 162-171 @16k (median 167.3) with MTP on** (3 runs, 2026-12-07); build 149 was 152-165/153-163; 13.9 GB @16k, 14.9 GB @64k |
 
 ```bat
 aultrai.exe --serve --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
