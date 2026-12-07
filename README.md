@@ -56,6 +56,8 @@ listed: it was not re-measured on the current build.
 
 **MTP (lossless speculative decoding):** **~27 t/s** on the integrated 780M in
 quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
+A 2026-12-07 build-195 check measured **26.30 t/s at ctx 4096** and **25.73 t/s
+at ctx 16384** on the IQ2_S file below; earlier sessions reached 27.
 **On by default when the file has a nextn/MTP block** (Qwen4-35B-A3B); `--no-mtp`
 disables it, and files without the block log one line and decode normally.
 `--mtp-n 1` is the recommended depth. It needs the host-RAM PLE table (the
@@ -75,6 +77,19 @@ The Qwen4 row is measured on exactly this setup (full detail:
 | Engine | commit `4934dcf` (MTP prompt prime; build 169; grouped prefill + M=1 decode fix); Windows 11, Vulkan 1.4.359, **integrated** 780M |
 | Decode | 19.1-19.8 t/s no-MTP / 24.6-27 t/s MTP (IQ4_NL) at 16k, no-thinking; official Q8 ~17.5 t/s |
 | Prefill / memory | pp512 **164-167 t/s @4k (median 166.0), 162-171 @16k (median 167.3) with MTP on** (3 runs, 2026-12-07); build 149 was 152-165/153-163; 13.9 GB @16k, 14.9 GB @64k |
+
+Latest 3-run check on the same files (build 195, 2026-12-07, Radeon 780M):
+
+| Test | Result |
+|---|---:|
+| decode, 64 tokens, ctx 4096, MTP | **26.30 t/s** (26.28-26.33) |
+| decode, 64 tokens, ctx 16384, MTP | **25.73 t/s** (24.87-25.86) |
+| pp512 @ ctx 4096 | **159.9 t/s** |
+| pp1024 @ ctx 4096 | **165.1 t/s** |
+| pp2048 @ ctx 4096 | **166.9 t/s** |
+
+The 27 t/s MTP figure above is from earlier sessions; this build measured 26.30
+at 4k. Prefill is flat with prompt length above 512 tokens.
 
 ```bat
 aultrai.exe --serve --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
