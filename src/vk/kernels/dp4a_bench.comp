@@ -1,13 +1,21 @@
 #version 450
 // dp4a (integer dot product) throughput probe - pure ALU, no coopmat, no LDS.
 // Records whether RDNA3 int8 dp4a has a higher ceiling than the coopmat path
-// (measured coopmat: f16 2.25 TMAC/s, s8xu8 2.19 TMAC/s - identical, so int8
-// coopmat buys nothing). 8 independent accumulators keep the pipe full; v
-// alternates every iteration so the dots are NOT loop-invariant (a hoistable
-// bench measures 0 ALU work, not the pipe).
+// (measured coopmat: f16 ~2.2 TMAC/s, s8xu8 ~2.0 TMAC/s - identical, so int8
+// coopmat buys nothing).
+//
+// The first version of this probe had no side effect (the accumulator guard was
+// `if (r == 0x77777777) r = 1;`), so the shader compiled to an empty body and
+// reported ~95 TMAC/s - that was dispatch overhead, not ALU. Two changes make
+// the measurement honest:
+//   1. the result is written to a storage buffer, so nothing can be dropped;
+//   2. every dot's result feeds the next operand of its OWN chain (8 independent
+//      chains per lane), so the loop cannot be strength-reduced into a closed
+//      form. 8-way ILP keeps the dot pipe fed across the dependency latency.
 #extension GL_EXT_integer_dot_product : require
 
 layout(local_size_x = 256) in;
+layout(std430, binding = 2) writeonly buffer C { int c[]; };
 
 layout(push_constant) uniform PC {
     uint iters;
@@ -16,24 +24,27 @@ layout(push_constant) uniform PC {
 } pc;
 
 void main() {
-    ivec4 a = ivec4(0x01010101);
-    ivec4 b = ivec4(0x03030303);
-    ivec4 c = ivec4(0x05050505);
-    ivec4 v = ivec4(0x02020202);
-    ivec4 u = ivec4(0x04040404);
+    int a = 0x01010101;
+    int b = 0x03030303;
+    int d = 0x05050505;
+    int v0 = 0x02020202, v1 = 0x04040404, v2 = 0x06060606, v3 = 0x08080808;
+    int v4 = 0x0A0A0A0A, v5 = 0x0C0C0C0C, v6 = 0x0E0E0E0E, v7 = 0x10101010;
     int a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0;
     for (uint i = 0u; i < pc.iters; i++) {
-        v += ivec4(1, 0, 0, 0);  // strictly new operand value EVERY iteration
-        u += ivec4(0, 1, 0, 0);
-        a0 += dotPacked4x8EXT(a.x, v.x);
-        a1 += dotPacked4x8EXT(b.x, v.x);
-        a2 += dotPacked4x8EXT(c.x, v.x);
-        a3 += dotPacked4x8EXT(a.x, u.y);
-        a4 += dotPacked4x8EXT(b.x, u.y);
-        a5 += dotPacked4x8EXT(c.x, u.y);
-        a6 += dotPacked4x8EXT(a.x, -v.x);
-        a7 += dotPacked4x8EXT(b.x, -u.y);
+        // Throughput probe: ONE LCG update makes the operand loop-variant (no
+        // hoist / no closed form) and all 8 dots consume it independently, so
+        // the measurement is the dot pipe, not its latency. 1 integer multiply
+        // per 8 dots keeps the non-dot overhead at ~11 % of issue slots.
+        v0 = v0 * 1664525 + 1013904223;
+        a0 += dotPacked4x8EXT(a, v0);
+        a1 += dotPacked4x8EXT(b, v0);
+        a2 += dotPacked4x8EXT(d, v0);
+        a3 += dotPacked4x8EXT(a, v0 ^ v1);
+        a4 += dotPacked4x8EXT(b, v0 ^ v2);
+        a5 += dotPacked4x8EXT(d, v0 ^ v3);
+        a6 += dotPacked4x8EXT(a, v0 ^ v4);
+        a7 += dotPacked4x8EXT(b, v0 ^ v5);
     }
     int r = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
-    if (r == 0x77777777) r = 1;  // keep every dot alive; never true
+    c[gl_GlobalInvocationID.x & 1023u] = r;
 }

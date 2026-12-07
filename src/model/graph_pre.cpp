@@ -1,6 +1,7 @@
 // Batched prefill graph (M = kPrefillMax rows, dyn[4] runtime rows).
 #include "model.h"
 #include "model/internal.h"
+#include "model/tiled_gemm.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -268,6 +269,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             }
             return;
         }
+        // Tiled IQ4_XS prototype (AULTRAI_TILED_GEMM=1). The decision + dispatch
+        // live in model/tiled_gemm.h; false keeps the existing fallback chain.
+        if (emit_tiled_iq4xs_gemm(p_gemm_iq4xs_tiled_, coopmat_, fmt, M, wq_off, n_rows, cols,
+                                  out_off, ostride, dispatch2))
+            return;
         PC pc{};
         pc.u[0] = (uint32_t)(wq_off / 16);
         // force_i8: the shared expert MUST take the int8 dp4a path - the decode gv

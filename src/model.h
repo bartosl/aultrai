@@ -429,6 +429,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3_ = VK_NULL_HANDLE, p_gemm_iq3_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq4xs_ = VK_NULL_HANDLE, p_gemm_iq4xs_ = VK_NULL_HANDLE;
+    // Tiled (M-reuse) IQ4_XS GEMM, prototype behind AULTRAI_TILED_GEMM.
+    VkPipeline p_gemm_iq4xs_tiled_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_ = VK_NULL_HANDLE, p_gemm_iq3xxs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_ = VK_NULL_HANDLE, p_gemm_iq2xxs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xs_ = VK_NULL_HANDLE, p_gemm_iq2xs_ = VK_NULL_HANDLE;

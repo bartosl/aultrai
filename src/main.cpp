@@ -239,7 +239,8 @@ int real_main(int argc, char** argv) {
             printf("coopmat f16 %ux%ux%u: %.2f ms, %.2f TMAC/s (%.1f GFLOP/s)\n", vk.cm_m, vk.cm_n,
                    vk.cm_k, dt, macs / dt / 1e9, macs * 2.0 / dt / 1e6);
             vk.invalidate(C);
-            printf("C[0]=%g (expected 2.14748e+09)\n", ((float*)C.ptr)[0]);
+            // 0.5 * 0.5 * K(16) * iters(256) * 4 accumulators = 4096
+            printf("C[0]=%g (expected 4096)\n", ((float*)C.ptr)[0]);
             // s8xu8->s32: same structure, int operands. The MoE gate/up rewrite is
             // only worth doing if this prints ~2x the f16 TMAC/s.
             GpuBuffer A2 = vk.alloc(16 * 16, "cmA8");
@@ -274,8 +275,10 @@ int real_main(int argc, char** argv) {
             // dp4a ALU ceiling: the int8 coopmat result above says the coopmat path
             // cannot go faster; dp4a is a SEPARATE pipe and the only int8 lever left.
             {
-                GpuBuffer D = vk.alloc(4, "cmD");  // unused, keeps bind_all happy
-                memset(D.ptr, 0, 4);
+                // dp4a_bench writes its result to binding 2 (1024 ints); the old
+                // 4-byte dummy made the shader dead-code and corrupted memory.
+                GpuBuffer D = vk.alloc(4096, "cmD");
+                memset(D.ptr, 0, 4096);
                 vk.flush(D);
                 std::vector<GpuBuffer*> bufs3{&D, &D, &D};
                 vk.bind_all(bufs3);

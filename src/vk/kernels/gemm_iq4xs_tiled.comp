@@ -1,0 +1,225 @@
+#version 450
+// Tiled IQ4_XS GEMM on the f16 cooperative-matrix pipe (prefill prototype).
+//
+// Why: gemm_iq4xs / gemm_q5k are GEMV-at-M, warp-per-row kernels with TMAX=32.
+// graph_pre.cpp splits an M=512 chunk into 16 passes and each pass re-reads the
+// WHOLE quantized weight matrix (16 x 9.4 MB per GDN qkv). That is the
+// "16-pass weight re-read" in PREFILL-BRAINSTORM-2026-12 cause #2.
+//
+// This kernel tiles both axes:
+//   workgroup = 256 threads (4 waves of 64 = 4 x 16x16x16 coopmat)
+//   output tile BM=128 token rows x BN=64 weight rows
+//   K tile BK=64 (two 32-value IQ4_XS sub-blocks)
+// One 64-column weight tile is loaded from wq (144 B / 256 values), dequantized
+// to f16 in LDS ONCE, and reused by all 128 token rows. Weight traffic therefore
+// scales with M/128 instead of M/32, and the dot runs on the tensor pipe.
+//
+// Activations stay in the existing Q8 form (aq int8 + asc f32 per-32 scale); they
+// are staged/dequantized to f16 straight from global, so no cvt_q8_f16 pass and
+// no af16_ buffer are needed.
+//
+// LDS: sA 128*72*2 = 18432 B + sB 64*72*2 = 9216 B = 27648 B of 32768.
+//
+// Grid: (ceil(M/128), rows/64). M is the CAPTURE row count (grid.x); the live
+// row count is dyn[4] (same convention as every other prefill kernel). Rows
+// above dyn[4] are neither staged nor stored.
+
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+// The activation scale is f16 per 32 values. Read it as a 32-bit word and
+// unpack: a direct float16_t storage-buffer load miscompiled to garbage on this
+// driver for alternating wave blocks (verified with a staged-input dump).
+layout(std430, binding = 5) readonly buffer ASC { uint ascw[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;  // uvec4
+    uint out_off;
+    uint cols;    // K
+    uint rows;    // N
+    uint ostride;
+    uint _a, _b, _c;
+} pc;
+
+#define BM 128u
+#define BN 64u
+#define BK 64u
+#define KP 80u
+#define NW 4u   // waves per workgroup
+#define NM 2u   // 16-row m-tiles per wave (BM / 16 / NW)
+#define NN 4u   // 16-row n-tiles (BN / 16)
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq15[o];
+}
+
+// kvalues_iq4nl lives at tbl[288..291] (packed int8).
+int lutv(uint i) {
+    uint w = tbl[288u + (i >> 2u)];
+    return int(w << (24u - 8u * (i & 3u))) >> 24;
+}
+
+float asc_scale(uint i) {
+    uint w = ascw[i >> 1u];
+    return unpackHalf2x16((i & 1u) != 0u ? (w >> 16u) : (w & 0xFFFFu)).x;
+}
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = dyn[4];
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[NM * NN];
+    for (uint j = 0u; j < NM * NN; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    const uint qstride = pc.cols / 16u;   // uvec4 per activation row
+    const uint sstride = pc.cols / 32u;   // f32 scales per activation row
+    const uint nblk = pc.cols / 256u;     // IQ4_XS super-blocks per weight row
+    const uint a_row = tid >> 1u;         // 0..127 (one 32-value group per thread)
+    const uint a_grp = tid & 1u;          // 0..1 inside the 64-column K tile
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        // ---- A: 128 token rows x 64 int8 -> f16 ------------------------------
+        {
+            const uint t = token0 + a_row;
+            float sc = 0.0;
+            uvec4 av0 = uvec4(0u), av1 = uvec4(0u);
+            if (t < ntok) {
+                const uint aw = kb / 16u + a_grp * 2u;
+                sc = asc_scale(t * sstride + kb / 32u + a_grp);
+                av0 = aq[t * qstride + aw];
+                av1 = aq[t * qstride + aw + 1u];
+            }
+            if (pc._a == 0xB4DBu && kb == 0u && gl_WorkGroupID.x == 0u &&
+                gl_WorkGroupID.y == 0u) {  // TEMP: per-thread staged inputs
+                act[pc.out_off + 12288u + tid] = sc;
+                act[pc.out_off + 12544u + tid] = float(int(av0.x & 0xFFu));
+            }
+            const uint o = a_row * KP + a_grp * 32u;
+            for (uint w = 0u; w < 2u; w++) {
+                const uvec4 v = (w == 0u) ? av0 : av1;
+                for (uint j = 0u; j < 4u; j++) {
+                    const uint ww = (j == 0u) ? v.x : ((j == 1u) ? v.y : ((j == 2u) ? v.z : v.w));
+                    for (uint b = 0u; b < 4u; b++) {
+                        int q = int((ww >> (8u * b)) & 0xFFu);
+                        q = (q << 24) >> 24; // sign-extend int8
+                        sA[o + w * 16u + j * 4u + b] = float16_t(float(q) * sc);
+                    }
+                }
+            }
+        }
+        // ---- B: 64 weight rows x 64 values, dequantized once -----------------
+        if (tid < 128u) {
+            const uint br = tid >> 1u;       // 0..63
+            const uint sb = tid & 1u;        // 32-value sub-block inside the tile
+            const uint s = kb / 32u + sb;    // 0..7 inside the 256-value block
+            const uint blk = kb / 256u;
+            const uint row = row0 + br;
+            const uint sboff = pc.wq_off + row * nblk * 9u + blk * 9u;
+            const uvec4 hdr = wq_load(sboff);
+            const float d = unpackHalf2x16(hdr.x & 0xFFFFu).x;
+            const uint sh = hdr.x >> 16u;
+            const uint slw = hdr.y;
+            const uint ls = ((slw >> (8u * (s / 2u) + 4u * (s & 1u))) & 0xFu) |
+                            (((sh >> (2u * s)) & 3u) << 4u);
+            const float dscale = d * float(int(ls) - 32);
+            const uvec4 qsv = wq_load(sboff + 1u + s);
+            const uint o = br * KP + sb * 32u;
+            for (uint j = 0u; j < 16u; j++) {
+                const uint b = byte_of(qsv, j);
+                sB[o + j] = float16_t(float(lutv(b & 0xFu)) * dscale);
+                sB[o + 16u + j] = float16_t(float(lutv(b >> 4u)) * dscale);
+            }
+        }
+        barrier();
+
+        if (kb == 0u && pc._a == 0xB4DBu && gl_WorkGroupID.x == 0u &&
+            gl_WorkGroupID.y == 0u) {  // TEMP debug dump: raw shared arrays
+            for (uint i = tid; i < BM * KP; i += 256u)
+                act[pc.out_off + i] = float(sA[i]);
+            for (uint i = tid; i < BN * KP; i += 256u)
+                act[pc.out_off + BM * KP + i] = float(sB[i]);
+            return;
+        }
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            for (uint mm = 0u; mm < NM; mm++) {
+                const uint mt = sg + mm * NW; // m-tile 0..7, one pair per wave
+                coopMatLoad(am, sA, mt * 16u * KP + kk, int(KP),
+                            gl_CooperativeMatrixLayoutRowMajor);
+                for (uint j = 0u; j < NN; j++) {
+                    coopMatLoad(bm, sB, j * 16u * KP + kk, int(KP),
+                                gl_CooperativeMatrixLayoutColumnMajor);
+                    cm[mm * NN + j] = coopMatMulAdd(am, bm, cm[mm * NN + j]);
+                }
+            }
+        }
+        barrier();
+    }
+
+    for (uint mm = 0u; mm < NM; mm++) {
+        const uint mt = sg + mm * NW;
+        const uint t0 = token0 + mt * 16u;
+        if (t0 >= ntok) continue;
+        for (uint j = 0u; j < NN; j++)
+            coopMatStore(cm[mm * NN + j], act,
+                         pc.out_off + t0 * pc.ostride + row0 + j * 16u, int(pc.ostride),
+                         gl_CooperativeMatrixLayoutRowMajor);
+    }
+}
