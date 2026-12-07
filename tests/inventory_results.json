@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "measured_local": "2026-12-07 07:02 Europe/Bratislava",
+  "machine": "AMD Radeon 780M (RDNA3, UMA, 12 CU), Ryzen 9 7940HS, Windows 11, Vulkan 1.4.363",
+  "models": [
+    "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "C:\\RSI\\llm\\Qwen.Qwen4-35B-A3B.f16.gguf.Q3_K_M.gguf"
+  ],
+  "note": "Recorded from the docs/architecture checkout; counts are in the range the suites printed.",
+  "runs": {
+    "vk": {
+      "command": "tests\\vk\\build_vk.bat && build\\vk\\vk_main.exe",
+      "cases": 132,
+      "passed": 132,
+      "rows": 224,
+      "failed": 0,
+      "exit": 0
+    },
+    "chat": {
+      "command": "build\\tests\\chat.exe <inkling.gguf> tests\\reference\\inkling\\chat-cases.json",
+      "total": 33,
+      "passed": 33,
+      "failed": 0,
+      "exit": 0
+    },
+    "server_chat": {
+      "command": "build\\tests\\server_chat.exe <inkling.gguf> tests\\reference\\inkling\\chat-cases.json",
+      "total": 19,
+      "passed": 19,
+      "failed": 0,
+      "exit": 0
+    },
+    "quant": {
+      "command": "build\\tests\\quant.exe <inkling.gguf>",
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "types": 15,
+      "exit": 0
+    },
+    "loader": {
+      "command": "build\\tests\\loader_check.exe <inkling.gguf>",
+      "total": 704,
+      "passed": 704,
+      "failed": 0,
+      "exit": 0
+    },
+    "stream_policy": {
+      "command": "build\\tests\\stream_policy.exe <inkling.gguf>",
+      "total": 14,
+      "passed": 14,
+      "failed": 0,
+      "exit": 0
+    },
+    "tokenizer": {
+      "command": "pwsh tests\\test_tokenizer.ps1 -Model <inkling.gguf> -Inkling -Exe .\\aultrai.exe -Json",
+      "total": 20,
+      "passed": 20,
+      "chat_total": 6,
+      "chat_passed": 6,
+      "no_bos": 1,
+      "exit": 0
+    },
+    "info": {
+      "command": "pwsh tests\\test_info.ps1 -Model <inkling.gguf> -OtherModel <qwen4.gguf>",
+      "total": 11,
+      "passed": 11,
+      "failed": 0,
+      "exit": 0
+    },
+    "prefill": {
+      "command": "aultrai.exe --test-prefill \"The capital of France is\" --model <qwen4-q3k-m.gguf> --ctx 4096",
+      "exit": 0,
+      "top1_ok": true,
+      "exact": false,
+      "max_abs_diff": 1.169,
+      "rel": 0.0717
+    }
+  }
+}
