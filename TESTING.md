@@ -8,31 +8,48 @@ test needs a GGUF path supplied by the caller.
 
 The meters are a snapshot from the reference AMD machine. Green means the
 executed suite passed; yellow means indirect coverage or a known partial gate;
-grey means there is no direct automated suite in this checkout.
+grey means there is no direct automated suite in this checkout. The TOTAL row
+counts automated checks only; reference assets are listed separately.
 
-| Layer | Responsibility | Automated suite(s) | Passing / total | Meter | Notes |
+| Layer | Responsibility | Automated suite(s) | Automated checks | Meter | Notes |
 |---|---|---|---:|---|---|
-| **CLI / HTTP server** | `src/main.cpp`, `src/cli_cmds.cpp`, `src/server/` | `tests\test_info.ps1`, `aultrai_server_chat` | 30/30 checks | 🟩🟩🟩🟩🟩 100% | 11 `--info` checks + 19 server chat/SSE checks |
-| **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--test-prefill` | 718/718 checks | 🟨🟨🟨🟨🟨 100% | 704/704 manifest entries + 14/14 stream markers; prefill gate exits 0 with top-1 match but logits are not exact (rel 0.0717) |
-| **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec checks + 15/15 Inkling quant types audited |
+| **Platform / GGUF I/O** | `src/platform_*.cpp`, `src/gguf.cpp` | `aultrai_platform_test`, `aultrai_gguf` | 114/114 checks | 🟩🟩🟩🟩🟩 100% | 87 platform + 27 GGUF source check sites; 283 + 15 executed checks passed |
+| **CLI / HTTP server** | `src/main.cpp`, `src/cli_cmds.cpp`, `src/server/` | `tests\test_info.ps1`, `aultrai_server_chat` | 25/25 checks | 🟩🟩🟩🟩🟩 100% | 14 server chat/SSE sites + 11 `--info` script assertions |
+| **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--selftest`, `--test-prefill` | 7/25 checks | 🟨🟨🟨🟨🟨 28% | 7 stream-policy sites pass; 18 runtime probes (17 selftest + 1 prefill) are not fully green; 704/704 manifest entries (assets) pass separately; prefill rel 0.0717 |
+| **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec check sites; 15/15 Inkling quant types audited |
 | **Vulkan backend** | `src/vk/vk_ctx.cpp`, buffers, host import, dispatcher | `vk_main.exe` kernel suite | 132/132 cases | 🟩🟩🟩🟩🟩 100% | 50 registered + 82 legacy cases; 224 reported rows, 0 failures |
-| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 132/132 indirect cases | 🟨🟨🟨🟨🟨 100% | 181 shaders built; 132/132 kernel cases cover the dispatched subset, not bench/debug shaders individually |
-| **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 54/54 checks | 🟩🟩🟩🟩🟩 100% | 33 chat-render checks + 20 tokenizer prompts + 1 no-BOS check; 6 chat fixtures are cross-checked twice |
+| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 0/0 | 🟨🟨🟨🟨🟨 indirect | 182 shaders are assets; 132/132 VK cases cover the dispatched subset, not bench/debug shaders individually |
+| **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 47/47 checks | 🟩🟩🟩🟩🟩 100% | 20 chat-render sites + 20 tokenizer prompts + 6 script chat assertions + 1 no-BOS check |
 | **Web UI** | `web/`, bundled `webui_html.h` | no direct suite | 0/0 | ⬜⬜⬜⬜⬜ n/a | Served-path smoke exists only in the Linux hardware script, not in this checkout |
-| **TOTAL** | all architecture layers | executed check units | **942/942 check units** | 🟨🟨🟨🟨🟨 100% | sums cases/checks/entries; shader row is indirect and excluded; coverage gaps remain |
+| **TOTAL** | all architecture layers | VK cases + C++ check sites + script assertions + runtime probes | **333/351 automated checks** | 🟨🟨🟨🟨🟨 95% | checks only; reference assets are listed separately below |
 
-Last updated: 2026-12-07 07:05 Europe/Bratislava, code commit 4b00374
+Last updated: 2026-12-07 07:14 Europe/Bratislava, code commit 43bcb90
+
+**Reference assets (not part of the automated-check total):**
+
+| Asset | Count | Notes |
+|---|---:|---|
+| Numeric `.f32` fixtures | 237 | 7.16 MiB |
+| JSON fixtures/manifests | 21 | excludes `inventory_results.json` |
+| Tiny GGUF fixtures | 14 | `tests/reference/inkling/bad/*.gguf` |
+| Inkling loader manifest entries | 704 | compared 1:1 by `loader_check` |
+| GLSL compute shaders | 182 | `src/vk/kernels/*.comp`, production + tuning/debug |
+
+Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 182 `.comp` shaders, 17 `--selftest` probe sites.
+Method: one automated check is one VK case, one C++ `CHECK`/`check`/`ok` source site, one script assertion, or one runtime probe. Reference assets are not summed into the total.
+C++ source check sites (loops expand at runtime): platform 87, gguf 27, chat 20, server 14, quant 8, stream 7, loader 0.
 
 **Automation.** This is a manual snapshot. `tools/test_inventory.py` scans the
 checkout, reads the recorded run results from `tests/inventory_results.json`,
-and prints the table above. The same script is intended to run in the
+and prints the tables above. The same script is intended to run in the
 build/release pipeline later; no CI change is part of this snapshot.
 
 The meter is based on the executed checks, not on architectural completeness.
-The engine row is yellow because the load/decode checks pass while exact
-prefill parity is not demonstrated. The shader row is yellow because the 132
-kernel cases exercise the dispatched production subset, not every benchmark or
-debug shader separately. The web UI has no direct suite.
+The engine row is yellow because the load/decode checks pass while the selftest
+probes were not run and exact prefill parity is not demonstrated. The shader row
+is yellow because the 132 kernel cases exercise the dispatched production
+subset, not every benchmark or debug shader separately. The web UI has no direct
+suite.
 
 ## Snapshot
 
@@ -52,7 +69,7 @@ debug shader separately. The web UI has no direct suite.
 | Shell test scripts | **6** | `tests/**/*.sh` |
 | Batch build/run scripts | **5** | `tests/**/*.bat` |
 | Python fixture/compare helpers under `tests` | **9** | `tests/**/*.py` |
-| GLSL compute shaders compiled by the build | **181** | `src/vk/kernels/*.comp` (production + tuning/debug) |
+| GLSL compute shaders compiled by the build | **182** | `src/vk/kernels/*.comp` (production + tuning/debug) |
 
 The project does **not** claim "thousands of unit tests". The VK suite is 132
 case registrations; many cases exercise several shapes or formats internally.
@@ -62,7 +79,7 @@ case registrations; many cases exercise several shapes or formats internally.
 The table is generated with:
 
 ```bat
-python tools\test_inventory.py --commit 4b00374
+python tools\test_inventory.py --commit 43bcb90
 ```
 
 The script derives the source counts with these scans:
@@ -79,7 +96,7 @@ The script derives the source counts with these scans:
 # fixtures and shaders
 (Get-ChildItem tests -Recurse -Filter *.f32).Count                 # 237
 (Get-ChildItem tests -Recurse -Filter *.json).Count                # 21 (+1 results file)
-(Get-ChildItem src/vk/kernels -Filter *.comp).Count                # 181
+(Get-ChildItem src/vk/kernels -Filter *.comp).Count                # 182
 ```
 
 C++ source check call sites (`CHECK(`, `check(`, `ok(`; loops expand at
@@ -87,13 +104,15 @@ runtime): `test_platform` 87, `test_gguf` 27, `chat_render_test` 20,
 `server_chat_test` 14, `quant_test` 8, `test_stream_policy` 7,
 `loader_check` 0 (it uses direct failure counters).
 
-One **check unit** is one executed case, C++/script assertion, loader manifest
-entry, kernel case, or tokenizer prompt. The units are not equal in depth:
-a VK case may contain several `h.cmp` assertions, and a loader entry is a
-single manifest comparison. The TOTAL sums units from the green/yellow rows and
-excludes the shader row, which would double-count the VK cases. The table never
-converts a missing suite into `N/N`. Checks run by different suites are counted
-per suite, so the same fixture can be exercised from more than one entry point.
+One **automated check** is one VK case, one C++ `CHECK`/`check`/`ok` source
+site, one script assertion, or one runtime probe. The TOTAL row sums only those
+checks. Reference assets — `.f32` fixtures, JSON files, GGUF fixtures, loader
+manifest entries and shaders — are listed separately and never added to the
+check total. The units are not equal in depth: a VK case may contain several
+`h.cmp` assertions, and a C++ site may run inside a loop. A suite that passed is
+counted as all of its sites passing; a model-gated probe that was not run is not
+counted as passing. Checks run by different suites are counted per suite, so the
+same fixture can be exercised from more than one entry point.
 
 The recorded run results live in `tests/inventory_results.json`. Each entry
 includes the command that produced it and the printed totals. The source scan
@@ -204,13 +223,13 @@ remaining prompt/tokenizer/chat fixtures.
 
 | Target / CTest name | Source | Needs | What it asserts | Snapshot result |
 |---|---|---|---|---|
-| `aultrai_platform_test` / `platform` | `tests/platform/test_platform.cpp` | none | Page size, RAM/RSS, exe/config/cache paths, file write/read, mmap alignment and offset contract, resize/flush, missing files, UTF-8 paths, >4 GiB sparse map, Windows force-map-fail guard | build target only; not run in this snapshot |
-| `aultrai_gguf` / `gguf` | `tests/gguf/test_gguf.cpp` | none (optional model argv) | Synthetic GGUF v2/v3 headers, KV parsing, alignment, tensor table, >4 GiB offsets, truncation and fd cleanup; optional real-model dump | build target only; not run in this snapshot |
+| `aultrai_platform_test` / `platform` | `tests/platform/test_platform.cpp` | none | Page size, RAM/RSS, exe/config/cache paths, file write/read, mmap alignment and offset contract, resize/flush, missing files, UTF-8 paths, >4 GiB sparse map, Windows force-map-fail guard | **283/283 executed (87 source sites)** |
+| `aultrai_gguf` / `gguf` | `tests/gguf/test_gguf.cpp` | none (optional model argv) | Synthetic GGUF v2/v3 headers, KV parsing, alignment, tensor table, >4 GiB offsets, truncation and fd cleanup; optional real-model dump | **15/15 executed (27 source sites)** |
 | `aultrai_quant` / `quant` | `tests/quant/quant_test.cpp` | optional model | IQ4_NL known blocks against an independent reference, Q2_0 regression, type-coverage audit of an Inkling GGUF; exits 2 when the model is absent | **8/8 checks, 15/15 types** |
-| `aultrai_chat` / `chat` | `tests/chat/chat_render_test.cpp` | model | Inkling `chat_prompt` byte-for-byte vs C1-C6 fixtures, effort bounds, tool ids, message parts, unknown roles | **33/33 checks** |
-| `aultrai_server_chat` / `server_chat` | `tests/server/server_chat_test.cpp` | model | Request JSON -> `ChatMsg`/`ChatTool` -> prompt, Inkling parser fields, Qwen/LFM flattening, OpenAI SSE chunk wire shape | **19/19 checks** |
-| `aultrai_stream_policy` / `stream_policy` | `tests/test_stream_policy.cpp` | model | Deterministic Inkling control-token policy: reasoning vs text vs tool markers, no leaked control tokens | **14/14 markers** |
-| `aultrai_loader_check` / `loader_check` | `tests/inkling/loader_check.cpp` | model | Inkling tensor manifest covers every GGUF tensor 1:1, gate/up split, cache-slot mapping, `wf_` float budget | **704/704 entries** |
+| `aultrai_chat` / `chat` | `tests/chat/chat_render_test.cpp` | model | Inkling `chat_prompt` byte-for-byte vs C1-C6 fixtures, effort bounds, tool ids, message parts, unknown roles | **33/33 executed (20 source sites)** |
+| `aultrai_server_chat` / `server_chat` | `tests/server/server_chat_test.cpp` | model | Request JSON -> `ChatMsg`/`ChatTool` -> prompt, Inkling parser fields, Qwen/LFM flattening, OpenAI SSE chunk wire shape | **19/19 executed (14 source sites)** |
+| `aultrai_stream_policy` / `stream_policy` | `tests/test_stream_policy.cpp` | model | Deterministic Inkling control-token policy: reasoning vs text vs tool markers, no leaked control tokens | **14/14 markers (7 source sites)** |
+| `aultrai_loader_check` / `loader_check` | `tests/inkling/loader_check.cpp` | model | Inkling tensor manifest covers every GGUF tensor 1:1, gate/up split, cache-slot mapping, `wf_` float budget | **704/704 entries (asset, 0 check sites)** |
 | `aultrai_micro` (no CTest) | `tests/micro/micro.cpp` | Windows | CPU microbench for JSON, tools, UTF-8, quant and trace paths; not a correctness pass/fail suite | not run in this snapshot |
 | `aultrai_vk_tests` / `vk` | `tests/vk/vk_main.cpp` + cases | Vulkan | 132 kernel cases as described above | **132/132 cases** |
 

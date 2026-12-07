@@ -413,7 +413,7 @@ Full inventory, exact commands, per-layer meters and the known gaps:
 
 ```
 src/            engine core: GGUF, tokenizer, sampler, model graph, CLI
-src/vk/         Vulkan context, buffers, 181 compute shaders (.comp)
+src/vk/         Vulkan context, buffers, 182 compute shaders (.comp)
 src/server/     HTTP server, OpenAI routes, web UI bundle
 tests/vk/       Vulkan test harness
 web/            web chat UI sources
@@ -429,12 +429,12 @@ weight blob; the PLE/n-gram table is separate.
 
 ```mermaid
 flowchart TD
-  C["Browser UI /<br/>OpenAI-compatible editors"] --> HTTP["HTTP server<br/>30/30 checks ✅"]
+  C["Browser UI /<br/>OpenAI-compatible editors"] --> HTTP["HTTP server<br/>25/25 checks ✅"]
   HTTP --> TPL["chat template +<br/>tool parsing"]
-  TPL --> ENG["engine: prefill, decode, MTP<br/>718/718 checks ⚠"]
+  TPL --> ENG["engine: prefill, decode, MTP<br/>7/25 checks ⚠"]
   ENG --> Q["quant / codecs<br/>8/8 checks ✅"]
   Q --> VK["Vulkan backend<br/>132/132 cases ✅"]
-  VK --> SH["181 shaders / kernels<br/>132 indirect cases ⚠"]
+  VK --> SH["182 shaders / kernels<br/>0/0 direct ⚠"]
   SH --> F["GGUF + .aultrai + PLE<br/>no direct suite ⬜"]
   ENG --> F
   HTTP --> WEB["embedded web UI<br/>no direct suite ⬜"]
@@ -447,10 +447,12 @@ flowchart TD
   class C,WEB,F none
 ```
 
-Layer status snapshot: **942/942 check units**, 2026-12-07 07:05
-Europe/Bratislava, code commit `4b00374`. The engine and shader rows are yellow
-because prefill parity is not exact and not every shader has an individual
-case; the web UI has no direct suite. See
+Layer status snapshot: **333/351 automated checks pass**, 2026-12-07 07:14
+Europe/Bratislava, code commit `43bcb90`. Reference assets are listed separately:
+237 `.f32` fixtures, 21 JSON files, 14 tiny GGUF fixtures, 704 loader manifest
+entries and 182 shaders. The engine and shader rows are yellow because selftest
+probes were not run, prefill parity is not exact and not every shader has an
+individual case; the web UI has no direct suite. See
 [Architecture → Layer status](docs/ARCHITECTURE.md#layer-status) for the full
 table and [TESTING.md](TESTING.md) for the commands and gaps.
 

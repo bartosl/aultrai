@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "measured_local": "2026-12-07 07:02 Europe/Bratislava",
+  "measured_local": "2026-12-07 07:11 Europe/Bratislava",
+  "code_commit": "43bcb90",
   "machine": "AMD Radeon 780M (RDNA3, UMA, 12 CU), Ryzen 9 7940HS, Windows 11, Vulkan 1.4.363",
   "models": [
     "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
@@ -13,6 +14,20 @@
       "cases": 132,
       "passed": 132,
       "rows": 224,
+      "failed": 0,
+      "exit": 0
+    },
+    "platform": {
+      "command": "build\\tests\\platform.exe",
+      "total": 283,
+      "passed": 283,
+      "failed": 0,
+      "exit": 0
+    },
+    "gguf": {
+      "command": "build\\tests\\gguf.exe",
+      "total": 15,
+      "passed": 15,
       "failed": 0,
       "exit": 0
     },

@@ -11,23 +11,38 @@ layer.
 
 ## Layer status
 
-The meters are a snapshot of the suites that were run on the reference AMD
-machine. Green means the executed suite passed; yellow means the layer is
-covered only indirectly or has a known partial gate; grey means there is no
-direct automated suite in this checkout.
+The meters are a snapshot from the reference AMD machine. Green means the
+executed suite passed; yellow means indirect coverage or a known partial gate;
+grey means there is no direct automated suite in this checkout. The TOTAL row
+counts automated checks only; reference assets are listed separately.
 
-| Layer | Responsibility | Automated suite(s) | Passing / total | Meter | Notes |
+| Layer | Responsibility | Automated suite(s) | Automated checks | Meter | Notes |
 |---|---|---|---:|---|---|
-| **CLI / HTTP server** | `src/main.cpp`, `src/cli_cmds.cpp`, `src/server/` | `tests\test_info.ps1`, `aultrai_server_chat` | 30/30 checks | 🟩🟩🟩🟩🟩 100% | 11 `--info` checks + 19 server chat/SSE checks |
-| **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--test-prefill` | 718/718 checks | 🟨🟨🟨🟨🟨 100% | 704/704 manifest entries + 14/14 stream markers; prefill gate exits 0 with top-1 match but logits are not exact (rel 0.0717) |
-| **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec checks + 15/15 Inkling quant types audited |
+| **Platform / GGUF I/O** | `src/platform_*.cpp`, `src/gguf.cpp` | `aultrai_platform_test`, `aultrai_gguf` | 114/114 checks | 🟩🟩🟩🟩🟩 100% | 87 platform + 27 GGUF source check sites; 283 + 15 executed checks passed |
+| **CLI / HTTP server** | `src/main.cpp`, `src/cli_cmds.cpp`, `src/server/` | `tests\test_info.ps1`, `aultrai_server_chat` | 25/25 checks | 🟩🟩🟩🟩🟩 100% | 14 server chat/SSE sites + 11 `--info` script assertions |
+| **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--selftest`, `--test-prefill` | 7/25 checks | 🟨🟨🟨🟨🟨 28% | 7 stream-policy sites pass; 18 runtime probes (17 selftest + 1 prefill) are not fully green; 704/704 manifest entries (assets) pass separately; prefill rel 0.0717 |
+| **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec check sites; 15/15 Inkling quant types audited |
 | **Vulkan backend** | `src/vk/vk_ctx.cpp`, buffers, host import, dispatcher | `vk_main.exe` kernel suite | 132/132 cases | 🟩🟩🟩🟩🟩 100% | 50 registered + 82 legacy cases; 224 reported rows, 0 failures |
-| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 132/132 indirect cases | 🟨🟨🟨🟨🟨 100% | 181 shaders built; 132/132 kernel cases cover the dispatched subset, not bench/debug shaders individually |
-| **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 54/54 checks | 🟩🟩🟩🟩🟩 100% | 33 chat-render checks + 20 tokenizer prompts + 1 no-BOS check; 6 chat fixtures are cross-checked twice |
+| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 0/0 | 🟨🟨🟨🟨🟨 indirect | 182 shaders are assets; 132/132 VK cases cover the dispatched subset, not bench/debug shaders individually |
+| **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 47/47 checks | 🟩🟩🟩🟩🟩 100% | 20 chat-render sites + 20 tokenizer prompts + 6 script chat assertions + 1 no-BOS check |
 | **Web UI** | `web/`, bundled `webui_html.h` | no direct suite | 0/0 | ⬜⬜⬜⬜⬜ n/a | Served-path smoke exists only in the Linux hardware script, not in this checkout |
-| **TOTAL** | all architecture layers | executed check units | **942/942 check units** | 🟨🟨🟨🟨🟨 100% | sums cases/checks/entries; shader row is indirect and excluded; coverage gaps remain |
+| **TOTAL** | all architecture layers | VK cases + C++ check sites + script assertions + runtime probes | **333/351 automated checks** | 🟨🟨🟨🟨🟨 95% | checks only; reference assets are listed separately below |
 
-Last updated: 2026-12-07 07:05 Europe/Bratislava, code commit 4b00374
+Last updated: 2026-12-07 07:14 Europe/Bratislava, code commit 43bcb90
+
+**Reference assets (not part of the automated-check total):**
+
+| Asset | Count | Notes |
+|---|---:|---|
+| Numeric `.f32` fixtures | 237 | 7.16 MiB |
+| JSON fixtures/manifests | 21 | excludes `inventory_results.json` |
+| Tiny GGUF fixtures | 14 | `tests/reference/inkling/bad/*.gguf` |
+| Inkling loader manifest entries | 704 | compared 1:1 by `loader_check` |
+| GLSL compute shaders | 182 | `src/vk/kernels/*.comp`, production + tuning/debug |
+
+Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 182 `.comp` shaders, 17 `--selftest` probe sites.
+Method: one automated check is one VK case, one C++ `CHECK`/`check`/`ok` source site, one script assertion, or one runtime probe. Reference assets are not summed into the total.
+C++ source check sites (loops expand at runtime): platform 87, gguf 27, chat 20, server 14, quant 8, stream 7, loader 0.
 
 **Automation.** This table is a manual snapshot. `tools/test_inventory.py`
 regenerates it from the source tree plus `tests/inventory_results.json`; the
@@ -44,12 +59,12 @@ flowchart TD
     ED["OpenAI-compatible<br/>editors / curl"]
   end
   subgraph Server["HTTP server"]
-    HTTP["routes /v1 + /api<br/>30/30 checks ✅"]
+    HTTP["routes /v1 + /api<br/>25/25 checks ✅"]
     SSE["SSE writer<br/>oai_chunk"]
     TPL["chat template +<br/>tool parsing"]
   end
   subgraph Engine["Engine / model runtime"]
-    GEN["generate<br/>718/718 checks ⚠"]
+    GEN["generate<br/>7/25 checks ⚠"]
     PRE["prefill ≤512 tokens"]
     DEC["decode + MTP<br/>spec_round"]
     SAMP["sampler"]
@@ -61,7 +76,7 @@ flowchart TD
     VC["VkCtx<br/>132/132 cases ✅"]
   end
   subgraph SH["Shaders / kernels"]
-    K["181 .comp → SPIR-V<br/>132 indirect cases ⚠"]
+    K["182 .comp → SPIR-V<br/>0/0 direct ⚠"]
   end
   subgraph Files["Model files"]
     GG["GGUF<br/>no direct suite ⬜"]
@@ -102,7 +117,7 @@ flowchart TD
 | `src/tokenizer.{h,cpp}` | BPE tokenizer, chat templates, tool-call rendering |
 | `src/model/` | engine: config, weights/repack, graphs, prefill/decode, MTP, sampler, self-tests |
 | `src/vk/` | `VkCtx`, buffers, host import, descriptor set, pipeline cache |
-| `src/vk/kernels/*.comp` | 181 GLSL compute shaders (production, tuning and debug) |
+| `src/vk/kernels/*.comp` | 182 GLSL compute shaders (production, tuning and debug) |
 | `src/server/` | HTTP routes, OpenAI JSON/SSE, tool parsing, embedded web UI |
 | `src/platform_*.cpp` | Windows / POSIX file mapping, memory info, process control |
 | `web/` | web chat UI sources, bundled into `src/server/webui_html.h` |
@@ -332,7 +347,7 @@ flowchart LR
   class CM,LOOP,PL partial
 ```
 
-`src/vk/kernels` contains 181 `.comp` files. They include production kernels,
+`src/vk/kernels` contains 182 `.comp` files. They include production kernels,
 benchmark shaders and debug helpers; the production dispatch is selected in
 `src/model/pipes.cpp`:
 
@@ -395,12 +410,12 @@ RADV hardware tests.
 
 ```mermaid
 flowchart TD
-  B["build.bat / CMake<br/>181 shaders → SPIR-V"] --> P["ctest -L portable<br/>platform · gguf · quant"]
+  B["build.bat / CMake<br/>182 shaders → SPIR-V"] --> P["ctest -L portable<br/>platform · gguf · quant"]
   B --> W["windows.yml<br/>build + upload only"]
   P --> G["ctest -L gpu<br/>vk_main 132/132 ✅"]
   G --> R["numeric fixtures<br/>237 .f32 · 21 JSON"]
-  R --> S["model-gated C++<br/>chat 33 · server 19 · loader 704"]
-  S --> T["script checks<br/>tokenizer 54 · info 11"]
+  R --> S["model-gated C++<br/>chat 20 sites · server 14 sites<br/>loader 704 assets"]
+  S --> T["script checks<br/>tokenizer 47 · info 11"]
   T --> F["manual perf gates<br/>run_vk 12% · micro 15%"]
   W -. no tests .-> P
 
