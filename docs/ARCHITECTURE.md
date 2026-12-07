@@ -1,0 +1,418 @@
+# Architecture
+
+Aultrai Engine is a single native C++20 executable that runs GGUF language
+models on an AMD GPU through Vulkan compute. The current backend is **Vulkan
+1.4 on AMD Radeon hardware** (Windows with the AMD driver, Linux with Mesa
+RADV). There is no Python, no inference framework and no separate model server
+at runtime.
+
+This page describes the code in this checkout and the tests that cover each
+layer.
+
+## Layer status
+
+The meters are a snapshot of the suites that were run on the reference AMD
+machine. Green means the executed suite passed; yellow means the layer is
+covered only indirectly or has a known partial gate; grey means there is no
+direct automated suite in this checkout.
+
+| Layer | Responsibility | Automated suite(s) | Passing / total | Meter | Notes |
+|---|---|---|---:|---|---|
+| **CLI / HTTP server** | `src/main.cpp`, `src/cli_cmds.cpp`, `src/server/` | `tests\test_info.ps1`, `aultrai_server_chat` | 30/30 checks | 🟩🟩🟩🟩🟩 100% | 11 `--info` checks + 19 server chat/SSE checks |
+| **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--test-prefill` | 718/718 checks | 🟨🟨🟨🟨🟨 100% | 704/704 manifest entries + 14/14 stream markers; prefill gate exits 0 with top-1 match but logits are not exact (rel 0.0717) |
+| **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec checks + 15/15 Inkling quant types audited |
+| **Vulkan backend** | `src/vk/vk_ctx.cpp`, buffers, host import, dispatcher | `vk_main.exe` kernel suite | 132/132 cases | 🟩🟩🟩🟩🟩 100% | 50 registered + 82 legacy cases; 224 reported rows, 0 failures |
+| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 132/132 indirect cases | 🟨🟨🟨🟨🟨 100% | 181 shaders built; 132/132 kernel cases cover the dispatched subset, not bench/debug shaders individually |
+| **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 54/54 checks | 🟩🟩🟩🟩🟩 100% | 33 chat-render checks + 20 tokenizer prompts + 1 no-BOS check; 6 chat fixtures are cross-checked twice |
+| **Web UI** | `web/`, bundled `webui_html.h` | no direct suite | 0/0 | ⬜⬜⬜⬜⬜ n/a | Served-path smoke exists only in the Linux hardware script, not in this checkout |
+| **TOTAL** | all architecture layers | executed check units | **942/942 check units** | 🟨🟨🟨🟨🟨 100% | sums cases/checks/entries; shader row is indirect and excluded; coverage gaps remain |
+
+Last updated: 2026-12-07 07:05 Europe/Bratislava, code commit 4b00374
+
+**Automation.** This table is a manual snapshot. `tools/test_inventory.py`
+regenerates it from the source tree plus `tests/inventory_results.json`; the
+same script is intended to run in the build/release pipeline later. No CI change
+is part of this snapshot. The exact commands and per-suite results are in
+[TESTING.md](../TESTING.md).
+
+## System overview
+
+```mermaid
+flowchart TD
+  subgraph Clients["Clients"]
+    UI["Browser UI<br/>embedded web/"]
+    ED["OpenAI-compatible<br/>editors / curl"]
+  end
+  subgraph Server["HTTP server"]
+    HTTP["routes /v1 + /api<br/>30/30 checks ✅"]
+    SSE["SSE writer<br/>oai_chunk"]
+    TPL["chat template +<br/>tool parsing"]
+  end
+  subgraph Engine["Engine / model runtime"]
+    GEN["generate<br/>718/718 checks ⚠"]
+    PRE["prefill ≤512 tokens"]
+    DEC["decode + MTP<br/>spec_round"]
+    SAMP["sampler"]
+  end
+  subgraph Quant["Quant / codecs"]
+    Q["GGUF types, repack<br/>8/8 checks ✅"]
+  end
+  subgraph VK["Vulkan backend"]
+    VC["VkCtx<br/>132/132 cases ✅"]
+  end
+  subgraph SH["Shaders / kernels"]
+    K["181 .comp → SPIR-V<br/>132 indirect cases ⚠"]
+  end
+  subgraph Files["Model files"]
+    GG["GGUF<br/>no direct suite ⬜"]
+    BL[".aultrai blob<br/>no direct suite ⬜"]
+    PLE["PLE / n-gram<br/>no direct suite ⬜"]
+  end
+
+  UI --> HTTP
+  ED --> HTTP
+  HTTP --> TPL
+  HTTP --> SSE
+  SSE --> UI
+  TPL --> GEN
+  GEN --> PRE
+  GEN --> DEC
+  DEC --> SAMP
+  GEN --> Q
+  Q --> VC
+  VC --> K
+  K --> BL
+  GEN --> GG
+  DEC --> PLE
+
+  classDef pass fill:#d4edda,stroke:#2e7d32,color:#1b5e20
+  classDef partial fill:#fff3cd,stroke:#b7791f,color:#744210
+  classDef none fill:#e2e8f0,stroke:#718096,color:#2d3748
+  class HTTP,SSE,TPL,Q,VC pass
+  class GEN,PRE,DEC,SAMP,K partial
+  class UI,ED,GG,BL,PLE none
+```
+
+## Source map
+
+| Path | Responsibility |
+|---|---|
+| `src/main.cpp`, `src/cli_cmds.cpp` | CLI parsing, one-shot commands, `--serve` bootstrap |
+| `src/gguf.{h,cpp}` | GGUF reader, metadata, tensor table, mmap-backed data |
+| `src/tokenizer.{h,cpp}` | BPE tokenizer, chat templates, tool-call rendering |
+| `src/model/` | engine: config, weights/repack, graphs, prefill/decode, MTP, sampler, self-tests |
+| `src/vk/` | `VkCtx`, buffers, host import, descriptor set, pipeline cache |
+| `src/vk/kernels/*.comp` | 181 GLSL compute shaders (production, tuning and debug) |
+| `src/server/` | HTTP routes, OpenAI JSON/SSE, tool parsing, embedded web UI |
+| `src/platform_*.cpp` | Windows / POSIX file mapping, memory info, process control |
+| `web/` | web chat UI sources, bundled into `src/server/webui_html.h` |
+| `tests/` | Vulkan kernel harness, C++ suites, numeric fixtures, PowerShell/Linux runners |
+
+`src/model/` is split by responsibility rather than by model: `runtime.cpp`
+(embed/decode/prefill), `graph_pre.cpp` / `graph_pre_moe.cpp` (layer graphs),
+`graph_seq.cpp`, `graph_inkling*.cpp`, `mtp.cpp`, `sampling.cpp`, `weights.cpp`,
+`repack*.cpp`, `selftest*.cpp`. There is no interpreter and no per-model source
+file; architecture differences are expressed as capability flags and graph
+emitters.
+
+## Process and concurrency
+
+- One process owns one `Engine` and one `VkCtx` (one Vulkan device and one
+  compute queue). A second launch detects the running instance through a named
+  mutex on Windows or `server.lock` on POSIX and opens the existing UI.
+- The HTTP server is vendored `cpp-httplib` with a 16-thread task pool.
+  `App::eng` is a `std::timed_mutex` that serializes generation and model
+  reloads. There is no continuous batching: a second generation request waits,
+  and an SSE response holds the engine for the duration of the stream.
+- Model loading runs on a background thread (`App::start_load`) so the HTTP
+  request returns immediately and the UI can poll `/api/info` and
+  `/api/load/status`.
+- GPU work is recorded into command buffers and submitted to the single queue.
+  `VkCtx` owns a reusable command buffer, one descriptor set with a fixed
+  32-binding layout, and a pipeline cache loaded/saved on disk.
+- `/api/stop` sets a global stop flag that every generation loop polls; it is
+  not process termination.
+
+## Request lifecycle
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Client
+  participant R as route_v1_chat
+  participant T as Tokenizer
+  participant E as Engine
+  participant M as MTP spec_round
+  participant V as Vulkan
+  participant S as SSE
+
+  C->>R: POST /v1/chat/completions
+  R->>T: chat_prompt(messages, tools)
+  T-->>R: token ids
+  R->>E: generate(ids, max_tokens, sampler args)
+  E->>V: prefill chunks (≤512 tokens)
+  V-->>E: KV + logits
+  E->>E: sample first token
+  loop until EOS / max_tokens / stop
+    alt nextn block present
+      E->>M: mtp_draft(n)
+      M->>V: verify [pending, draft 0..n-1]
+      V-->>M: n+1 logits rows
+      M-->>E: accepted prefix
+      E->>E: restore rejected KV / state rows
+    else plain decode
+      E->>V: run_token (M=1)
+      V-->>E: logits
+      E->>E: sample / penalties
+    end
+    E->>S: delta text or tool delta
+    S-->>C: SSE data
+  end
+  E-->>R: GenOut (text, usage, timings)
+  R-->>C: finish_reason + usage / tool_calls
+```
+
+For `POST /v1/chat/completions` (`src/server/routes_v1.cpp`):
+
+1. **Parse and authorize.** `route_v1_chat` rejects invalid JSON and returns
+   `503` while the model is loading or absent. The engine mutex is try-locked
+   briefly to copy tokenizer flags without waiting for a multi-GB load.
+2. **Render the prompt.** Messages and tool definitions are converted with
+   `parse_chat_messages`, then `Tokenizer::chat_prompt` produces the exact
+   model-specific template (Qwen, LFM, Inkling, ...). Tool schemas are rendered
+   by `src/server/tools.cpp`.
+3. **Tokenize and check context.** `Tokenizer::encode` returns token ids;
+   `ctx_check` rejects a prompt that already fills the context and clamps
+   `max_tokens` to the room left in the KV cache.
+4. **Generate.** `gen_run` calls `Engine::generate`, which resets state,
+   prefills the prompt, and enters either the MTP speculative loop or the plain
+   decode loop.
+5. **Decode.** `Engine::prefill` writes the prompt KV in chunks of at most
+   `kPrefillMax = 512` tokens. Decode uses `Engine::run_token` (M=1 graph). With
+   a nextn/MTP block, `Engine::spec_round` drafts up to `kMaxDraft = 4` tokens,
+   verifies them in one batched trunk pass, and lets the target sampler decide
+   every row. Rejected rows restore KV/state history.
+6. **Sample and stream.** `Engine::sample` applies temperature, top-k, top-p and
+   repetition penalties. `gen_run` splits reasoning text, tool calls and visible
+   text, then writes SSE events through `oai_chunk.cpp`. A stop string can hold
+   back trailing bytes until it is certain.
+7. **Finish.** The response reports `finish_reason`, `usage`, timings, and
+   `tool_calls` when the parser found a complete call. `note_gen_stats` updates
+   the counters exposed by `/metrics`.
+
+The non-streaming path returns one JSON body. The streaming path uses the same
+route with `"stream": true`; both share `gen_run` and the same sampler.
+
+## Prefill and speculative decode
+
+- **Prefill** is chunked, not one giant dispatch. The default is 512 tokens per
+  chunk (`Engine::kPrefillMax`), which bounds activation memory and keeps the
+  grouped expert path efficient. Hybrid and Qwen4-class models can fall back to
+  the sequential path when the batched graph would drift from decode; the
+  environment switches `AULTRAI_NO_BATCHED_PREFILL` and `AULTRAI_MOE_NO_BATCH`
+  exist for A/B diagnosis, not as normal user options.
+- **Plain decode** runs the same graph with one row, one weight read per layer.
+  On a memory-bound integrated GPU this is the bandwidth-limited path.
+- **MTP** is enabled by default when the GGUF contains a nextn/MTP block. The
+  draft head proposes N tokens; the trunk verifies `[pending, draft 0..N-1]` in
+  one pass and the target sampler decides each row. Greedy output is therefore
+  token-for-token identical to the non-MTP path. `--no-mtp` forces plain decode.
+  If acceptance stays below break-even, `generate` disables speculation for the
+  rest of the request.
+- The batch is capped by `cfg.ctx`; the verify graph refuses to run past the KV
+  cache and falls back to plain decode instead of corrupting state.
+
+## Memory model
+
+```mermaid
+flowchart TD
+  subgraph Host["Host RAM (process + OS page cache)"]
+    GG["GGUF mmap<br/>metadata + tokenizer"]
+    BL[".aultrai weight blob<br/>mmap, ~model size"]
+    PC["OS page cache<br/>resident weight pages"]
+    PLE["PLE / n-gram table<br/>host copy or mmap"]
+    CPU["CPU fallback layers<br/>AVX-512 VNNI"]
+  end
+  subgraph UMA["UMA / GPU-visible memory"]
+    W["imported weight windows<br/>VK_EXT_external_memory_host<br/>2 GiB chunks"]
+    KV["KV cache kc_ / vc_<br/>F16, layers × kv_heads × ctx"]
+    ACT["activation arena act_<br/>fixed offsets, reused per token"]
+    DYN["dyn_ / scratch /<br/>pipeline cache"]
+  end
+  subgraph Disc["Discrete AMD (not current target)"]
+    DEV["device-local allocations<br/>VkCtx::alloc"]
+  end
+
+  GG --> PC
+  BL --> PC
+  PC --> W
+  W --> KV
+  KV --> ACT
+  ACT --> DYN
+  W --> CPU
+  PLE --> ACT
+  W -. future placement .-> DEV
+
+  classDef pass fill:#d4edda,stroke:#2e7d32,color:#1b5e20
+  classDef none fill:#e2e8f0,stroke:#718096,color:#2d3748
+  class PC,W,KV,ACT pass
+  class GG,BL,PLE,CPU,DYN,DEV none
+```
+
+- **Weights.** On first load the engine packs quantized weights into
+  `<model>.gguf.aultrai` next to the GGUF, then mmaps the blob and imports host
+  pages into Vulkan with `VK_EXT_external_memory_host`. Import windows are
+  2 GiB (`kWqChunkBytes`). On an integrated GPU those pages are the same
+  physical RAM the CPU sees; there is no copy into a separate VRAM pool. The
+  OS page cache decides which pages stay resident.
+- **Budget.** `--cache-gb` / `--ram-budget` / `--weights-ram` size the resident
+  set. The budget is enforced fail-closed: weights + scales + KV + activations
+  must fit, otherwise the load is refused with the minimum size. A trim thread
+  lowers the working set when a budget is active.
+- **KV cache.** Two F16 buffers (`kc_`, `vc_`) sized
+  `kv_slots * n_kv_heads * ctx * head_dim * 2` bytes. `kv_slots` accounts for
+  physical layers and, for looped models, loop passes. `kv_store` /
+  `kv_store_batch` write rows; `attn_decode` and `attn_prefill*` read them.
+- **Activations.** One fixed `act_` arena with named offsets (`X`, `XB`, `Q`,
+  `K`, `V`, `ATT`, `ML`, `UP`, `OUT`, `LOGITS`, `PLE_EMB`, `PLE_HIST`, ...).
+  Reusing offsets avoids per-token allocation. The arena is allocated with the
+  `cpu_read` hint where the host samples logits every token.
+- **PLE / n-gram table.** Qwen4-class models read one lookup row per token
+  (`Engine::ple_row`). By default the table is copied into host RAM (up to
+  16 GiB); `AULTRAI_PLE_MMAP=1` keeps it mmap'd and trades load time for page
+  faults. It is not a matrix product.
+- **CPU fallback.** `--layers N`, a RAM budget, or a partially loaded model can
+  leave later layers on the CPU. Those use AVX-512/VNNI kernels; the GPU graph
+  and CPU path share the same quantized block formats.
+- **Device-local memory.** `VkCtx::alloc` can select device-local memory, but the
+  current target is UMA. Discrete-GPU weight/KV placement is not implemented.
+
+## Kernels and dispatch
+
+```mermaid
+flowchart LR
+  subgraph Q["Quant formats (GGUF type ids)"]
+    Q8["Q8_0 / F16"]
+    QK["Q2_K .. Q6_K"]
+    IQ["IQ1 / IQ2 / IQ3"]
+  end
+  subgraph Matrix["Matrix kernels"]
+    GEMV["GEMV<br/>M=1 decode"]
+    GEMM["GEMM<br/>batched prefill"]
+    MOE["MoE<br/>route / sort / grouped"]
+    CM["F16 cooperative matrix<br/>optional"]
+  end
+  subgraph Seq["Sequence kernels"]
+    ATT["attention<br/>attn_decode / attn_prefill"]
+    SSM["GDN / SSM<br/>ssm_scan / ssm_conv"]
+    LOOP["Inkling loop<br/>loop_* / shortconv"]
+  end
+  subgraph Elem["Elementwise / control"]
+    RMS["rmsnorm / rope / swiglu"]
+    AUX["kv_store / argmax / quantize"]
+    PL["PLE lookup"]
+  end
+
+  Q8 --> GEMV
+  QK --> GEMV
+  IQ --> GEMV
+  GEMV --> GEMM
+  QK --> CM
+  GEMM --> MOE
+  GEMV --> MOE
+  GEMM --> ATT
+  SSM --> ATT
+  RMS --> ATT
+  AUX --> ATT
+  PL --> RMS
+
+  classDef pass fill:#d4edda,stroke:#2e7d32,color:#1b5e20
+  classDef partial fill:#fff3cd,stroke:#b7791f,color:#744210
+  class Q8,QK,IQ,GEMV,GEMM,MOE,ATT,SSM,RMS,AUX pass
+  class CM,LOOP,PL partial
+```
+
+`src/vk/kernels` contains 181 `.comp` files. They include production kernels,
+benchmark shaders and debug helpers; the production dispatch is selected in
+`src/model/pipes.cpp`:
+
+| Family | Examples | Used for |
+|---|---|---|
+| GEMV | `gemv_q8_0`, `gemv_q4k`, `gemv_q6k`, `gemv_iq2*`, `gemv_iq3*` | M=1 decode |
+| GEMM | `gemm_q4k`, `gemm_q6k`, `gemm_iq2*`, `gemm_*_n2` | batched prefill |
+| MoE | `gemv_*_moe`, `moe_gemm_*`, `moe_route`, `moe_sort_b`, `moe_reduce` | routed experts |
+| Attention | `attn_decode`, `attn_prefill`, `attn_prefill2`, `attn_gate` | KV attention |
+| GDN / SSM | `ssm_scan*`, `ssm_conv`, `ssm_norm`, `ssm_prep` | hybrid state-space layers |
+| Elementwise | `rmsnorm`, `rope`, `swiglu`, `add`, `mix`, `copy*` | layer plumbing |
+| Quant/control | `quantize_q8_0`, `kv_store*`, `argmax` | activation quant, cache, sampling |
+| Cooperative matrix | `gemm_f16_cm*`, `gemm_q6k_cm`, `moe_gemm_q4k_cm*` | optional F16 HGEMM path |
+
+The dispatcher maps GGUF type ids to pipelines in `Engine::gemv_pipe`,
+`Engine::gemm_pipe`, `Engine::moe_pipe_decode`, `Engine::moe_pipe_batch` and
+`Engine::moe_pipe_grouped`. F16 cooperative matrices and DP4A are optional
+device capabilities, detected in `VkCtx::init`; when absent the engine keeps
+the integer/float kernels. Native IQ formats decode blocks inside the shader;
+formats without a native path are requantized to Q8_0 at load time.
+
+## HTTP surface
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/v1/chat/completions` | OpenAI chat, JSON or SSE |
+| POST | `/v1/completions` | OpenAI text completion |
+| GET | `/v1/models`, `/api/v1/models` | model list |
+| GET | `/metrics` | counters, timings, context state |
+| GET | `/health` | liveness and version |
+| GET | `/` and static assets | embedded web UI |
+| GET | `/api/models` | model directory scan |
+| POST | `/api/load`, `/api/stop`, `/api/resume` | model lifecycle |
+| GET | `/api/load/status`, `/api/info` | load progress and engine info |
+| POST/GET | `/api/chat`, `/api/fetch`, `/api/search` | UI chat and optional web tools |
+| POST | `/api/pick-model`, `/api/pick-ple` | native file pickers |
+| GET/POST | `/api/extension/version`, `/api/extension/update` | editor extension helper |
+
+The server binds `127.0.0.1` by default, stores the chosen host/port in
+`server.json`, and walks to the nearest free port in 8080..8100 if the requested
+port is busy.
+
+## Build and packaging
+
+Windows (`build.bat`):
+
+1. `glslc --target-env=vulkan1.3 -O` every `src\vk\kernels\*.comp` to SPIR-V.
+2. `tools\embed_spv.py` embeds the SPIR-V into `build\shaders_spv.h`.
+3. `tools\build_webui.py` bundles `web\` into `src\server\webui_html.h`.
+4. MSVC compiles C++20 with `/O2 /Ob3 /Oi /Ot /LTCG`, static CRT, and links one
+   `aultrai.exe`.
+
+Linux uses CMake presets (`linux-release`, `linux-gcc`, `linux-clang`), the
+same shader/UI generation, and either libcurl or WinHTTP for outbound HTTP.
+`scripts/package_linux.sh` and `scripts/package_windows.ps1` produce the
+portable archives. The public CI builds and packages only; it does not run AMD
+RADV hardware tests.
+
+## Limits and open gaps
+
+These are current implementation limits:
+
+- **One request at a time.** Generation is serialized. There is no paged KV
+  manager and no continuous batching.
+- **Dense attention above the sparse budget.** The Qwen sparse-attention
+  indexer is not implemented; above roughly 2k tokens the engine runs dense
+  attention. Long-context quality beyond the trained sparse budget is not
+  validated, and 1M context is not claimed.
+- **MTP is model-specific.** Speculation is active only for files with a nextn
+  block and is tuned on Qwen4-35B-A3B. Other files log one line and decode
+  normally.
+- **Inkling parity.** The loader/loop/tokenizer path is validated against
+  pinned fixtures, but exact f16/f32 parity is not complete. Inkling also runs
+  the M=1 graph for prefill (no batched prefill graph).
+- **UMA first.** Host-imported weights are the supported path. Device-local
+  weight/KV placement for discrete AMD cards, ROCm/HIP, and macOS/MoltenVK are
+  not implemented in this checkout.
+- **Qwen3.5 is partial.** The README's support table is authoritative for which
+  architectures load.
+
+The test inventory, exact commands and coverage gaps are in
+[TESTING.md](../TESTING.md). Measured configurations are in
+[VALIDATION.md](../VALIDATION.md) and [PERFORMANCE.md](../PERFORMANCE.md).

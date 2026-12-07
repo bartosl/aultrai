@@ -107,6 +107,7 @@ Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 - [Tests](#tests)
 - [Troubleshooting](#troubleshooting)
 - [Project layout](#project-layout)
+- [Architecture](#architecture)
 - [Roadmap](#roadmap)
 - [License](#license)
 
@@ -390,6 +391,9 @@ tests\vk\build_vk.bat && build\vk\vk_main.exe
 The Vk harness runs GEMM/attention/SSM/elementwise cases with its own tiny
 Vulkan context.
 
+Full inventory, exact commands, per-layer meters and the known gaps:
+[TESTING.md](TESTING.md).
+
 ---
 
 ## Troubleshooting
@@ -409,13 +413,49 @@ Vulkan context.
 
 ```
 src/            engine core: GGUF, tokenizer, sampler, model graph, CLI
-src/vk/         Vulkan context, buffers, 130 compute kernels (.comp)
+src/vk/         Vulkan context, buffers, 181 compute shaders (.comp)
 src/server/     HTTP server, OpenAI routes, web UI bundle
 tests/vk/       Vulkan test harness
 web/            web chat UI sources
 tools/          build helpers (SPIR-V embed, web UI bundle)
 docs/           web UI screenshot (README)
 ```
+
+## Architecture
+
+The runtime is one executable: HTTP/SSE front end, model engine, and Vulkan
+compute backend. Model files stay on disk as GGUF plus the packed `.aultrai`
+weight blob; the PLE/n-gram table is separate.
+
+```mermaid
+flowchart TD
+  C["Browser UI /<br/>OpenAI-compatible editors"] --> HTTP["HTTP server<br/>30/30 checks ✅"]
+  HTTP --> TPL["chat template +<br/>tool parsing"]
+  TPL --> ENG["engine: prefill, decode, MTP<br/>718/718 checks ⚠"]
+  ENG --> Q["quant / codecs<br/>8/8 checks ✅"]
+  Q --> VK["Vulkan backend<br/>132/132 cases ✅"]
+  VK --> SH["181 shaders / kernels<br/>132 indirect cases ⚠"]
+  SH --> F["GGUF + .aultrai + PLE<br/>no direct suite ⬜"]
+  ENG --> F
+  HTTP --> WEB["embedded web UI<br/>no direct suite ⬜"]
+
+  classDef pass fill:#d4edda,stroke:#2e7d32,color:#1b5e20
+  classDef partial fill:#fff3cd,stroke:#b7791f,color:#744210
+  classDef none fill:#e2e8f0,stroke:#718096,color:#2d3748
+  class HTTP,TPL,Q,VK pass
+  class ENG,SH partial
+  class C,WEB,F none
+```
+
+Layer status snapshot: **942/942 check units**, 2026-12-07 07:05
+Europe/Bratislava, code commit `4b00374`. The engine and shader rows are yellow
+because prefill parity is not exact and not every shader has an individual
+case; the web UI has no direct suite. See
+[Architecture → Layer status](docs/ARCHITECTURE.md#layer-status) for the full
+table and [TESTING.md](TESTING.md) for the commands and gaps.
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (request lifecycle,
+memory model, kernel dispatch, test pipeline).
 
 ## Roadmap
 
