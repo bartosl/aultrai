@@ -391,6 +391,31 @@ same shader/UI generation, and either libcurl or WinHTTP for outbound HTTP.
 portable archives. The public CI builds and packages only; it does not run AMD
 RADV hardware tests.
 
+## Test pipeline
+
+```mermaid
+flowchart TD
+  B["build.bat / CMake<br/>181 shaders → SPIR-V"] --> P["ctest -L portable<br/>platform · gguf · quant"]
+  B --> W["windows.yml<br/>build + upload only"]
+  P --> G["ctest -L gpu<br/>vk_main 132/132 ✅"]
+  G --> R["numeric fixtures<br/>237 .f32 · 21 JSON"]
+  R --> S["model-gated C++<br/>chat 33 · server 19 · loader 704"]
+  S --> T["script checks<br/>tokenizer 27 · info 11"]
+  T --> F["manual perf gates<br/>run_vk 12% · micro 15%"]
+  W -. no tests .-> P
+
+  classDef pass fill:#d4edda,stroke:#2e7d32,color:#1b5e20
+  classDef partial fill:#fff3cd,stroke:#b7791f,color:#744210
+  classDef none fill:#e2e8f0,stroke:#718096,color:#2d3748
+  class B,P,G,S,T pass
+  class R partial
+  class W,F none
+```
+
+The public CI builds on Windows and runs the portable/gpu CTest labels on
+Linux with lavapipe; it does not run AMD RADV hardware tests or the perf gates.
+See [TESTING.md](../TESTING.md) for the exact commands and skip rules.
+
 ## Limits and open gaps
 
 These are current implementation limits:
