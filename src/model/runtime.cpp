@@ -237,6 +237,14 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     }
     const std::vector<int32_t>& use = toks;
     static const bool ph = getenv("AULTRAI_PHASES") != nullptr; // phase timing (diag)
+    // Batched MTP KV prime (qwen4exp): mtp_ingest() used to run one full M=1 MTP
+    // layer per prompt token inside this loop (a 20-25 % pp512 tax, see
+    // PREFILL-1A-RESULTS.md). The prime graph does the same KV work for a whole
+    // chunk in one batched pass. AULTRAI_MTP_PREFILL_OLD=1 restores the old
+    // per-token ingest; AULTRAI_MTP_NO_PREFILL=1 skips priming entirely (diag).
+    const bool mtp_prime = has_mtp_ && cmd_mtp_prime_ != VK_NULL_HANDLE &&
+                           getenv("AULTRAI_MTP_PREFILL_OLD") == nullptr &&
+                           getenv("AULTRAI_MTP_NO_PREFILL") == nullptr;
     size_t off = 0;
     bool prefill_head_ran = false; // which graph the chunks actually submitted
     VkCommandBuffer ran_cb = VK_NULL_HANDLE;
@@ -245,11 +253,21 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         const bool last = (off + (size_t)m == use.size());
         double tA = ph ? now_ms() : 0.0;
         for (int r = 0; r < m; r++) embed_row(use[off + (size_t)r], r);
+        if (mtp_prime) {
+            // keep the chunk's token embeddings for the MTP eh_proj activations
+            const uint32_t E = (uint32_t)cfg.n_embd;
+            for (int r = 0; r < m; r++)
+                memcpy((float*)act_.ptr + act_off_.MTP_E + (uint32_t)r * E,
+                       (const float*)act_.ptr + act_off_.X + (uint32_t)r * E, (size_t)E * 4);
+        }
         if (caps_.qwen4)
             for (int r = 0; r < m; r++)
                 ple_row(use[off + (size_t)r], act_off_.PLE_EMB + (uint32_t)r * (uint32_t)cfg.n_embd);
         double tB = ph ? now_ms() : 0.0;
         vk.flush_range(act_, (uint64_t)act_off_.X * 4, (uint64_t)m * (uint64_t)cfg.n_embd * 4);
+        if (mtp_prime)
+            vk.flush_range(act_, (uint64_t)act_off_.MTP_E * 4,
+                           (uint64_t)m * (uint64_t)cfg.n_embd * 4);
         if (caps_.qwen4)
             vk.flush_range(act_, (uint64_t)act_off_.PLE_EMB * 4,
                            (uint64_t)m * (uint64_t)cfg.n_embd * 4);
@@ -280,8 +298,17 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
                      m, tB - tA, tC - tB, tD - tC, now_ms() - tD);
 
         if (has_mtp_) {
-            std::vector<int32_t> chunk(use.begin() + (long)off, use.begin() + (long)(off + (size_t)m));
-            mtp_ingest(chunk, pos_);
+            if (mtp_prime) {
+                // One batched pass over this chunk: writes the MTP block's K/V
+                // for positions pos_..pos_+m-1 and the pending h. dyn[0]/[1]/[3]
+                // /[4] still hold this chunk's geometry from the trunk submit.
+                vk.submit((m <= 32 && cmd_mtp_prime_small_ != VK_NULL_HANDLE) ? cmd_mtp_prime_small_
+                                                                             : cmd_mtp_prime_);
+                vk.wait();
+            } else if (getenv("AULTRAI_MTP_NO_PREFILL") == nullptr) {
+                std::vector<int32_t> chunk(use.begin() + (long)off, use.begin() + (long)(off + (size_t)m));
+                mtp_ingest(chunk, pos_);
+            }
         }
         if (const char* dr = getenv("AULTRAI_DUMP_ROWS")) {
             vk.invalidate(act_);

@@ -16,8 +16,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     const int qkv_rows = q35 ? (2 * q_rows + 2 * k_rows) : (q_rows + 2 * k_rows);
     const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
     // mrows: -1 = decode (M=1), -2 = normal prefill chunk (M=prefill_chunk_),
+    // -3 = MTP prompt KV prime for a prefill chunk (M=prefill_chunk_),
+    // -4 = the same prime for a short prompt (M=32),
     // >0 = spec verify pass with that many rows. 0 (legacy) = kPrefillMax.
-    const int M = mrows == -1 ? 1 : (mrows == -2 ? prefill_chunk_ : (mrows > 0 ? mrows : kPrefillMax));
+    const int M = mrows == -1   ? 1
+                  : mrows == -2 ? prefill_chunk_
+                  : mrows == -3 ? prefill_chunk_
+                  : mrows == -4 ? 32
+                                : (mrows > 0 ? mrows : kPrefillMax);
     const bool saved_narrow = narrow_gemm_;
     narrow_gemm_ = (mrows == 2);
     logi("[dbg] build_prefill_graph with_head=%d mrows=%d M=%d", (int)with_head, mrows, M);
@@ -704,6 +710,168 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[6] = (uint32_t)cfg.shortconv;
         dispatch(p_shortconv_, ((uint32_t)E + 255u) / 256u, pc, "pre shortconv");
     };
+
+    if (mrows == -3 || mrows == -4) {
+        // ---- batched MTP prompt KV prime -----------------------------------
+        // What mtp_ingest() has to leave behind for decoding is only (a) the MTP
+        // block's own K/V at the prompt positions and (b) the pending h (the
+        // trunk h of the last prompt row). K/V come from
+        //   eh_proj([enorm(emb_i) | hnorm(h_i)]) -> HC mixers -> q/k/v -> rope
+        // which does not depend on any earlier token, so the whole chunk can be
+        // primed in ONE batched pass. Running the M=1 MTP layer per prompt token
+        // instead (the old ingest) reads the 460 MB MTP block once per token and
+        // round-trips a 298 MB host flush + submit/wait per token: the 20-25 %
+        // pp512 MTP tax. Attention output, wo, HC combine, FFN/MoE and the head
+        // are all discarded by the ingest, so they are skipped here.
+        // Draft-only numerics: the trunk verifies every draft, output ids cannot
+        // change. Fallback: AULTRAI_MTP_PREFILL_OLD=1 restores mtp_ingest().
+        if (!has_mtp_ || !caps_.qwen4 || p_mtp_prep_ == VK_NULL_HANDLE) {
+            vk.end(cb);
+            return;
+        }
+        const Layer& ML = mtp_;
+        const int hc = cfg.hc_count, C = hc * E, hrank = cfg.hc_low_rank;
+        // 1) norm every HC stream of the trunk h rows *before* HC is overwritten
+        //    below (these are exactly the hnorm inputs, bias-free RMS is linear
+        //    in the weight, so the eh_proj activation can reuse them as-is).
+        for (int s = 0; s < hc; s++)
+            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
+                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
+                      ML.hca_norm + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        // 2) pending h for the first draft = trunk h of the last chunk row
+        //    (dyn[3] = row of the last token in this chunk, see Engine::prefill)
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC;
+            pc.u[1] = act_off_.MTP_H;
+            pc.u[2] = (uint32_t)C;
+            pc.u[3] = (uint32_t)C;
+            pc.u[4] = (uint32_t)M;
+            pc.u[5] = UINT32_MAX; // row = dyn[3]
+            dispatch(p_copy_row_, ((uint32_t)C + 255u) / 256u, pc, "pre mtp pending h");
+        }
+        // 3) eh_proj per HC stream into HC (rows x C, one E slice per stream)
+        for (int s = 0; s < hc; s++) {
+            PC pc{};
+            pc.u[0] = act_off_.MTP_E;
+            pc.u[1] = act_off_.HC_XN + (uint32_t)s * (uint32_t)E;
+            pc.u[2] = act_off_.MTP_INX;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = (uint32_t)C;
+            pc.u[5] = ML.mtp_enorm;
+            pc.u[6] = (uint32_t)M;
+            memcpy(&pc.u[7], &cfg.rms_eps, 4);
+            pc.u[8] = 2u * (uint32_t)E;
+            dispatch(p_mtp_prep_, (uint32_t)M, pc, "pre mtp prep");
+            quantize(act_off_.MTP_INX, (uint32_t)M * 2u * (uint32_t)E);
+            gemm(ML.eh_q, ML.eh_s, (uint32_t)E, 2u * (uint32_t)E,
+                 act_off_.HC + (uint32_t)s * (uint32_t)E, (uint32_t)C, "pre mtp eh", ML.fmt_eh);
+        }
+        // 4) HC attention mix (HC_XN already holds the per-stream norms)
+        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)C);
+        gemm(ML.hca_dn_q, ML.hca_dn_s, (uint32_t)(hrank + hc), (uint32_t)C, act_off_.HC_LOW,
+             (uint32_t)(hrank + hc), "pre mtp hc down", ML.fmt_hca_dn);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC_LOW;
+            pc.u[1] = act_off_.HC_INJA;
+            pc.u[2] = (uint32_t)hrank;
+            pc.u[3] = (uint32_t)hc;
+            pc.u[4] = (uint32_t)M;
+            const float inv = 1.0f / (float)hc;
+            memcpy(&pc.u[5], &inv, 4);
+            pc.u[6] = act_off_.HC_LOWC;
+            dispatch(p_hc_act_, (uint32_t)M, pc, "pre mtp hc act");
+        }
+        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)hrank);
+        gemm(ML.hca_up_q, ML.hca_up_s, (uint32_t)C, (uint32_t)hrank, act_off_.HC_GATE,
+             (uint32_t)C, "pre mtp hc up", ML.fmt_hca_up);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC_XN;
+            pc.u[1] = act_off_.HC_GATE;
+            pc.u[2] = act_off_.XB;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = (uint32_t)hc;
+            pc.u[5] = (uint32_t)M;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre mtp hc mix");
+        }
+        quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
+        // 5) q/k/v of the MTP layer -> KV store. No attention: only K/V are kept.
+        gemm(ML.qkv_q, ML.qkv_s, (uint32_t)(2 * q_rows), (uint32_t)E, act_off_.QKV,
+             (uint32_t)qkv_rows, "pre mtp qkv", ML.fmt_qkv);
+        gemm(ML.k_q, ML.k_s, (uint32_t)k_rows, (uint32_t)E,
+             act_off_.QKV + (uint32_t)(2 * q_rows), (uint32_t)qkv_rows, "pre mtp k", ML.fmt_k);
+        gemm(ML.v_q, ML.v_s, (uint32_t)k_rows, (uint32_t)E,
+             act_off_.QKV + (uint32_t)(2 * q_rows + k_rows), (uint32_t)qkv_rows, "pre mtp v",
+             ML.fmt_v);
+        split_qg(act_off_.QKV, act_off_.Q, act_off_.GATE, (uint32_t)qkv_rows);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.Q;
+            pc.u[1] = act_off_.Q;
+            pc.u[2] = ML.q_norm;
+            pc.u[3] = (uint32_t)HD;
+            pc.u[4] = (uint32_t)cfg.n_heads;
+            memcpy(&pc.u[5], &cfg.rms_eps, 4);
+            pc.u[6] = (uint32_t)q_rows;
+            pc.u[7] = 0;
+            dispatch(p_rms_heads_, (uint32_t)M * cfg.n_heads, pc, "pre mtp q_norm");
+        }
+        {
+            PC pc{};
+            pc.u[0] = act_off_.QKV + (uint32_t)(2 * q_rows);
+            pc.u[1] = pc.u[0];
+            pc.u[2] = ML.k_norm;
+            pc.u[3] = (uint32_t)HD;
+            pc.u[4] = (uint32_t)cfg.n_kv_heads;
+            memcpy(&pc.u[5], &cfg.rms_eps, 4);
+            pc.u[6] = (uint32_t)qkv_rows;
+            pc.u[7] = 0;
+            dispatch(p_rms_heads_, (uint32_t)M * cfg.n_kv_heads, pc, "pre mtp k_norm");
+        }
+        {
+            PC pc{};
+            pc.u[0] = act_off_.Q;
+            pc.u[1] = 0;
+            pc.u[2] = (uint32_t)cfg.n_heads;
+            pc.u[3] = 0;
+            pc.u[4] = (uint32_t)HD;
+            pc.u[5] = invfreq_off_;
+            pc.u[6] = (uint32_t)q_rows;
+            pc.u[7] = (uint32_t)cfg.n_rot;
+            dispatch(p_rope_b_, (uint32_t)M * cfg.n_heads, pc, "pre mtp rope q");
+        }
+        {
+            PC pc{};
+            const uint32_t ksrc = act_off_.QKV + (uint32_t)(2 * q_rows);
+            pc.u[0] = 0;
+            pc.u[1] = ksrc;
+            pc.u[2] = 0;
+            pc.u[3] = (uint32_t)cfg.n_kv_heads;
+            pc.u[4] = (uint32_t)HD;
+            pc.u[5] = invfreq_off_;
+            pc.u[6] = (uint32_t)qkv_rows;
+            pc.u[7] = (uint32_t)cfg.n_rot;
+            dispatch(p_rope_b_, (uint32_t)M * cfg.n_kv_heads, pc, "pre mtp rope k");
+        }
+        {
+            PC pc{};
+            const uint32_t ksrc = act_off_.QKV + (uint32_t)(2 * q_rows);
+            pc.u[0] = ksrc;
+            pc.u[1] = ksrc + (uint32_t)k_rows;
+            pc.u[2] = (uint32_t)ML.kv_slot;
+            pc.u[3] = (uint32_t)cfg.n_kv_heads;
+            pc.u[4] = (uint32_t)HD;
+            pc.u[5] = (uint32_t)cfg.ctx;
+            pc.u[6] = (uint32_t)qkv_rows;
+            dispatch(p_kvstore_b_,
+                     (uint32_t)M * (((uint32_t)(cfg.n_kv_heads * HD) + 255) / 256), pc,
+                     "pre mtp kv_store");
+        }
+        vk.end(cb);
+        return;
+    }
 
     int n_layers = layers_loaded_;
     if (const char* ml = getenv("AULTRAI_MAXL")) n_layers = std::min(n_layers, atoi(ml)); // debug
