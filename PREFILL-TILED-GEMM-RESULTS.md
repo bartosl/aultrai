@@ -29,7 +29,7 @@ in every arm (`M >= 64` gate); `AU_GEN_IDS` is byte-identical ON vs OFF.
 | arm | compute | per-GEMM rel | pp512 @4k | top1 (93-tok) | top1 (62-tok) |
 |---|---|---|---:|---|---|
 | OFF | 32-token dp4a passes | reference | baseline | 561/561 | 11751/11751 |
-| cm8 | s8 x s8 -> s32 coopmat | 4.8e-8 (toy), 1.6e-7 (prod) | +4…+10 % | **561/198** | 11751/11751 |
+| cm8 | s8 x s8 -> s32 coopmat | 4.8e-8 (toy), 1.6e-7 (prod) | −2…+7 % (final), +4…+10 % (pre-tree) | **561/198** | 11751/11751 |
 | f16 | f16 coopmat | 2.8e-4 | +12–14 % | **561/198** | (same class) |
 | dp4a | int8 dotPacked4x8 | 3.2e-7 | ~neutral (earlier session) | 561/561 | — |
 
@@ -222,35 +222,60 @@ tile shape and a separate measurement.
 
 ---
 
-## 4b. pp2048 / pp4096 — deferred
+## 4b. Final tree build — full timing pass (2026-12-07, ctx 4096)
 
-The user stopped all timing runs to use the PC, so **pp2048 and pp4096 are not
-measured** with the final tree build. The queued pass (same binary, GPU lock,
-x2–3 runs) is: `--bench-prefill --pp 2048 --runs 2 --ctx 4096` and
-`--pp 4096 --runs 2 --ctx 4096`, OFF vs `AULTRAI_TILED_GEMM=1`.
+Binary: branch `prefill/tiled-gemm` at the commit that adds the in-order tree
+(BM=64×BN=32, compensated, `subgroup_probe` in the VK suite). OFF vs
+`AULTRAI_TILED_GEMM=1`, serialized on the GPU lock, x3 (x2 for pp4096 as
+allowed). Medians are of the last two runs; wall ms are those two runs.
 
-The only run made on the final tree build is the short correctness check:
+| pp | OFF runs (t/s) | OFF median | OFF wall (ms) | cm8 runs (t/s) | cm8 median | cm8 wall (ms) | delta |
+|---:|---|---:|---|---:|---:|---:|---:|
+| 512 | 167.5 / 170.7 / 173.8 | 172.2 | 2999 / 2945 | 162.4 / 166.4 / 171.0 | 168.7 | 3078 / 2993 | **−2.0 %** |
+| 1024 | 171.1 / 173.6 / 175.4 | 174.5 | 5898 / 5839 | 186.3 / 183.5 / 179.5 | **184.9** | 5496 / 5581 | **+6.0 %** |
+| 2048 | 169.9 / 167.7 / 168.0 | 168.9 | 12211 / 12192 | 171.3 / 173.3 / 170.6 | **172.3** | 11816 / 12004 | **+2.0 %** |
+| 4096 | 155.7 / 154.1 (2) | 154.9 | 26312 / 26580 | 165.3 / 166.0 (2) | **165.7** | 24779 / 24671 | **+7.0 %** |
 
-| test (final tree build, cm8 ON) | result |
-|---|---|
-| `--test-prefill` 93-token prompt, last token | top1 **561/198**, rel 1.36e-1 |
-| same, after probe token | top1 3841/3841, rel 9.62e-2 |
-| decode path | unchanged (M=1 does not use the tiled kernel); ids byte-identical |
+Peak working set 35.86–36.03 GB in every cell. The pp512 result is a small
+regression on this build; the earlier pre-tree build (section 3) measured
++4…+10 % there. The exact-order/tree work traded pp512 speed for accuracy
+(VK prod 0.33–0.47 vs 0.38–0.50 TMAC/s), and the result is not a consistent win.
 
-So the gate still fails on the near-tie, as recorded above.
+### Long-prompt correctness (2146 tokens, 4 chunks)
+
+| arm | prefill | decode | last-token top1 (decode/prefill) | rel | after probe token |
+|---|---|---|---|---|---|
+| OFF | 14140 ms (151.8 t/s) | 130867 ms (16.4 t/s) | 16 / 104980 **MISMATCH** | 3.81e-1 | 3841/3841, rel 1.36e-1 |
+| cm8 | 12688 ms (169.1 t/s) | 131914 ms (16.3 t/s) | 16 / 15 **MISMATCH** | 4.27e-1 | 3841/3841, rel 1.47e-1 |
+
+**The OFF baseline also fails top1 at 2k tokens** (decode 16 vs prefill 104980,
+rel 0.381): the batched-prefill vs token-by-token divergence grows with context
+and is pre-existing (the repo's own note: long prompts can diverge). The tiled
+path adds ~12 % relative error (0.427 vs 0.381) and picks a different wrong
+token. The 2k-token case is therefore **not a usable top1 gate**, and the tiled
+path is not the cause of the pre-existing divergence.
+
+`AU_GEN_IDS=1 --bench -n 64 --runs 3 --ctx 16384`: 3/3 runs in each arm print
+the identical line (the same text as the pre-1a baseline, SHA-256 of the line
+`82B37FB6BBBE125827F71E5F29007523357AD129D0EA73105EEBE64E26693CFE`); decode is
+25.0 t/s in both arms.
+
+### Final verdict
+
+**Parked, opt-in, OFF by default.** Exact per GEMM (1e-7) but the strict 93-token
+top1 tie still flips (561/198), the tree association is a driver implementation
+detail, and the final timing is not a consistent win (−2 % at pp512, +6 % at
+pp1024, +2 % at pp2048, +7 % at pp4096). No default change.
 
 ## 5. What remains
 
-- pp2048/pp4096 are **deferred** to the user's final timing pass (see 4b).
-- The pp512/pp1024 table in section 3 was measured on the pre-tree build
-  (BM=64×BN=64 compensated). The final BM=64×BN=32 tree build is slower in the
-  VK prod shape (0.33–0.47 vs 0.38–0.50 TMAC/s); its pp ladder is unmeasured.
-- The top1 gate needs the exact wave-reduction association. The exact product
-  order + compensated sum is in place (rel 1.6e-7 vs the shipping kernel), but
-  the pairwise tree shape is still unidentified. Next concrete step: a tiny
-  `subgroup_sum_probe.comp` that reduces crafted lane values
-  (`1e8, -1e8, 1.0` at controlled lanes) and maps the driver's actual tree; then
-  feed the binary-carry reducer in that order.
+- pp2048/pp4096 are measured on the final build in 4b.
+- The section-3 pp512/pp1024 table is the pre-tree build; the final tree build
+  is in 4b.
+- The wave-reduction association is now mapped (`subgroup_probe`: in-order
+  pairwise 24/24) and the kernel feeds it. The residual is 1-ulp term rounding
+  (rel 1.6e-7), not the tree; a bit-identical result would need ISA-level
+  matching of the reference's contracted scale multiply. Not pursued.
 - If the mapped tree still cannot be matched, the gate needs an acceptance
   criterion that tolerates a 0.02-nat tie on this prompt; the GEMM itself is
   exact to 1e-7.
