@@ -69,3 +69,5 @@ models/
 identity/
 # inkling debug dumps
 tests/inkling/*_out/
+# machine-specific local launcher (Q4_K/cache env)
+serve_agent.bat
