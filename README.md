@@ -431,20 +431,22 @@ weight blob; the PLE/n-gram table is separate.
 ```mermaid
 flowchart TD
   C["Browser UI /<br/>OpenAI-compatible editors"] --> HTTP["HTTP server<br/>25/25 checks ✅"]
-  HTTP --> TPL["chat template +<br/>tool parsing"]
-  TPL --> ENG["engine: prefill, decode, MTP<br/>7/25 checks ⚠"]
+  HTTP --> TPL["chat template +<br/>tool parsing<br/>47/47 checks ✅"]
+  TPL --> ENG["engine: prefill, decode, MTP<br/>7/25 run · 18 not run"]
   ENG --> Q["quant / codecs<br/>8/8 checks ✅"]
   Q --> VK["Vulkan backend<br/>132/132 cases ✅"]
-  VK --> SH["182 shaders / kernels<br/>0/0 direct ⚠"]
-  SH --> F["GGUF + .aultrai + PLE<br/>no direct suite ⬜"]
+  VK --> SH["182 shaders / kernels<br/>132/132 indirect"]
+  SH --> F["GGUF + .aultrai + PLE<br/>no direct suite (n/a)"]
   ENG --> F
-  HTTP --> WEB["embedded web UI<br/>no direct suite ⬜"]
+  HTTP --> WEB["embedded web UI<br/>no direct suite (n/a)"]
 
   classDef pass fill:#d4edda,stroke:#2e7d32,color:#1b5e20
   classDef partial fill:#fff3cd,stroke:#b7791f,color:#744210
+  classDef indirect fill:#e3f2fd,stroke:#1565c0,color:#0d47a1
   classDef none fill:#e2e8f0,stroke:#718096,color:#2d3748
   class HTTP,TPL,Q,VK pass
-  class ENG,SH partial
+  class ENG partial
+  class SH indirect
   class C,WEB,F none
 ```
 
@@ -452,9 +454,10 @@ Layer status snapshot: **333/351 automated checks pass**, 2026-12-07 07:16
 Europe/Bratislava, code commit `43bcb90`. Reference assets are not part of that
 total: 237 numeric `.f32` reference tensors, 21 JSON fixtures/manifests, 14 tiny
 GGUF fixtures, 704 Inkling loader manifest entries and 182 compute shaders.
-The engine and shader rows are yellow because selftest probes were not run,
-prefill parity is not exact and not every shader has an individual case; the web
-UI has no direct suite. See [Architecture → Layer status](docs/ARCHITECTURE.md#layer-status)
+The engine row is yellow because 18 runtime probes were not run in this snapshot
+and prefill parity is not exact; the shader row is blue/indirect because the 132
+VK cases cover the dispatched subset, not every bench/debug shader individually;
+the web UI, GGUF/blob and PLE paths have no direct suite in this checkout. See [Architecture → Layer status](docs/ARCHITECTURE.md#layer-status)
 for the full table, [Reference assets](TESTING.md#reference-assets) for the asset
 list and [TESTING.md](TESTING.md) for the commands and gaps.
 
