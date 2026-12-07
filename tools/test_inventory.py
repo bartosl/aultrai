@@ -116,6 +116,21 @@ def main() -> int:
         len(re.findall(r'logi\("\[test\]', read(p)))
         for p in (ROOT / "src" / "model").glob("selftest*.cpp")
     )
+    cpp_sites = {}
+    for name in ("platform/test_platform.cpp", "gguf/test_gguf.cpp",
+                 "chat/chat_render_test.cpp", "server/server_chat_test.cpp",
+                 "quant/quant_test.cpp", "test_stream_policy.cpp",
+                 "inkling/loader_check.cpp"):
+        path = ROOT / "tests" / name
+        count = 0
+        for line in read(path).splitlines():
+            stripped = line.strip()
+            if (stripped.startswith("#define")
+                    or stripped.startswith("static void check")
+                    or stripped.startswith("static void ok")):
+                continue
+            count += len(re.findall(r"\b(?:CHECK|check|ok)\s*\(", line))
+        cpp_sites[path.stem] = count
 
     # Executed check units recorded in tests/inventory_results.json.
     vk_passed = run(results, "vk", "passed", 0)
@@ -220,6 +235,10 @@ def main() -> int:
     lines.append(
         "Method: one unit is one executed case, C++/script assertion, manifest entry, "
         "kernel case, or tokenizer prompt; see TESTING.md for the exact commands."
+    )
+    site_text = ", ".join(f"{k} {v}" for k, v in cpp_sites.items())
+    lines.append(
+        f"C++ source check call sites (loops expand at runtime): {site_text}."
     )
 
     print("\n".join(lines))

@@ -82,6 +82,11 @@ The script derives the source counts with these scans:
 (Get-ChildItem src/vk/kernels -Filter *.comp).Count                # 181
 ```
 
+C++ source check call sites (`CHECK(`, `check(`, `ok(`; loops expand at
+runtime): `test_platform` 87, `test_gguf` 27, `chat_render_test` 20,
+`server_chat_test` 14, `quant_test` 8, `test_stream_policy` 7,
+`loader_check` 0 (it uses direct failure counters).
+
 One **check unit** is one executed case, C++/script assertion, loader manifest
 entry, kernel case, or tokenizer prompt. The units are not equal in depth:
 a VK case may contain several `h.cmp` assertions, and a loader entry is a
