@@ -195,6 +195,7 @@ void Engine::create_pipelines() {
     p_swiglu_b_ = vk.make_pipeline("swiglu_batch", 32);
     p_add_b_ = vk.make_pipeline("add_batch", 32);
     p_copyf_ = vk.make_pipeline("copyf", 32);
+    p_mtp_prep_ = vk.make_pipeline("mtp_prep", 32);
         p_trace_x_ = vk.make_pipeline("trace_x", 32);
     p_shexp_ = vk.make_pipeline("shexp_scale", 32);
     p_shexp_b_ = vk.make_pipeline("shexp_scale_b", 32);

@@ -488,6 +488,16 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
 
 // Runs the MTP block over the tokens the trunk just processed (so the MTP keeps
 // its own KV history and the pending post-norm h for the next draft).
+void Engine::build_mtp_prime_graph() {
+    if (!has_mtp_ || !caps_.qwen4 || p_mtp_prep_ == VK_NULL_HANDLE) return;
+    // One batched pass per prompt chunk primes the MTP block's KV cache; see the
+    // mrows==-3 branch in build_prefill_graph for what it does and skips.
+    build_prefill_graph(false, -3, &cmd_mtp_prime_);
+    build_prefill_graph(false, -4, &cmd_mtp_prime_small_);
+    logi("[mtp] batched prompt KV prime built (%d rows + %d-row short variant, kv slot %d)",
+         prefill_chunk_, 32, mtp_.kv_slot);
+}
+
 void Engine::mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_row) {
     if (!has_mtp_ || toks.empty()) return;
     const int E = cfg.n_embd;

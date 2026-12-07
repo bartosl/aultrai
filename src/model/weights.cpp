@@ -839,6 +839,13 @@ void Engine::alloc_buffers() {
         act_off_.SPEC_LOGITS = act_off_.MTP_LOGITS + (uint32_t)cfg.n_vocab + 8;
         // one row of target logits per verified token (pending + drafts)
         act_off_.total = act_off_.SPEC_LOGITS + (uint32_t)spec_vm_ * (uint32_t)cfg.n_vocab;
+        if (q4) {
+            // Batched prompt KV prime: the chunk's token embeddings and the
+            // per-stream [enorm(emb) | hnorm(h)] GEMM activations.
+            act_off_.MTP_E = act_off_.total;
+            act_off_.MTP_INX = act_off_.MTP_E + (uint32_t)kPrefillMax * (uint32_t)E;
+            act_off_.total = act_off_.MTP_INX + (uint32_t)kPrefillMax * 2u * (uint32_t)E;
+        }
     }
 
     // weight blob sizes: Q4_K may stay 4-bit (native kernels), everything else is Q8_0
