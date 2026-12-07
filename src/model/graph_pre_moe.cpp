@@ -280,6 +280,18 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                     grouped_gu && L.fmt_de == 9 && nfe == 512u &&
                                     (E % 64u) == 0u && M >= 64 &&
                                     p_moe_iq2s_cmz_ != VK_NULL_HANDLE;
+            // IQ3_XXS (fmt 20) down on the same f16 coopmat shape. The compact
+            // format has no grouped gate/up kernel, so this branch builds the
+            // sort map itself (like wide22_dn) and stays independent of
+            // grouped_gu. Gated to M>=64: f16 rounding is not bit-identical to
+            // int8, so decode/MTP verify keep dp4a. Escape hatch:
+            // AULTRAI_MOE_NO_CM_IQ3XXS.
+            const bool cm_iq3xxs_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") &&
+                                      !getenv("AULTRAI_MOE_CM_NO_DN") &&
+                                      getenv("AULTRAI_MOE_NO_CM_IQ3XXS") == nullptr &&
+                                      L.fmt_de == 20 && nfe == 512u &&
+                                      (E % 64u) == 0u && M >= 64 &&
+                                      p_moe_iq3xxs_cmz_ != VK_NULL_HANDLE;
             const bool m8_dn = p_moe_q6k_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 4 &&
                                getenv("AULTRAI_MOE_DN_M8") != nullptr;
                                // Back to opt-in 2026-11-02 evening: the micro
@@ -432,6 +444,41 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                              ((size_t)M * cfg.n_expert_used + 15u) / 16u);
                 dispatch2(p_moe_iq2s_cmz_, tc, ((uint32_t)E + 63u) / 64u, m,
                           "pre moe iq2s cm down");
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else if (cm_iq3xxs_dn) {
+                // Compact IQ3_XXS down: dequant the 96 B records once into the
+                // FP16 shared tile and run the f16 coopmat MAC. The gate/up
+                // path for fmt 20 is not grouped, so the sorted map/tile
+                // worklist may not exist yet; build it here if needed.
+                if (!map_ready) {
+                    PC pc{};
+                    pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    pc.u[1] = (uint32_t)cfg.n_expert;
+                    pc.u[2] = (uint32_t)cfg.n_expert_used;
+                    pc.u[3] = (uint32_t)M;
+                    dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
+                }
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[2] = nfe; // K = 512
+                m.u[3] = act_off_.MOE_DNP;
+                m.u[4] = (uint32_t)E;
+                m.u[5] = 2u | 8u; // bit1 per-entry activation row, bit3 fold rw
+                m.u[6] = (uint32_t)cfg.n_expert_used;
+                m.u[7] = (uint32_t)L.de_stride;
+                m.u[8] = (uint32_t)(L.de_s / 4u); // compact side data, u32 units
+                const uint32_t tc = (uint32_t)std::min<size_t>(
+                    512, (size_t)cfg.n_expert +
+                             ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                dispatch2(p_moe_iq3xxs_cmz_, tc, ((uint32_t)E + 63u) / 64u, m,
+                          "pre moe iq3xxs cm down");
                 PC pc{};
                 pc.u[0] = act_off_.MOE_DNP;
                 pc.u[1] = act_off_.X;

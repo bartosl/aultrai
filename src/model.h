@@ -392,6 +392,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // dequant-once into shared tiles (moe_gemm_iq2s_cmz). Optional: absent in a
     // stale build -> the int8 grouped wide-row down stays in use.
     VkPipeline p_moe_iq2s_cmz_ = VK_NULL_HANDLE;
+    // IQ3_XXS compact expert DOWN (fmt 20, 96 B records + wsc_ side data) on
+    // the same f16 coopmat down shape. Optional: absent in a stale build ->
+    // the int8 per-token/wide down stays in use.
+    VkPipeline p_moe_iq3xxs_cmz_ = VK_NULL_HANDLE;
     // grouped dp4a gate/up: coopmat is a 2.25 TMAC/s ceiling on RDNA3 for BOTH f16
     // and s8, dp4a measured 94.5 TMAC/s - AULTRAI_MOE_M8 arms this path
     VkPipeline p_moe_q4k_m8_ = VK_NULL_HANDLE;
