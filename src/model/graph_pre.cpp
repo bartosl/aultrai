@@ -273,7 +273,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // live in model/tiled_gemm.h; false keeps the existing fallback chain.
         if (emit_tiled_iq4xs_gemm({p_gemm_iq4xs_tiled_, 128, 64},
                                   {p_gemm_iq4xs_tiled_s8_, 128, 64},
-                                  {p_gemm_iq4xs_tiled_cm8_, 64, 64}, fmt, M, wq_off, n_rows,
+                                  {p_gemm_iq4xs_tiled_cm8_, 64, 32}, fmt, M, wq_off, n_rows,
                                   cols, out_off, ostride, dispatch2))
             return;
         PC pc{};

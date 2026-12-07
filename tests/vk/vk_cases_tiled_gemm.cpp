@@ -37,9 +37,9 @@ static void deq_iq4xs_block(const uint8_t* p, float* y) {
     }
 }
 
-static bool tiled_case(H& h, const char* spv, const char* name, uint32_t bm, double tolrel,
-                       double tolabs) {
-    const int M = 200, rows = 128, cols = 512;
+static bool tiled_case(H& h, const char* spv, const char* name, uint32_t bm, uint32_t bn,
+                       double tolrel, double tolabs) {
+    const int M = 200, rows = 128, cols = 2048;
     const int nblk = cols / 256;
 
     // binding 28 table: kvalues_iq4nl at tbl[288..291]
@@ -84,7 +84,7 @@ static bool tiled_case(H& h, const char* spv, const char* name, uint32_t bm, dou
     pc.u[3] = rows;
     pc.u[4] = rows;   // ostride
     VkPipeline p = h.pipe(spv);
-    const uint32_t gx = (M + (int)bm - 1) / (int)bm, gy = rows / 64;
+    const uint32_t gx = (M + (int)bm - 1) / (int)bm, gy = rows / bn;
     h.dispatch(p, gx, gy, 1, pc);
 
     auto got = h.get_act(A_OUT, (size_t)rows * M);
@@ -138,15 +138,15 @@ static bool tiled_case(H& h, const char* spv, const char* name, uint32_t bm, dou
 // f16 coopmat arm: f16 staging of weights and activations, so a near-zero
 // result from a large-cancellation dot can differ by a few 1e-2.
 static bool c_tiled_f16(H& h) {
-    return tiled_case(h, "gemm_iq4xs_tiled", "gemm_iq4xs_tiled", 128, 5e-2, 2e-1);
+    return tiled_case(h, "gemm_iq4xs_tiled", "gemm_iq4xs_tiled", 128, 64, 5e-2, 2e-1);
 }
 
 // dp4a arm: exact integer dots, the shipping numerics. Tight gate.
 static bool c_tiled_cm8(H& h) {
-    return tiled_case(h, "gemm_iq4xs_tiled_cm8", "gemm_iq4xs_tiled_cm8", 64, 5e-3, 1e-2);
+    return tiled_case(h, "gemm_iq4xs_tiled_cm8", "gemm_iq4xs_tiled_cm8", 64, 32, 1e-4, 2e-4);
 }
 static bool c_tiled_s8(H& h) {
-    return tiled_case(h, "gemm_iq4xs_tiled_s8", "gemm_iq4xs_tiled_s8", 128, 5e-3, 1e-2);
+    return tiled_case(h, "gemm_iq4xs_tiled_s8", "gemm_iq4xs_tiled_s8", 128, 64, 5e-3, 1e-2);
 }
 
 // Production-shape differential arms. Compare against the shipping dp4a kernel
@@ -154,7 +154,7 @@ static bool c_tiled_s8(H& h) {
 // 2048x2048 (ssm_out / gate class) and 2048x4096 (ssm_out cols), and report the
 // effective TMAC/s. The f16 arm uses the loose band; the s8 arm is exact.
 static bool prod_case(H& h, const char* spv, const char* name, int rows, int cols, int M,
-                      uint32_t bm, double tolrel, double tolabs) {
+                      uint32_t bm, uint32_t bn, double tolrel, double tolabs) {
     const int nblk = cols / 256;
     {
         uint32_t lut[4] = {0, 0, 0, 0};
@@ -185,7 +185,7 @@ static bool prod_case(H& h, const char* spv, const char* name, int rows, int col
     PC pc{};
     pc.u[0] = 0; pc.u[1] = A_OUT; pc.u[2] = cols; pc.u[3] = rows; pc.u[4] = rows;
     VkPipeline p = h.pipe(spv);
-    const uint32_t gx = (M + (int)bm - 1) / (int)bm, gy = rows / 64;
+    const uint32_t gx = (M + (int)bm - 1) / (int)bm, gy = rows / bn;
     h.dispatch(p, gx, gy, 1, pc);
     auto got = h.get_act(A_OUT, (size_t)rows * M);
 
@@ -208,6 +208,10 @@ static bool prod_case(H& h, const char* spv, const char* name, int rows, int col
         }
         printf("{\"m\":\"vk.%s.err\",\"max\":%.3e,\"mean\":%.3e,\"rel\":%.2e}\n", name, mx,
                sum / gold.size(), mx / mxv);
+        size_t ndiff = 0;
+        for (size_t i = 0; i < gold.size(); i++)
+            if (got[i] != gold[i]) ndiff++;
+        printf("{\"m\":\"vk.%s.exact\",\"diff\":%zu,\"n\":%zu}\n", name, ndiff, gold.size());
         fflush(stdout);
     }
     double ns = h.bench(p, gx, gy, 1, pc, h.iters);
@@ -222,21 +226,21 @@ static bool prod_case(H& h, const char* spv, const char* name, int rows, int col
 }
 
 static bool c_f16_prod_2k(H& h) {
-    return prod_case(h, "gemm_iq4xs_tiled", "tiled_f16_2048x2048", 2048, 2048, 256, 128, 5e-2, 5e-1);
+    return prod_case(h, "gemm_iq4xs_tiled", "tiled_f16_2048x2048", 2048, 2048, 256, 128, 64, 5e-2, 5e-1);
 }
 static bool c_f16_prod_out(H& h) {
-    return prod_case(h, "gemm_iq4xs_tiled", "tiled_f16_2048x4096", 2048, 4096, 256, 128, 5e-2, 5e-1);
+    return prod_case(h, "gemm_iq4xs_tiled", "tiled_f16_2048x4096", 2048, 4096, 256, 128, 64, 5e-2, 5e-1);
 }
 static bool c_s8_prod_2k(H& h) {
-    return prod_case(h, "gemm_iq4xs_tiled_s8", "tiled_s8_2048x2048", 2048, 2048, 256, 128, 5e-3, 1e-2);
+    return prod_case(h, "gemm_iq4xs_tiled_s8", "tiled_s8_2048x2048", 2048, 2048, 256, 128, 64, 5e-3, 1e-2);
 }
 static bool c_cm8_prod_2k(H& h) {
     return prod_case(h, "gemm_iq4xs_tiled_cm8", "tiled_cm8_2048x2048", 2048, 2048, 256, 64,
-                     5e-3, 1e-2);
+                     32, 1e-4, 2e-4);
 }
 static bool c_cm8_prod_out(H& h) {
     return prod_case(h, "gemm_iq4xs_tiled_cm8", "tiled_cm8_2048x4096", 2048, 4096, 256, 64,
-                     5e-3, 1e-2);
+                     32, 1e-4, 2e-4);
 }
 
 VK_REGISTER_CASE("gemm_iq4xs_tiled", c_tiled_f16);
@@ -249,4 +253,6 @@ VK_REGISTER_CASE("tiled_f16_2048x4096", c_f16_prod_out);
 VK_REGISTER_CASE("tiled_s8_2048x2048", c_s8_prod_2k);
 
 }  // namespace aul
+
+
 

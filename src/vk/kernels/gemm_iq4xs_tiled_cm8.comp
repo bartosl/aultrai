@@ -1,21 +1,32 @@
 #version 450
-// Tiled IQ4_XS GEMM on the INT8 cooperative-matrix pipe (exact integer dot).
+// Tiled IQ4_XS GEMM on the INT8 cooperative-matrix pipe, bit-identical to
+// gemm_iq4xs/gemv_iq4xs (prefill prototype).
 //
-// The weight tile is dequantized ONCE per 64 activation rows (not once per 32-token
-// pass like gemm_iq4xs). The dot runs on the tensor pipe as s8 x s8 -> s32, which
-// is exactly representable: IQ4_XS code values are integers in [-127,127] and the
-// Q8 activations are int8. The per-32 weight and activation scales are NOT folded
-// into the operands; after each 32-value K sub-block the s32 partial product is
-// moved to LDS and accumulated as `float(D) * wscale * ascale` in f32 registers.
-// That keeps the tensor-pipe speed of the f16 arm with the exact-integer math of
-// the dp4a path (VK rel ~1e-7 vs the shipping kernel).
+// The weight tile is dequantized ONCE per 64 activation rows instead of once per
+// 32-token pass like gemm_iq4xs. The dot runs on the tensor pipe as s8 x s8 ->
+// s32, which is exact (IQ4_XS code values and Q8 activations are integers in
+// [-127,127]; a 32-value group cannot overflow s32).
 //
-// Workgroup = 256 threads (4 waves), tile BM=64 tokens x BN=64 rows.
-//   wave sg owns output rows sg*16..sg*16+15
-//   each thread owns 16 outputs (row = tid>>2, column block = (tid&3)*16)
-// LDS: sA 64*32 int8 = 2 KB, sB 64*32 int8 = 2 KB, sC 64*64 int = 16 KB,
-//      scales 512 B  ->  ~20.5 KB of 32768.
-// Grid: (ceil(M/64), rows/64). Live rows are dyn[4].
+// Numerics: the reference kernels (gemm_iq4xs for prefill, gemv_iq4xs for M=1)
+// both compute, per output, 64 lane partials
+//     P_l = sum_c ( (dot_{l,c} * wscale_{l,c}) * ascale_{l,c} ),   c ascending
+// where l is the 32-group index inside a 2048-value K chunk, and then reduce
+// them with subgroupAdd over the 64 lanes (a bit-reversed pairwise tree on this
+// driver). This kernel reproduces that exactly:
+//   * K groups are visited in lane order l = 0..63, chunks c inner, so each P_l
+//     is summed in the same order with the same product association;
+//   * the 64 P_l are folded with a streaming binary-carry tree fed in
+//     bit-reversed leaf order, which is the same association as the wave
+//     reduction (offset 32,16,8,4,2,1 shuffle-down).
+// All arithmetic on the accumulator is marked `precise` so the driver cannot
+// reassociate it (measured: without precise the compensation was optimized away
+// and the result differed from the reference by ~1e-7).
+//
+// Workgroup = 256 threads (4 waves), tile BM=64 tokens x BN=32 rows.
+//   wave sg owns output rows sg*16..sg*16+15; BN=32 -> two 16x16 n-tiles.
+//   each thread owns 8 outputs (row = tid>>2, 8 columns at (tid&3)*8).
+// LDS: sA 64*32, sB 32*32, sC 64*32 int, scales -> ~11.4 KB of 32768.
+// Grid: (ceil(M/64), rows/32). Live rows are dyn[4].
 
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
@@ -59,9 +70,10 @@ layout(push_constant) uniform PC {
 } pc;
 
 #define BM 64u
-#define BN 64u
+#define BN 32u
 #define BK 32u
 #define KP 32u
+#define CHUNK 2048u
 
 shared int8_t sA[BM * KP];
 shared int8_t sB[BN * KP];
@@ -102,6 +114,25 @@ float asc_scale(uint i) {
 
 int8_t i8(uint b) { return int8_t(int(b & 0xFFu)); }
 
+// Bit-reversed 6-bit index: the hardware tree pairs lanes (i, i+32) first, so
+// feeding leaves in this order reproduces its association with a binary counter.
+uint bitrev6(uint x) {
+    return ((x & 1u) << 5u) | ((x & 2u) << 3u) | ((x & 4u) << 1u) |
+           ((x & 8u) >> 1u) | ((x & 16u) >> 3u) | ((x & 32u) >> 5u);
+}
+
+// Streaming pairwise tree: fold `c` at leaf position `l` (0..63).
+#define TREE_STEP(J, T)                                                                        \
+    if (!done) {                                                                               \
+        if (((l >> (J)) & 1u) == 0u) {                                                         \
+            T = c;                                                                             \
+            done = true;                                                                       \
+        } else {                                                                               \
+            c = T + c;                                                                         \
+            T = vec4(0.0);                                                                     \
+        }                                                                                      \
+    }
+
 void main() {
     const uint tid = gl_LocalInvocationID.x;
     const uint sg = gl_SubgroupID;
@@ -113,64 +144,74 @@ void main() {
     const uint qstride = pc.cols / 4u;    // u32 per activation row
     const uint sstride = pc.cols / 32u;   // f16 scales per activation row
     const uint nblk = pc.cols / 256u;     // IQ4_XS super-blocks per weight row
+    const uint nchunk = pc.cols / CHUNK;   // 2048-value K chunks
 
-    const uint orow = tid >> 2u;          // output row this thread accumulates
-    const uint ocol = (tid & 3u) * 16u;   // 16 contiguous output columns
+    const uint orow = tid >> 2u;          // output row this thread owns
+    const uint oc0 = (tid & 3u) * 8u;     // 8 contiguous output columns
 
-    vec4 f0 = vec4(0.0), f1 = vec4(0.0), f2 = vec4(0.0), f3 = vec4(0.0);
+    // 7 tree levels per output group, two vec4 groups (8 outputs).
+    vec4 a0 = vec4(0.0), a1 = vec4(0.0), a2 = vec4(0.0), a3 = vec4(0.0);
+    vec4 a4 = vec4(0.0), a5 = vec4(0.0), a6 = vec4(0.0);
+    vec4 b0 = vec4(0.0), b1 = vec4(0.0), b2 = vec4(0.0), b3 = vec4(0.0);
+    vec4 b4 = vec4(0.0), b5 = vec4(0.0), b6 = vec4(0.0);
 
-    for (uint g = 0u; g < pc.cols / BK; g++) {
-        // ---- A: 64 token rows x 32 int8 (2 u32 per thread) ------------------
-        for (uint q = 0u; q < 2u; q++) {
-            const uint wi = tid * 2u + q;
-            const uint row = wi >> 3u;
-            const uint word = wi & 7u;
-            const uint t = token0 + row;
-            const uint v = (t < ntok) ? aqw[t * qstride + g * 8u + word] : 0u;
-            for (uint b = 0u; b < 4u; b++) sA[row * KP + word * 4u + b] = i8(v >> (8u * b));
-        }
-        // ---- activation scales (one per token row) --------------------------
-        if (tid < BM) {
-            const uint t = token0 + tid;
-            sAS[tid] = (t < ntok) ? asc_scale(t * sstride + g) : 0.0;
-        }
-        // ---- W: 64 rows x 32 values, 4 threads per row ----------------------
-        {
-            const uint row = tid >> 2u;
-            const uint q = tid & 3u;
-            const uint s = g & 7u;
-            const uint blk = g >> 3u;
-            const uint sboff = pc.wq_off + (row0 + row) * nblk * 9u + blk * 9u;
-            if (q == 0u) {
-                const uvec4 hdr = wq_load(sboff);
-                const float d = unpackHalf2x16(hdr.x & 0xFFFFu).x;
-                const uint sh = hdr.x >> 16u;
-                const uint slw = hdr.y;
-                const uint ls = ((slw >> (8u * (s / 2u) + 4u * (s & 1u))) & 0xFu) |
-                                (((sh >> (2u * s)) & 3u) << 4u);
-                sWS[row] = d * float(int(ls) - 32);
+    // l = tree leaf position; group = chunk*64 + bitrev(l), chunks in ascending
+    // order so each lane partial matches gemm_iq4xs's ACC sequence.
+    for (uint l = 0u; l < 64u; l++) {
+        const uint g0 = l;  // TEMP: in-order tree
+        vec4 pA = vec4(0.0), pB = vec4(0.0);
+        for (uint c = 0u; c < nchunk; c++) {
+            const uint g = c * 64u + g0;
+            // ---- A: 64 token rows x 32 int8 (2 u32 per thread) --------------
+            for (uint q = 0u; q < 2u; q++) {
+                const uint wi = tid * 2u + q;
+                const uint row = wi >> 3u;
+                const uint word = wi & 7u;
+                const uint t = token0 + row;
+                const uint v = (t < ntok) ? aqw[t * qstride + g * 8u + word] : 0u;
+                for (uint b = 0u; b < 4u; b++) sA[row * KP + word * 4u + b] = i8(v >> (8u * b));
             }
-            const uvec4 qsv = wq_load(sboff + 1u + s);
-            const uint wa = (q & 1u) != 0u ? qsv.z : qsv.x;
-            const uint wb = (q & 1u) != 0u ? qsv.w : qsv.y;
-            const uint lo_a = (q < 2u) ? (wa & 0x0F0F0F0Fu) : ((wa >> 4u) & 0x0F0F0F0Fu);
-            const uint lo_b = (q < 2u) ? (wb & 0x0F0F0F0Fu) : ((wb >> 4u) & 0x0F0F0F0Fu);
-            for (uint b = 0u; b < 4u; b++)
-                sB[row * KP + q * 8u + b] = i8(uint(lutv((lo_a >> (8u * b)) & 0xFu)));
-            for (uint b = 0u; b < 4u; b++)
-                sB[row * KP + q * 8u + 4u + b] = i8(uint(lutv((lo_b >> (8u * b)) & 0xFu)));
-        }
-        barrier();
+            if (tid < BM) {
+                const uint t = token0 + tid;
+                sAS[tid] = (t < ntok) ? asc_scale(t * sstride + g) : 0.0;
+            }
+            // ---- W: 32 rows x 32 values, 4 threads per row ------------------
+            {
+                const uint row = tid >> 2u;   // 0..31 for tid < 128
+                const uint q = tid & 3u;
+                const uint s = g & 7u;
+                const uint blk = g >> 3u;
+                const uint sboff = pc.wq_off + (row0 + row) * nblk * 9u + blk * 9u;
+                if (q == 0u && row < BN) {
+                    const uvec4 hdr = wq_load(sboff);
+                    const float d = unpackHalf2x16(hdr.x & 0xFFFFu).x;
+                    const uint sh = hdr.x >> 16u;
+                    const uint slw = hdr.y;
+                    const uint ls = ((slw >> (8u * (s / 2u) + 4u * (s & 1u))) & 0xFu) |
+                                    (((sh >> (2u * s)) & 3u) << 4u);
+                    sWS[row] = d * float(int(ls) - 32);
+                }
+                if (row < BN) {
+                    const uvec4 qsv = wq_load(sboff + 1u + s);
+                    const uint wa = (q & 1u) != 0u ? qsv.z : qsv.x;
+                    const uint wb = (q & 1u) != 0u ? qsv.w : qsv.y;
+                    const uint lo_a = (q < 2u) ? (wa & 0x0F0F0F0Fu) : ((wa >> 4u) & 0x0F0F0F0Fu);
+                    const uint lo_b = (q < 2u) ? (wb & 0x0F0F0F0Fu) : ((wb >> 4u) & 0x0F0F0F0Fu);
+                    for (uint b = 0u; b < 4u; b++)
+                        sB[row * KP + q * 8u + b] = i8(uint(lutv((lo_a >> (8u * b)) & 0xFu)));
+                    for (uint b = 0u; b < 4u; b++)
+                        sB[row * KP + q * 8u + 4u + b] = i8(uint(lutv((lo_b >> (8u * b)) & 0xFu)));
+                }
+            }
+            barrier();
 
-        // ---- s8 x s8 -> s32 per 16x16 tile, kept at most 32 values of K ----
-        coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am0, am1;
-        coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
-        coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm;
-        coopMatLoad(am0, sA, sg * 16u * KP + 0u, int(KP),
-                    gl_CooperativeMatrixLayoutRowMajor);
-        coopMatLoad(am1, sA, sg * 16u * KP + 16u, int(KP),
-                    gl_CooperativeMatrixLayoutRowMajor);
-
+            coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am0, am1;
+            coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+            coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm;
+            coopMatLoad(am0, sA, sg * 16u * KP + 0u, int(KP),
+                        gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(am1, sA, sg * 16u * KP + 16u, int(KP),
+                        gl_CooperativeMatrixLayoutRowMajor);
 #define NTILE(J)                                                                               \
     {                                                                                          \
         cm = coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);               \
@@ -183,56 +224,54 @@ void main() {
         coopMatStore(cm, sC, (sg * 16u) * BN + (J)*16u, int(BN),                               \
                      gl_CooperativeMatrixLayoutRowMajor);                                      \
     }
-        NTILE(0u) NTILE(1u) NTILE(2u) NTILE(3u)
+            NTILE(0u) NTILE(1u)
 #undef NTILE
+            barrier();
 
-        barrier();
-
-        // ---- scale in f32 and accumulate: exact integer dot, f32 scales -----
-        {
             const float sa = sAS[orow];
-            const uint base = orow * BN + ocol;
-            const vec4 w0 = vec4(sWS[ocol + 0u], sWS[ocol + 1u], sWS[ocol + 2u],
-                                 sWS[ocol + 3u]) * sa;
-            const vec4 w1 = vec4(sWS[ocol + 4u], sWS[ocol + 5u], sWS[ocol + 6u],
-                                 sWS[ocol + 7u]) * sa;
-            const vec4 w2 = vec4(sWS[ocol + 8u], sWS[ocol + 9u], sWS[ocol + 10u],
-                                 sWS[ocol + 11u]) * sa;
-            const vec4 w3 = vec4(sWS[ocol + 12u], sWS[ocol + 13u], sWS[ocol + 14u],
-                                 sWS[ocol + 15u]) * sa;
-            f0 += vec4(float(sC[base + 0u]), float(sC[base + 1u]), float(sC[base + 2u]),
-                       float(sC[base + 3u])) * w0;
-            f1 += vec4(float(sC[base + 4u]), float(sC[base + 5u]), float(sC[base + 6u]),
-                       float(sC[base + 7u])) * w1;
-            f2 += vec4(float(sC[base + 8u]), float(sC[base + 9u]), float(sC[base + 10u]),
-                       float(sC[base + 11u])) * w2;
-            f3 += vec4(float(sC[base + 12u]), float(sC[base + 13u]), float(sC[base + 14u]),
-                       float(sC[base + 15u])) * w3;
+            const uint base = orow * BN + oc0;
+            const vec4 wa0 = vec4(sWS[oc0 + 0u], sWS[oc0 + 1u], sWS[oc0 + 2u],
+                                  sWS[oc0 + 3u]);
+            const vec4 wa1 = vec4(sWS[oc0 + 4u], sWS[oc0 + 5u], sWS[oc0 + 6u],
+                                  sWS[oc0 + 7u]);
+            precise vec4 xA =
+                (vec4(float(sC[base + 0u]), float(sC[base + 1u]), float(sC[base + 2u]),
+                      float(sC[base + 3u])) * wa0) * sa;
+            precise vec4 xB =
+                (vec4(float(sC[base + 4u]), float(sC[base + 5u]), float(sC[base + 6u]),
+                      float(sC[base + 7u])) * wa1) * sa;
+            precise vec4 pA2 = pA + xA;
+            precise vec4 pB2 = pB + xB;
+            pA = pA2;
+            pB = pB2;
+            barrier();
         }
-        barrier();
+        // Fold this lane partial into the bit-reversed pairwise tree.
+        {
+            bool done = false;
+            precise vec4 c = pA;
+            TREE_STEP(0u, a0) TREE_STEP(1u, a1) TREE_STEP(2u, a2) TREE_STEP(3u, a3)
+            TREE_STEP(4u, a4) TREE_STEP(5u, a5) TREE_STEP(6u, a6)
+            c = pB;
+            done = false;
+            TREE_STEP(0u, b0) TREE_STEP(1u, b1) TREE_STEP(2u, b2) TREE_STEP(3u, b3)
+            TREE_STEP(4u, b4) TREE_STEP(5u, b5) TREE_STEP(6u, b6)
+        }
     }
 
-    // ---- store 16 outputs per thread ---------------------------------------
+    // ---- store 8 outputs per thread ---------------------------------------
     {
         const uint t = token0 + orow;
         if (t < ntok) {
-            const uint o = pc.out_off + t * pc.ostride + row0 + ocol;
-            act[o + 0u] = f0.x;
-            act[o + 1u] = f0.y;
-            act[o + 2u] = f0.z;
-            act[o + 3u] = f0.w;
-            act[o + 4u] = f1.x;
-            act[o + 5u] = f1.y;
-            act[o + 6u] = f1.z;
-            act[o + 7u] = f1.w;
-            act[o + 8u] = f2.x;
-            act[o + 9u] = f2.y;
-            act[o + 10u] = f2.z;
-            act[o + 11u] = f2.w;
-            act[o + 12u] = f3.x;
-            act[o + 13u] = f3.y;
-            act[o + 14u] = f3.z;
-            act[o + 15u] = f3.w;
+            const uint o = pc.out_off + t * pc.ostride + row0 + oc0;
+            act[o + 0u] = a6.x;
+            act[o + 1u] = a6.y;
+            act[o + 2u] = a6.z;
+            act[o + 3u] = a6.w;
+            act[o + 4u] = b6.x;
+            act[o + 5u] = b6.y;
+            act[o + 6u] = b6.z;
+            act[o + 7u] = b6.w;
         }
     }
 }

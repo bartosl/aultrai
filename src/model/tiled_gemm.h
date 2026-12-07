@@ -60,15 +60,18 @@ inline bool emit_tiled_iq4xs_gemm(
     // old path (e.g. 4096 isolates GDN ssm_out, 2048 the qkv/gate class).
     if (const char* skip = getenv("AULTRAI_TILED_GEMM_SKIP"))
         if ((uint32_t)atoi(skip) == cols) return false;
-    if (getenv("AULTRAI_TILED_GEMM_LOG"))
-        fprintf(stderr, "[tiled] M=%d rows=%u cols=%u ostride=%u out=%u\n", M, n_rows, cols,
-                ostride, out_off);
-
     TiledGemmArm arm = cm8_arm.pipe != VK_NULL_HANDLE ? cm8_arm : dp4a_arm;
     if (getenv("AULTRAI_TILED_GEMM_F16") && f16_arm.pipe != VK_NULL_HANDLE) arm = f16_arm;
     if (getenv("AULTRAI_TILED_GEMM_DP4A") && dp4a_arm.pipe != VK_NULL_HANDLE) arm = dp4a_arm;
     if (arm.pipe == VK_NULL_HANDLE) return false;
     if ((n_rows % arm.bn) != 0u) return false;
+    if (getenv("AULTRAI_TILED_GEMM_LOG")) {
+        const char* an = arm.pipe == cm8_arm.pipe ? "cm8"
+                         : arm.pipe == dp4a_arm.pipe ? "s8"
+                                                     : "f16";
+        fprintf(stderr, "[tiled] arm=%s M=%d rows=%u cols=%u ostride=%u out=%u\n", an, M,
+                n_rows, cols, ostride, out_off);
+    }
 
     PC g{};
     g.u[0] = (uint32_t)(wq_off / 16);  // wq offset in uvec4 units

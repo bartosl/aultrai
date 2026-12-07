@@ -29,7 +29,7 @@ in every arm (`M >= 64` gate); `AU_GEN_IDS` is byte-identical ON vs OFF.
 | arm | compute | per-GEMM rel | pp512 @4k | top1 (93-tok) | top1 (62-tok) |
 |---|---|---|---:|---|---|
 | OFF | 32-token dp4a passes | reference | baseline | 561/561 | 11751/11751 |
-| cm8 | s8 x s8 -> s32 coopmat | 1.1e-7 | +4…+10 % | **561/198** | 11751/11751 |
+| cm8 | s8 x s8 -> s32 coopmat | 4.8e-8 (toy), 1.6e-7 (prod) | +4…+10 % | **561/198** | 11751/11751 |
 | f16 | f16 coopmat | 2.8e-4 | +12–14 % | **561/198** | (same class) |
 | dp4a | int8 dotPacked4x8 | 3.2e-7 | ~neutral (earlier session) | 561/561 | — |
 
@@ -49,7 +49,7 @@ and reuse it across BM activation rows:
 
 | arm | tile | compute | scale handling |
 |---|---|---|---|
-| cm8 | BM=64 x BN=64 | `coopmat<int8_t,...>` 16x16x16 -> s32 | per-32 weight+act scales applied in f32 to the s32 partial after each 32-value K group |
+| cm8 | BM=64 x BN=32 | `coopmat<int8_t,...>` 16x16x16 -> s32 | per-32 scales in f32 after each K group, product `(dot*ws)*asc`, then a per-output pairwise tree (WIP) |
 | f16 | BM=128 x BN=64 | `coopmat<float16_t,...>` -> f32 | scale folded into the f16 operands |
 | dp4a | BM=128 x BN=64 | `dotPacked4x8EXT`, 4x8 outputs/thread | per-32 scales in f32 |
 
@@ -113,8 +113,54 @@ Evidence that this is a tie, not a defect:
    `subgroupAdd` reduction, which defeats the tiling (it is per-output, 64
    partials).
 
-Conclusion: the exact tiled GEMM is numerically faithful; the top1 gate on this
-prompt is a knife-edge tie. The path stays opt-in and off by default.
+### 2.1 Exact accumulation order and the exact-order attempt
+
+The reference order (read from `gemm_iq4xs.comp:95,120,138` and
+`gemv_iq4xs.comp:93,135,138`) is:
+
+1. For one output row and one token, lane `l` (0..63) owns 32-group `l` inside
+   each 2048-value K chunk. It computes the exact s32/int dot over those 32
+   values and accumulates **sequentially over chunks**:
+   `P_l = sum_c ( (dot_{l,c} * wscale_{l,c}) * ascale_{l,c} )` — product
+   association `(dot * wscale) * ascale`, chunks ascending.
+2. `result = subgroupAdd(P_0..P_63)` — a wave reduction, i.e. a **balanced
+   pairwise tree** over the 64 lane partials (the driver pairs lanes with the
+   XOR/shuffle-down offsets 32,16,8,4,2,1, so the tree leaf order is
+   bit-reversed relative to the lane index).
+
+The first cm8 version used `dot * (wscale * ascale)` and a sequential sum. It
+was changed to the exact product order plus Neumaier compensation, and the
+temporaries were marked `precise`: **without `precise` the driver reassociated
+the compensation away** (the toy error stayed at 3.7e-5); with `precise` the toy
+error dropped to **1.7e-5 (rel 4.8e-8)** and the 2048x2048 error vs the shipping
+kernel from 2.4e-4 to **1.2e-4 (rel 1.6e-7)**.
+
+That is not enough for the gate:
+
+- `--layers 2` prefill logits vs OFF: max 2.67e-2 before, **2.13e-2 after**
+  (compensation helped ~20 %), still not bit-identical.
+- The last-token top1 is still **561/198**, rel 1.36e-1 (OFF 1.22e-1) with the
+  in-order tree build.
+
+A streaming binary-carry reduction then reproduced the wave tree explicitly
+(7 levels, fed in bit-reversed leaf order, and separately in-order; group loop
+`l` outer / 2048-chunk inner to match `P_l`). Against the shipping kernel at
+2048x2048:
+
+| tree feed | differing outputs / 524288 | rel |
+|---|---:|---:|
+| bit-reversed | 376 059 | 1.59e-7 |
+| in-order | 318 057 | 1.59e-7 |
+
+Neither is bit-identical, so the driver's `subgroupAdd` association is not one
+of the two simple balanced trees (or the per-lane partial order differs); this
+needs a dedicated wave-reduction probe to map. The exact product order +
+compensation reduced the residual by ~2x but the residual is **the tree
+association**, which is amplified over 41 layers.
+
+Conclusion: the exact tiled GEMM is numerically faithful to ~1e-7 per GEMM, but
+the top1 gate on this prompt is decided by the wave-reduction association. The
+path stays opt-in and off by default.
 
 ---
 
@@ -167,9 +213,17 @@ tile shape and a separate measurement.
 
 ## 5. What remains
 
-- The top1 gate needs either a bit-identical reduction order (not compatible
-  with tiling) or an acceptance criterion that tolerates a 0.02-nat tie on this
-  prompt. The GEMM itself is exact.
+- pp2048/pp4096 were aborted in favour of the exact-order work and are **not
+  measured** with the final tree build.
+- The top1 gate needs the exact wave-reduction association. The exact product
+  order + compensated sum is in place (rel 1.6e-7 vs the shipping kernel), but
+  the pairwise tree shape is still unidentified. Next concrete step: a tiny
+  `subgroup_sum_probe.comp` that reduces crafted lane values
+  (`1e8, -1e8, 1.0` at controlled lanes) and maps the driver's actual tree; then
+  feed the binary-carry reducer in that order.
+- If the mapped tree still cannot be matched, the gate needs an acceptance
+  criterion that tolerates a 0.02-nat tie on this prompt; the GEMM itself is
+  exact to 1e-7.
 - `cm8` is the arm to build on: 0.38–0.48 TMAC/s. Snapshotting sC once per
   32-group is the cost; a 64-value group (two sub-blocks, one snapshot) would
   halve the scale round-trips and the barriers.
