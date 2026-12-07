@@ -32,8 +32,8 @@ answers directly unless thinking is enabled in settings.
 **Milestone:** Qwen4-35B-A3B (35B total, 3B active per token) runs at
 **19-20 t/s decode** and **~27 t/s with lossless MTP** on the **integrated
 Radeon 780M (12 CU, shared DDR5)** - a laptop-class iGPU, no discrete GPU.
-Prefill is 152-165 t/s pp512. All numbers and the exact files are in
-[VALIDATION.md](VALIDATION.md).
+Prefill is **164-171 t/s pp512 with MTP on** (152-165 before the MTP prompt-prime
+fix). All numbers and the exact files are in [VALIDATION.md](VALIDATION.md).
 
 **Current numbers (December 2026), one AMD Radeon 780M (12 CU, 64 GB DDR5,
 16 GB reserved for the iGPU, Windows 11, Vulkan 1.4):**
@@ -41,17 +41,17 @@ Prefill is 152-165 t/s pp512. All numbers and the exact files are in
 | Model | Quantization | Decode | Prefill pp512 |
 |---|---|---:|---:|
 | 35B-A3B hybrid (20.2 GB) | Q4_K_M | 27-29.5 t/s | 182-188 t/s |
-| Qwen4-35B-A3B (`qwen4exp`, 12.6 GB) | GSQ-RCO IQ2_S 2.75 bpw | ~19.1-19.8 t/s | ~152-165 t/s |
+| Qwen4-35B-A3B (`qwen4exp`, 12.6 GB) | GSQ-RCO IQ2_S 2.75 bpw | ~19.1-19.8 t/s | ~164-171 t/s |
 | Inkling-2-Mini, 128 experts top-8 | IQ3_S | 12.3-13.8 t/s | 11.5 t/s |
 | Qwen3-0.6B dense | Q8_0 | 66 t/s | 1549 t/s |
 
 Qwen4 numbers: IQ2_S + the IQ4_NL ngram table (daily config); decode at 16k,
-warm, 64-token run; pp512 at 4k. The official ISTA Q8 table gives ~17.5 t/s
-(higher ngram fidelity, more page-cache misses). Measured on the **integrated
-Radeon 780M (12 CU, UMA, 64 GB DDR5)** - deliberately weak hardware, not a
-discrete GPU. Exact files, commands and both options:
-[VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not listed: it was
-not re-measured on the current build.
+warm, 64-token run, no-MTP; pp512 at 4k with MTP on (default). The official ISTA
+Q8 table gives ~17.5 t/s (higher ngram fidelity, more page-cache misses).
+Measured on the **integrated Radeon 780M (12 CU, UMA, 64 GB DDR5)** -
+deliberately weak hardware, not a discrete GPU. Exact files, commands and both
+options: [VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not
+listed: it was not re-measured on the current build.
 
 **MTP (lossless speculative decoding):** **~27 t/s** on the integrated 780M in
 quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
@@ -71,9 +71,9 @@ The Qwen4 row is measured on exactly this setup (full detail:
 | Main model | `Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf` (2.75 bpw, 13.4 GB) from [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
 | N-gram table (`--ple`) | official `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (21.8 GB, higher fidelity) **or** [unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) `Qwen4-35B-A3B-engram-IQ4_NL.gguf` (11.5 GB, stays in page cache, faster) |
 | Base model | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) |
-| Engine | commit `e0baeab` (build 149; grouped prefill + M=1 decode fix); Windows 11, Vulkan 1.4.359, **integrated** 780M |
-| Decode | 19.1-19.8 t/s (IQ4_NL) / 17.45 t/s (official Q8) at 16k, no-thinking |
-| Prefill / memory | pp512 152-165 t/s @4k, 153-163 @16k; 13.9 GB @16k, 14.9 GB @64k |
+| Engine | commit `4934dcf` (MTP prompt prime; measured build 165; grouped prefill + M=1 decode fix); Windows 11, Vulkan 1.4.359, **integrated** 780M |
+| Decode | 19.1-19.8 t/s no-MTP / 24.6-27 t/s MTP (IQ4_NL) at 16k, no-thinking; official Q8 ~17.5 t/s |
+| Prefill / memory | pp512 **164-171 t/s @4k, 161-162 @16k with MTP on** (3 runs, median 171.3/160.8); build 149 was 152-165/153-163; 13.9 GB @16k, 14.9 GB @64k |
 
 ```bat
 aultrai.exe --serve --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
