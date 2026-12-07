@@ -400,7 +400,7 @@ flowchart TD
   P --> G["ctest -L gpu<br/>vk_main 132/132 ✅"]
   G --> R["numeric fixtures<br/>237 .f32 · 21 JSON"]
   R --> S["model-gated C++<br/>chat 33 · server 19 · loader 704"]
-  S --> T["script checks<br/>tokenizer 27 · info 11"]
+  S --> T["script checks<br/>tokenizer 54 · info 11"]
   T --> F["manual perf gates<br/>run_vk 12% · micro 15%"]
   W -. no tests .-> P
 
