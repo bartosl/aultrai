@@ -1,5 +1,5 @@
 #version 450
-// Inkling-2 depth-wise mix (llama.cpp graph::mix): softmax attention over the
+// Inkling-2 depth-wise mix (reference graph::mix): softmax attention over the
 // normalized block states plus the normalized current state, with learned queries.
 //   scores[s][q][row] = dot(states[s][row], query[q]) / sqrt(E)
 //   out[q][row] = sum_s softmax(scores)[s] * states[s][row]

@@ -4,7 +4,7 @@
 
 namespace aul {
 
-size_t ggml_type_block_elems(uint32_t type) {
+size_t gguf_type_block_elems(uint32_t type) {
     switch (type) {
         case 0: return 1;    // F32
         case 1: return 1;    // F16
@@ -25,7 +25,7 @@ size_t ggml_type_block_elems(uint32_t type) {
     }
 }
 
-size_t ggml_type_block_bytes(uint32_t type) {
+size_t gguf_type_block_bytes(uint32_t type) {
     switch (type) {
         case 0: return 4;    // F32
         case 1: return 2;    // F16
@@ -56,7 +56,7 @@ size_t ggml_type_block_bytes(uint32_t type) {
     }
 }
 
-const char* ggml_type_name(uint32_t type) {
+const char* gguf_type_name(uint32_t type) {
     switch (type) {
         case 0: return "F32";
         case 1: return "F16";
@@ -107,8 +107,8 @@ const GGUFTensor* GGUF::add_row_alias(const std::string& src, const std::string&
     if (find(alias)) return find(alias);
     const GGUFTensor* s = find(src);
     if (!s || s->ne.size() < 2) return nullptr;
-    const size_t be = ggml_type_block_elems(s->type);
-    const size_t bb = ggml_type_block_bytes(s->type);
+    const size_t be = gguf_type_block_elems(s->type);
+    const size_t bb = gguf_type_block_bytes(s->type);
     if (!be || !bb || (s->ne[0] % be) || row_start + rows > s->ne[1]) return nullptr;
     const uint64_t row_bytes = (s->ne[0] / be) * bb;
     GGUFTensor t = *s;
@@ -261,7 +261,7 @@ void GGUF::open(const std::string& path_in, bool quiet, bool allow_split) {
     }
 
     alignment = (uint64_t)get<int64_t>("general.alignment", 32);
-    // llama.cpp writes split models as -00001-of-0000N.gguf; this engine reads a
+    // The GGUF format writes split models as -00001-of-0000N.gguf; this engine reads a
     // single file, so fail early with an actionable message instead of loading
     // the first shard and producing garbage.
     const int64_t split_count = get<int64_t>("split.count", 1);
@@ -288,12 +288,12 @@ void GGUF::open(const std::string& path_in, bool quiet, bool allow_split) {
         uint64_t elems = 1;
         for (auto v : t.ne) elems *= v;
         t.n_elements = elems;
-        size_t be = ggml_type_block_elems(t.type);
-        size_t bb = ggml_type_block_bytes(t.type);
+        size_t be = gguf_type_block_elems(t.type);
+        size_t bb = gguf_type_block_bytes(t.type);
         if (be == 0) {
             char msg[512];
             snprintf(msg, sizeof msg, "GGUF: unsupported tensor type %u (%s) in %s", t.type,
-                     ggml_type_name(t.type), t.name.c_str());
+                     gguf_type_name(t.type), t.name.c_str());
             if (quiet) throw std::runtime_error(msg);
             fail("%s", msg);
         }

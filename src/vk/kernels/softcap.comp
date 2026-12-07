@@ -1,6 +1,6 @@
 #version 450
 // Inkling final logit softcap: out = cap * tanh(x / cap), in place.
-// Applied after the head GEMV and before argmax/sampling (llama.cpp
+// Applied after the head GEMV and before argmax/sampling (the reference
 // f_final_logit_softcapping = 30). One invocation per logit; x / cap stays
 // finite for |x| up to ~1e38, and tanh saturates to +/-1 so |out| <= cap.
 layout(local_size_x = 256) in;

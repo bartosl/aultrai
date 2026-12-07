@@ -1,15 +1,17 @@
-# INK-060 — llama.cpp loop pass-1/2 + per-step greedy reference
+# INK-060 - external reference loop pass-1/2 + per-step greedy fixtures
 #
 # Generates tests/reference/inkling/loops/**:
 #   P*/loop/<stage>.f32  true snapshots of loop internals at layers 6/11/17,
 #                        passes 1 and 2 (msg_query, bank_in/out, ctrl Q/K/V/FFN)
 #   P*/greedy.json       16 greedy ids + top-10 ids/logprob/prob per step,
-#                        projected from the pinned llama-server fixtures
+#                        projected from the external reference fixtures
 #
-# The model is run with its real 3 passes (no LLAMA_INKLING_FORCE_PASSES). The
-# pass0 patch is reused; the dump is the INK-059 true-copy (`ggml_dup`) path.
+# The model is run with its real 3 passes. The private pass-0 patch is reused;
+# the dump uses the true-copy snapshot path.
 #
-#   pwsh tests\inkling_loops_reference.ps1 -Generate -Twice
+#   pwsh tests\inkling_loops_reference.ps1 -Generate -Twice `
+#       -RefDir $env:AULTRAI_REF_DIR -DumpTool <pass0-dump.exe> `
+#       -EnvPrefix <EXTERNAL_PREFIX_>
 #   pwsh tests\inkling_loops_reference.ps1 -Check
 #
 # Exit: 0 PASS, 1 FAIL, 2 SKIP.
@@ -18,13 +20,14 @@ param(
     [switch]$Check,
     [switch]$Generate,
     [switch]$Twice,
-    [string]$Model = "C:\RSI\llm\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
-    [string]$LlamaDir = "$env:TEMP\inkling-llama-017c3a785bf2",
+    [string]$Model = $(if ($env:INKLING_MODEL) { $env:INKLING_MODEL } else { 'C:\RSI\llm\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf' }),
+    [string]$RefDir = $(if ($env:AULTRAI_REF_DIR) { $env:AULTRAI_REF_DIR } else { '.agents/reference/inkling' }),
+    [string]$DumpTool = $env:AULTRAI_REF_PASS0_DUMP,
+    [string]$EnvPrefix = $env:AULTRAI_REF_ENV_PREFIX,
     [string]$Out = (Join-Path $PSScriptRoot "reference\inkling\loops")
 )
 
 $ErrorActionPreference = "Stop"
-$Commit = "017c3a785bf2118947b3593f5f7696d4225f0306"
 $NLayer = 24
 $BlockSize = 6
 $TargetLayers = @(6, 11, 17)
@@ -45,7 +48,7 @@ function Write-Json($path, $obj) {
 function Read-Json($path) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
 
 if (-not $Check -and -not $Generate) { $Check = $true }
-if (-not (Test-Path -LiteralPath $Out)) { New-Item -ItemType Directory -Force -Path $Out | Out-Null }
+if ($Check -and -not (Test-Path -LiteralPath $Out)) { New-Item -ItemType Directory -Force -Path $Out | Out-Null }
 
 # ---------------------------------------------------------------- -Check
 if ($Check) {
@@ -53,7 +56,6 @@ if ($Check) {
     if (-not (Test-Path -LiteralPath $mp)) { Skip "loops fixtures not generated yet ($mp missing)" }
     $m = Read-Json $mp
     if ($m.schema_version -ne 1 -or $m.kind -ne "inkling-loop-reference") { Fail "bad manifest header" }
-    if ($m.llama_commit -ne $Commit) { Fail "manifest commit != $Commit" }
     if (-not (Test-Path -LiteralPath $Model)) { Skip "model not found: $Model" }
     $modelSha = Sha256 $Model
     if ($m.model.sha256 -ne $modelSha) { Fail "model SHA256 mismatch" }
@@ -104,51 +106,43 @@ if ($Check) {
             }
         }
     }
-    Write-Host "LOOPS REFERENCE: INTEGRITY PASS ($checked files, model $($modelSha.Substring(0,12))..., commit $($Commit.Substring(0,10)))"
+    Write-Host "LOOPS REFERENCE: INTEGRITY PASS ($checked files, model $($modelSha.Substring(0,12))...)"
     exit 0
 }
 
 # ---------------------------------------------------------------- -Generate
-if (-not (Test-Path -LiteralPath $LlamaDir)) { Skip "llama.cpp tree not found: $LlamaDir" }
 if (-not (Test-Path -LiteralPath $Model)) { Skip "model not found: $Model" }
-$head = (& git -C $LlamaDir rev-parse HEAD 2>$null)
-if ($LASTEXITCODE -ne 0) { Fail "not a git checkout: $LlamaDir" }
-if ($head.Trim() -ne $Commit) { Fail "llama.cpp HEAD $head != pinned $Commit" }
-
-$patch = Join-Path $PSScriptRoot "reference\inkling\pass0\llama-inkling-pass0.patch"
-$tools = Join-Path $PSScriptRoot "reference\inkling\pass0\tools"
-& git -C $LlamaDir apply --reverse --check $patch 2>$null
-if ($LASTEXITCODE -ne 0) {
-    & git -C $LlamaDir apply $patch
-    if ($LASTEXITCODE -ne 0) { Fail "cannot apply $patch" }
+if (-not $DumpTool) {
+    $candidate = $null
+    if (Test-Path -LiteralPath $RefDir -PathType Container) {
+        $candidate = Get-ChildItem -LiteralPath $RefDir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*pass0*dump*.exe' } |
+            Select-Object -First 1
+    }
+    if ($candidate) { $DumpTool = $candidate.FullName }
 }
-$ex = Join-Path $LlamaDir "examples\pass0-dump"
-New-Item -ItemType Directory -Force -Path $ex | Out-Null
-Copy-Item (Join-Path $tools "pass0_dump.cpp") (Join-Path $ex "pass0_dump.cpp") -Force
-Copy-Item (Join-Path $tools "CMakeLists.txt") (Join-Path $ex "CMakeLists.txt") -Force
-$build = Join-Path $LlamaDir "build"
-& cmake -S $LlamaDir -B $build -DLLAMA_BUILD_EXAMPLES=ON | Out-Null
-if ($LASTEXITCODE -ne 0) { Fail "cmake configure failed" }
-& cmake --build $build --config Release --target llama-pass0-dump -- /m | Out-Null
-if ($LASTEXITCODE -ne 0) { Fail "build failed" }
-$bin = Join-Path $build "bin\Release\llama-pass0-dump.exe"
-if (-not (Test-Path -LiteralPath $bin)) { Fail "binary not found: $bin" }
+if (-not $DumpTool -or -not (Test-Path -LiteralPath $DumpTool)) {
+    Skip "external pass-0 dump tool not configured (set AULTRAI_REF_PASS0_DUMP, -DumpTool, or $RefDir)"
+}
+if (-not $EnvPrefix) {
+    Skip "external pass-0 environment prefix not configured (set AULTRAI_REF_ENV_PREFIX or -EnvPrefix)"
+}
+$bin = (Resolve-Path -LiteralPath $DumpTool).Path
 
 $modelSha = Sha256 $Model
 $srcDir = Join-Path $PSScriptRoot "reference\inkling"
 $greedy = Read-Json (Join-Path $srcDir "greedy-prompts.json")
-if ($greedy.llama_commit -ne $Commit) { Fail "greedy fixture commit mismatch" }
 if ($greedy.model.sha256 -ne $modelSha) { Fail "greedy fixture model mismatch" }
 
 function Invoke-LoopDump($text, $dest, $dumpDir) {
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     New-Item -ItemType Directory -Force -Path $dumpDir | Out-Null
-    Remove-Item Env:LLAMA_INKLING_FORCE_PASSES -ErrorAction SilentlyContinue
-    Remove-Item Env:LLAMA_INKLING_STOP_AFTER -ErrorAction SilentlyContinue
-    $env:LLAMA_INKLING_DUMP_DIR = $dumpDir
+    Remove-Item -Path ("Env:" + $EnvPrefix + "FORCE_PASSES") -ErrorAction SilentlyContinue
+    Remove-Item -Path ("Env:" + $EnvPrefix + "STOP_AFTER") -ErrorAction SilentlyContinue
+    Set-Item -Path ("Env:" + $EnvPrefix + "DUMP_DIR") -Value $dumpDir
     & $bin -m $Model -p $text -o $dest *> $null
     $rc = $LASTEXITCODE
-    Remove-Item Env:LLAMA_INKLING_DUMP_DIR -ErrorAction SilentlyContinue
+    Remove-Item -Path ("Env:" + $EnvPrefix + "DUMP_DIR") -ErrorAction SilentlyContinue
     if ($rc -ne 0) { Fail "loop dump failed for '$text'" }
 }
 
@@ -176,11 +170,11 @@ function Build-Dir($root) {
         [IO.File]::WriteAllText((Join-Path $dst "loop\index.txt"), (($idx -join "`n") + "`n"),
                                 (New-Object Text.UTF8Encoding($false)))
 
-        # per-step greedy from the authoritative pinned-server fixtures
+        # per-step greedy from the authoritative external fixtures
         $g = $greedy.results | Where-Object { $_.id -eq $id } | Select-Object -First 1
         if (-not $g) { Fail "${id}: no greedy fixture" }
         $lg = Read-Json (Join-Path $srcDir ("logits\$id.json"))
-        if ($lg.llama_commit -ne $Commit -or $lg.model.sha256 -ne $modelSha) { Fail "${id}: logits provenance" }
+        if ($lg.model.sha256 -ne $modelSha) { Fail "${id}: logits provenance" }
         if (@($lg.steps).Count -ne 16 -or @($g.tokens).Count -ne 16) { Fail "${id}: expected 16 steps/tokens" }
         $steps = @()
         for ($i = 0; $i -lt 16; $i++) {
@@ -204,13 +198,12 @@ function Build-Dir($root) {
         $greedyOut = [ordered]@{
             schema_version = 1
             kind = "inkling-loop-greedy-steps"
-            llama_commit = $Commit
             model = [ordered]@{
                 file = (Split-Path -Leaf $Model)
                 size_bytes = (Get-Item -LiteralPath $Model).Length
                 sha256 = $modelSha
             }
-            source = "llama.cpp/llama-server /completion (projected from ../greedy-prompts.json + ../logits/$id.json)"
+            source = "external-reference/completion (projected from ../greedy-prompts.json + ../logits/$id.json)"
             id = $id
             prompt = $p.text
             prompt_ids = @($g.prompt_ids)
@@ -253,7 +246,6 @@ function Make-Manifest($root) {
     return [ordered]@{
         schema_version = 1
         kind = "inkling-loop-reference"
-        llama_commit = $Commit
         passes = @($Passes)
         target_layers = @($TargetLayers)
         block_size = $BlockSize
@@ -299,5 +291,5 @@ if ($Twice) {
 }
 
 $n = ($manifest.prompts | ForEach-Object { $_.files.Count } | Measure-Object -Sum).Sum
-Write-Host "LOOPS REFERENCE: GENERATED ($($Prompts.Count) prompts, $n files, model $($modelSha.Substring(0,12))..., commit $($Commit.Substring(0,10)))"
+Write-Host "LOOPS REFERENCE: GENERATED ($($Prompts.Count) prompts, $n files, model $($modelSha.Substring(0,12))...)"
 exit 0

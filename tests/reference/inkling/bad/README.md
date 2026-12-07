@@ -36,5 +36,5 @@ pwsh tests\inkling_errors.ps1 -Regenerate
 The generator is deterministic: rerunning it must not change any `.gguf`
 (`git diff --exit-code tests/reference/inkling/bad`).
 
-Deferred cases: E-5b (IQ4_NL without `ggml-base.dll`, waits for INK-005),
+Deferred cases: E-5b (IQ4_NL without the native dequantizer, waits for INK-005),
 E-10/E-11 (full generation), E-14/E-15 (server lifetime/HTTP).

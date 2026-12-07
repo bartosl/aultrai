@@ -1,11 +1,10 @@
 # Aultrai build options (LIN-002).
 #
 # Keep defaults compatible with build.bat: Vulkan on, tests on, WinHTTP on
-# Windows, llama.cpp benchmark on Windows only.
+# Windows.
 
 option(AULTRAI_ENABLE_VULKAN "Build Vulkan compute support" ON)
 option(AULTRAI_BUILD_TESTS "Build the C++ test executables" ON)
-option(AULTRAI_BENCH_LLAMA "Enable the llama.cpp ggml benchmark path" ${WIN32})
 
 # auto | winhttp | curl
 set(AULTRAI_HTTP_BACKEND "auto" CACHE STRING "Outbound HTTP backend (auto, winhttp, curl)")

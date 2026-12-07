@@ -1,5 +1,5 @@
 // INK-024: Inkling depth-wise mix (mix.comp / mix_batch.comp) vs a CPU reference
-// written directly from llama.cpp graph::mix():
+// written directly from the reference graph::mix():
 //   scores[s][q][row] = dot(state[s][row], query[q]) / sqrt(E)
 //   out[q][row] = sum_s softmax(scores)[s] * state[s][row]
 // S=1..6 total sources: block states 0..S-2 plus cur as source S-1; all states
@@ -14,7 +14,7 @@ static const int kE = 2304; // production embedding width (kernel is generic)
 static const uint32_t kQueryOff = 600000;            // wf float offset (mix)
 static const uint32_t kQueryOffAct = A_TMP + 65536;  // act offset (mix_batch)
 
-// pre-normalize every source row with RMSNorm(ones, eps 1e-6) - llama.cpp's mix
+// pre-normalize every source row with RMSNorm(ones, eps 1e-6) - the reference mix
 // normalizes each block and cur before mixing.
 static void rmsnorm_rows(std::vector<float>& v, int rows, int E) {
     for (int r = 0; r < rows; r++) {

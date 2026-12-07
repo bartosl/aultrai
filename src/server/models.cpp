@@ -51,7 +51,7 @@ ModelInfo inspect_model(const std::string& path) {
     double hist_total = 0;
     for (auto& t : g.tensors) {
         if (!ends_with(t.name, ".weight") || t.ne.size() < 2 || t.n_elements < 4096) continue;
-        size_t be = ggml_type_block_elems(t.type), bb = ggml_type_block_bytes(t.type);
+        size_t be = gguf_type_block_elems(t.type), bb = gguf_type_block_bytes(t.type);
         if (!be) continue;
         double bytes = (double)t.n_elements * (double)bb / (double)be;
         // F32/BF16 are norms and router gates: tiny, and not the model's quant
@@ -68,11 +68,11 @@ ModelInfo inspect_model(const std::string& path) {
     for (auto& h : hist) by_size.push_back({h.second, h.first});
     std::sort(by_size.begin(), by_size.end(), [](auto& a, auto& b) { return a.first > b.first; });
     if (!by_size.empty()) {
-        mi.quant = ggml_type_name(by_size[0].second);
+        mi.quant = gguf_type_name(by_size[0].second);
         mi.mixed = hist_total > 0 && by_size[0].first < 0.5 * hist_total;
         for (size_t i = 0; i < by_size.size() && i < 3; i++) {
             char part[64];
-            snprintf(part, sizeof(part), "%s%s %.0f%%", i ? " | " : "", ggml_type_name(by_size[i].second),
+            snprintf(part, sizeof(part), "%s%s %.0f%%", i ? " | " : "", gguf_type_name(by_size[i].second),
                      hist_total > 0 ? 100.0 * by_size[i].first / hist_total : 0.0);
             mi.mix += part;
         }
@@ -96,13 +96,13 @@ ModelInfo inspect_model(const std::string& path) {
     // types the loader can dequantize to Q8_0 at load time
     // the loader can handle every type it knows the block layout of (native keep or
     // dequantise to Q8_0), so mirror that instead of a hand-written list
-    auto type_ok = [](uint32_t ty) { return ggml_type_block_bytes(ty) != 0; };
+    auto type_ok = [](uint32_t ty) { return gguf_type_block_bytes(ty) != 0; };
     for (auto& t : g.tensors) {
         bool is_w = (t.name == "token_embd.weight");
         for (auto* n : need)
             if (ends_with(t.name, n)) is_w = true;
         if (is_w && !type_ok(t.type)) {
-            mi.reason = std::string("weights are ") + ggml_type_name(t.type) +
+            mi.reason = std::string("weights are ") + gguf_type_name(t.type) +
                         " (supported: Q8_0, Q4_K, Q5_K, Q6_K, Q4_0, F16, BF16, F32)";
             return mi;
         }

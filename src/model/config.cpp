@@ -356,10 +356,10 @@ void Engine::load_config() {
         }
         if (!pt || pt->ne.size() < 2)
             fail("qwen4exp: per_layer_token_embd.weight missing (main GGUF and --ple)");
-        const size_t be = ggml_type_block_elems(pt->type);
-        const size_t bb = ggml_type_block_bytes(pt->type);
+        const size_t be = gguf_type_block_elems(pt->type);
+        const size_t bb = gguf_type_block_bytes(pt->type);
         if (!be || !bb || (pt->ne[0] % be))
-            fail("qwen4exp: bad PLE embedding type %s", ggml_type_name(pt->type));
+            fail("qwen4exp: bad PLE embedding type %s", gguf_type_name(pt->type));
         ple_table_ = src->tensor_data(*pt);
         ple_rows_ = pt->ne[1];
         ple_type_ = pt->type;
@@ -386,7 +386,7 @@ void Engine::load_config() {
         }
         logi("[model] qwen4exp PLE table: %llu rows x %llu (%s, %.1f MB, row %llu B, %s)",
              (unsigned long long)ple_rows_, (unsigned long long)pt->ne[0],
-             ggml_type_name(pt->type), (double)ple_rows_ * ple_row_bytes_ / 1048576.0,
+             gguf_type_name(pt->type), (double)ple_rows_ * ple_row_bytes_ / 1048576.0,
              (unsigned long long)ple_row_bytes_,
              ple_ram && !ple_ram_.empty() ? "host RAM" :
              (ple_external_ ? "external mmap" : "main GGUF"));

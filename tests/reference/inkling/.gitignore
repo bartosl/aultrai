@@ -1,6 +1,5 @@
-# Local llama.cpp binaries and build worktrees are never committed.
+# Local reference binaries and build worktrees are never committed.
 bin/
-.llama/
 .work/
 *.exe
 *.dll

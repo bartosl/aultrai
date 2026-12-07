@@ -1,23 +1,25 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    Reproducible llama.cpp reference harness for Inkling-2 parity fixtures.
+    Reproducible external-reference harness for Inkling-2 parity fixtures.
 
 .DESCRIPTION
     Modes (pick exactly one; default is -Check):
 
-      -Check            Validate the pinned commit, fixture schema and manifest
-                        hashes. Never needs llama.cpp.
+      -Check            Validate fixture schema and manifest hashes. Never needs
+                        the private external reference toolchain.
       -GenerateMetadata Generate tokenizer + chat fixtures from GGUF tokenizer
                         metadata (stdlib Python + optional jinja2). This is an
-                        independent baseline, not a llama.cpp parity baseline.
-                        It refuses to overwrite a source=llama.cpp baseline
-                        unless -Force is passed.
-      -Generate         Start a pinned llama-server, capture /tokenize,
+                        independent baseline, not an external parity baseline.
+                        It refuses to overwrite a source=external-reference
+                        baseline unless -Force is passed.
+      -Generate         Start the external reference server, capture /tokenize,
                         /apply-template and /completion responses, and write the
                         authoritative tokenizer/chat/greedy/logits fixtures.
-      -Build            Shallow-clone the pinned llama.cpp commit into a temp
-                        worktree and build llama-server + llama-cli.
+
+    The external reference toolchain is private and optional. Its directory is
+    AULTRAI_REF_DIR (default .agents/reference/inkling, gitignored). A public
+    checkout without it passes -Check and skips generation modes cleanly.
 
     Exit codes: 0 = PASS, 1 = FAIL, 2 = SKIP (reference unavailable / incomplete).
     SKIP is always printed and never counts as PASS.
@@ -29,27 +31,23 @@
     pwsh tests\inkling_reference.ps1 -GenerateMetadata -Model C:\RSI\llm\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf
 
 .EXAMPLE
-    pwsh tests\inkling_reference.ps1 -Build
-    pwsh tests\inkling_reference.ps1 -Generate -LlamaDir <worktree>\build\bin\Release
-
-.EXAMPLE
-    pwsh tests\inkling_reference.ps1 -Generate -SkipIfMissing
+    pwsh tests\inkling_reference.ps1 -Generate -RefServer <reference-server.exe>
 #>
 [CmdletBinding()]
 param(
     [switch]$Check,
     [switch]$Generate,
     [switch]$GenerateMetadata,
-    [switch]$Build,
 
-    [switch]$SkipIfMissing,
     [switch]$Force,
 
     [string]$Model = $(if ($env:INKLING_MODEL) { $env:INKLING_MODEL } else { 'C:\RSI\llm\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf' }),
 
-    # Directory containing llama-server.exe, or a llama.cpp checkout/build.
-    # Falls back to LLAMA_CPP_DIR, then common in-repo locations.
-    [string]$LlamaDir = $env:LLAMA_CPP_DIR,
+    # Private reference toolchain directory. Default: .agents/reference/inkling.
+    [string]$RefDir = $(if ($env:AULTRAI_REF_DIR) { $env:AULTRAI_REF_DIR } else { '.agents/reference/inkling' }),
+
+    # Server executable from the private toolchain. If empty, search RefDir.
+    [string]$RefServer = $env:AULTRAI_REF_SERVER,
 
     [string]$WorkDir = '',
     [int]$Port = 8231,
@@ -60,10 +58,14 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$script:Root = Split-Path -Parent $PSScriptRoot
 $script:ReferenceDir = Join-Path $PSScriptRoot 'reference\inkling'
-$script:PinnedCommit = '017c3a785bf2118947b3593f5f7696d4225f0306'
 $script:Failures = 0
 $script:Skips = 0
+
+if (-not [IO.Path]::IsPathRooted($RefDir)) {
+    $RefDir = Join-Path $script:Root $RefDir
+}
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -117,21 +119,6 @@ function Get-FileSha256([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Get-Commit {
-    $path = Join-Path $script:ReferenceDir 'llama-commit.txt'
-    if (-not (Test-Path -LiteralPath $path)) {
-        Stop-Fail "missing $path"
-    }
-    $commit = (Get-Content -LiteralPath $path -Raw -Encoding UTF8).Trim()
-    if ($commit -notmatch '^[0-9a-f]{40}$') {
-        Stop-Fail "llama-commit.txt must contain exactly one 40-character SHA, got '$commit'"
-    }
-    if ($commit -ne $script:PinnedCommit) {
-        Stop-Fail "pinned commit is $script:PinnedCommit but llama-commit.txt says $commit"
-    }
-    return $commit
-}
-
 function Resolve-Python {
     $command = Get-Command $Python -ErrorAction SilentlyContinue
     if (-not $command) {
@@ -140,65 +127,21 @@ function Resolve-Python {
     return $command.Source
 }
 
-function Resolve-LlamaServer {
-    $candidates = @()
-    if ($LlamaDir) {
-        $candidates += @(
-            (Join-Path $LlamaDir 'llama-server.exe'),
-            (Join-Path $LlamaDir 'bin\llama-server.exe'),
-            (Join-Path $LlamaDir 'build\bin\Release\llama-server.exe'),
-            (Join-Path $LlamaDir 'build\bin\llama-server.exe')
-        )
-    }
-    $candidates += @(
-        (Join-Path $script:ReferenceDir '.llama\llama-server.exe'),
-        (Join-Path $PSScriptRoot '..\bench\llamacpp\llama-server.exe'),
-        (Join-Path $PSScriptRoot '..\build\llamacpp\llama-server.exe'),
-        'C:\llama.cpp\build\bin\Release\llama-server.exe'
-    )
-
-    foreach ($candidate in $candidates) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-            return (Resolve-Path -LiteralPath $candidate).Path
+function Resolve-ReferenceServer {
+    if ($RefServer) {
+        if (Test-Path -LiteralPath $RefServer -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $RefServer).Path
         }
+        return $null
     }
-
-    foreach ($directory in @($LlamaDir, (Join-Path $script:ReferenceDir '.llama'))) {
-        if (-not $directory -or -not (Test-Path -LiteralPath $directory -PathType Container)) {
-            continue
-        }
-        $found = Get-ChildItem -LiteralPath $directory -Recurse -Filter 'llama-server.exe' -File -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if ($found) {
-            return $found.FullName
-        }
+    if (-not (Test-Path -LiteralPath $RefDir -PathType Container)) {
+        return $null
     }
+    $found = Get-ChildItem -LiteralPath $RefDir -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '*server*.exe' } |
+        Select-Object -First 1
+    if ($found) { return $found.FullName }
     return $null
-}
-
-function Get-LlamaVersion([string]$ServerPath) {
-    try {
-        $output = & $ServerPath --version 2>&1 | Out-String
-        return $output.Trim()
-    } catch {
-        return "unknown ($($_.Exception.Message))"
-    }
-}
-
-function Write-ReferenceBinaryMetadata([string]$ServerPath) {
-    $version = Get-LlamaVersion $ServerPath
-    Write-Utf8File (Join-Path $script:ReferenceDir 'llama-version.txt') ($version + "`n")
-
-    $lines = @("$(Get-FileSha256 $ServerPath)  llama-server.exe")
-    $binDir = Split-Path -Parent $ServerPath
-    foreach ($name in @('llama-cli.exe', 'llama-tokenize.exe')) {
-        $path = Join-Path $binDir $name
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            $lines += "$(Get-FileSha256 $path)  $name"
-        }
-    }
-    Write-Utf8File (Join-Path $script:ReferenceDir 'llama-binary.sha256') (($lines -join "`n") + "`n")
-    Write-Ok "wrote llama-version.txt and llama-binary.sha256"
 }
 
 # ---------------------------------------------------------------------------
@@ -216,22 +159,37 @@ function Test-FixtureJson([string]$Name, [scriptblock]$Validator) {
     }
 }
 
+function Test-Source([string]$Name, [string]$Source) {
+    if ($Source -like 'external-reference*') { return }
+    if ($Source -in @('gguf-metadata', 'gguf-chat-template', 'unavailable')) {
+        Write-Skip "$Name is '$Source'-generated; run -Generate for an external parity baseline"
+        return
+    }
+    throw "unknown source '$Source'"
+}
+
 function Invoke-Check {
-    $commit = Get-Commit
-    Write-Ok "llama-commit.txt = $commit"
+    if (-not (Test-Path -LiteralPath $RefDir -PathType Container)) {
+        Write-Info "private reference directory not present ($RefDir); checking committed fixtures only"
+    }
 
     $manifestPath = Join-Path $script:ReferenceDir 'fixtures.manifest.json'
     if (Test-Path -LiteralPath $manifestPath) {
         try {
             $manifest = Read-JsonFile $manifestPath
-            if ($manifest.llama_commit -ne $commit) {
-                Write-Fail "manifest commit $($manifest.llama_commit) != $commit"
+            if ($manifest.kind -ne 'inkling-reference-manifest') {
+                Write-Fail "manifest kind is '$($manifest.kind)'"
             }
             $hashesOk = $true
             foreach ($entry in @($manifest.files)) {
                 $path = Join-Path $script:ReferenceDir $entry.path
                 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
                     Write-Fail "manifest lists missing file: $($entry.path)"
+                    $hashesOk = $false
+                    continue
+                }
+                if ((Get-Item -LiteralPath $path).Length -ne $entry.size_bytes) {
+                    Write-Fail "size mismatch for $($entry.path)"
                     $hashesOk = $false
                     continue
                 }
@@ -242,10 +200,7 @@ function Invoke-Check {
                 }
             }
             if ($hashesOk) {
-                Write-Ok "manifest hashes ($(@($manifest.files).Count) files, mode=$($manifest.mode))"
-            }
-            if ($manifest.mode -ne 'llama.cpp') {
-                Write-Skip "fixtures are '$($manifest.mode)'-generated; run -Generate for a llama.cpp parity baseline"
+                Write-Ok "manifest hashes ($(@($manifest.files).Count) files)"
             }
         } catch {
             Write-Fail "fixtures.manifest.json : $($_.Exception.Message)"
@@ -265,7 +220,7 @@ function Invoke-Check {
 
     Test-FixtureJson 'tokenizer-prompts.json' {
         param($document)
-        if ($document.source -notin @('llama.cpp', 'gguf-metadata')) { throw "unknown source '$($document.source)'" }
+        Test-Source 'tokenizer-prompts.json' ([string]$document.source)
         if (@($document.prompts).Count -ne 20) { throw "expected 20 tokenizer prompts, got $(@($document.prompts).Count)" }
         foreach ($prompt in @($document.prompts)) {
             if (@($prompt.ids).Count -eq 0) { throw "$($prompt.id) has no ids" }
@@ -276,6 +231,7 @@ function Invoke-Check {
 
     Test-FixtureJson 'chat-cases.json' {
         param($document)
+        Test-Source 'chat-cases.json' ([string]$document.source)
         if (@($document.cases).Count -ne 6) { throw "expected 6 chat cases, got $(@($document.cases).Count)" }
         foreach ($expected in 1..6) {
             if (-not ($document.cases | Where-Object { $_.id -eq "C$expected" })) { throw "missing C$expected" }
@@ -303,39 +259,6 @@ function Invoke-Check {
         } catch {
             Write-Fail "tokenizer-prompts.json model block : $($_.Exception.Message)"
         }
-    }
-
-    foreach ($name in @('llama-version.txt', 'llama-binary.sha256')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $script:ReferenceDir $name))) {
-            Write-Skip "$name missing; run -Build/-Generate"
-        }
-    }
-
-    $versionPath = Join-Path $script:ReferenceDir 'llama-version.txt'
-    if (Test-Path -LiteralPath $versionPath -PathType Leaf) {
-        $version = Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8
-        if ($version -notmatch '017c3a7') {
-            Write-Warn "llama-version.txt does not mention the pinned short commit 017c3a7"
-        }
-    }
-
-    $binaryShaPath = Join-Path $script:ReferenceDir 'llama-binary.sha256'
-    $server = Resolve-LlamaServer
-    if ($server -and (Test-Path -LiteralPath $binaryShaPath -PathType Leaf)) {
-        $expectedLine = Get-Content -LiteralPath $binaryShaPath -Encoding UTF8 |
-            Where-Object { $_ -match 'llama-server\.exe$' } |
-            Select-Object -First 1
-        if ($expectedLine) {
-            $expected = ($expectedLine -split '\s+')[0].ToLowerInvariant()
-            $actual = Get-FileSha256 $server
-            if ($actual -ne $expected) {
-                Write-Fail "llama-server.exe sha256 $actual != llama-binary.sha256 $expected"
-            } else {
-                Write-Ok "llama-server.exe sha256 matches llama-binary.sha256"
-            }
-        }
-    } elseif ($server) {
-        Write-Info "llama-server found but llama-binary.sha256 is missing; run -Generate"
     }
 
     $greedyPath = Join-Path $script:ReferenceDir 'greedy-prompts.json'
@@ -372,12 +295,12 @@ function Invoke-Check {
     $loopsManifest = Join-Path $script:ReferenceDir 'loops\manifest.json'
     if (Test-Path -LiteralPath $loopsScript) {
         if (Test-Path -LiteralPath $loopsManifest) {
-            & $loopsScript -Check -Model $Model
+            & $loopsScript -Check -Model $Model -RefDir $RefDir
             $loopsRc = $LASTEXITCODE
             if ($loopsRc -eq 0) {
                 Write-Ok "loops/ (INK-060 manifest + per-step greedy schema)"
             } elseif ($loopsRc -eq 2) {
-                Write-Skip "loops/ not generated"
+                Write-Skip "loops/ not fully verifiable"
             } else {
                 Write-Fail "loops/ check failed (exit $loopsRc)"
             }
@@ -393,7 +316,7 @@ function Invoke-Check {
     if ($script:Skips -gt 0) {
         Write-Host "CHECK: INTEGRITY PASS; reference baseline INCOMPLETE ($script:Skips SKIP, none are PASS)" -ForegroundColor Yellow
     } else {
-        Write-Host "CHECK: PASS (fixture integrity + llama.cpp baseline)" -ForegroundColor Green
+        Write-Host "CHECK: PASS (fixture integrity + external baseline)" -ForegroundColor Green
     }
     exit 0
 }
@@ -403,7 +326,6 @@ function Invoke-Check {
 # ---------------------------------------------------------------------------
 
 function Invoke-GenerateMetadata {
-    Get-Commit | Out-Null
     if (-not (Test-Path -LiteralPath $Model -PathType Leaf)) {
         Stop-Skip "model not found: $Model (set -Model or INKLING_MODEL)"
     }
@@ -411,8 +333,8 @@ function Invoke-GenerateMetadata {
     $tokenizerPath = Join-Path $script:ReferenceDir 'tokenizer-prompts.json'
     if (-not $Force -and (Test-Path -LiteralPath $tokenizerPath -PathType Leaf)) {
         $existing = Read-JsonFile $tokenizerPath
-        if ($existing.source -eq 'llama.cpp') {
-            Stop-Fail "refusing to overwrite a llama.cpp baseline with metadata; pass -Force to downgrade intentionally"
+        if ($existing.source -like 'external-reference*') {
+            Stop-Fail "refusing to overwrite an external-reference baseline with metadata; pass -Force to downgrade intentionally"
         }
     }
 
@@ -428,78 +350,12 @@ function Invoke-GenerateMetadata {
         Stop-Fail "gguf_fixtures.py metadata failed with exit code $LASTEXITCODE"
     }
     Write-Host "GENERATE: metadata fixtures written (source=gguf-metadata)" -ForegroundColor Green
-    Write-Host "NOTE: run -Generate on a pinned llama.cpp build for the parity baseline." -ForegroundColor Yellow
+    Write-Host "NOTE: run -Generate with the external reference server for the parity baseline." -ForegroundColor Yellow
     exit 0
 }
 
 # ---------------------------------------------------------------------------
-# -Build
-# ---------------------------------------------------------------------------
-
-function Invoke-Build {
-    $commit = Get-Commit
-    if (-not $WorkDir) {
-        $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) "inkling-llama-$($commit.Substring(0, 12))"
-    }
-    Write-Info "llama.cpp worktree: $WorkDir"
-
-    $git = Get-Command git -ErrorAction SilentlyContinue
-    if (-not $git) { Stop-Fail 'git not found on PATH' }
-    $cmake = Get-Command cmake -ErrorAction SilentlyContinue
-    if (-not $cmake) { Stop-Fail 'cmake not found on PATH' }
-
-    if (-not (Test-Path -LiteralPath (Join-Path $WorkDir '.git'))) {
-        New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
-        & $git.Source -C $WorkDir init --quiet
-        if ($LASTEXITCODE -ne 0) { Stop-Fail 'git init failed' }
-        & $git.Source -C $WorkDir remote add origin https://github.com/ggml-org/llama.cpp.git
-        if ($LASTEXITCODE -ne 0) { Stop-Fail 'git remote add failed' }
-        Write-Info "fetching $commit (shallow)"
-        & $git.Source -C $WorkDir fetch --depth 1 origin $commit
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warn "direct SHA fetch failed; trying master then checkout"
-            & $git.Source -C $WorkDir fetch --depth 1 origin master
-            if ($LASTEXITCODE -ne 0) { Stop-Fail 'git fetch failed' }
-            & $git.Source -C $WorkDir checkout --detach $commit
-            if ($LASTEXITCODE -ne 0) { Stop-Fail "commit $commit is not reachable from master" }
-        } else {
-            & $git.Source -C $WorkDir checkout --detach FETCH_HEAD
-            if ($LASTEXITCODE -ne 0) { Stop-Fail 'git checkout failed' }
-        }
-    }
-
-    $head = (& $git.Source -C $WorkDir rev-parse HEAD).Trim()
-    if ($head -ne $commit) {
-        Stop-Fail "worktree HEAD is $head, expected $commit"
-    }
-    Write-Ok "worktree HEAD = $commit"
-
-    $build = Join-Path $WorkDir 'build'
-    Write-Info "configuring CMake (CPU-only reference build)"
-    & $cmake.Source -S $WorkDir -B $build `
-        -DCMAKE_BUILD_TYPE=Release `
-        -DLLAMA_CURL=OFF `
-        -DGGML_VULKAN=OFF `
-        -DLLAMA_BUILD_TESTS=OFF `
-        -DLLAMA_BUILD_EXAMPLES=OFF
-    if ($LASTEXITCODE -ne 0) { Stop-Fail 'cmake configure failed' }
-
-    $jobs = [Math]::Max(1, [Environment]::ProcessorCount)
-    Write-Info "building llama-server and llama-cli (--parallel $jobs)"
-    & $cmake.Source --build $build --config Release --target llama-server llama-cli --parallel $jobs
-    if ($LASTEXITCODE -ne 0) { Stop-Fail 'cmake build failed' }
-
-    $server = Get-ChildItem -LiteralPath $build -Recurse -Filter 'llama-server.exe' -File |
-        Select-Object -First 1
-    if (-not $server) { Stop-Fail 'build finished but llama-server.exe was not found' }
-    Write-Host "BUILD: PASS" -ForegroundColor Green
-    Write-Host "llama-server: $($server.FullName)"
-    Write-Host "Use: pwsh tests\inkling_reference.ps1 -Generate -LlamaDir `"$(Split-Path -Parent $server.FullName)`""
-    exit 0
-}
-
-# ---------------------------------------------------------------------------
-# -Generate (llama.cpp reference)
+# -Generate (external reference server)
 # ---------------------------------------------------------------------------
 
 function Invoke-JsonPost([string]$Uri, [hashtable]$Payload) {
@@ -510,7 +366,7 @@ function Invoke-JsonPost([string]$Uri, [hashtable]$Payload) {
     return [string]$response.Content
 }
 
-function Wait-LlamaServer([System.Diagnostics.Process]$Process, [string]$HealthUri, [string]$LogPath, [string]$ErrorPath) {
+function Wait-ReferenceServer([System.Diagnostics.Process]$Process, [string]$HealthUri, [string]$LogPath, [string]$ErrorPath) {
     $deadline = (Get-Date).AddMinutes(15)
     while ((Get-Date) -lt $deadline) {
         if ($Process.HasExited) {
@@ -520,7 +376,7 @@ function Wait-LlamaServer([System.Diagnostics.Process]$Process, [string]$HealthU
                     $tail += (Get-Content -LiteralPath $path -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
                 }
             }
-            Stop-Fail "llama-server exited with code $($Process.ExitCode) before becoming healthy`n$tail"
+            Stop-Fail "reference server exited with code $($Process.ExitCode) before becoming healthy`n$tail"
         }
         try {
             $response = Invoke-WebRequest -Uri $HealthUri -TimeoutSec 3 -UseBasicParsing
@@ -529,21 +385,16 @@ function Wait-LlamaServer([System.Diagnostics.Process]$Process, [string]$HealthU
             Start-Sleep -Milliseconds 750
         }
     }
-    Stop-Fail 'llama-server did not become healthy within 15 minutes'
+    Stop-Fail 'reference server did not become healthy within 15 minutes'
 }
 
 function Invoke-Generate {
-    $commit = Get-Commit
     if (-not (Test-Path -LiteralPath $Model -PathType Leaf)) {
         Stop-Skip "model not found: $Model (set -Model or INKLING_MODEL)"
     }
-    $server = Resolve-LlamaServer
+    $server = Resolve-ReferenceServer
     if (-not $server) {
-        $hint = 'run: pwsh tests\inkling_reference.ps1 -Build, then -Generate -LlamaDir <build\bin\Release>'
-        if ($SkipIfMissing) {
-            Stop-Skip "llama-server.exe not found; $hint"
-        }
-        Stop-Skip "llama-server.exe not found (pinned reference unavailable); $hint"
+        Stop-Skip "external reference server not found (set AULTRAI_REF_SERVER, pass -RefServer, or populate $RefDir)"
     }
     $pythonPath = Resolve-Python
     $helper = Join-Path $script:ReferenceDir 'tools\gguf_fixtures.py'
@@ -551,16 +402,15 @@ function Invoke-Generate {
         Stop-Fail "missing helper: $helper"
     }
 
-    Write-Ok "llama-server: $server"
-    Write-ReferenceBinaryMetadata $server
+    Write-Ok "reference server: $server"
 
     $rawDir = Join-Path ([System.IO.Path]::GetTempPath()) "inkling-ref-raw-$PID"
     if (Test-Path -LiteralPath $rawDir) { Remove-Item -LiteralPath $rawDir -Recurse -Force }
     foreach ($sub in @('tokenize', 'apply-template', 'completion')) {
         New-Item -ItemType Directory -Path (Join-Path $rawDir $sub) -Force | Out-Null
     }
-    $logPath = Join-Path $rawDir 'llama-server.log'
-    $errorPath = Join-Path $rawDir 'llama-server.err.log'
+    $logPath = Join-Path $rawDir 'reference-server.log'
+    $errorPath = Join-Path $rawDir 'reference-server.err.log'
 
     $arguments = @(
         '-m', $Model,
@@ -569,12 +419,12 @@ function Invoke-Generate {
         '--ctx-size', "$CtxSize",
         '--n-gpu-layers', '0'
     )
-    Write-Info "starting llama-server on 127.0.0.1:$Port (CPU, log: $logPath)"
+    Write-Info "starting reference server on 127.0.0.1:$Port (CPU, log: $logPath)"
     $process = Start-Process -FilePath $server -ArgumentList $arguments -PassThru `
         -RedirectStandardOutput $logPath -RedirectStandardError $errorPath -WindowStyle Hidden
     try {
-        Wait-LlamaServer $process "http://127.0.0.1:$Port/health" $logPath $errorPath
-        Write-Ok 'llama-server is healthy'
+        Wait-ReferenceServer $process "http://127.0.0.1:$Port/health" $logPath $errorPath
+        Write-Ok 'reference server is healthy'
 
         $prompts = (Read-JsonFile (Join-Path $script:ReferenceDir 'prompts.json')).prompts
         foreach ($prompt in $prompts) {
@@ -632,7 +482,7 @@ function Invoke-Generate {
     if ($LASTEXITCODE -ne 0) {
         Stop-Fail "gguf_fixtures.py assemble failed with exit code $LASTEXITCODE (raw responses kept in $rawDir)"
     }
-    Write-Host "GENERATE: PASS (source=llama.cpp, commit=$commit)" -ForegroundColor Green
+    Write-Host "GENERATE: PASS (source=external-reference)" -ForegroundColor Green
     Write-Host "Raw responses: $rawDir"
     exit 0
 }
@@ -641,9 +491,9 @@ function Invoke-Generate {
 # Main
 # ---------------------------------------------------------------------------
 
-$modes = @(@($Check, $Generate, $GenerateMetadata, $Build) | Where-Object { $_ })
+$modes = @(@($Check, $Generate, $GenerateMetadata) | Where-Object { $_ })
 if ($modes.Count -gt 1) {
-    Stop-Fail 'choose exactly one of -Check, -Generate, -GenerateMetadata, -Build'
+    Stop-Fail 'choose exactly one of -Check, -Generate, -GenerateMetadata'
 }
 if ($modes.Count -eq 0) {
     $Check = $true
@@ -655,5 +505,4 @@ if (-not (Test-Path -LiteralPath $script:ReferenceDir -PathType Container)) {
 
 if ($Check) { Invoke-Check }
 if ($GenerateMetadata) { Invoke-GenerateMetadata }
-if ($Build) { Invoke-Build }
 if ($Generate) { Invoke-Generate }

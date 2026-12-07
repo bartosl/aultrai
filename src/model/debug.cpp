@@ -163,8 +163,8 @@ void Engine::dump_tensor(const std::string& spec) {
         row0 = (size_t)expert * (size_t)t->ne[1];
         rows = (size_t)t->ne[1];
     }
-    const size_t belem = ggml_type_block_elems(t->type);
-    const size_t bbytes = ggml_type_block_bytes(t->type);
+    const size_t belem = gguf_type_block_elems(t->type);
+    const size_t bbytes = gguf_type_block_bytes(t->type);
     if (!belem || !bbytes) fail("dump_tensor: %s unsupported type", name.c_str());
     const size_t src_row = (cols / belem) * bbytes;
     const uint8_t* src = gguf.tensor_data(*t);
@@ -182,7 +182,7 @@ void Engine::dump_tensor(const std::string& spec) {
     }
     fclose(f);
     logi("[dump] %s -> %s (%zu x %zu, type %s)", name.c_str(), out.c_str(), cols, rows,
-         ggml_type_name(t->type));
+         gguf_type_name(t->type));
 }
 
 // Debug: dump the recurrent state (per-layer SSM matrices + conv history) so the

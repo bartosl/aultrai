@@ -88,8 +88,8 @@ void Engine::selftest_inkling() {
     {
         const GGUFTensor* t = gguf.find("token_embd.weight");
         if (t) {
-            const size_t be = ggml_type_block_elems(t->type);
-            const size_t bb = ggml_type_block_bytes(t->type);
+            const size_t be = gguf_type_block_elems(t->type);
+            const size_t bb = gguf_type_block_bytes(t->type);
             if (be && bb && E % (int)be == 0) {
                 const size_t rbytes = (size_t)(E / be) * bb;
                 const int nrows = (int)t->ne[1];
@@ -119,8 +119,8 @@ void Engine::selftest_inkling() {
         if (t && head_q_ && p_quant_ != VK_NULL_HANDLE) {
             // lm_head GEMV: native formats (head_fmt_ != 0) or Q8_0 (head_fmt_ == 0).
             const int cols = E, nrows = (int)t->ne[1];
-            const size_t rbytes = (size_t)(cols / ggml_type_block_elems(t->type)) *
-                                  ggml_type_block_bytes(t->type);
+            const size_t rbytes = (size_t)(cols / gguf_type_block_elems(t->type)) *
+                                  gguf_type_block_bytes(t->type);
             const uint32_t scratch = act_off_.LOGITS + (uint32_t)cfg.n_vocab + 256;
             {
                 float* xb = a + act_off_.XB;
@@ -682,8 +682,8 @@ void Engine::selftest_inkling() {
                 vk.invalidate(aq_);
                 vk.invalidate(asc_);
             }
-            const size_t rbytes = (size_t)(cols / ggml_type_block_elems(t->type)) *
-                                  ggml_type_block_bytes(t->type);
+            const size_t rbytes = (size_t)(cols / gguf_type_block_elems(t->type)) *
+                                  gguf_type_block_bytes(t->type);
             std::vector<float> w((size_t)cols);
             const uint8_t* srow = gguf.tensor_data(*t) + (size_t)srow_idx * rbytes;
             if (!dll_dequant((int)t->type, srow, cols, w.data()))
@@ -751,8 +751,8 @@ void Engine::selftest_inkling() {
             if (!t) { ok = false; continue; }
             if (native_row_bytes(type) != 0) continue; // native GPU path, VK suite
             const int cols = (int)t->ne[0];
-            const uint32_t be = (uint32_t)ggml_type_block_elems(type);
-            const uint32_t bb = (uint32_t)ggml_type_block_bytes(type);
+            const uint32_t be = (uint32_t)gguf_type_block_elems(type);
+            const uint32_t bb = (uint32_t)gguf_type_block_bytes(type);
             if (!be || !bb || cols % (int)be) { ok = false; continue; }
             std::vector<float> out((size_t)cols);
             try {

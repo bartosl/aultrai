@@ -47,11 +47,7 @@ else()
     add_link_options($<$<CONFIG:Release>:-flto>)
 endif()
 
-if(AULTRAI_BENCH_LLAMA)
-    add_compile_definitions(AULTRAI_BENCH_LLAMA=1)
-else()
-    add_compile_definitions(AULTRAI_BENCH_LLAMA=0)
-endif()
+# Tests are registered once, after all targets are defined (see the end).
 
 # ---------------------------------------------------------------------------
 # Vulkan

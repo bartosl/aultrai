@@ -1,13 +1,12 @@
 {
   "schema_version": 1,
   "kind": "inkling-loop-greedy-steps",
-  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
   "model": {
     "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
     "size_bytes": 11425259648,
     "sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
   },
-  "source": "llama.cpp/llama-server /completion (projected from ../greedy-prompts.json + ../logits/P1.json)",
+  "source": "external-reference/completion (projected from ../greedy-prompts.json + ../logits/P1.json)",
   "id": "P1",
   "prompt": "The capital of France is",
   "prompt_ids": [
@@ -743,32 +742,32 @@
         {
           "id": 24621,
           "logprob": -9.789304733276367,
-          "prob": 5.6047851934426204E-05
+          "prob": 5.6047851934426204e-05
         },
         {
           "id": 12813,
           "logprob": -10.489990234375,
-          "prob": 2.7813466881178113E-05
+          "prob": 2.7813466881178113e-05
         },
         {
           "id": 25155,
           "logprob": -10.638763427734375,
-          "prob": 2.39686596778276E-05
+          "prob": 2.39686596778276e-05
         },
         {
           "id": 72859,
           "logprob": -11.237311363220215,
-          "prob": 1.3173394069554837E-05
+          "prob": 1.3173394069554837e-05
         },
         {
           "id": 6629,
           "logprob": -11.806072235107422,
-          "prob": 7.459126549600968E-06
+          "prob": 7.459126549600968e-06
         },
         {
           "id": 1377,
           "logprob": -11.882584571838379,
-          "prob": 6.9096983736563404E-06
+          "prob": 6.9096983736563404e-06
         }
       ]
     },
@@ -875,12 +874,12 @@
         {
           "id": 6629,
           "logprob": -9.445680618286133,
-          "prob": 7.903019065704314E-05
+          "prob": 7.903019065704314e-05
         },
         {
           "id": 6434,
           "logprob": -10.252249717712402,
-          "prob": 3.5278045863637734E-05
+          "prob": 3.5278045863637734e-05
         }
       ]
     },

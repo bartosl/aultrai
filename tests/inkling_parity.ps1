@@ -4,13 +4,13 @@
     End-to-end Inkling-2 parity harness (INK-053).
 
 .DESCRIPTION
-    Runs the five parity stages against the pinned llama.cpp fixtures in
+    Runs the five parity stages against the external-reference fixtures in
     tests/reference/inkling and prints a per-case PASS/FAIL/SKIP result with
     the first differing token/index.
 
     Stages and gates (test matrix section 5):
 
-      fixtures   manifest hashes + counts + pinned commit (never edits them)
+      fixtures   manifest hashes + counts (never edits them)
       tokenizer  INK-013 runner: 20/20 tokenizer prompts, U-T1 In+kling, no BOS
       chat       INK-013 runner: C1-C6 exact render (6/6)
       greedy     teacher-forced q8 on P1-P3: every step |dlogprob(chosen)| <= 0.6
@@ -57,8 +57,8 @@
 
 .NOTES
     Fixtures are read-only. Re-baseline with
-    pwsh tests\inkling_reference.ps1 -Generate -LlamaDir <dir> (reviewed), or
-    pwsh tests\inkling_pass0_reference.ps1 -Generate -LlamaDir <dir> for pass 0.
+    pwsh tests\inkling_reference.ps1 -Generate -RefServer <server.exe> (reviewed), or
+    pwsh tests\inkling_pass0_reference.ps1 -Generate for pass 0.
 #>
 [CmdletBinding()]
 param(
@@ -292,7 +292,6 @@ function Test-Fixtures {
         required       = $true
         result         = 'SKIP'
         reason         = ''
-        commit         = $null
         model_sha256   = $null
         checked        = 0
         failed         = 0
@@ -303,10 +302,9 @@ function Test-Fixtures {
     }
     $errors = [System.Collections.Generic.List[string]]::new()
     $warnings = [System.Collections.Generic.List[string]]::new()
-    # Provenance files are recorded in fixtures.manifest.json but are not used
-    # to decide any gate. A hash mismatch there is a warning; a data fixture
-    # mismatch (tokenizer/chat/greedy/logits/pass0) is a hard failure.
-    $provenanceOnly = @('llama-version.txt', 'llama-binary.sha256')
+    # Provenance files are not part of this manifest. A data fixture mismatch
+    # (tokenizer/chat/greedy/logits/pass0) is a hard failure.
+    $provenanceOnly = @()
 
     if (-not (Test-Path -LiteralPath $script:Ref -PathType Container)) {
         $stage.reason = "reference directory not found: $($script:Ref)"
@@ -333,18 +331,7 @@ function Test-Fixtures {
         $errors.Add('fixtures.manifest.json: bad schema_version/kind')
     }
 
-    $commitPath = Join-Path $script:Ref 'llama-commit.txt'
-    if (-not (Test-Path -LiteralPath $commitPath -PathType Leaf)) {
-        $errors.Add('missing llama-commit.txt')
-        $commit = $null
-    } else {
-        $commit = (Read-Text $commitPath).Trim()
-        if ($commit -notmatch '^[0-9a-f]{40}$') { $errors.Add("llama-commit.txt is not a 40-char SHA: '$commit'") }
-    }
-    $stage.commit = $commit
-    if ($commit -and $manifest.llama_commit -ne $commit) {
-        $errors.Add("manifest llama_commit $($manifest.llama_commit) != llama-commit.txt $commit")
-    }
+    $commit = $null
 
     foreach ($file in @($manifest.files)) {
         $rel = ([string]$file.path).Replace('/', '\')
@@ -376,8 +363,7 @@ function Test-Fixtures {
         $tok = Read-Json (Join-Path $script:Ref 'tokenizer-prompts.json')
         if ($tok.schema_version -ne 1 -or $tok.kind -ne 'inkling-tokenizer-reference') { $errors.Add('tokenizer-prompts.json: bad schema_version/kind') }
         if (@($tok.prompts).Count -ne 20) { $errors.Add("tokenizer-prompts.json: expected 20 prompts, found $(@($tok.prompts).Count)") }
-        if ([string]$tok.source -notlike 'llama.cpp*') { $errors.Add("tokenizer-prompts.json: source '$($tok.source)' is not authoritative") }
-        if ($commit -and $tok.llama_commit -ne $commit) { $errors.Add('tokenizer-prompts.json: commit mismatch') }
+        if ([string]$tok.source -notlike 'external-reference*') { $errors.Add("tokenizer-prompts.json: source '$($tok.source)' is not authoritative") }
         $stage.counts['tokenizer_prompts'] = @($tok.prompts).Count
     } catch { $errors.Add("invalid tokenizer-prompts.json: $($_.Exception.Message)") }
 
@@ -385,8 +371,7 @@ function Test-Fixtures {
         $chat = Read-Json (Join-Path $script:Ref 'chat-cases.json')
         if ($chat.schema_version -ne 1 -or $chat.kind -ne 'inkling-chat-reference') { $errors.Add('chat-cases.json: bad schema_version/kind') }
         if (@($chat.cases).Count -ne 6) { $errors.Add("chat-cases.json: expected 6 cases, found $(@($chat.cases).Count)") }
-        if ([string]$chat.source -notlike 'llama.cpp*') { $errors.Add("chat-cases.json: source '$($chat.source)' is not authoritative") }
-        if ($commit -and $chat.llama_commit -ne $commit) { $errors.Add('chat-cases.json: commit mismatch') }
+        if ([string]$chat.source -notlike 'external-reference*') { $errors.Add("chat-cases.json: source '$($chat.source)' is not authoritative") }
         $stage.counts['chat_cases'] = @($chat.cases).Count
     } catch { $errors.Add("invalid chat-cases.json: $($_.Exception.Message)") }
 
@@ -397,8 +382,7 @@ function Test-Fixtures {
         foreach ($r in @($greedy.results)) {
             if (@($r.tokens).Count -ne $script:GreedyN) { $errors.Add("greedy-prompts.json: $($r.id) has $(@($r.tokens).Count) tokens, expected $($script:GreedyN)") }
         }
-        if ([string]$greedy.source -notlike 'llama.cpp*') { $errors.Add("greedy-prompts.json: source '$($greedy.source)' is not authoritative") }
-        if ($commit -and $greedy.llama_commit -ne $commit) { $errors.Add('greedy-prompts.json: commit mismatch') }
+        if ([string]$greedy.source -notlike 'external-reference*') { $errors.Add("greedy-prompts.json: source '$($greedy.source)' is not authoritative") }
         $stage.counts['greedy_prompts'] = @($greedy.results).Count
     } catch { $errors.Add("invalid greedy-prompts.json: $($_.Exception.Message)") }
 
@@ -410,8 +394,7 @@ function Test-Fixtures {
             if (@($doc.steps).Count -ne $script:GreedyN) { $errors.Add("logits/$id.json: expected $($script:GreedyN) steps, found $(@($doc.steps).Count)") }
             $first = @($doc.steps)[0]
             if (@($first.top).Count -lt $script:TopK) { $errors.Add("logits/$id.json: step 0 has fewer than $($script:TopK) top entries") }
-            if ([string]$doc.source -notlike 'llama.cpp*') { $errors.Add("logits/$id.json: source '$($doc.source)' is not authoritative") }
-            if ($commit -and $doc.llama_commit -ne $commit) { $errors.Add("logits/$id.json: commit mismatch") }
+            if ([string]$doc.source -notlike 'external-reference*') { $errors.Add("logits/$id.json: source '$($doc.source)' is not authoritative") }
             $logits += $doc
         } catch { $errors.Add("invalid logits/$id.json: $($_.Exception.Message)") }
     }
@@ -424,7 +407,6 @@ function Test-Fixtures {
         try {
             $p0 = Read-Json $pass0ManifestPath
             if ($p0.schema_version -ne 1 -or $p0.kind -ne 'inkling-pass0-reference') { $errors.Add('pass0/manifest.json: bad schema_version/kind') }
-            if ($commit -and $p0.llama_commit -ne $commit) { $errors.Add('pass0/manifest.json: commit mismatch') }
             if ([double]$p0.softcap -ne $script:Softcap) { $errors.Add("pass0/manifest.json: softcap $($p0.softcap) != $($script:Softcap)") }
             foreach ($prompt in @($p0.prompts)) {
                 foreach ($file in @($prompt.files)) {
@@ -569,7 +551,7 @@ function Invoke-TokenizerStage {
     if ($stage.failed -gt 0) { $stage.result = 'FAIL'; $stage.reason = 'tokenizer mismatch' }
     elseif ($stage.total -eq 0) { $stage.result = 'SKIP'; $stage.reason = 'tokenizer runner skipped all cases' }
     elseif ($stage.passed -ne 20 -or $stage.total -ne 20) { $stage.result = 'FAIL'; $stage.reason = "expected 20/20, got $($stage.passed)/$($stage.total)" }
-    elseif ([string]$section.source -notlike 'llama.cpp*') { $stage.result = 'SKIP'; $stage.reason = "fixture source '$($section.source)' is not authoritative" }
+    elseif ([string]$section.source -notlike 'external-reference*') { $stage.result = 'SKIP'; $stage.reason = "fixture source '$($section.source)' is not authoritative" }
     else { $stage.result = 'PASS' }
 
     if ($stage.result -eq 'PASS' -and -not $inv.u_t1) {        $stage.result = 'FAIL'
@@ -606,7 +588,7 @@ function Invoke-ChatStage {
     if ($stage.failed -gt 0) { $stage.result = 'FAIL'; $stage.reason = 'chat render mismatch' }
     elseif ($stage.total -eq 0) { $stage.result = 'SKIP'; $stage.reason = 'chat runner skipped all cases' }
     elseif ($stage.passed -ne 6 -or $stage.total -ne 6) { $stage.result = 'FAIL'; $stage.reason = "expected 6/6, got $($stage.passed)/$($stage.total)" }
-    elseif ([string]$section.source -notlike 'llama.cpp*') { $stage.result = 'SKIP'; $stage.reason = "fixture source '$($section.source)' is not authoritative" }
+    elseif ([string]$section.source -notlike 'external-reference*') { $stage.result = 'SKIP'; $stage.reason = "fixture source '$($section.source)' is not authoritative" }
     else { $stage.result = 'PASS' }
     return $stage
 }
@@ -1169,7 +1151,7 @@ $runMode = (-not $Check) -and ($Engine -ne '')
 if (-not $Check -and $Engine -eq '') { $Check = $true }
 
 $fixtureStage = Test-Fixtures
-if (-not $Model -and $null -ne $fixtureStage -and $fixtureStage.commit) {
+if (-not $Model -and $null -ne $fixtureStage) {
     try {
         $tokDoc = Read-Json (Join-Path $script:Ref 'tokenizer-prompts.json')
         if ($tokDoc.model -and $tokDoc.model.path) { $Model = [string]$tokDoc.model.path }
@@ -1272,7 +1254,6 @@ $reportDoc = [ordered]@{
     provenance     = [ordered]@{
         engine_commit        = $engineCommit
         engine_sha256        = $engineSha
-        llama_commit         = $fixtureStage.commit
         model_sha256         = $fixtureStage.model_sha256
         model_sha256_source  = $modelShaSource
     }

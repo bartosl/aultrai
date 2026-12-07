@@ -1,7 +1,7 @@
 #version 450
 // qwen35 gated delta net (recurrent form), one workgroup = 4 value columns of
 // one v-head. Each 32-lane group owns one column: state row M[v][k] (128 floats)
-// is split as 4 values per lane. The state math follows ggml's
+// is split as 4 values per lane. The state math follows the reference
 // GATED_DELTA_NET: M *= exp(g); delta = (v - M*k)*beta; M += k delta; o = M*q.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -31,7 +31,7 @@ float reduce32(float v) {
     return v;
 }
 
-// qwen3next repeats the n_k_heads q/k heads up to n_v_heads in llama.cpp:
+// qwen3next repeats the n_k_heads q/k heads up to n_v_heads in the reference:
 //   v-head v = (v / rep) * rep + j  ->  k-head = v / rep
 // other hybrid archs (qwen35) cycle them: k-head = v % nk.
 
@@ -62,7 +62,7 @@ void main() {
     if (col >= pc.hd) return;
 
     uint hd = pc.hd;
-    // qwen3next repeats the n_k_heads q/k heads up to n_v_heads in llama.cpp:
+    // qwen3next repeats the n_k_heads q/k heads up to n_v_heads in the reference:
     //   v-head v = (v / rep) * rep + j  ->  k-head = v / rep
     // other hybrid archs (qwen35) cycle them: k-head = v % nk.
     uint nkv = pc.nk & 0xFFFFu;

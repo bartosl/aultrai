@@ -1,6 +1,6 @@
 #version 450
 // qwen35 linear-attention output: per-head RMSNorm of the delta-net output,
-// gated elementwise by silu(z) from attn_gate (build_norm_gated in llama.cpp).
+// gated elementwise by silu(z) from attn_gate (build_norm_gated in the reference).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 

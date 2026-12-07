@@ -1,4 +1,4 @@
-# INK-030 pass-0 probe against the INK-058 llama.cpp reference.
+# INK-030 pass-0 probe against the INK-058 external reference.
 #
 # Stages (all little-endian f32, last prompt token):
 #   ours_x_l1 / ours_x_l2       X after output mix + output_norm with only

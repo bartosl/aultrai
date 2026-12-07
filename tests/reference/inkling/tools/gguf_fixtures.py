@@ -3,17 +3,17 @@
 
 This script has two jobs:
 
-1. ``metadata`` (no llama.cpp required):
-   Reconstruct the tokenizer expected by llama.cpp's pinned ``inkling2``
-   pre-tokenizer (GPT4O regex + byte-level BPE + ``ignore_merges``) from the
-   GGUF tokenizer metadata, and render the GGUF chat template. The output is
-   an *independent* baseline, marked ``source=gguf-metadata``. It is not a
-   substitute for a llama.cpp parity baseline.
+1. ``metadata`` (no external reference toolchain required):
+   Reconstruct the tokenizer expected by the ``inkling2`` pre-tokenizer
+   (GPT4O regex + byte-level BPE + ``ignore_merges``) from the GGUF tokenizer
+   metadata, and render the GGUF chat template. The output is an *independent*
+   baseline, marked ``source=gguf-metadata``. It is not a substitute for an
+   external parity baseline.
 
-2. ``assemble`` (after ``-Generate`` on a pinned llama.cpp build):
-   Consume raw llama-server JSON responses captured by
+2. ``assemble`` (after ``-Generate`` with the private reference server):
+   Consume raw server JSON responses captured by
    ``tests/inkling_reference.ps1`` and write the authoritative fixtures,
-   marked ``source=llama.cpp``.
+   marked ``source=external-reference``.
 
 Both paths write UTF-8 (no BOM), LF newlines, stable key order, and no
 timestamps, so repeated generation is byte-identical.
@@ -123,12 +123,12 @@ def read_gguf_metadata(path: Path) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Byte-level tokenizer (llama.cpp GPT4O pre-tokenizer + BPE)
+# Byte-level tokenizer (GPT4O pre-tokenizer + BPE)
 # ---------------------------------------------------------------------------
 
 
 def build_byte_maps() -> tuple[dict[int, str], dict[str, int]]:
-    """GPT-2 byte <-> unicode map, matching llama.cpp's unicode.cpp."""
+    """GPT-2 byte <-> unicode map."""
     direct = (
         list(range(0x21, 0x7F))
         + list(range(0xA1, 0xAD))
@@ -395,7 +395,7 @@ def render_chat(
     except ImportError:
         return None
 
-    # llama.cpp's minja adds {% generation %} markers for masking. They emit no
+    # The template engine adds generation-masking markers. They emit no
     # text; strip them so a plain Jinja2 environment can render the template.
     cleaned = template
     for tag in ("{%- generation -%}", "{%- endgeneration -%}", "{% generation %}", "{% endgeneration %}"):
@@ -458,19 +458,9 @@ def model_info(path: Path) -> dict[str, Any]:
     }
 
 
-def read_commit(root: Path) -> str:
-    commit = (root / "llama-commit.txt").read_text(encoding="utf-8").strip()
-    if len(commit) != 40 or any(ch not in "0123456789abcdef" for ch in commit):
-        raise ValueError(f"invalid llama-commit.txt: {commit!r}")
-    return commit
-
-
 def fixture_files(root: Path) -> list[Path]:
     """Known fixture paths in a stable order; only existing ones are returned."""
     candidates = [
-        root / "llama-commit.txt",
-        root / "llama-version.txt",
-        root / "llama-binary.sha256",
         root / "prompts.json",
         root / TOKENIZER_FILE,
         root / CHAT_FILE,
@@ -483,8 +473,6 @@ def fixture_files(root: Path) -> list[Path]:
 def build_manifest(
     root: Path,
     model: Path,
-    commit: str,
-    mode: str,
     skipped: list[str],
     counts: dict[str, int],
     info: dict[str, Any] | None = None,
@@ -501,8 +489,6 @@ def build_manifest(
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": "inkling-reference-manifest",
-        "llama_commit": commit,
-        "mode": mode,
         "model": info if info is not None else model_info(model),
         "files": files,
         "counts": counts,
@@ -518,7 +504,6 @@ def build_manifest(
 def cmd_metadata(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     model = Path(args.model).resolve()
-    commit = read_commit(root)
     metadata = read_gguf_metadata(model)
     tokenizer = Tokenizer(metadata)
     info = model_info(model)
@@ -552,7 +537,6 @@ def cmd_metadata(args: argparse.Namespace) -> int:
     tokenizer_doc = {
         "schema_version": SCHEMA_VERSION,
         "kind": "inkling-tokenizer-reference",
-        "llama_commit": commit,
         "model": info,
         "source": "gguf-metadata",
         "pre_tokenizer": tokenizer.pre,
@@ -561,8 +545,8 @@ def cmd_metadata(args: argparse.Namespace) -> int:
         "ignore_merges": True,
         "note": (
             "Independent tokenizer reconstruction from GGUF metadata using the "
-            "pinned llama.cpp inkling2/GPT4O pre-tokenizer and BPE merges. "
-            "Re-run tests/inkling_reference.ps1 -Generate for a llama.cpp "
+            "inkling2/GPT4O pre-tokenizer and BPE merges. "
+            "Re-run tests/inkling_reference.ps1 -Generate for an external "
             "parity baseline."
         ),
         "prompts": tokenizer_results,
@@ -601,13 +585,12 @@ def cmd_metadata(args: argparse.Namespace) -> int:
     output_chat = {
         "schema_version": SCHEMA_VERSION,
         "kind": "inkling-chat-reference",
-        "llama_commit": commit,
         "model": info,
         "source": chat_source,
         "reasoning_effort_default": chat_doc.get("reasoning_effort_default", 0.9),
         "note": (
             "Rendered from the GGUF tokenizer.chat_template with Jinja2. "
-            "Re-run -Generate to replace this with llama-server /apply-template."
+            "Re-run -Generate to replace this with the external server render."
         ),
         "cases": rendered_cases,
     }
@@ -616,8 +599,6 @@ def cmd_metadata(args: argparse.Namespace) -> int:
     manifest = build_manifest(
         root,
         model,
-        commit,
-        "metadata",
         skipped,
         {
             "tokenizer_prompts": len(tokenizer_results),
@@ -691,7 +672,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def _read_raw(path: Path) -> Any:
     if not path.is_file():
-        raise FileNotFoundError(f"missing raw llama-server response: {path}")
+        raise FileNotFoundError(f"missing raw reference response: {path}")
     return read_json(path)
 
 
@@ -699,7 +680,6 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     raw = Path(args.raw_dir).resolve()
     model = Path(args.model).resolve()
-    commit = read_commit(root)
     info = model_info(model)
 
     prompts_doc = read_json(root / "prompts.json")
@@ -729,14 +709,13 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     output_tokenizer = {
         "schema_version": SCHEMA_VERSION,
         "kind": "inkling-tokenizer-reference",
-        "llama_commit": commit,
         "model": info,
-        "source": "llama.cpp",
+        "source": "external-reference",
         "pre_tokenizer": metadata.get("tokenizer.ggml.pre", ""),
         "add_bos": bool(metadata.get("tokenizer.ggml.add_bos_token", False)),
         "add_special": False,
         "ignore_merges": True,
-        "note": "Generated from llama-server /tokenize on the pinned build.",
+        "note": "Generated from the external reference /tokenize endpoint.",
         "prompts": tokenizer_results,
     }
     write_json(root / TOKENIZER_FILE, output_tokenizer)
@@ -761,13 +740,12 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         {
             "schema_version": SCHEMA_VERSION,
             "kind": "inkling-chat-reference",
-            "llama_commit": commit,
             "model": info,
-            "source": "llama.cpp/llama-server /apply-template",
+            "source": "external-reference/apply-template",
             "reasoning_effort_default": chat_input.get(
                 "reasoning_effort_default", 0.9
             ),
-            "note": "Generated with llama-server /apply-template on the pinned build.",
+            "note": "Generated with the external reference /apply-template endpoint.",
             "cases": rendered_cases,
         },
     )
@@ -801,9 +779,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         logits_doc = {
             "schema_version": SCHEMA_VERSION,
             "kind": "inkling-logits-reference",
-            "llama_commit": commit,
             "model": info,
-            "source": "llama.cpp/llama-server /completion",
+            "source": "external-reference/completion",
             "id": prompt["id"],
             "prompt": prompt["text"],
             "settings": settings,
@@ -828,9 +805,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         {
             "schema_version": SCHEMA_VERSION,
             "kind": "inkling-greedy-reference",
-            "llama_commit": commit,
             "model": info,
-            "source": "llama.cpp/llama-server /completion",
+            "source": "external-reference/completion",
             "settings": settings,
             "note": "Greedy (temperature 0) continuation for the first three prompts.",
             "results": greedy_results,
@@ -840,8 +816,6 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     manifest = build_manifest(
         root,
         model,
-        commit,
-        "llama.cpp",
         [],
         {
             "tokenizer_prompts": len(tokenizer_results),
@@ -900,12 +874,9 @@ def _completion_steps(response: dict[str, Any], prompt_id: str) -> list[dict[str
 def cmd_manifest(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     model = Path(args.model).resolve()
-    commit = read_commit(root)
     manifest = build_manifest(
         root,
         model,
-        commit,
-        args.mode,
         [],
         {},
     )
@@ -929,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--chat", action="store_true")
     verify.set_defaults(func=cmd_verify)
 
-    assemble = sub.add_parser("assemble", help="assemble fixtures from llama-server JSON")
+    assemble = sub.add_parser("assemble", help="assemble fixtures from reference server JSON")
     assemble.add_argument("--root", required=True)
     assemble.add_argument("--model", required=True)
     assemble.add_argument("--raw-dir", required=True)
@@ -938,7 +909,6 @@ def main(argv: list[str] | None = None) -> int:
     manifest = sub.add_parser("manifest", help="recompute fixtures.manifest.json")
     manifest.add_argument("--root", required=True)
     manifest.add_argument("--model", required=True)
-    manifest.add_argument("--mode", default="manual")
     manifest.set_defaults(func=cmd_manifest)
 
     args = parser.parse_args(argv)

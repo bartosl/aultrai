@@ -19,7 +19,7 @@ PASS requires check 1 for P1-P3; the generated-id report never masks a failing
 chosen-token logit.
 
 Reference: tests/reference/inkling/greedy-prompts.json + logits/P*.json
-(per-step chosen id and top-10 logprobs from the pinned llama.cpp run).
+(per-step chosen id and top-10 logprobs from the external reference run).
 """
 import argparse
 import heapq

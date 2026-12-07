@@ -10,27 +10,31 @@ unknown `schema_version`.
 Common blocks:
 
 ```json
-"llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
 "model": {
   "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
   "path": "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
   "size_bytes": 11425259648,
   "sha256": "<64 lowercase hex>"
 },
-"source": "llama.cpp"
+"source": "external-reference"
 ```
 
 `source` values:
 
 | Value | Meaning | Gate use |
 |---|---|---|
-| `llama.cpp` | Captured from the pinned `llama-server` endpoints | Authoritative |
-| `llama.cpp/llama-server /tokenize` | Same, per-file annotation | Authoritative |
-| `llama.cpp/llama-server /apply-template` | Same, per-file annotation | Authoritative |
-| `llama.cpp/llama-server /completion` | Same, per-file annotation | Authoritative |
+| `external-reference` | Captured from the private reference toolchain's `/tokenize` | Authoritative |
+| `external-reference/tokenize` | Same, per-file annotation | Authoritative |
+| `external-reference/apply-template` | Captured from `/apply-template` | Authoritative |
+| `external-reference/completion` | Captured from `/completion` | Authoritative |
 | `gguf-metadata` | Independent reconstruction from GGUF tokenizer metadata | Preliminary only: `WARN`/`SKIP` for parity gates |
 | `gguf-chat-template` | Rendered from the GGUF template with Jinja2 | Preliminary only |
 | `unavailable` | Chat rendering skipped (no jinja2) | `SKIP` |
+
+The reference toolchain is private and optional. Its directory is configured
+with `AULTRAI_REF_DIR` (default `.agents/reference/inkling`). A public checkout
+without it can validate every committed fixture and must skip, not fail,
+generation modes.
 
 ---
 
@@ -57,9 +61,8 @@ Common blocks:
 {
   "schema_version": 1,
   "kind": "inkling-tokenizer-reference",
-  "llama_commit": "<sha>",
   "model": { "...": "..." },
-  "source": "llama.cpp",
+  "source": "external-reference",
   "pre_tokenizer": "inkling2",
   "add_bos": false,
   "add_special": false,
@@ -72,7 +75,7 @@ Common blocks:
       "purpose": "English, short factual prompt",
       "count": 5,
       "ids": [371, 151451, 149879, 151194, 149884],
-      "tokens": ["The", "Ġcapital", "Ġof", "ĠFrance", "Ġis"]
+      "tokens": ["The", "Gcapital", "Gof", "GFrance", "Gis"]
     }
   ]
 }
@@ -83,7 +86,7 @@ Invariants:
 * exactly 20 entries, `P1`..`P20`, in order;
 * `count == ids.length == tokens.length` and `count > 0`;
 * `ids` are vocab ids; `tokens` are the raw GGUF vocab strings (byte-level
-  encoding, e.g. `Ġ` for a leading space). Compare `ids`, not `tokens`.
+  encoding, e.g. `G` for a leading space). Compare `ids`, not `tokens`.
 * No BOS/EOS is added (`add_bos=false`, `add_special=false`).
 
 INK-053 compares the engine's `--tokenize` ids against `ids` (20/20 gate).
@@ -94,9 +97,8 @@ INK-053 compares the engine's `--tokenize` ids against `ids` (20/20 gate).
 {
   "schema_version": 1,
   "kind": "inkling-chat-reference",
-  "llama_commit": "<sha>",
   "model": { "...": "..." },
-  "source": "llama.cpp/llama-server /apply-template",
+  "source": "external-reference/apply-template",
   "reasoning_effort_default": 0.9,
   "note": "string",
   "cases": [
@@ -111,9 +113,10 @@ INK-053 compares the engine's `--tokenize` ids against `ids` (20/20 gate).
 
 * exactly C1-C6, in order;
 * optional `tools` array is present only on C4 and is passed to the template;
-* C5 appends a final user message and C6 a `tool` result. `llama-server` treats
-  a trailing assistant message as a continuation and strips the turn-ending
-  markers; the follow-up makes the reference a complete assistant turn render.
+* C5 appends a final user message and C6 a `tool` result. The reference server
+  treats a trailing assistant message as a continuation and strips the
+  turn-ending markers; the follow-up makes the reference a complete assistant
+  turn render.
 * `render` is the exact prompt string returned by `/apply-template` (or the
   GGUF template renderer), including every control token. `null` means not
   generated yet and must produce `SKIP`.
@@ -128,9 +131,8 @@ INK-053 compares the engine's chat render byte-for-byte with `render`.
 {
   "schema_version": 1,
   "kind": "inkling-greedy-reference",
-  "llama_commit": "<sha>",
   "model": { "...": "..." },
-  "source": "llama.cpp/llama-server /completion",
+  "source": "external-reference/completion",
   "settings": {
     "n_predict": 16,
     "temperature": 0.0,
@@ -169,18 +171,17 @@ One file per prompt, `P1.json`, `P2.json`, `P3.json`.
 {
   "schema_version": 1,
   "kind": "inkling-logits-reference",
-  "llama_commit": "<sha>",
   "model": { "...": "..." },
-  "source": "llama.cpp/llama-server /completion",
+  "source": "external-reference/completion",
   "id": "P1",
   "prompt": "The capital of France is",
   "settings": { "...": "same as greedy" },
   "steps": [
     {
       "index": 0,
-      "chosen": { "id": 149884, "token": "Ġis", "logprob": -0.123 },
+      "chosen": { "id": 149884, "token": "Gis", "logprob": -0.123 },
       "top": [
-        { "id": 149884, "token": "Ġis", "logprob": -0.123 },
+        { "id": 149884, "token": "Gis", "logprob": -0.123 },
         { "id": 371, "token": "The", "logprob": -2.5 }
       ]
     }
@@ -191,7 +192,7 @@ One file per prompt, `P1.json`, `P2.json`, `P3.json`.
 * 16 steps per file, same order as the greedy continuation;
 * `top` has exactly 10 entries (rank 0 first), `settings.n_probs = 10`;
 * `chosen` is the greedy token for that step and must equal the greedy fixture;
-* logprobs are natural log probabilities (llama.cpp convention).
+* logprobs are natural log probabilities.
 
 INK-053 gates: argmax exact, top-10 overlap >= 8/10, `max abs(dlogprob) < 0.5`;
 the metrics and diagnostics are in the analyst test matrix section 5.1/5.3.
@@ -202,8 +203,6 @@ the metrics and diagnostics are in the analyst test matrix section 5.1/5.3.
 {
   "schema_version": 1,
   "kind": "inkling-reference-manifest",
-  "llama_commit": "<sha>",
-  "mode": "llama.cpp",
   "model": { "...": "..." },
   "files": [
     {
@@ -222,41 +221,24 @@ the metrics and diagnostics are in the analyst test matrix section 5.1/5.3.
 }
 ```
 
-* `mode` is `llama.cpp`, `metadata` or `manual`;
 * `files` lists only existing fixture files, in stable order, and never
   includes the manifest itself;
 * `skipped` contains human-readable reasons for skipped artifacts;
 * `-Check` recomputes every listed hash and the model SHA256.
 
-## `llama-version.txt` and `llama-binary.sha256`
-
-`llama-version.txt` is the raw, trimmed output of `llama-server --version`.
-`llama-binary.sha256` uses standard `sha256sum` format, one line per binary:
-
-```
-<64 lowercase hex>  llama-server.exe
-<64 lowercase hex>  llama-cli.exe
-```
-
-The binary itself lives outside the repository (`.llama/`, a build worktree or
-`-LlamaDir`). A binary hash change with the same fixture hashes is a warning;
-a fixture hash change with the same commit/model is a review failure unless it
-is a documented re-baseline.
-
 ## SKIP contract for INK-053
 
 Before using any fixture, INK-053 must:
 
-1. verify `llama_commit` equals `tests/reference/inkling/llama-commit.txt`;
-2. verify the fixture `model.sha256` equals the model under test;
-3. check `source`:
-   * `llama.cpp*` -> parity gate allowed;
+1. verify the fixture `model.sha256` equals the model under test;
+2. check `source`:
+   * `external-reference*` -> parity gate allowed;
    * `gguf-metadata` / `gguf-chat-template` -> usable for tokenizer/chat
      diagnostics, but the gate prints `WARN` and the step cannot be reported
      as PASS;
-4. if a required file or `render` is missing, print `SKIP: <reason>` with
+3. if a required file or `render` is missing, print `SKIP: <reason>` with
    exit code `2` (or the suite's skip marker), never PASS.
 
 The only path to a green parity gate is `pwsh tests\inkling_reference.ps1
--Generate` against the pinned commit and model, followed by a byte-identical
-second run (`git diff --exit-code tests/reference/inkling`).
+-Generate` with the private reference server and model, followed by a
+byte-identical second run (`git diff --exit-code tests/reference/inkling`).

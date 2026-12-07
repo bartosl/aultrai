@@ -12,7 +12,7 @@ namespace aul {
 
 namespace {
 
-// kvalues_iq4nl (ggml) - the 4-bit codebook of IQ4_XS
+// kvalues_iq4nl (IQ4_NL) - the 4-bit codebook of IQ4_XS
 const int8_t kIq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
                            1,    13,   25,  38,  53,  69,  89,  113};
 

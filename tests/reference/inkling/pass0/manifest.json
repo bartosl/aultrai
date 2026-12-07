@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "kind": "inkling-pass0-reference",
-  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
   "loop_count_forced": 1,
   "loop_count_original": 3,
   "softcap": 30.0,
@@ -61,8 +60,8 @@
       "files": [
         {
           "path": "dump.json",
-          "size_bytes": 216,
-          "sha256": "5358eeb83404aeb50ce33f17d07b237e71e6be25c907f70016f48f52808001c6"
+          "size_bytes": 240,
+          "sha256": "21fecacb4f25ec01b4a046d66bc9ef09e6b8c5300437988e48174650ef158569"
         },
         {
           "path": "layer0/attn_in_q-0.f32",
@@ -371,8 +370,8 @@
       "files": [
         {
           "path": "dump.json",
-          "size_bytes": 295,
-          "sha256": "976d99afbe2962e4d112d40adf48e1103e5538e81139fda3ae1d044878bc3c11"
+          "size_bytes": 375,
+          "sha256": "97fcef466a395c48b146af0bc9a5348c05631488b75cd1551ccc3b55bd8df5d3"
         },
         {
           "path": "ref_layer_00.f32",
@@ -523,7 +522,7 @@
     },
     {
       "id": "P3",
-      "text": "Príliš žltý kôň úpěl ďábelské ódy.",
+      "text": "Pr\u00edli\u0161 \u017elt\u00fd k\u00f4\u0148 \u00fap\u011bl \u010f\u00e1belsk\u00e9 \u00f3dy.",
       "ids": [
         1925,
         5219,
@@ -557,8 +556,8 @@
       "files": [
         {
           "path": "dump.json",
-          "size_bytes": 305,
-          "sha256": "0a232b4eafb93e68b170ee8695d91c6877396ddee4f3092f667d7376186ee5ae"
+          "size_bytes": 389,
+          "sha256": "cd15193e180cfc1282ad716ddaa4bee2765207b084918feb7c0b225b1fa3b64e"
         },
         {
           "path": "ref_layer_00.f32",

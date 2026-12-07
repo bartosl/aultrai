@@ -36,10 +36,10 @@ struct GGUFTensor {
     uint64_t n_elements = 0;
 };
 
-// ggml tensor type helpers
-size_t ggml_type_block_elems(uint32_t type);
-size_t ggml_type_block_bytes(uint32_t type);
-const char* ggml_type_name(uint32_t type);
+// GGUF tensor type helpers
+size_t gguf_type_block_elems(uint32_t type);
+size_t gguf_type_block_bytes(uint32_t type);
+const char* gguf_type_name(uint32_t type);
 
 class GGUF {
 public:

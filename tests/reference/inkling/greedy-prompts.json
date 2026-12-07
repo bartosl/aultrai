@@ -1,14 +1,13 @@
 {
   "schema_version": 1,
   "kind": "inkling-greedy-reference",
-  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
   "model": {
     "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
     "path": "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
     "size_bytes": 11425259648,
     "sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
   },
-  "source": "llama.cpp/llama-server /completion",
+  "source": "external-reference/completion",
   "settings": {
     "n_predict": 16,
     "temperature": 0.0,

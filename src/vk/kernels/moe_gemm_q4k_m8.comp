@@ -5,7 +5,7 @@
 //   coopmat f16 16x16x16 : 2.24 TMAC/s
 //   coopmat s8xu8 -> s32 : 2.27 TMAC/s  (so an int8 COOPMAT MoE kernel buys 0)
 //   dp4a (dotPacked4x8EXT, pure ALU) : 94.5 TMAC/s  (42x the coopmat ceiling)
-// llama.cpp's AMD path (mul_mat_id/mmq) rides the same pipe; that, not coopmat,
+// the reference AMD path (mul_mat_id/mmq) rides the same pipe; that, not coopmat,
 // is where its pp512 comes from.
 //
 // This kernel batches gemv_q4k_moe's exact math over 16 routed tokens per weight

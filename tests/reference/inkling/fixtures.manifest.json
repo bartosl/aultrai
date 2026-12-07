@@ -1,8 +1,6 @@
 {
   "schema_version": 1,
   "kind": "inkling-reference-manifest",
-  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
-  "mode": "llama.cpp",
   "model": {
     "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
     "path": "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
@@ -11,54 +9,39 @@
   },
   "files": [
     {
-      "path": "llama-commit.txt",
-      "size_bytes": 41,
-      "sha256": "3a44322021d40c562408a40c3f8828097fff02bde66aa486fe1c1941a01ecb42"
-    },
-    {
-      "path": "llama-version.txt",
-      "size_bytes": 83,
-      "sha256": "f9f24ac084fb630a236ad0a1de50443cd09680e7eba6d84de70aff95c3a43033"
-    },
-    {
-      "path": "llama-binary.sha256",
-      "size_bytes": 163,
-      "sha256": "59c5cd85ee5b277f6820581c60be8bf9d4a6440574f8df8004f03758e6b22ced"
-    },
-    {
       "path": "prompts.json",
       "size_bytes": 2790,
       "sha256": "2a61ac7d3307bdc604bf45bb38b14a6d2b3a81f3192c0c54513f089f6a3e6384"
     },
     {
       "path": "tokenizer-prompts.json",
-      "size_bytes": 9889,
-      "sha256": "81aa21a035f9ce206ec2c06b1d397f52b1ca38d45a4c9eb12c37a0cf5f45e4d7"
+      "size_bytes": 9835,
+      "sha256": "4793b0c2e148584d5f22b1aba3fcf34c37c223f3036bb19a42a8560392acd19b"
     },
     {
       "path": "chat-cases.json",
-      "size_bytes": 4858,
-      "sha256": "040614d87b4f942582e83d3bdeb00c6fd78c1b59acbd10655a7f7bfa17add8db"
+      "size_bytes": 4790,
+      "sha256": "0aab881c4c2af53c7c41d4ce8b27fdaa6b556c103578daa9a23a4676fca916c5"
     },
     {
       "path": "greedy-prompts.json",
-      "size_bytes": 2589,
-      "sha256": "fc2e0e0fdc7d6c15d0c1e874fdfca19575a96affee5000a97b53bddfbad18977"
+      "size_bytes": 2522,
+      "sha256": "e66277d71b6596c452fe8beea04fa5d7de0a5da9665c0e93896f53877b8d23e4"
     },
     {
       "path": "logits/P1.json",
-      "size_bytes": 21017,
-      "sha256": "cc513c99b43348d7656057fd809e33b9aa9b32276582c19bb70851458f0619eb"
+      "size_bytes": 20950,
+      "sha256": "ef3d336bd69103fe9a930129f0f77e7a12561cea8a5132c1a29a4b44dde13d4a"
     },
     {
       "path": "logits/P2.json",
-      "size_bytes": 20510,
-      "sha256": "45f4c6cc0e3f1ebb8042dffce0a1ded91e263b2aba48f4de98d00b6c065a5fda"
+      "size_bytes": 20443,
+      "sha256": "bae0c4a78ae26c7850eaf0b3435f9d5707edf50093b88d3340270149f0c9717b"
     },
     {
       "path": "logits/P3.json",
-      "size_bytes": 20960,
-      "sha256": "5159f05a0cf795d87e242adf66a9abdaeb835a4120c7672074f420579b606bf2"
+      "size_bytes": 20893,
+      "sha256": "2a6c5d92fbfdeb5528b4d3fe3a9f241939388e7c665c1e241b82d65148da9d46"
     }
   ],
   "counts": {

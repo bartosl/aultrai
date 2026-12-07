@@ -367,10 +367,10 @@ void Engine::repack_blob_at(const std::string& name, const uint8_t* src, uint32_
             }
         }
     } else { // any other supported quantization: dequantize -> requantize Q8_0
-        const size_t belem = ggml_type_block_elems(type);
-        const size_t bbytes = ggml_type_block_bytes(type);
+        const size_t belem = gguf_type_block_elems(type);
+        const size_t bbytes = gguf_type_block_bytes(type);
         if (!belem || !bbytes)
-            fail("Tensor %s has unsupported type %s", name.c_str(), ggml_type_name(type));
+            fail("Tensor %s has unsupported type %s", name.c_str(), gguf_type_name(type));
         std::vector<float> row((size_t)cols);
         std::vector<int8_t> qrow((size_t)cols);
         const size_t src_row = (size_t)(cols / belem) * bbytes;
@@ -378,7 +378,7 @@ void Engine::repack_blob_at(const std::string& name, const uint8_t* src, uint32_
             dequant_blocks(type, src + (size_t)r * src_row, (int)cols, row.data());
             if (dbg_t && r == 0)
                 logi("[dbg] %s type=%s row0: %.5f %.5f %.5f %.5f | raw %02x%02x%02x%02x", name.c_str(),
-                     ggml_type_name(type), row[0], row[1], row[2], row[3], src[0], src[1], src[2],
+                     gguf_type_name(type), row[0], row[1], row[2], row[3], src[0], src[1], src[2],
                      src[3]);
             quantize_row_q8(row.data(), (int)cols, qrow.data(), ds + (size_t)r * blocks);
             wq_write(qbase + (uint64_t)r * cols, qrow.data(), (size_t)cols);

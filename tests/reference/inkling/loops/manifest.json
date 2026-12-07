@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "kind": "inkling-loop-reference",
-  "llama_commit": "017c3a785bf2118947b3593f5f7696d4225f0306",
   "passes": [
     1,
     2
@@ -101,8 +100,8 @@
       "files": [
         {
           "path": "greedy.json",
-          "size_bytes": 21918,
-          "sha256": "e029fde24af324e53d5f7d78843242c9db8761c4337ef76f9df7b1aa6f6a2042"
+          "size_bytes": 21851,
+          "sha256": "05e5e6401cf3f2e1743f276ef3cee1a5a2c32d8a27ed6d6dde49365da3ab083c"
         },
         {
           "path": "loop/index.txt",
@@ -410,8 +409,8 @@
       "files": [
         {
           "path": "greedy.json",
-          "size_bytes": 22006,
-          "sha256": "031a686fd8ebcfeca58e8ec82e69bc38cf1324157c566d8af57e611a307a5373"
+          "size_bytes": 21939,
+          "sha256": "2d360ae35e0c38965738ea2a950bd76547dfa3b42e8202ff1369abc900db4cc6"
         },
         {
           "path": "loop/index.txt",
@@ -632,7 +631,7 @@
     },
     {
       "id": "P3",
-      "text": "Príliš žltý kôň úpěl ďábelské ódy.",
+      "text": "Pr\u00edli\u0161 \u017elt\u00fd k\u00f4\u0148 \u00fap\u011bl \u010f\u00e1belsk\u00e9 \u00f3dy.",
       "prompt_ids": [
         1925,
         5219,
@@ -720,8 +719,8 @@
       "files": [
         {
           "path": "greedy.json",
-          "size_bytes": 22274,
-          "sha256": "4558583666a6624ae33cab27d595992f1e41ce7145332bb678b5d6c42d6b9a18"
+          "size_bytes": 22207,
+          "sha256": "cc741eb000b2c5fd17368f9b7444734fe8c6b5a50a60b0e8a5b4214546b0db23"
         },
         {
           "path": "loop/index.txt",

@@ -1,7 +1,7 @@
 # Inkling-2 end-to-end parity (INK-053)
 
 `tests/inkling_parity.ps1` is the single entry point for T3 parity. It reads the
-pinned llama.cpp fixtures in `tests/reference/inkling/` (INK-050/058/059) and
+external-reference fixtures in `tests/reference/inkling/` (INK-050/058/059) and
 never writes to them.
 
 ```powershell
@@ -114,7 +114,7 @@ Key fields:
   "inputs": { "engine": null, "model": "...", "reference_dir": "...",
               "skip_greedy": false, "pass0": false, "only": [] },
   "provenance": { "engine_commit": "...", "engine_sha256": "...",
-                  "llama_commit": "017c3a7...", "model_sha256": "...",
+                  "model_sha256": "...",
                   "model_sha256_source": "computed|fixture" },
   "gates": {
     "tokenizer_prompts": 20, "chat_cases": 6, "greedy_tokens": 16,
@@ -144,14 +144,10 @@ Each greedy case contains `gate: "teacher-forced-q8"`, `steps` (16 records with
 
 ## Fixture integrity note
 
-`fixtures.manifest.json` currently records a size/hash for `llama-version.txt`
-that does not match the committed file (pre-existing INK-050 drift; the
-reference harness `tests/inkling_reference.ps1 -Check` reports the same). The
-parity harness treats `llama-version.txt` and `llama-binary.sha256` as
-provenance only: a mismatch is printed as `[warn]` and does not fail the gate.
-All data fixtures consumed by a gate (tokenizer, chat, greedy, logits, pass0)
-are hard failures on any hash/size mismatch. Fixing the manifest is a reviewed
-INK-050 re-baseline, not a parity-harness change.
+`fixtures.manifest.json` lists only the data fixtures consumed by a gate
+(tokenizer, chat, greedy, logits). Every listed file is a hard failure on any
+hash/size mismatch. There are no separate provenance files in the public tree;
+the private reference toolchain is optional and never required by CI.
 
 ## Limitations / follow-ups
 

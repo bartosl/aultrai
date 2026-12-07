@@ -343,7 +343,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                          "pre moe dn sum");
             } else if (cm_dn) {
                 // grouped coopmat down: the expert matrix is read once for all
-                // routed entries (llama.cpp mul_mat_id shape), partials per entry
+                // routed entries (reference mul_mat_id shape), partials per entry
                 // are summed with the routing weights already applied
                 if (L.fmt_de == 1) {
                     // Q4_K down on the gate/up kernel + bit1 (activation row per

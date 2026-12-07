@@ -156,7 +156,7 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
             p_loop_apply_ != VK_NULL_HANDLE && rank > 0u && rank <= 64u) {
             const uint32_t gate_off = act_off_.LCTRL;
             const uint32_t down_off = act_off_.LCTRL + 2u * (uint32_t)E;
-            const float eps = 1.0e-6f; // llama.cpp control() uses the fixed 1e-6
+            const float eps = 1.0e-6f; // the reference control() uses the fixed 1e-6
             {
                 PC pc{};
                 pc.u[0] = cur;
@@ -199,7 +199,7 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
         pc.u[6] = (uint32_t)E;
         pc.u[7] = (uint32_t)cfg.ink.loop_gate_rank;
         pc.u[8] = 1; // M
-        const float eps = 1.0e-6f; // llama.cpp control() uses the fixed 1e-6
+        const float eps = 1.0e-6f; // the reference control() uses the fixed 1e-6
         memcpy(&pc.u[9], &eps, 4);
         dispatch(p_loop_ctrl_, 1, pc, "inkling loop ctrl");
     };
@@ -389,7 +389,7 @@ void Engine::build_inkling_graph(bool with_head, int mrows) {
                (uint32_t)nkv, (uint32_t)HD, kscale);
         sconvf(act_off_.VRAW, act_off_.VCONV, L.attn_v_conv, state + (uint32_t)k_rows,
                (uint32_t)k_rows, dynv, (uint32_t)nkv, (uint32_t)HD, kscale);
-        // llama.cpp order: project -> shortconv -> clip (K) / RMSNorm (V).
+        // reference order: project -> shortconv -> clip (K) / RMSNorm (V).
         clip(act_off_.KCONV, act_off_.KCONV, NONE, (uint32_t)nkv, (uint32_t)HD, (uint32_t)HD,
              cfg.ink.qk_clip, (uint32_t)nkv);
         rms(act_off_.VCONV, act_off_.VCONV, ones, (uint32_t)HD, (uint32_t)nkv, (uint32_t)HD);

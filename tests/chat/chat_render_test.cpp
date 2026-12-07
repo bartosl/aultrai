@@ -1,5 +1,5 @@
 // Chat-template render unit test for the Inkling (`inkling2_loop`) model.
-// Compares Tokenizer::chat_prompt() byte-for-byte with the pinned llama.cpp
+// Compares Tokenizer::chat_prompt() byte-for-byte with the external reference
 // fixtures in tests/reference/inkling/chat-cases.json (C1-C6), then runs extra
 // edge cases (effort names/bounds, tool ids, parts, unknown role/part).
 //

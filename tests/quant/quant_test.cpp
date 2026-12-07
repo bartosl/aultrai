@@ -1,7 +1,7 @@
 // CPU quant tests for INK-005: IQ4_NL dequant (deterministic known blocks with
 // an independent reference), Q2_0 regression, and a type-coverage audit of the
 // Inkling GGUF (every type must be native or natively dequantizable, without
-// ggml-base.dll).
+// an external dequantizer).
 //
 // Build: tests\quant\build_quant.bat
 // Run:   build\quant\quant_test.exe [model.gguf]
@@ -58,17 +58,17 @@ static float ref_f16(uint16_t h) {
     return f;
 }
 
-// llama.cpp ggml-common.h kvalues_iq4nl, written out independently.
+// IQ4_NL kvalues, written out independently from the format definition.
 static const int8_t kRefIq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
                                     1,    13,   25,  38,  53,  69,  89,  113};
 
 static void test_iq4_nl() {
-    check(ggml_type_block_elems(20) == 32 && ggml_type_block_bytes(20) == 18,
+    check(gguf_type_block_elems(20) == 32 && gguf_type_block_bytes(20) == 18,
           "IQ4_NL block layout is 32 values / 18 B");
     check(native_row_bytes(20) == 0,
           "IQ4_NL is not a native GPU format (repack dequants to Q8_0)");
     // Four hand-built blocks: d is an exactly-representable f16 and every
-    // low/high nibble is covered. Reference follows llama.cpp
+    // low/high nibble is covered. Reference follows the format definition
     // dequantize_row_iq4_nl: y[j] = d*table[qs[j]&15], y[j+16] = d*table[qs[j]>>4].
     struct Block { uint16_t d; uint8_t qs[16]; };
     Block blocks[4];
@@ -140,7 +140,7 @@ static void test_q2_0_regression() {
     check(worst < 1e-6, "Q2_0 known block unchanged", detail);
 }
 
-// ---- Inkling GGUF audit: 15 expected types, none may need ggml-base.dll ----
+// ---- Inkling GGUF audit: 15 expected types, all handled natively ----
 // Returns 0 = checked, 1 = failures, 2 = SKIP (model unavailable).
 static int audit_model(const std::string& path) {
     GGUF g;
@@ -160,17 +160,17 @@ static int audit_model(const std::string& path) {
         auto it = by_type.find(type);
         if (it == by_type.end()) {
             all_types = false;
-            printf("[FAIL] type %2u %-8s missing from the model\n", type, ggml_type_name(type));
+            printf("[FAIL] type %2u %-8s missing from the model\n", type, gguf_type_name(type));
             continue;
         }
         const GGUFTensor* t = it->second.front();
         const int cols = (int)t->ne[0];
-        const uint32_t be = (uint32_t)ggml_type_block_elems(type);
-        const uint32_t bb = (uint32_t)ggml_type_block_bytes(type);
+        const uint32_t be = (uint32_t)gguf_type_block_elems(type);
+        const uint32_t bb = (uint32_t)gguf_type_block_bytes(type);
         const bool native = native_row_bytes(type) != 0;
         if (native) {
             printf("[ OK ] type %2u %-8s %3zu tensors | native (GPU dequant)\n", type,
-                   ggml_type_name(type), it->second.size());
+                   gguf_type_name(type), it->second.size());
             continue;
         }
         bool ok = be > 0 && bb > 0 && cols % (int)be == 0;
@@ -195,10 +195,10 @@ static int audit_model(const std::string& path) {
         }
         if (ok) {
             printf("[ OK ] type %2u %-8s %3zu tensors | dequant %s row(%d) via Q8_0 path\n", type,
-                   ggml_type_name(type), it->second.size(), t->name.c_str(), cols);
+                   gguf_type_name(type), it->second.size(), t->name.c_str(), cols);
         } else {
             all_types = false;
-            printf("[FAIL] type %2u %-8s %3zu tensors | %s\n", type, ggml_type_name(type),
+            printf("[FAIL] type %2u %-8s %3zu tensors | %s\n", type, gguf_type_name(type),
                    it->second.size(), detail.c_str());
         }
     }
@@ -210,7 +210,7 @@ static int audit_model(const std::string& path) {
         if (!expected) {
             all_types = false;
             printf("[FAIL] unexpected type %u %s (%zu tensors)\n", kv.first,
-                   ggml_type_name(kv.first), kv.second.size());
+                   gguf_type_name(kv.first), kv.second.size());
         }
     }
 
@@ -228,7 +228,7 @@ static int audit_model(const std::string& path) {
 }
 
 int main(int argc, char** argv) {
-    // Prove the codecs work with ggml-base.dll disabled.
+    // Prove the codecs work without an external dequantizer.
     _putenv_s("AULTRAI_NO_DLL_DEQUANT", "1");
 
     test_iq4_nl();

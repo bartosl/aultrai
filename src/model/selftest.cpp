@@ -7,12 +7,12 @@
 #include <vector>
 
 namespace aul {
-// Verifies the lm_head GEMV (native format) against llama.cpp's dequant reference.
+// Verifies the lm_head GEMV (native format) against the reference dequantization.
 void Engine::selftest_head() {
     const GGUFTensor* t = gguf.find("output.weight");
     if (!t || !head_fmt_) return;
     const int cols = cfg.n_embd, rows = (int)t->ne[1];
-    const size_t rbytes = (size_t)(cols / ggml_type_block_elems(t->type)) * ggml_type_block_bytes(t->type);
+    const size_t rbytes = (size_t)(cols / gguf_type_block_elems(t->type)) * gguf_type_block_bytes(t->type);
     const int8_t* qa = (const int8_t*)aq_.ptr;
     const uint16_t* da = (const uint16_t*)asc_.ptr;
     std::vector<float> w((size_t)cols);
@@ -70,15 +70,15 @@ void Engine::selftest_head() {
     }
 }
 
-// Compares the CPU embedding lookup against llama.cpp's dequantization of the
+// Compares the CPU embedding lookup against the reference dequantization of the
 // same token row. Catches layout/format errors in the Q8 fallback embed table.
 void Engine::selftest_embed() {
     const GGUFTensor* t = gguf.find("token_embd.weight");
     if (!t || !cfg.n_embd) return;
     const int E = cfg.n_embd;
     const int nrows = (int)t->ne[1];
-    const size_t belem = ggml_type_block_elems(t->type);
-    const size_t bbytes = ggml_type_block_bytes(t->type);
+    const size_t belem = gguf_type_block_elems(t->type);
+    const size_t bbytes = gguf_type_block_bytes(t->type);
     if (!belem || !bbytes) return;
     const size_t rbytes = (size_t)(E / belem) * bbytes;
     std::vector<float> ref((size_t)E);

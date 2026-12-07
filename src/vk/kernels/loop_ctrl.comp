@@ -1,5 +1,5 @@
 #version 450
-// Inkling-2 cross-pass loop control (llama.cpp graph::control):
+// Inkling-2 cross-pass loop control (reference graph::control):
 //   g   = rms_norm(concat(cur, msg), eps)          (one norm over 2E, no weight)
 //   d   = down @ g                                 [rank]
 //   gain   = tanh(gain_proj @ d)                   [E]

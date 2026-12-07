@@ -97,7 +97,7 @@ void inkling_moe_emit(const InklingMoeDesc& d, const PreDispatch& pd) {
     dbg_copy(d.out_off, d.cap_down, E);
     if (d.cap_down_slots != 0xFFFFFFFFu) {
         // debug: unweighted per-expert down projection [nslot][E], matching
-        // llama.cpp's ffn_moe_down snapshot (before the routing weight).
+        // the reference ffn_moe_down snapshot (before the routing weight).
         moe_gemv(d, pd, d.de_q, d.de_s, E, nfe, d.cap_down_slots, d.fmt_de, d.de_stride, 6u,
                  "inkling down slots");
     }

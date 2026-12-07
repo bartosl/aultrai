@@ -60,8 +60,8 @@ void Engine::selftest_q4k_layer(int li, int embd) {
         }
         const int rows = (int)t->ne[1];
         const int row = (int)(rows > 8 ? (rows / 2 + 7) : 0);
-        const size_t rbytes = (size_t)(cols / ggml_type_block_elems(t->type)) *
-                          ggml_type_block_bytes(t->type);
+        const size_t rbytes = (size_t)(cols / gguf_type_block_elems(t->type)) *
+                          gguf_type_block_bytes(t->type);
         std::vector<float> w((size_t)cols);
         const uint8_t* srow = gguf.tensor_data(*t) + (size_t)row * rbytes;
         if (!dll_dequant((int)t->type, srow, cols, w.data()))
@@ -499,8 +499,8 @@ void Engine::selftest_full_tensor(const std::string& name) {
 
     const int8_t* qa = (const int8_t*)aq_.ptr;
     const uint16_t* da = (const uint16_t*)asc_.ptr;
-    const size_t rbytes = (size_t)(cols / ggml_type_block_elems(t->type)) *
-                          ggml_type_block_bytes(t->type);
+    const size_t rbytes = (size_t)(cols / gguf_type_block_elems(t->type)) *
+                          gguf_type_block_bytes(t->type);
     std::vector<float> w((size_t)cols);
     std::vector<double> refv((size_t)mrows * (size_t)rows, 0.0);
     int bad = 0, first_bad = -1;

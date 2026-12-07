@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace aul {
-// IQ4_NL / IQ4_XS 4-bit codebook (ggml kvalues_iq4nl)
+// IQ4_NL / IQ4_XS 4-bit codebook (IQ4_NL kvalues)
 static const int8_t kIq4nl[16] = {-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113};
 
 float half_to_float(uint16_t h) {
@@ -86,7 +86,7 @@ uint16_t float_to_half(float v) {
     return (uint16_t)(sign | ((uint32_t)exp << 10) | m);
 }
 
-// ---- GGML dequantization (only the block formats we may meet in the wild) ----
+// ---- GGUF dequantization (only the block formats we may meet in the wild) ----
 void k_scale_min(int j, const uint8_t* q, uint8_t* d, uint8_t* m) {
     if (j < 4) {
         *d = q[j] & 63;
@@ -97,48 +97,9 @@ void k_scale_min(int j, const uint8_t* q, uint8_t* d, uint8_t* m) {
     }
 }
 
-// Optional fallback: use llama.cpp's ggml-base.dll to dequantize any GGML type
-// (IQ2/IQ3/IQ4/Q2_K/...). Only used when the engine has no native implementation.
-// Windows/bench-only; POSIX builds compile it out (no dlopen path needed).
-#ifdef _WIN32
-struct GgmlTraitsLite {
-    const char* name;
-    int64_t blck;
-    int64_t blck_i;
-    size_t tsize;
-    bool quant;
-    void (*to_float)(const void*, float*, int64_t);
-    void (*from_float)(const float*, void*, int64_t);
-};
-using GetTraitsFn = const GgmlTraitsLite* (*)(int);
-GetTraitsFn g_get_traits = nullptr;
-#endif
-bool dll_dequant(int type, const uint8_t* src, int n, float* out) {
-#ifdef _WIN32
-    // Tests/CI can prove the engine is DLL-independent: never probe ggml-base.dll.
-    if (std::getenv("AULTRAI_NO_DLL_DEQUANT")) return false;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        SetDllDirectoryA("bench\\llamacpp");
-        HMODULE h = LoadLibraryA("ggml-base.dll");
-        if (!h) h = LoadLibraryA("C:\\aultrai\\bench\\llamacpp\\ggml-base.dll");
-        if (h) g_get_traits = (GetTraitsFn)GetProcAddress(h, "ggml_get_type_traits");
-    }
-    if (!g_get_traits) return false;
-    const GgmlTraitsLite* tr = g_get_traits(type);
-    if (!tr || !tr->to_float) return false;
-    if ((size_t)tr->blck != ggml_type_block_elems(type)) return false;
-    tr->to_float(src, out, n);
-    return true;
-#else
-    (void)type;
-    (void)src;
-    (void)n;
-    (void)out;
-    return false;
-#endif
-}
+// The engine is self-contained: there is no external dequantizer.
+// Callers get false and either use a native codec or skip the optional probe.
+bool dll_dequant(int, const uint8_t*, int, float*) { return false; }
 
 // Native (repacked) formats: bytes per 256-value block, fmt code, and uvec4 stride.
 uint32_t native_row_bytes(uint32_t type) {
@@ -629,7 +590,7 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
     fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q2_0, Q2_K, Q3_K, "
          "Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XS, IQ2_S, IQ3_S, IQ4_NL, IQ4_XS; "
          "IQ2_XXS/IQ3_XXS are native-only)",
-         ggml_type_name(type));
+         gguf_type_name(type));
 }
 
 // Same math as the GPU quantizer: per-32-block symmetric int8 with an f16 scale.

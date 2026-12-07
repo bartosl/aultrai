@@ -37,7 +37,7 @@ inline bool is_space(uint32_t cp) {
 }
 inline bool is_not_word(uint32_t cp) { return !is_space(cp) && !is_letter(cp) && !is_number(cp); }
 
-// Unicode categories Mn/Mc/Me (combining marks). llama.cpp's GPT4O pre-tokenizer
+// Unicode categories Mn/Mc/Me (combining marks). The GPT4O pre-tokenizer
 // matches \p{M} in its case-split lookahead and excludes marks from the
 // punctuation alternative; kLetterRanges does not contain them. Generated from
 // the Unicode Mn/Mc/Me ranges; keep in sync with unicode_tables.h.
@@ -109,8 +109,8 @@ inline std::string trim_ws_tok(const std::string& s) {
 
 struct CP { uint32_t c; uint32_t off; }; // off = byte offset
 
-// ---- GPT4O pre-tokenizer (llama.cpp LLAMA_VOCAB_PRE_TYPE_GPT4O; "inkling2") ----
-// llama.cpp collapses every codepoint to one byte before running the regex, so
+// ---- GPT4O pre-tokenizer (GPT4O pre-type; "inkling2") ----
+// The reference collapses every codepoint to one byte before running the regex, so
 // [^a-z] / [^A-Z] mean "not an ASCII lower/upper letter": non-ASCII letters and
 // combining marks match both. \p{L}\p{M} is only a lookahead on the runs.
 inline bool is_letter_or_mark(uint32_t cp) { return is_letter(cp) || is_mark(cp); }
@@ -203,15 +203,15 @@ void Tokenizer::load(const GGUF& g) {
             token_type_[i] = (uint8_t)tt->as_a()[i].as_i();
     }
     pre_type = g.get<std::string>("tokenizer.ggml.pre", "qwen2");
-    // llama.cpp maps `inkling2` to LLAMA_VOCAB_PRE_TYPE_GPT4O and forces
+    // the reference maps `inkling2` to the GPT4O pre-type and forces
     // ignore_merges=true, special_bos_id=NULL, clean_spaces=false.
     gpt4o = (pre_type == "inkling2");
     ignore_merges = gpt4o;
     add_bos = g.get<bool>("tokenizer.ggml.add_bos_token", false);
     clean_spaces = g.get<bool>("tokenizer.ggml.clean_spaces", false);
     if (gpt4o) {
-        add_bos = false;      // special_bos_id = LLAMA_TOKEN_NULL
-        clean_spaces = false; // llama.cpp forces this for inkling2
+        add_bos = false;      // special_bos_id = null
+        clean_spaces = false; // the reference forces this for inkling2
     }
     // Documented fallback for pre types this engine does not model: the GPT-2 /
     // Qwen2 rules below (E-9). Keep the warning so a wrong split is diagnosable.
@@ -268,7 +268,7 @@ void Tokenizer::load(const GGUF& g) {
     }
     eos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eos_token_id", -1);
     bos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.bos_token_id", -1);
-    if (gpt4o) bos_id = -1; // llama.cpp: inkling2 forces special_bos_id = NULL
+    if (gpt4o) bos_id = -1; // reference behaviour: inkling2 forces special_bos_id = null
     pad_id = (int32_t)g.get<int64_t>("tokenizer.ggml.padding_token_id", -1);
     if (auto* eog = g.find_kv("tokenizer.ggml.eog_token_ids");
         eog && eog->type == GGUF_ARRAY) {
@@ -330,7 +330,7 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
         bool matched = false;
 
         if (gpt4o) {
-            // GPT4O (llama.cpp, pre=inkling2):
+            // GPT4O (pre=inkling2):
             //   [^\r\n\p{L}\p{N}]?([^a-z]...)*([^A-Z]...)+(contraction)? |
             //   [^\r\n\p{L}\p{N}]?([^a-z]...)+([^A-Z]...)*(contraction)? |
             //   \p{N}{1,3} | " ?[^\s\p{L}\p{N}]+[\r\n/]*" | \s*[\r\n]+ |
@@ -379,7 +379,7 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
         }
 
         if (flint) {
-            // Recursive Flint pre-tokenizer ("flint" in llama.cpp):
+            // Recursive Flint pre-tokenizer ("flint" pre-type):
             //   \p{N}{1,3} | [CJK]+ | [^\r\n\p{L}\p{N}]?\p{Lu}*\p{Ll}+(contraction)? |
             //   [^\r\n\p{L}\p{N}]?\p{Lu}+\p{Ll}*(contraction)? |
             //   ' ?[^\s\p{L}\p{N}]+[\r\n]*' | \s*[\r\n]+ | \s+(?!\S) | \s+
@@ -580,7 +580,7 @@ std::vector<int32_t> Tokenizer::encode(const std::string& text, bool allow_speci
         for (auto& sp : spans) {
             const size_t sb = b + sp.first, se = b + sp.second;
             if (ignore_merges) {
-                // llama.cpp: if the whole pre-token (in GPT-2 byte-encoded form)
+                // reference behaviour: if the whole pre-token (in GPT-2 byte-encoded form)
                 // is a vocab entry, emit that id without running BPE.
                 std::string word;
                 word.reserve(se - sb);

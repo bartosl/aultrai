@@ -138,7 +138,7 @@ void Engine::run_token(int32_t token, bool need_logits) {
     vk.flush(dyn_);
     double t2 = now_ms();
     // Decode runs through the M=1 batched graph: bit-consistent with prefill,
-    // which teacher-forced parity proved to match llama (the seq MoE gemv
+    // which teacher-forced parity proved to match the reference (the seq MoE gemv
     // path drifted ~0.06 residual/layer and caused early-EOS truncation).
     const bool dec_batch = cmd_dec_ != VK_NULL_HANDLE && !getenv("AULTRAI_DECODE_SEQ");
     vk.submit(dec_batch ? (need_logits ? cmd_dec_ : cmd_dec_nohead_)
@@ -179,7 +179,7 @@ void Engine::ingest(int32_t token, bool need_logits) { run_token(token, need_log
 bool Engine::moe_batch_ok() const {
     if (!cfg.n_expert || layers_.empty()) return true;
     if (getenv("AULTRAI_MOE_NO_BATCH")) return false;
-    // Default ON (2026-10-31): teacher-forced llama parity proved the batched
+    // Default ON (2026-10-31): teacher-forced reference parity proved the batched
     // grouped MoE graph is the ACCURATE one; the per-token gemv path drifts
     // ~0.06/layer and truncated chat with an early EOS. AULTRAI_MOE_NO_BATCH=1
     // restores the old path for A/B.

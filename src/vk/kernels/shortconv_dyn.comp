@@ -1,11 +1,11 @@
 #version 450
-// Inkling-2 dynamic 4-tap causal short convolution (llama.cpp graph::convolve +
-// ggml_ssm_conv). One thread per channel, one workgroup covers 256 channels.
+// Inkling-2 dynamic 4-tap causal short convolution (reference graph::convolve +
+// ssm_conv). One thread per channel, one workgroup covers 256 channels.
 //
 //   hist = [x[t-(k-1) .. x[t-1]] from state] ++ x[t]
 //   y[t] = cur[t] + sum_{j=0..k-1} w[ch][j] * hist[j]      (j=0 oldest)
 //   if dyn: y[t] += sum_{lag=0..k-1} tap[token][head][lag] * hist[k-1-lag]
-//           (lag=0 is the current token, as llama.cpp's dynamic views)
+//           (lag=0 is the current token, as the reference dynamic views)
 //   out[t] = y[t] * scale
 //
 // State is [k-1][state_stride] time-major, oldest first; state_off already

@@ -1,5 +1,5 @@
 // VK microtests: clip_l2 (Inkling Q/K/R per-head L2 clip + optional scale).
-// llama.cpp order: y = x * scale, then y * min(1, t/||y||). The CPU reference
+// Reference order: y = x * scale, then y * min(1, t/||y||). The CPU reference
 // must use that same order; scale is indexed [head][dim]. Shapes mirror the
 // model: Q 24x128 (scale), K 8x128 (no scale), R 24x16 (scale); plus generic,
 // multi-token batch, zero/1e6 edges and an explicit scale-before-norm case.
@@ -69,7 +69,7 @@ static bool run_clip(H& h, const char* name, int n, int heads, bool use_scale,
     const double t = (double)threshold;
     for (int r = 0; r < rows; r++) {
         const int head = r % heads;
-        // Scale first: llama.cpp normalizes the scaled vector.
+        // Scale first: the reference normalizes the scaled vector.
         double ss = 0.0;
         for (int i = 0; i < n; i++) {
             const double s = use_scale ? (double)scale[(size_t)head * (size_t)n + (size_t)i] : 1.0;

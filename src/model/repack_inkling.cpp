@@ -31,7 +31,7 @@ void copy_float_any(const GGUFTensor& t, const uint8_t* src, float* dst) {
         }
         return;
     }
-    fail("Tensor %s: cannot convert type %s to F32", t.name.c_str(), ggml_type_name(t.type));
+    fail("Tensor %s: cannot convert type %s to F32", t.name.c_str(), gguf_type_name(t.type));
 }
 
 } // namespace
@@ -90,9 +90,9 @@ void Engine::repack_inkling() {
                  cfg.n_expert);
         const uint32_t cols = (uint32_t)t->ne[0], full = (uint32_t)t->ne[1];
         const uint32_t half = full / 2, experts = (uint32_t)t->ne[2];
-        const size_t be = ggml_type_block_elems(t->type), bb = ggml_type_block_bytes(t->type);
+        const size_t be = gguf_type_block_elems(t->type), bb = gguf_type_block_bytes(t->type);
         if (!be || !bb || (cols % be)) fail("Tensor %s: bad block type %s", name.c_str(),
-                                           ggml_type_name(t->type));
+                                           gguf_type_name(t->type));
         const uint64_t row_bytes = (uint64_t)(cols / be) * bb;
         const uint8_t* base = gguf.tensor_data(*t);
         const bool compact = (t->type == 18 || t->type == 21);
@@ -231,12 +231,12 @@ void Engine::repack_inkling() {
         const GGUFTensor* t = gguf.find("token_embd.weight");
         if (!t) fail("Missing tensor token_embd.weight");
         used.push_back("token_embd.weight");
-        const bool emb_raw = gguf.find("output.weight") && ggml_type_block_elems(t->type) &&
-                             ggml_type_block_bytes(t->type) &&
-                             (t->ne[0] % ggml_type_block_elems(t->type)) == 0;
+        const bool emb_raw = gguf.find("output.weight") && gguf_type_block_elems(t->type) &&
+                             gguf_type_block_bytes(t->type) &&
+                             (t->ne[0] % gguf_type_block_elems(t->type)) == 0;
         if (emb_raw) {
             const uint64_t rb =
-                (t->ne[0] / ggml_type_block_elems(t->type)) * ggml_type_block_bytes(t->type);
+                (t->ne[0] / gguf_type_block_elems(t->type)) * gguf_type_block_bytes(t->type);
             emb_q_ = qcur;
             emb_s_ = 0;
             emb_fmt_ = 2;

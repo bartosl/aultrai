@@ -26,7 +26,7 @@
 #   E-13  missing model file
 #
 # Deferred (need work outside this test scope / another item):
-#   E-5b  IQ4_NL without ggml-base.dll (waits for INK-005)
+#   E-5b  IQ4_NL without the native dequantizer (waits for INK-005)
 #   E-10/E-11 empty/long prompt (needs a full generation run)
 #   E-14/E-15 server without model / invalid JSON (server lifetime)
 #

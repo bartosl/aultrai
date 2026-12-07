@@ -997,9 +997,9 @@ void Engine::alloc_buffers() {
         // in its ORIGINAL quantized format (any type) when the lm_head is untied:
         // saves the whole int8 expansion (~1.2 GB for IQ2_S here).
         const GGUFTensor* temb = gguf.find("token_embd.weight");
-        const bool emb_raw = gguf.find("output.weight") && temb && ggml_type_block_elems(temb->type) &&
-                             ggml_type_block_bytes(temb->type) &&
-                             (temb->ne[0] % ggml_type_block_elems(temb->type)) == 0;
+        const bool emb_raw = gguf.find("output.weight") && temb && gguf_type_block_elems(temb->type) &&
+                             gguf_type_block_bytes(temb->type) &&
+                             (temb->ne[0] % gguf_type_block_elems(temb->type)) == 0;
         if (emb_raw) {
             // token_embd stays in the GGUF mmap (host row lookup), not the blob
         } else {

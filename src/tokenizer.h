@@ -93,7 +93,7 @@ public:
                                   // by contract, so no BOS is ever prepended here
     bool clean_spaces = false;    // GGUF clean_up_tokenization_spaces; decode() does no
                                   // clean-up, which is the clean_spaces=false behaviour
-    std::vector<int32_t> eog_ids_; // every token that ends generation (llama.cpp eog list)
+    std::vector<int32_t> eog_ids_; // every token that ends generation (reference eog list)
 
 private:
     std::vector<std::string> tok_;                       // id -> token string

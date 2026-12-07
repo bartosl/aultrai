@@ -2,7 +2,7 @@
 """INK-060 loop pass-1/2 stage comparator (INK-031 consumer).
 
 Compares the engine's env-gated dump (AULTRAI_INK_LOOP_DUMP) with the pinned
-llama.cpp loop reference. Stage names/layout follow the INK-060 schema:
+external loop reference. Stage names/layout follow the INK-060 schema:
 
   loop_p{1,2}_l{6,11,17}_msg_query.f32     [4][E] (query index fastest)
   loop_p{1,2}_l{6,11,17}_bank_out.f32      [E]

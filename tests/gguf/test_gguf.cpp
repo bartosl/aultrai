@@ -241,7 +241,7 @@ static void test_real_model(const char* path) {
         if (g.tensor_data(t) == nullptr) readable = false;
         if (i < 5) {
             std::printf("[real] tensor[%zu] %s type=%s nbytes=%llu offset=%llu\n", i,
-                        t.name.c_str(), ggml_type_name(t.type),
+                        t.name.c_str(), gguf_type_name(t.type),
                         (unsigned long long)t.nbytes, (unsigned long long)t.offset);
         }
     }

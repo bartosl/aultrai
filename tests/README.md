@@ -8,7 +8,7 @@ Bez neho sa architektonický refaktor nedá robiť bezpečne (každá fáza
 
 | krok | čo overuje | prečo |
 |---|---|---|
-| `selftest` | každý riadok váh proti llama.cpp dequantu | odhalí zlý repack / ABI / offset |
+| `selftest` | každý riadok váh proti referenčnému dequantu | odhalí zlý repack / ABI / offset |
 | `test-prefill` | batched prefill vs token-by-token = **rel 0.0** | odhalí duplicitu dvoch grafov (`TODO.md §5.1`) |
 | `golden` | prvých 8 tokenov pri `--temp 0` (uložené v `tests/golden/`) | odhalí tichú zmenu čísel (routing, škály) |
 | `perf` | decode t/s v tolerancii ±10 % voči `tests/perf.txt` | odhalí regresiu výkonu |

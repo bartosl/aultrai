@@ -9,7 +9,7 @@ namespace aul {
 //   {"kind":"request","prompt":<rendered ChatML>,"body":<raw request>}
 //   {"kind":"frame" ,"data":<SSE chunk or final response json>}
 // Purpose: the agent loop (OpenCode/AIUclient over Vercel AI SDK) is only as
-// good as our wire compatibility with llama.cpp's server; this lets us diff
+// good as our wire compatibility with the reference server; this lets us diff
 // frame-by-frame AND see the exact ChatML the model was fed. tools/v1_trace_diff.py
 // consumes the file and replays the same payload against a reference server.
 // Zero cost when the env is unset (single static bool check per call).

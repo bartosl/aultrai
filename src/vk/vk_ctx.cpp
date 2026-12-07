@@ -175,7 +175,7 @@ void VkCtx::init(bool enable_validation) {
     qci.pQueuePriorities = prios;
 
     {
-        // fp16 cooperative matrices are the prefill lever: llama.cpp uses them,
+        // fp16 cooperative matrices are the prefill lever: the reference uses them,
         // our GEMMs use int8 DP4A. Only enable when the driver reports both the
         // extension and a 16x16x16 f16->f32 config.
         if (use_coopmat && cmf.cooperativeMatrix) {

@@ -2,7 +2,7 @@
 // One row per measurable method of the CPU components: throughput (ops/s, MB/s),
 // latency (ns/op), work per op ("trips" = nodes visited / bytes touched) and
 // capacity (RSS). GPU-free by design: json/tools/utf8/quant/trace are the
-// llama.cpp-comparison hot spots OUTSIDE the GPU. Run via tests/run_micro.ps1
+// reference-comparison hot spots OUTSIDE the GPU. Run via tests/run_micro.ps1
 // which diffs against tests/micro/baseline.json.
 #define NOMINMAX
 #include <windows.h>

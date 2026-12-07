@@ -48,7 +48,7 @@ public:
         // second shard; mmap it and read the touched rows per token instead of
         // merging it into the main file.
         std::string ple_path;
-        // MTP (nextn) speculative decoding, llama.cpp style: the model's own MTP
+        // MTP (nextn) speculative decoding, reference style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
         // Greedy output is token-for-token identical to the non-MTP path (verified
         // 96 tokens at n=1 and n=2). On qwen4exp/780M it is a win when the PLE
@@ -98,7 +98,7 @@ public:
 
     void build_spec_graph();
     // One MTP speculative round: draft n tokens with the nextn block, verify them with
-    // a single batched trunk pass and accept with llama.cpp's sample-and-match, i.e. the
+    // a single batched trunk pass and accept with the reference sample-and-match, i.e. the
     // target's own sampler decides every row - so this is correct at any temperature.
     // Returns the number of tokens written to out[]; *next_tok is the pending token for
     // the following round (already sampled from the target, not yet fed to the trunk).
@@ -111,7 +111,7 @@ public:
     VkCommandBuffer cmd_verify_ = VK_NULL_HANDLE;
     // Sample next token from the logits produced by the last ingest().
     int32_t sample(float temp, int top_k, float top_p, uint64_t& rng);
-    // llama.cpp-style repetition penalty over `recent`, applied in place to one row of
+    // reference-style repetition penalty over `recent`, applied in place to one row of
     // logits (positive divided, negative multiplied). Shared by the plain and the
     // speculative sampler so the two paths can never disagree.
     static void apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent,
@@ -123,7 +123,7 @@ public:
         if (recent_.size() > 64) recent_.erase(recent_.begin());
     }
     float repeat_penalty_ = 1.0f;          // OFF by default: our windowed apply (recent_ 64)
-                                           // at llama's 1.1 destroys short answers (Mie...) —
+                                           // at 1.1 destroys short answers (Mie...) -
                                            // measured 2026-10-30; AULTRAI_REPEAT_PENALTY to tune
     std::vector<int32_t> recent_;          // last N sampled tokens
     int32_t argmax_last();
@@ -562,7 +562,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     bool mtp_on_ = false;       // active speculation: requested and block present
     int spec_n_draft_ = 1;      // draft tokens per round (Options::mtp_n, clamped)
     int spec_vm_ = 2;           // rows in the batched verify pass = spec_n_draft_ + 1
-    bool mtp_h_raw_ = true;     // feed the MTP block the raw final hidden state (HF/llama.cpp)
+    bool mtp_h_raw_ = true;     // feed the MTP block the raw final hidden state (HF/reference)
 
     struct ActOff {
         uint32_t X = 0, XB = 0, QKV = 0, ATTN = 0, RES = 0, GU = 0, UP = 0, LOGITS = 0;
@@ -603,7 +603,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint64_t head_q_ = 0, head_s_ = 0;    // output.weight if present, else token_embd
     uint8_t head_fmt_ = 0;                // 0 = Q8_0, 1 = native Q4_K (smaller lm_head)
     uint8_t emb_fmt_ = 0;                 // 0 = Q8_0, 1 = native Q4_K, 2 = raw quant (CPU dequant)
-    uint8_t emb_type_ = 0;               // GGML type of the raw token_embd
+    uint8_t emb_type_ = 0;               // GGUF type of the raw token_embd
     uint32_t emb_rowbytes_ = 0;          // bytes per embedding row (raw)
     uint32_t out_norm_ = 0;               // wf offset (floats)
     // qwen4exp final hyper-connection mixer (replaces output_norm)

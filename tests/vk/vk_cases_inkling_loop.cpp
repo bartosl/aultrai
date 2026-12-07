@@ -1,5 +1,5 @@
 // INK-025: Inkling loop-control gate vs a CPU reference written from
-// llama.cpp graph::control():
+// Reference graph::control():
 //   g = rms_norm(concat(cur, msg), eps)   // one norm over 2E, no weight
 //   d = down @ g                          // [rank]
 //   gain = tanh(gain_proj @ d), forget = tanh(forget_proj @ d)

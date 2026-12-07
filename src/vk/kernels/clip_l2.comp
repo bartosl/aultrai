@@ -4,8 +4,8 @@
 // One 64-lane workgroup per head vector (row). For each row:
 //   y[i] = scale[head][i] * x[i]
 //   out[i] = y[i] * min(1, threshold / ||y||)
-// i.e. the scale is applied BEFORE the norm, matching llama.cpp's
-// ggml_mul(cur, scale) -> ggml_l2_norm(). The factor is evaluated as
+// i.e. the scale is applied BEFORE the norm, matching the reference order:
+// scale multiply, then L2 norm. The factor is evaluated as
 // threshold / max(||y||, threshold) so zero and huge values stay finite.
 // scale_off == 0xFFFFFFFF disables the scale.
 //

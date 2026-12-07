@@ -1,5 +1,5 @@
 // INK-022: Inkling dynamic 4-tap short convolution (shortconv_dyn.comp) vs a
-// CPU reference written directly from llama.cpp graph::convolve()/ggml_ssm_conv:
+// CPU reference written directly from the reference graph::convolve()/ssm_conv:
 //   hist = [x[t-(k-1) ... x[t-1], x[t]]
 //   y[t] = cur[t] + sum_{j=0..k-1} w[ch][j]*hist[j]        (tap 0 = oldest)
 //   dyn:  y[t] += sum_{lag=0..k-1} tap[t][head][lag]*hist[k-1-lag] (lag 0 = current)

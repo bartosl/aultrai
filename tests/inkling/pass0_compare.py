@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""INK-030 pass-0 comparator: ours vs the INK-058 llama.cpp reference.
+"""INK-030 pass-0 comparator: ours vs the INK-058 external reference.
 
 Stages are defined explicitly so both sides cannot drift:
   x_l1/x_l2      final X after output mix + output_norm, layers 0..0 / 0..1

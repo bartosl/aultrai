@@ -626,7 +626,7 @@ void Engine::mtp_draft(int32_t tok_emb, int n_drafts, int32_t* out, int h_row) {
         int32_t t = (int32_t)((uint32_t*)dyn_.ptr)[11];
         out[k] = t;
         tok_emb = t;
-        // llama.cpp chains the *draft's own* hidden state into the next step: at step k+1
+        // the reference chains the *draft's own* hidden state into the next step: at step k+1
         // the MTP block sees (emb(drafted token), h of the previous MTP output). Without
         // this every step re-uses the trunk h and the draft degrades to the 1-token case.
         if (k + 1 < n_drafts) {
@@ -785,7 +785,7 @@ static int32_t argmax_row(const float* l, uint32_t n) {
 // accepted drafts); *next_tok is the target's own sample for the following position,
 // which the next round feeds back in.
 //
-// Following llama.cpp's draft-mtp: the drafts are greedy (the MTP argmax) and the
+// Following the reference draft-mtp: the drafts are greedy (the MTP argmax) and the
 // target decides every row with its OWN sampler (temperature/top-k/top-p/repeat
 // penalty). A draft is accepted only while it equals what the target sampled - which
 // is why this now works at any temperature, not only at temp 0.

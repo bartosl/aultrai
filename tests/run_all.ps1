@@ -23,7 +23,7 @@ if ($Full) {
     if (($st | Select-String 'FAIL' -Quiet) -or ($LASTEXITCODE -ne 0)) { $fail = 1; Write-Host "selftest FAILED" }
     else { Write-Host "selftest OK" }
 
-    Write-Host "== T3: llama parity (starts llama-server; kills aultrai first) =="
+    Write-Host "== T3: reference parity (starts the external server; kills aultrai first) =="
     taskkill /f /im aultrai.exe 2>$null | Out-Null
     taskkill /f /im aultrai_dbg.exe 2>$null | Out-Null
     python tools/t071_tail.py

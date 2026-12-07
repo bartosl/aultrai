@@ -60,7 +60,7 @@ void Engine::repack_weights() {
     };
 
     // Reorder Q8_0 rows of an already-stored tensor (used for qwen3next's ssm_ba,
-    // which llama.cpp stores interleaved per key head).
+    // which the reference stores interleaved per key head).
     auto permute_q8_rows = [&](uint64_t qoff, uint64_t soff, uint32_t cols, uint32_t rows,
                                const std::function<uint32_t(uint32_t)>& map) {
         const uint32_t blocks = cols / 32u;
@@ -473,11 +473,11 @@ void Engine::repack_weights() {
     }
     {
         const GGUFTensor* t = gguf.find("token_embd.weight");
-        const bool emb_raw = gguf.find("output.weight") && t && ggml_type_block_elems(t->type) &&
-                             ggml_type_block_bytes(t->type) &&
-                             (t->ne[0] % ggml_type_block_elems(t->type)) == 0;
+        const bool emb_raw = gguf.find("output.weight") && t && gguf_type_block_elems(t->type) &&
+                             gguf_type_block_bytes(t->type) &&
+                             (t->ne[0] % gguf_type_block_elems(t->type)) == 0;
         if (emb_raw) {
-            const uint64_t rb = (t->ne[0] / ggml_type_block_elems(t->type)) * ggml_type_block_bytes(t->type);
+            const uint64_t rb = (t->ne[0] / gguf_type_block_elems(t->type)) * gguf_type_block_bytes(t->type);
             // One row per token is all the CPU lookup needs: keep the table in
             // the GGUF mmap (system memory) instead of copying ~1 GB into VRAM.
             emb_q_ = 0;
@@ -488,7 +488,7 @@ void Engine::repack_weights() {
             emb_file_off_ = t->offset; // GGUF tensor offsets are absolute file offsets
             emb_host_ = nullptr; // mapped after the repack releases the GGUF
             logi("[mem] token_embd: host mmap %s (%.0f MB, CPU row dequant)",
-                 ggml_type_name(t->type), (double)t->ne[1] * rb / 1048576.0);
+                 gguf_type_name(t->type), (double)t->ne[1] * rb / 1048576.0);
         } else {
             append_q8("token_embd.weight", emb_q_, emb_s_, &emb_fmt_, true);
         }
@@ -496,10 +496,10 @@ void Engine::repack_weights() {
     if (const GGUFTensor* t = gguf.find("output.weight")) { // untied lm_head
         append_q8("output.weight", head_q_, head_s_, &head_fmt_, getenv("AULTRAI_HEAD_Q8") != nullptr);
         if (head_fmt_)
-            logi("[mem] untied lm_head: native %s (%.0f MB)", ggml_type_name(t->type),
+            logi("[mem] untied lm_head: native %s (%.0f MB)", gguf_type_name(t->type),
                  (double)t->ne[1] * (t->ne[0] / 256) * 144 / 1048576.0);
         else
-            logi("[mem] untied lm_head: Q8_0 expanded from %s", ggml_type_name(t->type));
+            logi("[mem] untied lm_head: Q8_0 expanded from %s", gguf_type_name(t->type));
     } else {
         head_q_ = emb_q_;
         head_s_ = emb_s_;

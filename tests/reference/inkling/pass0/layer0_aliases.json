@@ -3,8 +3,14 @@
   "kind": "inkling-layer0-aliases",
   "note": "Stages that are byte-identical by graph construction, not by capture aliasing. Any other byte-identical pair is a bug.",
   "expected_equal": [
-    ["l_inp-0", "bank-0"],
-    ["attn_out-0", "ffn_inp-0"]
+    [
+      "l_inp-0",
+      "bank-0"
+    ],
+    [
+      "attn_out-0",
+      "ffn_inp-0"
+    ]
   ],
   "rationale": {
     "l_inp-0/bank-0": "bank 0 is the pre-attention layer input (inpSA) pushed into the depth-mix bank",

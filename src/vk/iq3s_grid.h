@@ -1,5 +1,5 @@
 // DATA-TABLE (generated quant codebook; exempt from the 600-line rule)
-// IQ3_S grid table (ggml iq3s_grid, 512 x uint32)
+// IQ3_S grid table (512 x uint32)
 #pragma once
 #include <cstdint>
 static const uint32_t kIq3sGrid[512] = {

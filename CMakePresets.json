@@ -19,8 +19,7 @@
       "cacheVariables": {
         "AULTRAI_ENABLE_VULKAN": "ON",
         "AULTRAI_BUILD_TESTS": "ON",
-        "AULTRAI_HTTP_BACKEND": "winhttp",
-        "AULTRAI_BENCH_LLAMA": "ON"
+        "AULTRAI_HTTP_BACKEND": "winhttp"
       }
     },
     {
@@ -33,8 +32,7 @@
         "CMAKE_CXX_COMPILER": "g++",
         "AULTRAI_ENABLE_VULKAN": "ON",
         "AULTRAI_BUILD_TESTS": "ON",
-        "AULTRAI_HTTP_BACKEND": "curl",
-        "AULTRAI_BENCH_LLAMA": "OFF"
+        "AULTRAI_HTTP_BACKEND": "curl"
       }
     },
     {
@@ -47,8 +45,7 @@
         "CMAKE_CXX_COMPILER": "clang++",
         "AULTRAI_ENABLE_VULKAN": "ON",
         "AULTRAI_BUILD_TESTS": "ON",
-        "AULTRAI_HTTP_BACKEND": "curl",
-        "AULTRAI_BENCH_LLAMA": "OFF"
+        "AULTRAI_HTTP_BACKEND": "curl"
       }
     },
     {
@@ -61,8 +58,7 @@
         "CMAKE_CXX_COMPILER": "g++",
         "AULTRAI_ENABLE_VULKAN": "ON",
         "AULTRAI_BUILD_TESTS": "ON",
-        "AULTRAI_HTTP_BACKEND": "curl",
-        "AULTRAI_BENCH_LLAMA": "OFF"
+        "AULTRAI_HTTP_BACKEND": "curl"
       }
     }
   ],

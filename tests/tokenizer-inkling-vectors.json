@@ -6,7 +6,7 @@
   "add_bos": false,
   "ignore_merges": true,
   "clean_spaces": false,
-  "note": "Expected ids come from tests/reference/inkling fixtures (llama.cpp) or from gguf_fixtures.py, the independent reconstruction of the pinned inkling2/GPT4O tokenizer. Never edit ids by hand.",
+  "note": "Expected ids come from tests/reference/inkling fixtures or from gguf_fixtures.py, the independent reconstruction of the inkling2/GPT4O tokenizer. Never edit ids by hand.",
   "vectors": [
     {
       "id": "ascii-capital",
@@ -19,11 +19,11 @@
         151194,
         149884
       ],
-      "source": "llama.cpp fixture P1"
+      "source": "reference fixture P1"
     },
     {
       "id": "slovak-precomposed",
-      "text": "Pr\u00edli\u0161 \u017elt\u00fd k\u00f4\u0148 \u00fap\u011bl \u010f\u00e1belsk\u00e9 \u00f3dy.",
+      "text": "Príliš žltý kôň úpěl ďábelské ódy.",
       "purpose": "Slovak diacritics (precomposed)",
       "ids": [
         1925,
@@ -47,11 +47,11 @@
         1971,
         13
       ],
-      "source": "llama.cpp fixture P3"
+      "source": "reference fixture P3"
     },
     {
       "id": "emoji-family",
-      "text": "family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66 emoji",
+      "text": "family 👨‍👩‍👧‍👦 emoji",
       "purpose": "emoji ZWJ sequence",
       "ids": [
         58276,
@@ -66,7 +66,7 @@
         220,
         40688
       ],
-      "source": "llama.cpp fixture P20"
+      "source": "reference fixture P20"
     },
     {
       "id": "code-indent",
@@ -93,7 +93,7 @@
         149862,
         150583
       ],
-      "source": "llama.cpp fixture P2"
+      "source": "reference fixture P2"
     },
     {
       "id": "spaces-only",
@@ -102,7 +102,7 @@
       "ids": [
         149860
       ],
-      "source": "llama.cpp fixture P17"
+      "source": "reference fixture P17"
     },
     {
       "id": "numbers-1-5",
@@ -121,7 +121,7 @@
         70904,
         68358
       ],
-      "source": "llama.cpp fixture P15"
+      "source": "reference fixture P15"
     },
     {
       "id": "newlines-only",
@@ -130,7 +130,7 @@
       "ids": [
         68019
       ],
-      "source": "llama.cpp fixture P16"
+      "source": "reference fixture P16"
     },
     {
       "id": "contractions",
@@ -151,7 +151,7 @@
         149921,
         30
       ],
-      "source": "llama.cpp fixture P6"
+      "source": "reference fixture P6"
     },
     {
       "id": "ascii-hello",
@@ -163,11 +163,11 @@
         150770,
         0
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "slovak-decomposed",
-      "text": "Pri\u0301lis\u030c",
+      "text": "Príliš",
       "purpose": "Slovak diacritics as base letter + combining mark",
       "ids": [
         3201,
@@ -175,16 +175,16 @@
         33880,
         137936
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "emoji-single",
-      "text": "\ud83d\ude42",
+      "text": "🙂",
       "purpose": "single emoji (multi-byte UTF-8)",
       "ids": [
         104523
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "spaces-inline",
@@ -195,7 +195,7 @@
         149859,
         149963
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "long-merge",
@@ -205,7 +205,7 @@
         74841,
         68665
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "ignore-merges-ascii",
@@ -214,16 +214,16 @@
       "ids": [
         49919
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "ignore-merges-diacritic",
-      "text": "Geb\u00e4ude",
+      "text": "Gebäude",
       "purpose": "whole-word vocab hit with a diacritic",
       "ids": [
         102057
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "ignore-merges-repeated",
@@ -232,7 +232,7 @@
       "ids": [
         37812
       ],
-      "source": "gguf-metadata (pinned llama.cpp inkling2/GPT4O algorithm)"
+      "source": "gguf-metadata (inkling2/GPT4O algorithm)"
     },
     {
       "id": "special-message",
@@ -270,22 +270,22 @@
     },
     {
       "id": "punct-combining-mark",
-      "text": "!\u0301",
+      "text": "!́",
       "purpose": "punctuation followed by a combining mark (INK-010 architect follow-up)",
       "ids": [
         0,
         69195
       ],
-      "source": "llama.cpp /tokenize (pinned 017c3a7, 2026-12-04)"
+      "source": "reference /tokenize (pinned 017c3a7, 2026-12-04)"
     },
     {
       "id": "standalone-combining-mark",
-      "text": "\u0301",
+      "text": "́",
       "purpose": "standalone combining mark with no base character",
       "ids": [
         69195
       ],
-      "source": "llama.cpp /tokenize (pinned 017c3a7, 2026-12-04)"
+      "source": "reference /tokenize (pinned 017c3a7, 2026-12-04)"
     }
   ]
 }

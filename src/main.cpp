@@ -477,7 +477,7 @@ int real_main(int argc, char** argv) {
                 printf("weight bytes: %s\n", cli::fmt_bytes(total).c_str());
             } else if (cmd == "dump") {
                 for (auto& t : g.tensors) {
-                    printf("%-40s type=%-6s nbytes=%-12s dims=[", t.name.c_str(), ggml_type_name(t.type),
+                    printf("%-40s type=%-6s nbytes=%-12s dims=[", t.name.c_str(), gguf_type_name(t.type),
                            cli::fmt_bytes(t.nbytes).c_str());
                     for (size_t k = 0; k < t.ne.size(); k++)
                         printf("%s%llu", k ? "," : "", (unsigned long long)t.ne[k]);

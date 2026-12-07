@@ -28,7 +28,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     narrow_gemm_ = (mrows == 2);
     logi("[dbg] build_prefill_graph with_head=%d mrows=%d M=%d", (int)with_head, mrows, M);
     // Debug bisection gates (timing only - the output is garbage while set). The
-    // prefill gap vs llama.cpp needs a cost split by subsystem before anyone
+    // prefill gap vs the external reference needs a cost split by subsystem before anyone
     // touches a kernel. Pairs with the existing AULTRAI_SKIP_MOE.
     const bool skip_ssm = getenv("AULTRAI_SKIP_SSM") != nullptr;
     const bool skip_attn = getenv("AULTRAI_SKIP_ATTN") != nullptr;
@@ -1120,7 +1120,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             dbg_copy(act_off_.HC, 128, 8192); // full HC after layer 0 (PLE input)
             dbg_copy(act_off_.X, 128 + 3 * 8192 + 2048, 2048); // MoE block output
         }
-        if (caps_.qwen4 && act_off_.TRACE) { // per-layer HC mean: matches llama's layer input
+        if (caps_.qwen4 && act_off_.TRACE) { // per-layer HC mean: matches the reference layer input
             PC pc{};
             pc.u[0] = act_off_.HC;
             pc.u[1] = act_off_.TRACE + (uint32_t)i * (uint32_t)E;
@@ -1140,7 +1140,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     prof_l0 = profile_;
 
     if (with_head && !getenv("AULTRAI_SKIP_HEAD")) { // timing gate: logits stay stale,
-        // decode budget per part (docs/PERF_VS_LLAMA.md); output is garbage by design.
+        // decode budget per part (docs/PERFORMANCE.md); output is garbage by design.
         if (caps_.qwen4) {
             hc_head_step();
             PC c{};
