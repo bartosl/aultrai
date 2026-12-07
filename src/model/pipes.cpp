@@ -250,6 +250,8 @@ void Engine::create_pipelines() {
         p_moe_iq2s_cmz_ = vk.make_pipeline_optional("moe_gemm_iq2s_cmz", 32);
         // IQ3_XXS compact expert down on the f16 coopmat path (fmt 20).
         p_moe_iq3xxs_cmz_ = vk.make_pipeline_optional("moe_gemm_iq3xxs_cmz", 32);
+        // IQ3_S compact expert down on the same f16 coopmat path (fmt 22).
+        p_moe_iq3s_cmz_ = vk.make_pipeline_optional("moe_gemm_iq3s_cmz", 32);
         // skew-split (z-dim chunks of 16 entries): default ON since 2026-10-31 —
         // measured with Q4_K down routed through it: pp512 3150 ms -> 2350 ms
         // (160 -> 215 t/s, Distill). Whole-expert workgroups serialized hot

@@ -1,0 +1,238 @@
+#version 450
+// Expert-grouped cooperative-matrix MoE DOWN for compact IQ3_S weights
+// (fmt 22: 96 B of 8x12 B records per 256-value block + 4 side u32 in wsc_).
+//
+// Clone of moe_gemm_iq3xxs_cmz (experiment 1a) with only the weight-dequant
+// block changed: the IQ3_S q record keeps [qs0 4 idx][qs1 4 idx][signs 4] per
+// 32 values, but the index is 9 bits (qh supplies bit 8), the code grid is 512
+// unsigned bytes, and the side data is 4 u32 per (row, block) =
+// [0..1] qh bytes, [2] eight 4-bit codes, [3] f16 d. Value scale = d*(1+2*code).
+//
+// Same shape/plumbing as the fmt20 kernel: one workgroup = 4 subgroups = 16
+// routed entries x 64 output rows, K split into 128-value tiles. The compact
+// records are dequantized straight into the FP16 shared B tile and the MMA
+// runs f16 x f16 -> f32 cooperative matrices.
+//
+// The f16 weight/activation rounding is NOT bit-identical to the int8 dp4a
+// path, so this kernel is gated off for M<64 on the host (decode and MTP
+// verify stay on int8). Host gate: coopmat + AULTRAI_MOE_CM_IQ3S.
+//
+// Negative result 2026-12-07: on the IQ3_XXS file this costs 17.7 ms/layer vs
+// 7.1 ms/layer for the grouped int8 g22 down, so it is opt-in only - see
+// PREFILL-FMT22-RESULTS.md. Kept for the fmt22 decode reference / future work.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+// 512-entry IQ3_S code grid; one u32 = 4 unsigned bytes.
+layout(std430, binding = 27) readonly buffer GRID { uint grid[]; };
+// Compact IQ3 side data (qh bytes, scale codes, f16 d per row/block).
+layout(std430, binding = 29) readonly buffer WSC { uint wsc[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 offset of expert 0
+    uint map_off;  // u32 offset of the sorted expert map (see moe_sort_b)
+    uint cols;     // K (512 here)
+    uint out_off;  // act offset of the per-entry partials
+    uint rows;     // output rows (n_embd)
+    uint flags;    // bit1 per-entry activation row, bit3 fold routing weight
+    uint nslot;
+    uint stride;   // uvec4 per expert
+    uint sc_off;   // u32 offset into wsc_ (side data)
+} pc;
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+uint comp(uvec4 a, uvec4 b, uint i) {
+    if (i < 4u) return (i == 0u) ? a.x : ((i == 1u) ? a.y : ((i == 2u) ? a.z : a.w));
+    uint j = i - 4u;
+    return (j == 0u) ? b.x : ((j == 1u) ? b.y : ((j == 2u) ? b.z : b.w));
+}
+
+#define NK 16u  // routed entries per workgroup
+#define BN 64u  // output rows per workgroup
+#define BK 128u // K per tile (half a 256-value IQ3_S block)
+#define KP 136u // padded shared stride
+
+shared float16_t sA[NK * KP];
+shared float16_t sB[BN * KP];
+shared float stage[4u * 256u];
+
+// ---- activations (entry-major Q8 rows), same as the q4k cmz kernel ----
+void stage_a(uint kb, uint j0base, uint jn, uint st, uint listb) {
+    uint tid = gl_LocalInvocationID.x;
+    for (uint i = tid; i < NK * BK; i += 256u) {
+        uint r = i / BK;
+        uint k = i - r * BK;
+        if (r < jn) {
+            uint entry = dyn[listb + st + j0base + r];
+            uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+            uint idx = aqo * pc.cols + kb + k;
+            uvec4 av = aq[idx >> 4u];
+            uint w = av[(idx >> 2u) & 3u];
+            int qq = int((w >> ((idx & 3u) * 8u)) & 0xFFu);
+            qq = (qq << 24) >> 24;
+            sA[r * KP + k] = float16_t(float(asc[idx >> 5u]) * float(qq));
+        } else {
+            sA[r * KP + k] = float16_t(0.0);
+        }
+    }
+}
+
+// Write 4 dequantized IQ3_S values (one u32 grid row) into the FP16 B tile.
+// The 512-entry grid is unsigned 0..255 (the fmt20 kernel sign-extends).
+void put_grid4u(uint dst, uint g, uint sgb, float scale) {
+    for (uint j = 0u; j < 4u; j++) {
+        int sv = int((g >> (8u * j)) & 0xFFu);
+        if ((sgb & (1u << j)) != 0u) sv = -sv;
+        sB[dst + j] = float16_t(float(sv) * scale);
+    }
+}
+
+coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> mma16(
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc) {
+    uint sg = gl_SubgroupID;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    for (uint kk = 0u; kk < BK; kk += 16u) {
+        coopMatLoad(am, sA, kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(bm, sB, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+        acc = coopMatMulAdd(am, bm, acc);
+    }
+    return acc;
+}
+
+void flush(coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm,
+           uint j0base, uint jn, uint st, uint listb) {
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row0 = gl_WorkGroupID.y * BN;
+    coopMatStore(cm, stage, sg * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for (uint i = lane; i < 256u; i += 64u) {
+        uint r = i / 16u;
+        uint c = i - r * 16u;
+        if (r < jn) {
+            uint entry = dyn[listb + st + j0base + r];
+            float rw = ((pc.flags & 8u) != 0u) ? uintBitsToFloat(dyn[16u + 2u * entry + 1u]) : 1.0;
+            act[pc.out_off + entry * pc.rows + row0 + sg * 16u + c] = stage[sg * 256u + i] * rw;
+        }
+    }
+    barrier();
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint row0 = gl_WorkGroupID.y * BN;
+
+    uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact touched-expert list + tile worklist
+    if (gl_WorkGroupID.x >= dyn[co_ + 512u]) return;
+    uint desc = dyn[co_ + 513u + gl_WorkGroupID.x];
+    uint e = desc & 0xFFFFu;
+    const uint j0 = (desc >> 16u) * NK;
+    uint st = dyn[pc.map_off + 1u + e];
+    uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+    const uint nblk = pc.cols / 256u;
+
+    {
+        uint jn = min(NK, cnt - j0);
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm;
+        cm = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+        for (uint kb = 0u; kb < pc.cols; kb += BK) {
+            // Weights: 64 rows x 128 IQ3_S values = 64 rows x 4 records.
+            // One thread dequantizes one 32-value record of one row.
+            {
+                uint r = tid / 4u;
+                uint rec_local = tid % 4u;
+                uint row = row0 + r;
+                if (row < pc.rows) {
+                    uint blk = kb / 256u;
+                    uint g = (kb % 256u) / 32u + rec_local; // 0..7
+                    uint row_off = pc.wq_off + e * pc.stride + row * nblk * 6u + blk * 6u;
+                    uint w32 = 3u * g;
+                    uvec4 a0 = wq_load(row_off + (w32 >> 2u));
+                    // The last group's 3 words end exactly at the record end.
+                    uvec4 a1 = (w32 < 21u) ? wq_load(row_off + (w32 >> 2u) + 1u) : uvec4(0u);
+                    uint i0 = w32 & 3u;
+                    uint qs0 = comp(a0, a1, i0);
+                    uint qs1 = comp(a0, a1, i0 + 1u);
+                    uint sg = comp(a0, a1, i0 + 2u);
+
+                    uint srow = pc.sc_off + (e * pc.rows + row) * nblk * 4u;
+                    uint qh = ((g < 4u) ? wsc[srow + blk * 4u]
+                                        : wsc[srow + blk * 4u + 1u]) >> (8u * (g & 3u));
+                    uint sw = wsc[srow + blk * 4u + 2u];
+                    float d = unpackHalf2x16(wsc[srow + blk * 4u + 3u] & 0xFFFFu).x;
+                    float db = d * (1.0 + 2.0 * float((sw >> (4u * g)) & 0xFu));
+
+                    uint base = r * KP + rec_local * 32u;
+                    for (uint p = 0u; p < 4u; p++) {
+                        uint qsb = (p < 2u) ? qs0 : qs1;
+                        uint shq = (p & 1u) * 16u;
+                        uint q0 = (qsb >> shq) & 0xFFu;
+                        uint q1 = (qsb >> (shq + 8u)) & 0xFFu;
+                        uint i0g = q0 | (((qh >> (2u * p)) & 1u) << 8u);
+                        uint i1g = q1 | (((qh >> (2u * p + 1u)) & 1u) << 8u);
+                        uint sgb = (sg >> (8u * p)) & 0xFFu;
+                        put_grid4u(base + p * 8u, grid[i0g], sgb, db);
+                        put_grid4u(base + p * 8u + 4u, grid[i1g], sgb >> 4u, db);
+                    }
+                }
+            }
+            stage_a(kb, j0, jn, st, listb);
+            barrier();
+            cm = mma16(cm);
+            barrier();
+        }
+
+        flush(cm, j0, jn, st, listb);
+    }
+}

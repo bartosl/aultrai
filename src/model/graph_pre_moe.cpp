@@ -298,6 +298,20 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                       L.fmt_de == 20 && nfe == 512u &&
                                       (E % 64u) == 0u && M >= 64 &&
                                       p_moe_iq3xxs_cmz_ != VK_NULL_HANDLE;
+            // Compact IQ3_S (fmt 22) down on the same f16 coopmat shape. The
+            // baseline is the already-grouped wide-row g22 kernel, so this is
+            // an experiment first: opt-in until the per-layer bucket A/B proves
+            // a win. M>=64 keeps M=1 decode, the M=2..5 MTP verify pass and
+            // cmd_pre_small_ (M=32) on int8.
+            // Measured 2026-12-07 (IQ3_XXS file, pp512): 17.7 ms/layer vs
+            // 7.1 ms for g22 down, pp512 -11 % -> stays OFF by default
+            // (see PREFILL-FMT22-RESULTS.md).
+            const bool cm_iq3s_dn = coopmat_ && p_moe_iq3s_cmz_ != VK_NULL_HANDLE &&
+                                    !getenv("AULTRAI_NO_MOE_CM") &&
+                                    !getenv("AULTRAI_MOE_CM_NO_DN") &&
+                                    getenv("AULTRAI_MOE_CM_IQ3S") != nullptr && // phase 1
+                                    L.fmt_de == 22 && nfe == 512u && (E % 64u) == 0u &&
+                                    M >= 64;
             const bool m8_dn = p_moe_q6k_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 4 &&
                                getenv("AULTRAI_MOE_DN_M8") != nullptr;
                                // Back to opt-in 2026-11-02 evening: the micro
@@ -485,6 +499,41 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                              ((size_t)M * cfg.n_expert_used + 15u) / 16u);
                 dispatch2(p_moe_iq3xxs_cmz_, tc, ((uint32_t)E + 63u) / 64u, m,
                           "pre moe iq3xxs cm down");
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                         "pre moe dn sum");
+            } else if (cm_iq3s_dn) {
+                // Compact IQ3_S down: dequant the 96 B records once into the
+                // FP16 shared tile and run the f16 coopmat MAC. fmt22 gate/up
+                // produces a sort map for 28/30 layers; layers 13/34 use fmt20
+                // gate/up and have no map yet, so build it here (like wide22_dn).
+                if (!map_ready) {
+                    PC pc{};
+                    pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    pc.u[1] = (uint32_t)cfg.n_expert;
+                    pc.u[2] = (uint32_t)cfg.n_expert_used;
+                    pc.u[3] = (uint32_t)M;
+                    dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
+                }
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[2] = nfe; // K = 512
+                m.u[3] = act_off_.MOE_DNP;
+                m.u[4] = (uint32_t)E;
+                m.u[5] = 2u | 8u; // bit1 per-entry activation row, bit3 fold rw
+                m.u[6] = (uint32_t)cfg.n_expert_used;
+                m.u[7] = (uint32_t)L.de_stride;
+                m.u[8] = (uint32_t)(L.de_s / 4u); // compact side data, u32 units
+                const uint32_t tc = (uint32_t)std::min<size_t>(
+                    512, (size_t)cfg.n_expert +
+                             ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                dispatch2(p_moe_iq3s_cmz_, tc, ((uint32_t)E + 63u) / 64u, m,
+                          "pre moe iq3s cm down");
                 PC pc{};
                 pc.u[0] = act_off_.MOE_DNP;
                 pc.u[1] = act_off_.X;
