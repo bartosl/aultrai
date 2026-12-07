@@ -150,10 +150,10 @@ void main() {
     const uint oc0 = (tid & 3u) * 8u;     // 8 contiguous output columns
 
     // 7 tree levels per output group, two vec4 groups (8 outputs).
-    vec4 a0 = vec4(0.0), a1 = vec4(0.0), a2 = vec4(0.0), a3 = vec4(0.0);
-    vec4 a4 = vec4(0.0), a5 = vec4(0.0), a6 = vec4(0.0);
-    vec4 b0 = vec4(0.0), b1 = vec4(0.0), b2 = vec4(0.0), b3 = vec4(0.0);
-    vec4 b4 = vec4(0.0), b5 = vec4(0.0), b6 = vec4(0.0);
+    precise vec4 a0 = vec4(0.0), a1 = vec4(0.0), a2 = vec4(0.0), a3 = vec4(0.0);
+    precise vec4 a4 = vec4(0.0), a5 = vec4(0.0), a6 = vec4(0.0);
+    precise vec4 b0 = vec4(0.0), b1 = vec4(0.0), b2 = vec4(0.0), b3 = vec4(0.0);
+    precise vec4 b4 = vec4(0.0), b5 = vec4(0.0), b6 = vec4(0.0);
 
     // l = tree leaf position; group = chunk*64 + bitrev(l), chunks in ascending
     // order so each lane partial matches gemm_iq4xs's ACC sequence.
@@ -234,14 +234,14 @@ void main() {
                                   sWS[oc0 + 3u]);
             const vec4 wa1 = vec4(sWS[oc0 + 4u], sWS[oc0 + 5u], sWS[oc0 + 6u],
                                   sWS[oc0 + 7u]);
-            precise vec4 xA =
+            vec4 xA =
                 (vec4(float(sC[base + 0u]), float(sC[base + 1u]), float(sC[base + 2u]),
                       float(sC[base + 3u])) * wa0) * sa;
-            precise vec4 xB =
+            vec4 xB =
                 (vec4(float(sC[base + 4u]), float(sC[base + 5u]), float(sC[base + 6u]),
                       float(sC[base + 7u])) * wa1) * sa;
-            precise vec4 pA2 = pA + xA;
-            precise vec4 pB2 = pB + xB;
+            vec4 pA2 = pA + xA;
+            vec4 pB2 = pB + xB;
             pA = pA2;
             pB = pB2;
             barrier();

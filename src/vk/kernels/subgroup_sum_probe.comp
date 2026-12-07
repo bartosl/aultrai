@@ -1,0 +1,16 @@
+#version 450
+// Wave-reduction probe: reads one float per lane from act[0..63], reduces it
+// with subgroupAdd, and writes the result to act[128]. Used by the VK case to
+// map this driver's actual reduction association (see PREFILL-TILED-GEMM-RESULTS).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+void main() {
+    const uint lane = gl_SubgroupInvocationID;
+    const float v = act[lane];
+    const float s = subgroupAdd(v);
+    if (lane == 0u) act[128u] = s;
+}

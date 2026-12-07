@@ -142,7 +142,7 @@ That is not enough for the gate:
 - The last-token top1 is still **561/198**, rel 1.36e-1 (OFF 1.22e-1) with the
   in-order tree build.
 
-A streaming binary-carry reduction then reproduced the wave tree explicitly
+A streaming binary-carry reduction then reproduced a wave tree explicitly
 (7 levels, fed in bit-reversed leaf order, and separately in-order; group loop
 `l` outer / 2048-chunk inner to match `P_l`). Against the shipping kernel at
 2048x2048:
@@ -152,11 +152,21 @@ A streaming binary-carry reduction then reproduced the wave tree explicitly
 | bit-reversed | 376 059 | 1.59e-7 |
 | in-order | 318 057 | 1.59e-7 |
 
-Neither is bit-identical, so the driver's `subgroupAdd` association is not one
-of the two simple balanced trees (or the per-lane partial order differs); this
-needs a dedicated wave-reduction probe to map. The exact product order +
-compensation reduced the residual by ~2x but the residual is **the tree
-association**, which is amplified over 41 layers.
+`subgroup_sum_probe.comp` then mapped the driver's real `subgroupAdd`
+association: it reduces deterministic random 64-lane vectors and compares
+bit-for-bit against CPU trees. **In-order pairwise matched 24/24; bit-reversed
+9/24; sequential 8/24.** So the tree is the in-order pairwise one, and the cm8
+kernel already feeds it that way. The remaining 318 057/524 288 differences are
+therefore **1-ulp term-level rounding** (max|d| 1.2e-4, rel 1.6e-7), not the
+association: removing `precise` from the term (to let the driver contract the
+scale product exactly as the reference source allows) did not change a single
+output.
+
+The tree is a **driver implementation detail** (RADV/ACO on gfx1103): relying on
+it would be brittle and is not portable to Strix Halo or another driver, so the
+path must stay opt-in and OFF by default regardless of this result. The
+compensation + exact product order did reduce the per-GEMM error ~2x and the
+`--layers 2` difference from 2.67e-2 to 2.13e-2, but not to zero.
 
 Conclusion: the exact tiled GEMM is numerically faithful to ~1e-7 per GEMM, but
 the top1 gate on this prompt is decided by the wave-reduction association. The
@@ -177,8 +187,9 @@ $PLE = "llm\ple-ngram.gguf_file"
 $env:AULTRAI_TILED_GEMM="1"      # cm8 exact arm
 ```
 
-Matched OFF vs exact cm8 session (3 runs each, median of the last two; peak
-working set 35.9–36.0 GB in every cell):
+Matched OFF vs exact cm8 session (pre-tree build, BM=64×BN=64 compensated;
+3 runs each, median of the last two; peak working set 35.9–36.0 GB in every
+cell). The final BM=64×BN=32 tree build is not timed yet — see 4b:
 
 | pp | ctx | OFF runs (t/s) | OFF median | cm8 runs (t/s) | cm8 median | delta |
 |---:|---:|---|---:|---|---:|---:|
@@ -211,10 +222,29 @@ tile shape and a separate measurement.
 
 ---
 
+## 4b. pp2048 / pp4096 — deferred
+
+The user stopped all timing runs to use the PC, so **pp2048 and pp4096 are not
+measured** with the final tree build. The queued pass (same binary, GPU lock,
+x2–3 runs) is: `--bench-prefill --pp 2048 --runs 2 --ctx 4096` and
+`--pp 4096 --runs 2 --ctx 4096`, OFF vs `AULTRAI_TILED_GEMM=1`.
+
+The only run made on the final tree build is the short correctness check:
+
+| test (final tree build, cm8 ON) | result |
+|---|---|
+| `--test-prefill` 93-token prompt, last token | top1 **561/198**, rel 1.36e-1 |
+| same, after probe token | top1 3841/3841, rel 9.62e-2 |
+| decode path | unchanged (M=1 does not use the tiled kernel); ids byte-identical |
+
+So the gate still fails on the near-tie, as recorded above.
+
 ## 5. What remains
 
-- pp2048/pp4096 were aborted in favour of the exact-order work and are **not
-  measured** with the final tree build.
+- pp2048/pp4096 are **deferred** to the user's final timing pass (see 4b).
+- The pp512/pp1024 table in section 3 was measured on the pre-tree build
+  (BM=64×BN=64 compensated). The final BM=64×BN=32 tree build is slower in the
+  VK prod shape (0.33–0.47 vs 0.38–0.50 TMAC/s); its pp ladder is unmeasured.
 - The top1 gate needs the exact wave-reduction association. The exact product
   order + compensated sum is in place (rel 1.6e-7 vs the shipping kernel), but
   the pairwise tree shape is still unidentified. Next concrete step: a tiny

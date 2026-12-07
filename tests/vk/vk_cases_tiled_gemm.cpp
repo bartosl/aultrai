@@ -243,6 +243,52 @@ static bool c_cm8_prod_out(H& h) {
                      32, 1e-4, 2e-4);
 }
 
+// ---- wave-reduction probe ---------------------------------------------------
+// Maps this driver's subgroupAdd(64) association by reducing deterministic
+// random vectors and comparing against candidate CPU trees bit-for-bit. This is
+// informational: the association is a driver implementation detail.
+static uint32_t bitrev6_t(uint32_t x) {
+    return ((x & 1u) << 5u) | ((x & 2u) << 3u) | ((x & 4u) << 1u) | ((x & 8u) >> 1u) |
+           ((x & 16u) >> 3u) | ((x & 32u) >> 5u);
+}
+static float red_pairwise(std::vector<float> a) {
+    for (int n = 64; n > 1; n >>= 1)
+        for (int i = 0; i < n; i += 2) a[(size_t)(i >> 1)] = a[(size_t)i] + a[(size_t)i + 1];
+    return a[0];
+}
+static float red_seq(const std::vector<float>& v) {
+    float s = 0.0f;
+    for (float x : v) s += x;
+    return s;
+}
+static bool c_subgroup_probe(H& h) {
+    VkPipeline p = h.pipe("subgroup_sum_probe");
+    const int N = 24;
+    int m_inorder = 0, m_bitrev = 0, m_seq = 0;
+    for (int it = 0; it < N; it++) {
+        std::vector<float> v(64);
+        for (auto& x : v) {
+            const int e = (int)(h.rnd() % 41u) - 20;   // 2^-20 .. 2^20
+            x = h.rndf() * ldexpf(1.0f, e);
+        }
+        h.set_act(0, v.data(), 64);
+        PC pc{};
+        h.dispatch(p, 1, 1, 1, pc);
+        const float got = h.get_act(128, 1)[0];
+        if (got == red_pairwise(v)) m_inorder++;
+        std::vector<float> w(64);
+        for (int t = 0; t < 64; t++) w[(size_t)t] = v[bitrev6_t((uint32_t)t)];
+        if (got == red_pairwise(w)) m_bitrev++;
+        if (got == red_seq(v)) m_seq++;
+    }
+    printf("{\"m\":\"vk.subgroup_probe\",\"n\":%d,\"inorder\":%d,\"bitrev\":%d,\"seq\":%d}\n",
+           N, m_inorder, m_bitrev, m_seq);
+    fflush(stdout);
+    h.report("subgroup_probe", true, 1.0, 0);
+    return true;
+}
+
+VK_REGISTER_CASE("subgroup_probe", c_subgroup_probe);
 VK_REGISTER_CASE("gemm_iq4xs_tiled", c_tiled_f16);
 VK_REGISTER_CASE("gemm_iq4xs_tiled_s8", c_tiled_s8);
 VK_REGISTER_CASE("gemm_iq4xs_tiled_cm8", c_tiled_cm8);
