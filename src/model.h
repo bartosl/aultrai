@@ -3,6 +3,7 @@
 #include "common.h"
 #include "model/internal.h"
 #include "gguf.h"
+#include "model/dspark_ctx.h"
 #include "model/sampling_defaults.h"
 #include "tokenizer.h"
 #include "vk/vk_ctx.h"
@@ -66,6 +67,10 @@ public:
         // Let the engine choose: if the packed weights + buffers fit the budget,
         // load normally; if not, keep them on disk and stream. The UI sends this.
         bool auto_memory = false;
+        // DSpark draft GGUF (--draft). Only a minicpm5_moe target is accepted;
+        // empty = no draft, no capture buffers, no extra dispatches (L2 of
+        // MCP5-P0). P4.2 captures the target hidden states only.
+        std::string draft;
     };
 
     static constexpr int kPrefillMax = 512;
@@ -168,6 +173,8 @@ public:
     GenStats stats;
     void dump_act();
     void dump_x(const std::string& path);
+    // AULTRAI_DSPARK_DUMP: raw f32 planes of capture row 0 (no-op without a draft).
+    void dspark_dump();
     // INK-060 pass-1/2 stage dump: write <dir>/loop_p{pass}_l{layer}_*.f32.
     void dump_loop(const std::string& dir);
     void selftest();
@@ -443,6 +450,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq1s_ = VK_NULL_HANDLE, p_gemm_iq1s_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq1m_ = VK_NULL_HANDLE, p_gemm_iq1m_ = VK_NULL_HANDLE;
     VkPipeline p_trace_x_ = VK_NULL_HANDLE;
+    // DSpark P4.2 capture (created only when a draft is loaded).
+    VkPipeline p_dspark_cap_ = VK_NULL_HANDLE;
     VkPipeline p_copyf_ = VK_NULL_HANDLE, p_dbgraw_ = VK_NULL_HANDLE, p_shexp_ = VK_NULL_HANDLE,
                p_shexp_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_moe_ = VK_NULL_HANDLE;
@@ -572,6 +581,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     };
     std::vector<Layer> layers_;
     Layer mtp_;                 // blk.<n_layers> (nextn / MTP block)
+    // DSpark draft context (P4.2). Null unless --draft loaded successfully;
+    // destroying it is the unload path (host-side only for now).
+    std::unique_ptr<dspark::DSparkCtx> dspark_;
     bool has_mtp_ = false;
     bool mtp_on_ = false;       // active speculation: requested and block present
     int spec_n_draft_ = 1;      // draft tokens per round (Options::mtp_n, clamped)
@@ -604,6 +616,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t MSG = 0, BIAS = 0, SAVE = 0, AOUT = 0, FOUT = 0;
         uint32_t LCTRL = 0; // loop-control scratch: [2E] gate + [rank] down
         uint32_t TRACE = 0; // optional per-layer residual trace (AULTRAI_X_TRACE)
+        uint32_t DSPARK_CAP = 0; // [kPrefillMax][planes][E] f32 capture staging (--draft)
         uint32_t LOOP_DBG = 0; // optional pass-1/2 stage arena (AULTRAI_INK_LOOP_DUMP)
         uint32_t total = 0;
     } act_off_;

@@ -67,6 +67,23 @@ void Engine::init(const Options& opt) {
     add_qwen4_aliases(gguf);
     tok.load(gguf);
     load_config();
+    if (!opt.draft.empty()) {
+        // P4.2: the draft is opt-in and only for this target arch. Both checks
+        // run before vk.init/alloc_buffers, so a bad file or a wrong target
+        // fails with nothing allocated on the GPU.
+        if (arch_ != "minicpm5_moe")
+            fail("--draft: target arch is '%s'; the DSpark draft requires a minicpm5_moe target",
+                 arch_.c_str());
+        std::string derr;
+        dspark_ = dspark::DSparkCtx::load(opt.draft, cfg.n_layers, derr);
+        if (!dspark_) fail("--draft %s: %s", opt.draft.c_str(), derr.c_str());
+        std::string ids;
+        for (size_t k = 0; k < dspark_->layers().size(); k++)
+            ids += (k ? "," : "") + std::to_string(dspark_->layers()[k]);
+        logi("[dspark] draft %s: %d planes, capture layers [%s] (0-based)%s", opt.draft.c_str(),
+             dspark_->planes(), ids.c_str(),
+             dspark_->layers_overridden() ? " from AULTRAI_DSPARK_LAYERS" : "");
+    }
     if (opt.verbose) {
         logi("[model] %s: %d layers, embd %d, ff %d, heads %d/%d, hd %d, vocab %d",
              gguf.get<std::string>("general.name", "?").c_str(), cfg.n_layers, cfg.n_embd, cfg.n_ff,

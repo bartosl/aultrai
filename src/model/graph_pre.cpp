@@ -1118,6 +1118,19 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
              L.fmt_wd);
         if (!caps_.qwen4) residual((uint32_t)E);
         }
+        if (dspark_) { // P4.2 DSpark hidden-state capture (post-layer residual X)
+            const int plane = dspark_->plane_of(i);
+            if (plane >= 0) {
+                PC pc{};
+                pc.u[0] = act_off_.X;
+                pc.u[1] = act_off_.DSPARK_CAP;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)plane;
+                pc.u[4] = (uint32_t)dspark_->planes() * (uint32_t)E;
+                const uint32_t per_row = ((uint32_t)E + 255u) / 256u;
+                dispatch(p_dspark_cap_, (uint32_t)M * per_row, pc, "pre dspark capture");
+            }
+        }
         if (caps_.qwen4 && !getenv("AULTRAI_SKIP_FFN_HC")) hc_combine(act_off_.HC_INJF, act_off_.X);
         if (caps_.qwen4 && i == 0) { // DEBUG: FFN block output and final residual
             dbg_copy(act_off_.X, 48, 8);

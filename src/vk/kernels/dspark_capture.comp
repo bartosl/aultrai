@@ -1,0 +1,26 @@
+#version 450
+// P4.2 DSpark hidden-state capture: copy rows of the post-layer residual
+// act[src] into plane `plane` of the [M][n_planes][n_embd] f32 staging arena.
+// Bit-exact f32 copy (no arithmetic). The runtime row count is dyn[4], so the
+// decode (M=1), verify (M=vm) and prefill (M<=chunk) graphs all agree and the
+// short last prefill chunk does not copy garbage rows.
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint src;    // act offset of row 0 of the residual
+    uint dst;    // act offset of the staging base
+    uint width;  // n_embd
+    uint plane;  // target plane index 0..n_planes-1
+    uint stride; // floats between consecutive staging rows (= n_planes * width)
+    uint _a, _b, _c;
+} pc;
+
+void main() {
+    uint per_row = (pc.width + 255u) / 256u;
+    uint row = gl_WorkGroupID.x / per_row;
+    uint i = (gl_WorkGroupID.x - row * per_row) * 256u + gl_LocalInvocationID.x;
+    if (row >= dyn[4] || i >= pc.width) return;
+    act[pc.dst + row * pc.stride + pc.plane * pc.width + i] = act[pc.src + row * pc.width + i];
+}

@@ -53,6 +53,7 @@ void usage() {
         "  --mtp           MTP speculative decoding is ON by default for models with a nextn block\n"
         "  --no-mtp        disable it (compare with --mtp for the real speedup)\n"
         "  --mtp-n N       draft tokens per round, 1-4 (default 1 = best acceptance/speed)\n"
+        "  --draft PATH    DSpark draft GGUF (minicpm5_moe target; P4.2 captures only)\n"
   "  --stream-weights  keep the weights on disk (models larger than RAM)\n"
   "  --auto-memory     fit the model into --cache-gb (RAM if it fits, else disk)\n"
   "  --cache-gb N      RAM budget in that mode (0 = half of RAM)\n"

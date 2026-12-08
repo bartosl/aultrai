@@ -42,7 +42,7 @@ using namespace aul;
 int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
-    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path;
+    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path, opt_draft;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
     int pp_tokens = 512;
@@ -82,6 +82,7 @@ int real_main(int argc, char** argv) {
             cmd = "draftinfo";
             draft_path = argv[++i];
         }
+        else if (a == "--draft" && i + 1 < argc) opt_draft = argv[++i];
         else if (a == "--dump-tensors") cmd = "dump";
         else if (a == "--tokenize") { cmd = "tokenize"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--tokenize-file") { cmd = "tokenize-file"; if (i + 1 < argc) text = argv[++i]; }
@@ -218,6 +219,8 @@ int real_main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "serve") {
+            if (!opt_draft.empty())
+                logi("[dspark] --draft is wired into one-shot commands only in P4.2; --serve ignores it");
             ServeOptions so;
             if (model_set) so.model = model_path;
             so.ple_path = ple_path;
@@ -577,6 +580,7 @@ int real_main(int argc, char** argv) {
     opt.stream_weights = opt_stream;
     opt.weight_cache_gb = opt_cache_gb;
     opt.auto_memory = opt_auto || (opt_cache_gb > 0 && !opt_stream);
+    opt.draft = opt_draft;
         opt.layers = n_layers;
         opt.prefill_chunk = prefill_chunk;
         opt.native_q4k = native_q4k;
@@ -622,6 +626,7 @@ int real_main(int argc, char** argv) {
             engine.generate(prompt_ids, n_predict, temp, top_k, top_p, 1234, cb);
             if (debug_dump) engine.dump_act();
             if (!dump_x_path.empty()) engine.dump_x(dump_x_path);
+            engine.dspark_dump(); // AULTRAI_DSPARK_DUMP (no-op without a draft)
             double dtps = engine.stats.decode_tokens > 1
                               ? (engine.stats.decode_tokens - 1) * 1000.0 / engine.stats.decode_ms
                               : 0.0;
@@ -662,6 +667,7 @@ int real_main(int argc, char** argv) {
                        out.size() > 1 ? dec / (out.size() - 1) : 0, out.size());
                 fflush(stdout);
             }
+            engine.dspark_dump(); // AULTRAI_DSPARK_DUMP (no-op without a draft)
             finish();
         } else if (cmd == "selftest") {
             engine.selftest();

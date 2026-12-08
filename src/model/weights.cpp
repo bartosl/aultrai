@@ -821,6 +821,18 @@ void Engine::alloc_buffers() {
                                                         2u * (uint32_t)cfg.n_embd +
                                                         2u * (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp; // HC dumps + aq + moe
     }
+    if (dspark_) {
+        // P4.2 capture staging: [kPrefillMax][planes][E] f32 raw planes. Draft-
+        // only and transient; the persistent f16 context cache belongs to P4.3.
+        // Placed before the [mem]/auto-ctx estimates so the budget counts it.
+        const uint32_t planes = (uint32_t)dspark_->planes();
+        act_off_.DSPARK_CAP = act_off_.total;
+        act_off_.total += (uint32_t)kPrefillMax * planes * (uint32_t)E;
+        p_dspark_cap_ = vk.make_pipeline("dspark_capture", 32);
+        logi("[mem] dspark capture staging: %.1f MB (%u planes x %d rows x %d floats, f32)",
+             (double)kPrefillMax * (double)planes * (double)E * 4.0 / 1048576.0, planes,
+             kPrefillMax, E);
+    }
     logi("[act] X %u XB %u QKV %u Q %u GATE %u ATTN %u RES %u | SQKV %u SGATE %u SAB %u SCONV %u "
          "SOUT %u | MOE_LOG %u GU %u UP %u total %u",
          act_off_.X, act_off_.XB, act_off_.QKV, act_off_.Q, act_off_.GATE, act_off_.ATTN,
