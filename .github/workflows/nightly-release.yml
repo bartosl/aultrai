@@ -9,6 +9,9 @@ name: nightly-release
 on:
   schedule:
     - cron: '0 3 * * *'
+  # Manual refresh: `git tag -f nightly && git push -f origin nightly`.
+  push:
+    tags: [ 'nightly' ]
   workflow_dispatch:
 
 permissions:
