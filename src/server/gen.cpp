@@ -51,6 +51,23 @@ std::string ctx_check(App& app, size_t prompt_tokens, int& max_tokens) {
     return std::string();
 }
 
+// Earliest tool-call function opener: Qwen's "<function=name>" or MiniCPM5's
+// "<function name=\"name\">". A bare "<function" without a delimiter is held
+// by held_tag() until the next token arrives.
+static size_t find_fn_open(const std::string& s) {
+    static const std::string k = "<function";
+    size_t i = 0;
+    while ((i = s.find(k, i)) != std::string::npos) {
+        const size_t j = i + k.size();
+        if (j < s.size()) {
+            const char c = s[j];
+            if (c == '=' || c == ' ' || c == '>' || c == '\t' || c == '\r' || c == '\n') return i;
+        }
+        i = j;
+    }
+    return std::string::npos;
+}
+
 void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float temp,
                int top_k, float top_p, uint64_t seed, const std::vector<std::string>& stops,
                const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools,
@@ -183,7 +200,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         };
         for (;;) {
             size_t p = buf.find("<tool_call>");
-            size_t pf = buf.find("<function=");
+            size_t pf = find_fn_open(buf);
             bool bare = false;
             if (p == std::string::npos || (pf != std::string::npos && pf < p)) {
                 if (pf == std::string::npos) {

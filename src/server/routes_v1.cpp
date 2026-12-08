@@ -132,7 +132,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         }
         std::vector<ChatMsg> msgs;
         bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
-             qwen35_template = false;
+             qwen35_template = false, minicpm5 = false;
         {
             // Parsing needs the tokenizer flags, but a concurrent /api/load
             // resets app.engine. Hold the engine briefly (try-lock: never wait
@@ -150,8 +150,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             lfm2 = app.engine->tok.lfm2;
             qwen35moe = app.engine->tok.qwen35moe;
             qwen35_template = app.engine->tok.qwen35_template;
+            minicpm5 = app.engine->tok.minicpm5;
         }
-        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling);
+        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
@@ -233,6 +234,10 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 }
                 system_block = system_block_lfm(sys, tools,
                                                  app.engine->tok.lfm_instructions(!no_think));
+            } else if (minicpm5) {
+                // MiniCPM5 uses <function name=..><param name=..> and a
+                // <tools> block with one JSON tool per line.
+                system_block = system_block_minicpm5(sys, tools);
             } else if (qwen35moe || qwen35_template) {
                 // Qwen3.5 / Qwen4 share the <tools> JSON + <tool_call><function=..>
                 // template; the generic xml renderer is Qwen3-Coder-Next style.

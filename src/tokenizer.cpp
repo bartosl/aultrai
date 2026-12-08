@@ -217,7 +217,7 @@ void Tokenizer::load(const GGUF& g) {
     // Qwen2 rules below (E-9). Keep the warning so a wrong split is diagnosable.
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
-        "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2",
+        "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "minicpm5",
     };
     bool known_pre = false;
     for (const char* p : kKnownPre) known_pre = known_pre || pre_type == p;
@@ -264,6 +264,7 @@ void Tokenizer::load(const GGUF& g) {
         qwen35moe = (arch == "qwen35moe");
         lfm2 = (pre_type == "lfm2");
         flint = (pre_type == "flint");
+        minicpm5 = (pre_type == "minicpm5");
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
     }
     eos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eos_token_id", -1);
@@ -278,6 +279,12 @@ void Tokenizer::load(const GGUF& g) {
     im_start_id = token_id("<|im_start|>");
     im_end_id = token_id("<|im_end|>");
     think_open_id = token_id("<think>");
+    // MiniCPM5's HF config lists <|im_end|> (130073) in eos_token_id alongside
+    // id 1. The GGUF only stores eos=1, so without this the model keeps
+    // starting new assistant turns after a tool call until max_tokens.
+    if (minicpm5 && im_end_id >= 0 &&
+        std::find(eog_ids_.begin(), eog_ids_.end(), im_end_id) == eog_ids_.end())
+        eog_ids_.push_back(im_end_id);
 
     for (int32_t i = 0; i < n_vocab; i++) {
         uint8_t t = token_type_[(size_t)i];
@@ -485,10 +492,10 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
             }
         }
 
-        // 3) \p{N}{1,3} (llama3 / LFM2) or a single digit (Qwen2)
+        // 3) \p{N}{1,3} (llama3 / LFM2 / MiniCPM5) or a single digit (Qwen2)
         if (!matched && is_number(c0)) {
             i++;
-            if (lfm2) {
+            if (lfm2 || minicpm5) {
                 int take = 1;
                 while (take < 3 && i < n && is_number(cps[i].c)) {
                     i++;
@@ -572,6 +579,10 @@ std::vector<int32_t> Tokenizer::bpe_span(const std::string& text, size_t begin, 
 std::vector<int32_t> Tokenizer::encode(const std::string& text, bool allow_special) const {
     std::vector<int32_t> out;
     out.reserve(text.size() / 3 + 8);
+    // GGUF add_bos_token: the reference prepends BOS to the prompt. Only
+    // minicpm5 among the supported families sets it; every other file keeps
+    // the historical BOS-free encode (their chat templates add it themselves).
+    if (add_bos && bos_id >= 0) out.push_back(bos_id);
 
     auto emit_plain = [&](size_t b, size_t e) {
         if (b >= e) return;
@@ -685,7 +696,12 @@ std::string Tokenizer::decode_stream(int32_t id) const {
     if (token_type_[(size_t)id] == 3) {
         // CONTROL tokens are normally invisible, but LFM2's tool-call markers are
         // control tokens too and the server needs to see them to parse the call.
-        if (s != "<|tool_call_start|>" && s != "<|tool_call_end|>") return {};
+        // MiniCPM5's <function>/<param> grammar tags are CONTROL in its vocab;
+        // hiding them would turn a tool call into "name=...>value" text.
+        const bool lfm_marker = s == "<|tool_call_start|>" || s == "<|tool_call_end|>";
+        const bool minicpm5_tag = minicpm5 && (s == "<function" || s == "</function>" ||
+                                               s == "<param" || s == "</param>");
+        if (!lfm_marker && !minicpm5_tag) return {};
     }
     return decode({id}, false);
 }

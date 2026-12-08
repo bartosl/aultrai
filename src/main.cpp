@@ -565,6 +565,9 @@ int real_main(int argc, char** argv) {
             bool printed = false;
             auto cb = [&](int32_t t, bool first) {
                 out.push_back(t);
+                // AU_GEN_IDS: one id per line on stderr for reference parity
+                // comparisons (stdout keeps the decoded text byte-identical).
+                if (getenv("AU_GEN_IDS")) fprintf(stderr, "genid %d\n", t);
                 // Inkling control tokens are delimiters; decode_stream hides
                 // them and keeps only the payload. Other models keep the old
                 // decode() path byte-for-byte.

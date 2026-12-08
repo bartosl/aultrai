@@ -225,6 +225,8 @@ void Engine::build_graph(bool with_head) {
             } else {
                 gemv(L.qkv_q, L.qkv_s, (uint32_t)qkv_rows, (uint32_t)E, act_off_.QKV, L.fmt_qkv);
             }
+            if (caps_.gated_attn)
+                gemv(L.ag_q, L.ag_s, (uint32_t)q_rows, (uint32_t)E, act_off_.GATE, L.fmt_ag);
             uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
             uint32_t vsrc = ksrc + (uint32_t)k_rows;
             if (q35) {
@@ -233,8 +235,10 @@ void Engine::build_graph(bool with_head) {
                 ksrc = act_off_.QKV + (uint32_t)(2 * q_rows);
                 vsrc = ksrc + (uint32_t)k_rows;
             }
-            rmsnorm(qsrc, qsrc, L.q_norm, (uint32_t)HD, (uint32_t)cfg.n_heads);
-            rmsnorm(ksrc, ksrc, L.k_norm, (uint32_t)HD, (uint32_t)cfg.n_kv_heads);
+            if (!caps_.no_qk_norm) {
+                rmsnorm(qsrc, qsrc, L.q_norm, (uint32_t)HD, (uint32_t)cfg.n_heads);
+                rmsnorm(ksrc, ksrc, L.k_norm, (uint32_t)HD, (uint32_t)cfg.n_kv_heads);
+            }
             if (L.has_rope) rope(qsrc, ksrc);
             {
                 PC pc{};
@@ -259,7 +263,8 @@ void Engine::build_graph(bool with_head) {
                 pc.u[9] = L.sliding ? (uint32_t)cfg.sliding_window : 0u;
                 dispatch(p_attn_, (uint32_t)cfg.n_heads, pc, "attn");
             }
-            if (q35) apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)q_rows);
+            if (q35 || caps_.gated_attn)
+                apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)q_rows);
             quantize(act_off_.ATTN, (uint32_t)q_rows);
             gemv_add(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.X, L.fmt_wo);
         }
@@ -290,7 +295,16 @@ void Engine::build_graph(bool with_head) {
                 cp.u[2] = (uint32_t)cfg.n_embd;
                 dispatch(p_copyf_, ((uint32_t)cfg.n_embd + 255) / 256, cp, "trace xp");
             }
-            {
+            if (caps_.f32_router) {
+                PC g{};
+                g.u[0] = L.rt_f32;
+                g.u[1] = act_off_.XB;
+                g.u[2] = act_off_.MOE_LOG;
+                g.u[3] = (uint32_t)cfg.n_expert;
+                g.u[4] = (uint32_t)E;
+                g.u[5] = (uint32_t)E;
+                dispatch(p_gemv_f32_, (uint32_t)cfg.n_expert, g, "moe_router_f32");
+            } else {
                 PC g{};
                 g.u[0] = (uint32_t)(L.rt_q / 16);
                 if (L.fmt_rt) {
@@ -324,7 +338,7 @@ void Engine::build_graph(bool with_head) {
                 pc.u[2] = (uint32_t)cfg.n_expert_used;
                 pc.u[3] = (caps_.sigmoid_route ? 1u : 0u) | (L.exp_b ? 2u : 0u);
                 pc.u[4] = L.exp_b;
-                const float rs = 1.0f;
+                const float rs = cfg.expert_weights_scale;
                 memcpy(&pc.u[5], &rs, 4);
                 dispatch(p_moe_route_, 1, pc, "moe_route");
             }

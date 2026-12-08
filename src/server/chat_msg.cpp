@@ -26,7 +26,8 @@ void inkling_args(const JV* args, std::vector<ChatToolArg>& out) {
 
 } // namespace
 
-void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool xml, bool inkling) {
+void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool xml, bool inkling,
+                         bool minicpm5) {
     const JV* ms = j.type == JV::ARR ? &j : j.get("messages");
     if (!ms || ms->type != JV::ARR) return;
     for (const JV& m : ms->arr) {
@@ -73,7 +74,8 @@ void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool 
                 }
             } else {
                 cm.tool_calls = lfm ? render_assistant_tool_calls_lfm(*tcs)
-                                    : render_assistant_tool_calls(*tcs, xml);
+                               : minicpm5 ? render_assistant_tool_calls_minicpm5(*tcs)
+                                          : render_assistant_tool_calls(*tcs, xml);
             }
         }
         out.push_back(std::move(cm));

@@ -276,6 +276,11 @@ void Engine::repack_weights() {
                 append_q8(p + "attn_output.weight", L.wo_q, L.wo_s, &L.fmt_wo,
                           !caps_.q6k_gemm && wo && wo->type == 14);
             }
+            // MiniCPM5: separate attention gate projected from the same normed
+            // input as q/k/v, applied to the attention output before wo.
+            if (caps_.gated_attn)
+                append_q8(p + "attn_gate.weight", L.ag_q, L.ag_s, &L.fmt_ag,
+                          fq8(p + "attn_gate.weight"));
             if (caps_.qwen4) {
                 copy_float(p + "hc_attn_norm.weight", L.hca_norm, E * cfg.hc_count);
                 copy_float(p + "hc_ffn_norm.weight", L.hcf_norm, E * cfg.hc_count);
@@ -287,8 +292,10 @@ void Engine::repack_weights() {
                 else
                     copy_float(p + "post_attention_norm.weight", L.ffn_norm, E);
             }
-            copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
-            copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
+            if (!caps_.no_qk_norm) {
+                copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
+                copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
+            }
             if (gguf.find(p + "attn_sinks.weight"))
                 copy_float(p + "attn_sinks.weight", L.attn_sinks, cfg.n_heads);
         }
@@ -308,7 +315,16 @@ void Engine::repack_weights() {
             }
         }
         if (L.is_moe) {
-            append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
+            if (caps_.f32_router) {
+                // F32 router (`minicpm5_moe`): a 160-way top-16 selection must not
+                // see Q8 rounding. copy_float only accepts F32 in the file.
+                const GGUFTensor* rt = gguf.find(p + "ffn_gate_inp.weight");
+                if (!rt || rt->type != 0)
+                    fail("%s: f32_router needs an F32 ffn_gate_inp.weight", p.c_str());
+                copy_float(p + "ffn_gate_inp.weight", L.rt_f32, cfg.n_expert * E);
+            } else {
+                append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
+            }
             append_q8(p + "ffn_gate_exps.weight", L.ge_q, L.ge_s, &L.fmt_ge, false,
                       (uint32_t)cfg.n_expert, true);
             append_q8(p + "ffn_up_exps.weight", L.ue_q, L.ue_s, &L.fmt_ue, false,

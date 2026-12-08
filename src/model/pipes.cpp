@@ -286,9 +286,9 @@ void Engine::create_pipelines() {
         p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
         p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);
     }
+    if (caps_.hybrid || caps_.gated_attn) p_attn_gate_ = vk.make_pipeline("attn_gate", 32);
     if (caps_.hybrid) {
         p_split_ = vk.make_pipeline("split_qg", 32);
-        p_attn_gate_ = vk.make_pipeline("attn_gate", 32);
         p_ssm_prep_ = vk.make_pipeline("ssm_prep", 32);
         p_ssm_conv_ = vk.make_pipeline("ssm_conv", 32);
         p_ssm_scan_ = vk.make_pipeline("ssm_scan", 32);

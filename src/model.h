@@ -203,6 +203,7 @@ public:
         int ssm_inner = 0, ssm_state = 0, ssm_dt_rank = 0, ssm_group = 0, ssm_conv = 0;
         int n_expert = 0, n_expert_used = 0, n_ff_exp = 0; // MoE (qwen3moe / qwen3next)
         int n_expert_shared = 0, n_ff_shexp = 0;           // shared expert (qwen3next)
+        float expert_weights_scale = 1.0f;                 // routed_scaling_factor (1 = none)
         int n_dense_lead = 0; // LFM2: first N layers use the dense FFN
         int shortconv = 0;    // LFM2: shortconv kernel width (l_cache)
         int sliding_window = 0; // flint: sliding-attention window (0 = no sliding layers)
@@ -255,6 +256,8 @@ public:
         bool fused_gate_up = false; // experts store gate+up in one tensor
         bool f32_router = false;    // router lives in wf_ as F32
         bool padded_vocab = false;  // token_embd/output rows exceed cfg.n_vocab
+        bool gated_attn = false;    // separate attn_gate: out *= sigmoid(gate) before wo
+        bool no_qk_norm = false;    // no attn_q_norm/attn_k_norm tensors
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };

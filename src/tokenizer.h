@@ -85,6 +85,7 @@ public:
     bool lfm2 = false;            // LiquidAI LFM2/LFM2.5: ChatML + <|tool_call_start|>
                                 // and the llama3 tokenizer pre-rules (\p{N}{1,3})
     bool flint = false;           // Recursive Flint: gpt2 BPE with the "flint" pre-rules
+    bool minicpm5 = false;        // MiniCPM5: gpt2 BPE with \p{N}{1,3} number groups
     bool gpt4o = false;           // Inkling (`inkling2`): GPT4O pre-rules (case split,
                                 // \p{N}{1,3}) + the ignore_merges whole-word shortcut
     bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)

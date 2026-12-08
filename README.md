@@ -392,6 +392,7 @@ historical in-RAM load).
 | Qwen3.5 MoE | `qwen35moe` | hybrid, separate alpha/beta |
 | Qwen3.8-Flash-Next / Qwen4-35B-A3B (Qwen4-class) | `qwen4exp` | hybrid GDN + attention, hyper-connections, PLE n-gram embeddings, 256-expert MoE; MTP validated (`--no-mtp` opts out), 1M context not claimed |
 | LFM2.5 | `lfm2moe` | shortconv + attention |
+| MiniCPM5-15B-A2.5B | `minicpm5_moe` | 1 dense + 27 MoE layers, 160 experts top-16, shared FFN, gated attention |
 | Flint-style | `flint` | dense + 256-expert MoE |
 | Inkling 2 Mini | `inkling2_loop` | 24 layers (20 SWA + 4 full), 128 experts top-8, 3-pass loop (6..18 ×3), 48 KV/conv slots. M1 is validated against a q8 reference; exact f16/f32 parity is Planned (M2 INK-061) |
 

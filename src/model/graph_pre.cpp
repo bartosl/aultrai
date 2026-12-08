@@ -967,6 +967,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 gemm(L.qkv_q, L.qkv_s, (uint32_t)qkv_rows, (uint32_t)E, act_off_.QKV, (uint32_t)qkv_rows,
                      "pre gemm qkv", L.fmt_qkv);
             }
+            if (caps_.gated_attn)
+                gemm(L.ag_q, L.ag_s, (uint32_t)q_rows, (uint32_t)E, act_off_.GATE,
+                     (uint32_t)q_rows, "pre attn gate", L.fmt_ag);
             uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
             uint32_t vsrc = ksrc + (uint32_t)k_rows;
             uint32_t qstride = (uint32_t)qkv_rows;
@@ -977,6 +980,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 vsrc = ksrc + (uint32_t)k_rows;
                 qstride = (uint32_t)q_rows;
             }
+            if (!caps_.no_qk_norm) {
             {
                 PC pc{};
                 pc.u[0] = qsrc;
@@ -1001,6 +1005,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[7] = 0;
                 dispatch(p_rms_heads_, (uint32_t)M * cfg.n_kv_heads, pc, "pre k_norm");
             }
+            } // caps_.no_qk_norm
             if (L.has_rope) {
             {
                 PC pc{};
@@ -1060,7 +1065,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dispatch(fa2 ? p_attn_pre2_ : p_attn_pre_,
                          (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc, "pre attn");
             }
-            if (q35) apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows);
+            if (q35 || caps_.gated_attn)
+                apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows);
             quantize(act_off_.ATTN, (uint32_t)M * q_rows);
             gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
                  "pre gemm wo", L.fmt_wo);

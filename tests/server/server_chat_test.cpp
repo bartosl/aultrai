@@ -101,7 +101,106 @@ static JV parse(const std::string& s) {
     return v;
 }
 
+// Pure tool-rendering/parsing checks: no model, no GPU. Called by the normal
+// run and by --unit-only (so the parser contract can be tested without Inkling).
+static void run_tool_unit_tests() {
+    // (a) MiniCPM5 system block: exact <tools> JSON + call instruction.
+    {
+        ToolSpec ts;
+        ts.name = "write_file";
+        ts.raw = R"({"type": "function", "function": {"name": "write_file", "description": "Write a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}})";
+        const std::string sb = system_block_minicpm5("You are a helpful assistant.", {ts});
+        check(sb.rfind("<|im_start|>system\nYou are a helpful assistant.\n\n# Tools\n\n", 0) == 0,
+              "minicpm5: system block prefix");
+        check(sb.find("You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" +
+                          ts.raw + "\n</tools>") != std::string::npos,
+              "minicpm5: <tools> JSON line", "one JSON per line", sb);
+        check(sb.find("<function name=\"function-name\"><param name=\"param-name\">param-value</param></function>") !=
+                  std::string::npos,
+              "minicpm5: call-format instruction");
+        check(sb.size() >= 11 && sb.compare(sb.size() - 11, 11, "<|im_end|>\n") == 0,
+              "minicpm5: <|im_end|> terminator");
+
+        ToolSpec fb;
+        fb.name = "ping";
+        fb.desc = "Ping";
+        const std::string sb2 = system_block_minicpm5("", {fb});
+        check(sb2.find("<tools>\n{\"function\": {") != std::string::npos &&
+                  sb2.find("}, \"type\": \"function\"}\n</tools>") != std::string::npos,
+              "minicpm5: fallback tool shape (no raw)");
+    }
+
+    // (b) <function name=..><param name=..> form.
+    {
+        ToolCallOut tc;
+        const std::string call =
+            "<function name=\"write_file\"><param name=\"path\">a.txt</param>"
+            "<param name=\"content\">hi</param></function>";
+        const bool ok = parse_tool_call(call, tc);
+        check(ok && tc.name == "write_file", "minicpm5: function name", "write_file", tc.name);
+        check(tc.arguments == "{\"path\":\"a.txt\",\"content\":\"hi\"}",
+              "minicpm5: param arguments", "{\"path\":\"a.txt\",\"content\":\"hi\"}", tc.arguments);
+    }
+
+    // (c) CDATA value survives intact (newline, ampersand, angle bracket).
+    {
+        ToolCallOut tc;
+        const std::string call =
+            "<function name=\"write_file\"><param name=\"path\">b.txt</param>"
+            "<param name=\"content\"><![CDATA[\nline1\nline2 & <tag>\n]]></param></function>";
+        const bool ok = parse_tool_call(call, tc);
+        JV args;
+        const bool parsed = json_parse_full(tc.arguments, args);
+        const JV* c = args.get("content");
+        check(ok && parsed && c && c->s() == "\nline1\nline2 & <tag>\n",
+              "minicpm5: CDATA value (leading/trailing newlines intact)",
+              "\\nline1\\nline2 & <tag>\\n", c ? c->s() : std::string());
+    }
+
+    // Existing <parameter=> forms must keep working.
+    {
+        ToolCallOut tc;
+        const std::string compact =
+            "<tool_call>\n<function=write_file<parameter=path>hello.txt</parameter>"
+            "<parameter=content>hi</parameter></function>\n</tool_call>";
+        const bool ok = parse_tool_call(compact, tc);
+        check(ok && tc.name == "write_file", "tool: compact <function=name<parameter=", "write_file",
+              tc.name);
+        check(tc.arguments.find("\"path\"") != std::string::npos &&
+                  tc.arguments.find("hello.txt") != std::string::npos,
+              "tool: compact args parsed", "{\"path\":\"hello.txt\"}", tc.arguments);
+
+        ToolCallOut tc2;
+        const bool ok2 = parse_tool_call(
+            "<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n"
+            "</function>\n</tool_call>",
+            tc2);
+        check(ok2 && tc2.name == "write_file", "tool: canonical <function=name>", "write_file", tc2.name);
+        check(tc2.arguments.find("\"path\"") != std::string::npos, "tool: canonical args parsed",
+              "{\"path\":\"a.txt\"}", tc2.arguments);
+    }
+
+    // Assistant history uses the same <function name=..><param> form.
+    {
+        std::vector<ChatMsg> msgs;
+        parse_chat_messages(parse(R"({"messages":[{"role":"assistant","content":"","tool_calls":[
+          {"id":"c1","type":"function","function":{"name":"write_file","arguments":{"path":"a.txt","content":"hi"}}}]}]})"),
+                            msgs, false, false, false, true);
+        const std::string want =
+            "<function name=\"write_file\"><param name=\"path\">a.txt</param>"
+            "<param name=\"content\">hi</param></function>";
+        check(msgs.size() == 1 && msgs[0].tool_calls == want, "minicpm5: history render", want,
+              msgs.empty() ? std::string() : msgs[0].tool_calls);
+    }
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--unit-only") {
+        run_tool_unit_tests();
+        printf("\n%s: %d passed, %d failed\n",
+               g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     std::string model = argc > 1 ? argv[1] : "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf";
     std::string fixture = argc > 2 ? argv[2] : "tests\\reference\\inkling\\chat-cases.json";
 
@@ -231,30 +330,8 @@ int main(int argc, char** argv) {
               fwant, oai_chunk("x", "m", "{}", "stop", "{\"n\":1}"));
     }
 
-    // ---- tool call parsing ------------------------------------------------
-    {
-        // qwen35moe omits the '>' after the function name and goes straight to
-        // the first parameter; the name must not absorb "<parameter=path".
-        ToolCallOut tc;
-        const std::string compact =
-            "<tool_call>\n<function=write_file<parameter=path>hello.txt</parameter>"
-            "<parameter=content>hi</parameter></function>\n</tool_call>";
-        const bool ok = parse_tool_call(compact, tc);
-        check(ok && tc.name == "write_file", "tool: compact <function=name<parameter=", "write_file",
-              tc.name);
-        check(tc.arguments.find("\"path\"") != std::string::npos &&
-                  tc.arguments.find("hello.txt") != std::string::npos,
-              "tool: compact args parsed", "{\"path\":\"hello.txt\"}", tc.arguments);
-
-        ToolCallOut tc2;
-        const bool ok2 = parse_tool_call(
-            "<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n"
-            "</function>\n</tool_call>",
-            tc2);
-        check(ok2 && tc2.name == "write_file", "tool: canonical <function=name>", "write_file", tc2.name);
-        check(tc2.arguments.find("\"path\"") != std::string::npos, "tool: canonical args parsed",
-              "{\"path\":\"a.txt\"}", tc2.arguments);
-    }
+    // ---- tool rendering/parsing (shared with --unit-only) -----------------
+    run_tool_unit_tests();
 
     printf("\n%s: %d passed, %d failed\n", g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS",
            g_pass, g_fail);

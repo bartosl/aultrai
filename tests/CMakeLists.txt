@@ -6,6 +6,8 @@
 
 set(AULTRAI_TEST_MODEL "" CACHE FILEPATH
     "Optional GGUF model used by chat/stream/server/loader tests")
+set(AULTRAI_TEST_MINICPM5 "" CACHE FILEPATH
+    "Optional MiniCPM5-15B-A2.5B Q4_K_M GGUF for the pre-tokenizer parity test")
 
 set(AULTRAI_TEST_INCLUDES
     "${CMAKE_SOURCE_DIR}/src"
@@ -47,6 +49,13 @@ aul_add_test_target(aultrai_chat
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/tools.cpp")
+
+# --- MiniCPM5 pre-tokenizer parity (needs a MiniCPM5 GGUF) ------------------
+aul_add_test_target(aultrai_minicpm5_tok
+    "${CMAKE_SOURCE_DIR}/tests/chat/minicpm5_tokenizer_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 
 # --- quant codecs (no GPU needed) -------------------------------------------
 aul_add_test_target(aultrai_quant
@@ -201,6 +210,25 @@ if(AULTRAI_TEST_MODEL)
     set_tests_properties(loader_check PROPERTIES
         LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
+endif()
+
+# --- MiniCPM5 tokenizer (own cache var: the test model is a specific file) --
+if(AULTRAI_TEST_MINICPM5)
+    add_test(NAME minicpm5_tokenizer
+        COMMAND aultrai_minicpm5_tok "${AULTRAI_TEST_MINICPM5}")
+    set_tests_properties(minicpm5_tokenizer PROPERTIES
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2)
+
+    # Batched prefill vs token-by-token decode. The engine prints one line per
+    # comparison; any MISMATCH fails the test (the exit code alone does not).
+    add_test(NAME minicpm5_prefill
+        COMMAND aultrai --test-prefill
+                "<|im_start|>user Please explain in detail why the sky appears blue during the day and why it turns red at sunset, including Rayleigh scattering, why the atmosphere is thicker at the horizon, and why the ocean appears blue as well. <|im_end|> <|im_start|>assistant"
+                --model "${AULTRAI_TEST_MINICPM5}" --ctx 4096)
+    set_tests_properties(minicpm5_prefill PROPERTIES
+        LABELS "gpu;model;slow" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        FAIL_REGULAR_EXPRESSION "MISMATCH" TIMEOUT 900)
 endif()
 
 # --- GPU (skip unsupported setups: vk_main returns 2 on setup failure) ------

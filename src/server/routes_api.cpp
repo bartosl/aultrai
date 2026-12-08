@@ -36,7 +36,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
         if (json_parse(req.body, j)) {
             std::vector<ChatMsg> parsed;
             parse_chat_messages(j, parsed, app.engine->tok.lfm2,
-                                app.engine->tok.xml_tools, inkling);
+                                app.engine->tok.xml_tools, inkling, app.engine->tok.minicpm5);
             for (auto& cm : parsed) {
                 const bool keep = inkling ? (!cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
                                              !cm.reasoning_content.empty())

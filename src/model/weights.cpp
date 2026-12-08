@@ -957,6 +957,8 @@ void Engine::alloc_buffers() {
                 add(pr + "attn_v.weight", !all_q4k);
                 add(pr + "attn_output.weight", false);
             }
+            if (caps_.gated_attn)
+                add(pr + "attn_gate.weight", fq8(pr + "attn_gate.weight"));
             if (is_moe_layer) {
                 if (caps_.inkling) {
                     // Router is F32 in wf_; experts are the fused gate+up split
@@ -965,7 +967,7 @@ void Engine::alloc_buffers() {
                     add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
                 } else {
                     // MoE layer: router (small, kept 8-bit) + packed expert tensors
-                    add(pr + "ffn_gate_inp.weight", true);
+                    if (!caps_.f32_router) add(pr + "ffn_gate_inp.weight", true);
                     add(pr + "ffn_gate_exps.weight", false, (uint32_t)cfg.n_expert, true);
                     add(pr + "ffn_up_exps.weight", false, (uint32_t)cfg.n_expert, true);
                     add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
@@ -1092,7 +1094,11 @@ void Engine::alloc_buffers() {
                 wf_floats += (uint64_t)(2 * HD);
             if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
                 wf_floats += (uint64_t)cfg.n_heads;
-            if (i < (int)moe_.size() && moe_[(size_t)i]) wf_floats += (uint64_t)cfg.n_expert;
+            if (i < (int)moe_.size() && moe_[(size_t)i]) {
+                wf_floats += (uint64_t)cfg.n_expert; // exp_probs_b.bias
+                if (caps_.f32_router)
+                    wf_floats += (uint64_t)cfg.n_expert * (uint64_t)E; // F32 router table
+            }
             if (caps_.qwen4 && i == cfg.ple_layer)
                 wf_floats += 3ull * (uint64_t)E * (uint64_t)cfg.hc_count +
                              (uint64_t)cfg.ple_conv * (uint64_t)cfg.hc_count * (uint64_t)E;

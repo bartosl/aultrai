@@ -396,7 +396,7 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
             rt.u[0] = act_off_.MOE_LOG; rt.u[1] = (uint32_t)cfg.n_expert;
             rt.u[2] = (uint32_t)cfg.n_expert_used; rt.u[3] = (uint32_t)cfg.n_expert;
             rt.u[4] = (caps_.sigmoid_route ? 1u : 0u) | (L.exp_b ? 2u : 0u);
-            rt.u[5] = L.exp_b; const float rs = 1.0f; memcpy(&rt.u[6], &rs, 4);
+            rt.u[5] = L.exp_b; const float rs = cfg.expert_weights_scale; memcpy(&rt.u[6], &rs, 4);
             dispatch(p_moe_route_b_, 1, rt);
         }
         moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge,

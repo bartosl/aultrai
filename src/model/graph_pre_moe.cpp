@@ -108,8 +108,24 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                          "pre trace xp");
             }
             if (!no_rt) {
+            if (caps_.f32_router) {
+                // F32 router: read the normed input before it is quantised. The
+                // lane reduction matches gemv_f32 exactly, so M=1 (decode) and
+                // the batched rows agree bit-for-bit.
+                PC g{};
+                g.u[0] = L.rt_f32;
+                g.u[1] = act_off_.XB;
+                g.u[2] = act_off_.MOE_LOG;
+                g.u[3] = (uint32_t)cfg.n_expert;
+                g.u[4] = (uint32_t)E;
+                g.u[5] = (uint32_t)M;
+                g.u[6] = (uint32_t)cfg.n_expert;
+                dispatch2(p_gemm_f32_, (uint32_t)cfg.n_expert, (uint32_t)M, g,
+                          "pre moe router f32");
+            } else {
             gemm(L.rt_q, L.rt_s, (uint32_t)cfg.n_expert, (uint32_t)E, act_off_.MOE_LOG,
                  (uint32_t)cfg.n_expert, "pre moe router", L.fmt_rt, true);
+            }
             if (act_off_.TRACE) { // router logits of the last token (prefill==decode check)
                 PC pc{};
                 pc.u[0] = act_off_.MOE_LOG;
@@ -125,7 +141,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 pc.u[3] = (uint32_t)cfg.n_expert;
                 pc.u[4] = (caps_.sigmoid_route ? 1u : 0u) | (L.exp_b ? 2u : 0u);
                 pc.u[5] = L.exp_b;
-                const float rs = 1.0f;
+                const float rs = cfg.expert_weights_scale;
                 memcpy(&pc.u[6], &rs, 4);
                 dispatch2(p_moe_route_b_, 1, (uint32_t)M, pc, "pre moe route_b");
             }

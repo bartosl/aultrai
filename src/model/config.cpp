@@ -34,6 +34,10 @@ struct ArchDesc {
     bool fused_gate_up; // experts store gate+up in one tensor
     bool padded_vocab;  // embedding/head rows exceed the tokenizer vocab
     bool f32_router;    // router lives in wf_ as F32
+    // MiniCPM5 MoE: gated attention with a separate attention-gate tensor, and
+    // no q/k RMSNorm (the file ships neither attn_q_norm nor attn_k_norm).
+    bool gated_attn;    // attention output *= sigmoid(attn_gate . attn_norm(x)) before wo
+    bool no_qk_norm;    // no per-head q/k RMSNorm tensors
 };
 
 static const ArchDesc kArchs[] = {
@@ -70,6 +74,12 @@ static const ArchDesc kArchs[] = {
     // relative bias and no RoPE (design §0/§6).
     {"inkling2_loop", false, true, false, false, false, false, true, false, false,
      false, true, true, true, true, true, true, true},
+    // MiniCPM5-15B-A2.5B (`minicpm5_moe`): 1 dense lead layer + 27 MoE layers,
+    // 160 routed experts (top-16, sigmoid + expert-selection bias, top-k
+    // renormalised, routed_scaling_factor applied), one ungated shared FFN, and
+    // full attention with a separate sigmoid gate on the attention output.
+    {"minicpm5_moe", false, true, true, false, false, false, true, true, true,
+     false, false, false, false, false, false, false, true, true, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -111,6 +121,8 @@ void Engine::load_config() {
     caps_.fused_gate_up = ad->fused_gate_up;
     caps_.f32_router = ad->f32_router;
     caps_.padded_vocab = ad->padded_vocab;
+    caps_.gated_attn = ad->gated_attn;
+    caps_.no_qk_norm = ad->no_qk_norm;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name
@@ -191,8 +203,24 @@ void Engine::load_config() {
         if (!cfg.n_expert || !cfg.n_expert_used || !cfg.n_ff_exp || cfg.n_expert_used > 16)
             fail("Bad MoE expert metadata (n=%d used=%d ff=%d, engine supports k<=16)",
                  cfg.n_expert, cfg.n_expert_used, cfg.n_ff_exp);
+        // The router always renormalises the top-k probabilities, so a file that
+        // asks for raw (un-normalised) weights cannot run correctly here.
+        if (!gguf.get<bool>(arch_ + ".expert_weights_norm", true))
+            fail("%s: expert_weights_norm=false is not supported", arch_.c_str());
+        cfg.expert_weights_scale = (float)gd("expert_weights_scale", 1.0);
         if (caps_.shared_expert) {
             cfg.n_ff_shexp = gi("expert_shared_feed_forward_length", 0);
+            if (!cfg.n_ff_shexp) {
+                // MiniCPM5 stores only expert_shared_count; llama.cpp derives the
+                // shared width from the routed width. Log it: not a silent guess.
+                const int nsh = gi("expert_shared_count", 0);
+                if (nsh > 0) {
+                    cfg.n_ff_shexp = cfg.n_ff_exp * nsh;
+                    logi("[model] shared expert width: %d x expert ff %d = %d "
+                         "(no expert_shared_feed_forward_length)", nsh, cfg.n_ff_exp,
+                         cfg.n_ff_shexp);
+                }
+            }
             cfg.n_expert_shared = cfg.n_ff_shexp > 0 ? 1 : 0;
             if (!cfg.n_ff_shexp)
                 fail("%s: expert_shared_feed_forward_length missing (shared expert)",
@@ -431,8 +459,9 @@ void Engine::load_config() {
         fail("leading_dense_block_count=%d does not match the tensor layout (%d MoE layers)",
              cfg.n_dense_lead, n_moe_eff);
     if (cfg.n_expert)
-        logi("[model] MoE: %d experts, top-%d, expert ff %d%s", cfg.n_expert, cfg.n_expert_used,
-             cfg.n_ff_exp, cfg.n_expert_shared ? " + shared expert" : "");
+        logi("[model] MoE: %d experts, top-%d, expert ff %d%s, routed scale %.4f", cfg.n_expert,
+             cfg.n_expert_used, cfg.n_ff_exp, cfg.n_expert_shared ? " + shared expert" : "",
+             cfg.expert_weights_scale);
     logi("[model] %s arch: %d layers (%d attn, %d ssm, %d conv, %d moe)%s | embd %d ff %d heads %d/%d "
          "hd %d rope %d",
          arch_.c_str(), cfg.n_layers, n_attn, n_ssm, n_conv, n_moe_eff,

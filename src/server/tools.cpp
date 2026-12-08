@@ -145,10 +145,13 @@ std::string xml_function_name(const std::string& body, size_t& pos) {
     return {};
 }
 
-void add_arg(std::string& args, bool& first, const std::string& key, const std::string& raw) {
+void add_arg(std::string& args, bool& first, const std::string& key, const std::string& raw,
+             bool strip_newlines = true) {
     std::string val = raw;
-    if (!val.empty() && val.front() == '\n') val.erase(0, 1);
-    if (!val.empty() && val.back() == '\n') val.pop_back();
+    if (strip_newlines) {
+        if (!val.empty() && val.front() == '\n') val.erase(0, 1);
+        if (!val.empty() && val.back() == '\n') val.pop_back();
+    }
     if (!first) args += ",";
     first = false;
     args += jstr(key) + ":" + jvalue_or_string(val);
@@ -201,6 +204,65 @@ bool xml_parameters(const std::string& body, size_t pos, std::string& out_args) 
     return true;
 }
 
+// MiniCPM5: <param name="key">value</param>, with an optional CDATA wrapper:
+// <param name="content"><![CDATA[...multi-line value...]]></param>.
+bool xml_named_params(const std::string& body, size_t pos, std::string& out_args) {
+    auto undata = [](std::string v) {
+        const size_t b = v.find("<![CDATA[");
+        if (b != std::string::npos) {
+            const size_t e = v.rfind("]]>");
+            if (e != std::string::npos && e > b) v = v.substr(b + 9, e - b - 9);
+        }
+        return v;
+    };
+    std::string args = "{";
+    bool first = true, any = false;
+    size_t p = pos;
+    for (;;) {
+        p = body.find("<param", p);
+        if (p == std::string::npos) break;
+        const char nxt = p + 6 < body.size() ? body[p + 6] : '\0';
+        if (nxt != '>' && nxt != '=' && nxt != ' ' && nxt != '\t' && nxt != '\r' && nxt != '\n') {
+            p += 6;
+            continue;
+        }
+        size_t pe = body.find('>', p);
+        if (pe == std::string::npos) break;
+        std::string hdr = trim_ws(body.substr(p + 6, pe - p - 6));
+        std::string key;
+        if (!hdr.empty() && hdr.front() == '=') {
+            key = trim_ws(hdr.substr(1));
+        } else {
+            size_t np = hdr.find("name");
+            size_t eq = np == std::string::npos ? std::string::npos : hdr.find('=', np);
+            if (eq != std::string::npos) key = trim_ws(hdr.substr(eq + 1));
+        }
+        if (key.size() >= 2 && (key.front() == '"' || key.front() == '\'')) {
+            char q = key.front();
+            size_t e = key.find(q, 1);
+            key = e == std::string::npos ? key.substr(1) : key.substr(1, e - 1);
+        }
+        if (key.empty()) { p = pe + 1; continue; }
+        size_t end = body.find("</param>", pe + 1);
+        if (end == std::string::npos) {
+            // Unterminated parameter: stop at the next parameter / function end.
+            size_t nxt_p = body.find("<param", pe + 1);
+            size_t fin = body.find("</function>", pe + 1);
+            end = std::min(nxt_p == std::string::npos ? body.size() : nxt_p,
+                           fin == std::string::npos ? body.size() : fin);
+            add_arg(args, first, key, undata(body.substr(pe + 1, end - pe - 1)), false);
+            any = true;
+            break;
+        }
+        add_arg(args, first, key, undata(body.substr(pe + 1, end - pe - 1)), false);
+        any = true;
+        p = end + 8;
+    }
+    if (!any) return false;
+    out_args = args + "}";
+    return true;
+}
+
 // Fallback: plain <key>value</key> tags (skips structural wrapper tags).
 bool xml_plain_tags(const std::string& body, size_t pos, std::string& out_args) {
     std::string args = "{";
@@ -239,6 +301,8 @@ bool parse_xml_tool_call(const std::string& body, ToolCallOut& out) {
     if (out.name.empty()) return false;
     out.arguments = "{}";
     if (xml_parameters(body, pos, out.arguments)) return true;
+    // MiniCPM5 uses <param name="k">v</param> instead of <parameter=k>.
+    if (xml_named_params(body, pos, out.arguments)) return true;
     // <function=name>{"key": ...}</function>
     size_t fin = body.find("</function>", pos);
     std::string inner = body.substr(pos, fin == std::string::npos ? std::string::npos : fin - pos);
@@ -468,6 +532,86 @@ std::string system_block_qwen35moe(const std::string& sys, const std::vector<Too
         "</IMPORTANT>";
     if (!sys.empty()) o += "\n\n" + trim_ws(sys);
     return o + "<|im_end|>\n";
+}
+
+std::string system_block_minicpm5(const std::string& sys, const std::vector<ToolSpec>& tools) {
+    std::string defs =
+        "# Tools\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>";
+    for (const auto& t : tools) {
+        defs += "\n";
+        if (!t.raw.empty()) { defs += t.raw; continue; }
+        // fallback (client dict not captured): same HF-sorted shape
+        defs += "{\"function\": {";
+        bool first = true;
+        auto add = [&](const char* k, const std::string& val) {
+            if (!first) defs += ", ";
+            first = false;
+            jstr_hf(k, defs);
+            defs += ": ";
+            defs += val;
+        };
+        if (!t.desc.empty()) {
+            std::string s; jstr_hf(t.desc, s); add("description", s);
+        }
+        {
+            std::string s; jstr_hf(t.name, s); add("name", s);
+        }
+        if (!t.params.empty()) {
+            JV p;
+            if (json_parse_full(t.params, p)) add("parameters", tojson_hf_str(p));
+        }
+        defs += "}, \"type\": \"function\"}";
+    }
+    defs +=
+        "\n</tools>\n\nTool usage guidelines:\n"
+        "- You may call zero or more functions. If no function calls are needed, just answer normally "
+        "and do not include any <function ... </function>.\n"
+        "- When calling a function, return an XML object within <function ... </function> using:\n"
+        "<function name=\"function-name\"><param name=\"param-name\">param-value</param></function>\n"
+        "- param-value may be multi-line. If it contains <, & or newline characters, wrap it in a "
+        "CDATA block: <param name=\"param-name\"><![CDATA[...multi-line value...]]></param>";
+    std::string o = "<|im_start|>system\n";
+    if (!sys.empty()) o += sys + "\n\n";
+    o += defs;
+    return o + "<|im_end|>\n";
+}
+
+// MiniCPM5 assistant history: <function name="x"><param name="k">v</param></function>
+std::string render_assistant_tool_calls_minicpm5(const JV& tcs) {
+    if (tcs.type != JV::ARR) return {};
+    std::string o;
+    bool first_call = true;
+    for (const auto& tc : tcs.arr) {
+        const JV* fn = tc.get("function");
+        if (!fn) fn = &tc;
+        const JV* nm = fn->get("name");
+        if (!nm || nm->s().empty()) continue;
+        JV args;
+        args.type = JV::OBJ;
+        if (const JV* a = fn->get("arguments")) {
+            if (a->type == JV::STR) {
+                JV p;
+                if (json_parse_full(trim_ws(a->str), p) && p.type == JV::OBJ) args = p;
+            } else if (a->type == JV::OBJ) {
+                args = *a;
+            }
+        }
+        if (!first_call) o += "\n";
+        first_call = false;
+        o += "<function name=\"" + nm->s() + "\">";
+        for (const auto& kv : args.obj) {
+            const std::string val = kv.second.type == JV::STR ? kv.second.str : jv_json(kv.second);
+            o += "<param name=\"" + kv.first + "\">";
+            if (val.find('<') != std::string::npos || val.find('&') != std::string::npos ||
+                val.find('\n') != std::string::npos)
+                o += "<![CDATA[" + val + "]]>";
+            else
+                o += val;
+            o += "</param>";
+        }
+        o += "</function>";
+    }
+    return o;
 }
 
 // Re-render an assistant message's tool_calls for the prompt history.

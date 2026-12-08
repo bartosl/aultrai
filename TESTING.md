@@ -271,9 +271,11 @@ Windows runners (PowerShell 7):
 | `pwsh tests\quant\run_quant.ps1 -Model <gguf>` | `quant_test.exe` |
 | `pwsh tests\chat\run_chat.ps1 -Model <gguf>` | `chat_render_test.exe` with `tests/reference/inkling/chat-cases.json` |
 | `pwsh tests\server\run_server.ps1 -Model <gguf>` | `server_chat_test.exe` |
+| `build\server\server_chat_test.exe --unit-only` | MiniCPM5 tool system block, `<param>`/CDATA parsing, assistant history render (no model needed) |
 | `pwsh tests\test_stream_policy.ps1 -Model <gguf>` | builds and runs `test_stream_policy.exe` |
 | `pwsh tests\run_inkling_loader.ps1 -Model <gguf>` | builds and runs `loader_check.exe` |
 | `pwsh tests\test_tokenizer.ps1 -Model <gguf> -Inkling -Exe .\aultrai.exe` | 20 tokenizer prompts + 6 chat cases + no-BOS check; exit 2 on missing model/fixtures |
+| `ctest -R minicpm5_tokenizer` (configure with `-DAULTRAI_TEST_MINICPM5=<MiniCPM5 gguf>`) | 6 strings against pinned reference ids, including the BOS that `add_bos_token` prepends |
 | `pwsh tests\test_info.ps1 -Model <inkling> -OtherModel <other>` | `--info` fields (arch, layers, heads, experts, SWA, loop, vocab, shortconv, no-rope) |
 | `pwsh tests\inkling_errors.ps1` | 15 negative/positive loader cases (E-0..E-13), 14 tiny GGUF mocks, exact exit code + message |
 | `pwsh tests\cli_inkling_pass0.ps1` | CLI determinism, `--gen`, `--prefill-logits` vs pass-0 fixture, exact `--test-prefill`; `-Full` adds layers/bench |
@@ -311,7 +313,7 @@ aultrai.exe --gen-raw "The capital of France is" -n 64 --temp 0 --top-k 1 --mode
 | Gate | What it proves | Limits |
 |---|---|---|
 | `--selftest` | Embedding, lm_head and tensor/layer paths on GPU vs CPU dequant reference; `AULTRAI_VERIFY_TENSOR=<name[,name]>` targets specific tensors | 17 probe sites exist; not run for this snapshot |
-| `--test-prefill "text"` | Batched prefill output vs token-by-token decode | Qwen4 Q3_K_M: exit 0, top-1 match, but logits differ (`max|d|=1.169`, rel `7.17e-2`); exact parity is not demonstrated. Inkling hit a weight-chunk error with the tested binary |
+| `--test-prefill "text"` | Batched prefill output vs token-by-token decode | Qwen4 Q3_K_M: exit 0, top-1 match, but logits differ (`max|d|=1.169`, rel `7.17e-2`); exact parity is not demonstrated. MiniCPM5 Q4_K_M: top-1 match on a 50-token prompt (`max|d|=1.435`, rel `7.98e-2`). Inkling hit a weight-chunk error with the tested binary |
 | `--bench-prefill --pp N --runs N` | Warm prefill throughput | Reports numbers; it is not a pass/fail gate |
 | `AU_GEN_IDS=1` | Prints greedy token ids so MTP and non-MTP runs can be diffed | The diff is manual; no runner asserts it |
 | `AU_MTP_STATS=1` | Draft acceptance and tokens per pass | Diagnostic only |
