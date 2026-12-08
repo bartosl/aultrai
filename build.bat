@@ -99,3 +99,27 @@ cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /GL /EHsc /MT /W3 /MP /DNDEBUG /D_CRT_SEC
 if errorlevel 1 ( echo [build] FAILED & exit /b 1 )
 echo [build] OK - %OUT%
 
+rem ---- release folder: one exe + the Vulkan loader + checksums ----
+rem The exe links the loader at runtime, so a machine without a driver-installed
+rem vulkan-1.dll cannot start it. Ship the Khronos loader next to the exe; it is
+rem still the driver (ICD) that does the actual work.
+if exist "%ROOT%release" rmdir /s /q "%ROOT%release"
+mkdir "%ROOT%release"
+copy /y "%OUT%" "%ROOT%release\aultrai.exe" >nul
+set "VK_DLL="
+if exist "%VULKAN_SDK%\Bin\vulkan-1.dll" set "VK_DLL=%VULKAN_SDK%\Bin\vulkan-1.dll"
+if not defined VK_DLL if exist "%SystemRoot%\System32\vulkan-1.dll" set "VK_DLL=%SystemRoot%\System32\vulkan-1.dll"
+if defined VK_DLL (
+  copy /y "%VK_DLL%" "%ROOT%release\vulkan-1.dll" >nul
+  echo [build] release: bundled Vulkan loader from %VK_DLL%
+) else (
+  echo [build] release: no vulkan-1.dll found - the exe will use the driver's loader
+)
+> "%ROOT%release\VERSION.txt" echo aultrai %BUILD_VER%
+>> "%ROOT%release\VERSION.txt" echo build %BUILD_NO%
+>> "%ROOT%release\VERSION.txt" echo %BUILD_STAMP%
+rem Pin PSModulePath: an inherited PowerShell 7 module path makes Windows
+rem PowerShell 5.1 unable to autoload Microsoft.PowerShell.Utility (Get-FileHash).
+powershell -NoProfile -Command "$env:PSModulePath='%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules'; (Get-FileHash '%ROOT%release\aultrai.exe' -Algorithm SHA256).Hash.ToLower() + '  aultrai.exe' | Out-File -Encoding ascii '%ROOT%release\SHA256SUMS.txt'"
+echo [build] release folder: %ROOT%release
+

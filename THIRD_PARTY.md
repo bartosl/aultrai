@@ -11,3 +11,8 @@
 `src/` and `src/vk/kernels/` are original code. No code from another inference
 engine is included or linked. The engine requests Vulkan API **1.3** at instance
 creation; it is tested on 1.4.x drivers (1.4.359 / SDK 1.4.363).
+
+The Windows release folder ships the unmodified Khronos Vulkan loader
+(`vulkan-1.dll`) next to `aultrai.exe` so the binary also starts on systems where
+the graphics driver did not install a loader. The loader is Apache-2.0; the
+driver (the ICD) still comes from the GPU vendor.

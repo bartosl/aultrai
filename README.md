@@ -30,12 +30,23 @@ Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
 on the GPU, the default context is 16k (adjustable in the UI), and the web UI
 answers directly unless thinking is enabled in settings.
 
-**Download:** the latest Windows build is a single `aultrai.exe` (static
-runtime, shaders and the web UI embedded, no DLLs next to it) on the
-[Releases](https://github.com/bartosl/aultrai/releases) page, with a SHA256
-next to it. You still need an AMD Vulkan driver - the executable uses the one
-installed by the graphics driver. Run `aultrai.exe --version` to check what you
-have.
+## Download
+
+Windows x64, one executable plus the Vulkan loader - nothing else to install:
+
+| File | What it is |
+|---|---|
+| [`aultrai.exe`](https://github.com/bartosl/aultrai/raw/release/aultrai.exe) | the engine, shaders and web UI embedded |
+| [`vulkan-1.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1.dll) | Khronos Vulkan loader, for systems where the graphics driver does not install one |
+| `SHA256SUMS.txt` | checksum |
+| `VERSION.txt` | version, build number and build time |
+
+Everything is rebuilt **once a night** (03:00 UTC) and force-pushed to the
+[`release` branch](https://github.com/bartosl/aultrai/tree/release); the same
+files are attached to the rolling [Releases](https://github.com/bartosl/aultrai/releases)
+entry. You still need an AMD Vulkan driver - the driver, not the loader, does
+the work. `aultrai.exe --version` prints the version, build number and build
+time, so you always know what you are running.
 
 **Milestone:** Qwen4-35B-A3B (35B total, 3B active per token) runs at
 **19-20 t/s decode** and **~27 t/s with lossless MTP** on the **integrated

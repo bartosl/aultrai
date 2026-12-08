@@ -2,6 +2,7 @@
 build/
 out/
 dist/
+release/
 *.exe
 *.dll
 *.pdb
