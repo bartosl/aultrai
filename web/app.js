@@ -303,7 +303,7 @@
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -351,8 +351,11 @@
     if (wrap) {
       if (msg.reasoning) {
         wrap.style.display = '';
-        const pre = wrap.querySelector('pre');
-        if (pre) pre.textContent = msg.reasoning;
+        // Render the reasoning channel as markdown: code the model wrote while
+        // thinking then gets the normal code block (Copy/Download/Preview), so it
+        // is no longer trapped in an unselectable <pre>.
+        const tb = wrap.querySelector('.think-body');
+        if (tb) tb.innerHTML = md(msg.reasoning);
         const det = wrap.querySelector('details');
         if (det && !wrap.dataset.opened) {
           det.open = true; // open once while thinking; the user can collapse it

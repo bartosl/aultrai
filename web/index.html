@@ -104,7 +104,7 @@
       </div>
     </div>
 
-    <main class="chat" id="chat"></main>
+  <main class="chat" id="chat"></main>
 
     <footer class="composer">
       <div class="ctxbar" id="ctxBar">
@@ -133,6 +133,11 @@
       <div class="hint" id="hint"></div>
     </footer>
   </div>
+  <div id="previewSplitter" hidden></div>
+  <aside id="previewPane" hidden>
+    <div class="preview-head"><span>Preview</span><button type="button" class="code-btn" id="previewClose" title="Close" aria-label="Close preview"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <iframe id="previewFrame" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer" title="HTML preview"></iframe>
+  </aside>
 </div>
 
 <footer class="appfoot">
@@ -685,11 +690,20 @@
     const lang = id === 'generic' ? (cleanTag(tag) || '') : id;
     const label = langLabel(tag);
     const file = filenameFor(tag, code);
+    // HTML blocks get a live preview in the right-hand pane.
+    const isHtml = /^(html|htm)$/i.test(lang) || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(code);
+    const icoEye = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const icoCopy = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+    const icoDl = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>';
+    const previewBtn = isHtml
+      ? '<button type="button" class="code-btn code-preview pv" title="Preview" aria-label="Preview HTML" aria-expanded="false">' + icoEye + '</button>'
+      : '';
     return '<div class="code-block" data-lang="' + esc(lang || 'generic') + '">' +
       '<div class="code-head"><span class="code-lang">' + esc(label) + '</span>' +
       '<span class="code-actions">' +
-      '<button type="button" class="code-btn code-copy" aria-label="Copy code">Copy</button>' +
-      '<button type="button" class="code-btn code-dl" title="Download ' + esc(file) + '" aria-label="Download ' + esc(file) + '">Download</button>' +
+      previewBtn +
+      '<button type="button" class="code-btn code-copy" title="Copy" aria-label="Copy code">' + icoCopy + '</button>' +
+      '<button type="button" class="code-btn code-dl" title="Download ' + esc(file) + '" aria-label="Download ' + esc(file) + '">' + icoDl + '</button>' +
       '</span></div>' +
       '<pre><code class="language-' + esc(lang || 'text') + '">' + highlight(code, tag) + '</code></pre></div>\n';
   }
@@ -797,24 +811,61 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
   }
 
+  function previewClose() {
+    const pane = document.getElementById('previewPane');
+    if (!pane || pane.hidden) return;
+    pane.hidden = true;
+    document.body.classList.remove('preview-open');
+    const sp = document.getElementById('previewSplitter');
+    if (sp) sp.hidden = true;
+    const side = document.querySelector('.side');
+    if (side && pane.__sideWasOpen) {
+      side.classList.remove('collapsed');
+      pane.__sideWasOpen = false;
+    }
+  }
+
+  function previewOpen(code) {
+    const pane = document.getElementById('previewPane');
+    const frame = document.getElementById('previewFrame');
+    if (!pane || !frame) return;
+    // sandbox without allow-same-origin: the page cannot touch this origin,
+    // its storage or the API; allow-scripts is enough for CDN libraries.
+    pane.__code = code;
+    frame.srcdoc = code;
+    pane.hidden = false;
+    document.body.classList.add('preview-open');
+    const sp = document.getElementById('previewSplitter');
+    if (sp) sp.hidden = false;
+    const side = document.querySelector('.side');
+    if (side && !side.classList.contains('collapsed')) {
+      side.classList.add('collapsed');
+      pane.__sideWasOpen = true;
+    }
+  }
+
   function bindCodeActions(doc) {
     if (!doc || doc.__aulCodeActions) return;
     doc.__aulCodeActions = true;
     doc.addEventListener('click', function (e) {
-      const target = e.target && e.target.closest ? e.target.closest('.code-copy,.code-dl') : null;
+      const target = e.target && e.target.closest ? e.target.closest('.code-copy,.code-dl,.code-preview') : null;
       if (!target) return;
       const block = target.closest('.code-block');
       const codeEl = block && block.querySelector('code');
       if (!codeEl) return;
       const code = codeEl.textContent;
+      if (target.classList.contains('code-preview')) {
+        const pane = document.getElementById('previewPane');
+        if (!pane) return;
+        if (!pane.hidden && pane.__code === code) previewClose();
+        else previewOpen(code);
+        return;
+      }
       if (target.classList.contains('code-copy')) {
         copyText(code).then(function (ok) {
-          const old = target.textContent;
-          target.textContent = ok ? 'Copied' : 'Copy failed';
-          target.classList.add('done');
+          target.classList.toggle('done', !!ok);
           clearTimeout(target.__t);
           target.__t = setTimeout(function () {
-            target.textContent = old;
             target.classList.remove('done');
           }, 1200);
         });
@@ -824,11 +875,67 @@
     });
   }
 
+  function bindPreviewUI() {
+    const btn = document.getElementById('previewClose');
+    if (btn) btn.addEventListener('click', previewClose);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') previewClose(); });
+
+    // Drag the splitter to resize the preview dock; double-click resets to 50%.
+    const sp = document.getElementById('previewSplitter');
+    if (!sp || sp.__bound) return;
+    sp.__bound = true;
+    let drag = null;
+    sp.addEventListener('pointerdown', function (e) {
+      const pane = document.getElementById('previewPane');
+      const app = document.querySelector('.app');
+      if (!pane || !app) return;
+      drag = {
+        x: e.clientX,
+        w: pane.getBoundingClientRect().width,
+        max: app.getBoundingClientRect().width * 0.85
+      };
+      sp.classList.add('drag');
+      try { sp.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    sp.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      const pane = document.getElementById('previewPane');
+      if (!pane) return;
+      // clientX and the rect are visual px; the style needs CSS px (page zoom).
+      const csW = parseFloat(getComputedStyle(pane).width) || 0;
+      const scale = csW > 0 ? (pane.getBoundingClientRect().width / csW) : 1;
+      let w = drag.w + (drag.x - e.clientX);
+      w = Math.max(320, Math.min(drag.max, w));
+      const px = Math.round(w / (scale || 1));
+      pane.style.flex = '0 0 ' + px + 'px';
+      pane.style.width = px + 'px';
+      pane.style.maxWidth = px + 'px';
+    });
+    function endDrag() {
+      drag = null;
+      sp.classList.remove('drag');
+    }
+    sp.addEventListener('pointerup', endDrag);
+    sp.addEventListener('pointercancel', endDrag);
+    sp.addEventListener('dblclick', function () {
+      const pane = document.getElementById('previewPane');
+      if (!pane) return;
+      pane.style.flex = '';
+      pane.style.width = '';
+      pane.style.maxWidth = '';
+    });
+  }
+
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', function () { bindCodeActions(document); });
+      document.addEventListener('DOMContentLoaded', function () {
+        bindCodeActions(document);
+        bindPreviewUI();
+      });
     } else {
       bindCodeActions(document);
+      bindPreviewUI();
     }
   }
 

@@ -290,12 +290,30 @@ R"HTML(  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none
 .code-head .code-lang{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .code-actions{display:flex;gap:6px;flex:0 0 auto}
 .code-btn{border:1px solid var(--code-border);background:var(--code-btn);color:var(--code-muted);border-radius:7px;padding:3px 9px;min-width:62px;font:600 11px/1.5 inherit;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.code-btn svg{display:block}
+.code-head .code-btn{display:inline-flex;align-items:center;justify-content:center;min-width:30px;padding:4px 7px}
+.code-btn.pv{background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-color:transparent;box-shadow:0 2px 8px rgba(31,111,235,.25)}
+.code-btn.pv:hover{color:#fff;filter:brightness(1.08)}
+.code-btn.pv[aria-expanded="true"]{filter:brightness(1.15);box-shadow:0 0 0 2px rgba(31,111,235,.25)}
 .code-btn:hover{color:var(--code-ink);border-color:var(--code-border);background:var(--code-btn-hover)}
 .code-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .code-btn.done{color:var(--ok);border-color:var(--ok)}
 .bubble .body .code-block pre{margin:0;border:0;border-radius:0;background:transparent;color:var(--code-ink);padding:12px 14px;white-space:pre;overflow:auto;font:12.5px/1.55 var(--mono)}
 .turn.user .bubble .body .code-block pre{background:transparent;border:0;color:var(--code-ink)}
 .bubble .body .code-block code{background:none;border:0;border-radius:0;padding:0;font:inherit;color:inherit}
+.bubble .body .code-preview{border-top:1px solid var(--code-border);background:#fff}
+#previewPane{display:flex;flex-direction:column;flex:0 0 50%;max-width:50%;min-width:320px;border:1px solid var(--line);border-radius:16px;background:var(--panel);box-shadow:var(--shadow-sm);padding:8px;overflow:hidden}
+#previewPane[hidden]{display:none}
+#previewSplitter{flex:0 0 6px;cursor:col-resize;position:relative;align-self:stretch;touch-action:none}
+#previewSplitter[hidden]{display:none}
+#previewSplitter::before{content:"";position:absolute;top:8px;bottom:8px;left:2px;right:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
+#previewSplitter:hover::before,#previewSplitter.drag::before{background:var(--accent);opacity:1}
+.preview-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 4px 8px;font:600 12px/1.4 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--muted)}
+.preview-head .code-btn{min-width:auto}
+#previewFrame{flex:1;width:100%;border:1px solid var(--line);border-radius:10px;background:#fff}
+body.preview-open .chat{min-width:0}
+body.preview-open .main{min-width:0}
+@media (max-width:1100px){#previewPane{flex-basis:60%;max-width:60%}}
 .turn.user .bubble .body .code-block code{background:none;border:0;color:inherit}
 .tok-key{color:var(--tok-key)}
 .tok-str{color:var(--tok-str)}
@@ -316,6 +334,9 @@ R"HTML(  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none
 .think summary::before{content:"▸";color:#a6abc4;transition:transform .15s}
 .think[open] summary::before{transform:rotate(90deg)}
 .think pre{margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 var(--mono);color:#6f7488}
+.think-body{padding:0 14px 12px;font-size:13px;line-height:1.55;color:#6f7488;max-height:420px;overflow:auto}
+.think-body .code-block{margin:.5em 0}
+body.dark .think-body{color:#9aa7b5}
 .trace{margin:0 0 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);padding:8px 10px;font-size:12px;color:var(--muted)}
 .trace summary{cursor:pointer;font-weight:600;color:var(--ink-2);font-size:12px}
 .trace .t-row{margin:6px 0 0;padding-top:6px;border-top:1px dashed var(--line)}
@@ -342,7 +363,8 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .send{border:0;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-radius:11px;padding:9px 15px;font-weight:700;cursor:pointer;box-shadow:0 8px 18px rgba(31,111,235,.25)}
 .send:disabled{opacity:.5;cursor:default}
 .send .arrow{margin-left:4px}
-.hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
+)HTML"
+R"HTML(.hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
 .attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -362,8 +384,7 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .field input:focus,.field select:focus{outline:0;border-color:#9cc0ff;box-shadow:0 0 0 3px rgba(31,111,235,.12)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .switch{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);margin:6px 0}
-)HTML"
-R"HTML(.switch em{color:var(--muted);font-style:normal;font-size:11.5px}
+.switch em{color:var(--muted);font-style:normal;font-size:11.5px}
 .tools-head{margin:14px 0 4px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
 .tools-head b{font-size:13px}
 .tools-head span{font-size:11.5px;color:var(--muted)}
@@ -496,7 +517,8 @@ body.dark .chip{background:#12233d;color:#79b8ff}
 body.dark .chip.ghost{background:#161b22;color:#8b949e}
 body.dark .tool{background:#161b22;color:#c2ccd6}
 body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
-body.dark .icon-btn{background:#161b22;color:#c2ccd6}
+)HTML"
+R"HTML(body.dark .icon-btn{background:#161b22;color:#c2ccd6}
 body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
@@ -531,8 +553,7 @@ body.dark .tag{color:#6e7b8b}
 body.dark .fc-badge{background:rgba(47,129,247,.12);border-color:#21262d}
 
 .empty-brand{
-)HTML"
-R"HTML(  display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
+  display:inline-flex;align-items:center;gap:8px;margin-top:20px;padding:7px 13px 7px 8px;
   border:1px solid var(--line);border-radius:999px;text-decoration:none;
   font-size:11px;font-weight:800;letter-spacing:.16em;color:var(--muted);
   background:rgba(47,129,247,.07);transition:border-color .16s,color .16s,transform .16s;
@@ -682,7 +703,8 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
           <circle cx="1.6" cy="1.7" r=".38"/><circle cx="4" cy="1.7" r=".38"/><circle cx="6.4" cy="1.7" r=".38"/>
           <circle cx="2.8" cy="3.3" r=".38"/><circle cx="5.2" cy="3.3" r=".38"/>
           <circle cx="1.6" cy="4.9" r=".38"/><circle cx="4" cy="4.9" r=".38"/><circle cx="6.4" cy="4.9" r=".38"/>
-          <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
+)HTML"
+R"HTML(          <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
         </g>
       </svg>
       <span>EN</span>
@@ -730,8 +752,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
     </div>
 
     <div class="side-rail">
-)HTML"
-R"HTML(      <button class="rail-btn primary" id="railNew" title="Nová konverzácia">+</button>
+      <button class="rail-btn primary" id="railNew" title="Nová konverzácia">+</button>
       <button class="rail-btn" id="railSearch" title="Hľadať">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
@@ -751,7 +772,7 @@ R"HTML(      <button class="rail-btn primary" id="railNew" title="Nová konverz�
       </div>
     </div>
 
-    <main class="chat" id="chat"></main>
+  <main class="chat" id="chat"></main>
 
     <footer class="composer">
       <div class="ctxbar" id="ctxBar">
@@ -780,6 +801,11 @@ R"HTML(      <button class="rail-btn primary" id="railNew" title="Nová konverz�
       <div class="hint" id="hint"></div>
     </footer>
   </div>
+  <div id="previewSplitter" hidden></div>
+  <aside id="previewPane" hidden>
+    <div class="preview-head"><span>Preview</span><button type="button" class="code-btn" id="previewClose" title="Close" aria-label="Close preview"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <iframe id="previewFrame" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer" title="HTML preview"></iframe>
+  </aside>
 </div>
 
 <footer class="appfoot">
@@ -1338,11 +1364,20 @@ R"HTML(      if (m[1] !== undefined) {
     const lang = id === 'generic' ? (cleanTag(tag) || '') : id;
     const label = langLabel(tag);
     const file = filenameFor(tag, code);
+    // HTML blocks get a live preview in the right-hand pane.
+    const isHtml = /^(html|htm)$/i.test(lang) || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(code);
+    const icoEye = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const icoCopy = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+    const icoDl = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>';
+    const previewBtn = isHtml
+      ? '<button type="button" class="code-btn code-preview pv" title="Preview" aria-label="Preview HTML" aria-expanded="false">' + icoEye + '</button>'
+      : '';
     return '<div class="code-block" data-lang="' + esc(lang || 'generic') + '">' +
       '<div class="code-head"><span class="code-lang">' + esc(label) + '</span>' +
       '<span class="code-actions">' +
-      '<button type="button" class="code-btn code-copy" aria-label="Copy code">Copy</button>' +
-      '<button type="button" class="code-btn code-dl" title="Download ' + esc(file) + '" aria-label="Download ' + esc(file) + '">Download</button>' +
+      previewBtn +
+      '<button type="button" class="code-btn code-copy" title="Copy" aria-label="Copy code">' + icoCopy + '</button>' +
+      '<button type="button" class="code-btn code-dl" title="Download ' + esc(file) + '" aria-label="Download ' + esc(file) + '">' + icoDl + '</button>' +
       '</span></div>' +
       '<pre><code class="language-' + esc(lang || 'text') + '">' + highlight(code, tag) + '</code></pre></div>\n';
   }
@@ -1450,24 +1485,61 @@ R"HTML(      if (m[1] !== undefined) {
     setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
   }
 
+  function previewClose() {
+    const pane = document.getElementById('previewPane');
+    if (!pane || pane.hidden) return;
+    pane.hidden = true;
+    document.body.classList.remove('preview-open');
+    const sp = document.getElementById('previewSplitter');
+    if (sp) sp.hidden = true;
+    const side = document.querySelector('.side');
+    if (side && pane.__sideWasOpen) {
+      side.classList.remove('collapsed');
+      pane.__sideWasOpen = false;
+    }
+  }
+
+  function previewOpen(code) {
+    const pane = document.getElementById('previewPane');
+    const frame = document.getElementById('previewFrame');
+    if (!pane || !frame) return;
+    // sandbox without allow-same-origin: the page cannot touch this origin,
+    // its storage or the API; allow-scripts is enough for CDN libraries.
+    pane.__code = code;
+    frame.srcdoc = code;
+    pane.hidden = false;
+    document.body.classList.add('preview-open');
+    const sp = document.getElementById('previewSplitter');
+    if (sp) sp.hidden = false;
+    const side = document.querySelector('.side');
+    if (side && !side.classList.contains('collapsed')) {
+      side.classList.add('collapsed');
+      pane.__sideWasOpen = true;
+    }
+  }
+
   function bindCodeActions(doc) {
     if (!doc || doc.__aulCodeActions) return;
     doc.__aulCodeActions = true;
     doc.addEventListener('click', function (e) {
-      const target = e.target && e.target.closest ? e.target.closest('.code-copy,.code-dl') : null;
+      const target = e.target && e.target.closest ? e.target.closest('.code-copy,.code-dl,.code-preview') : null;
       if (!target) return;
       const block = target.closest('.code-block');
       const codeEl = block && block.querySelector('code');
       if (!codeEl) return;
       const code = codeEl.textContent;
+      if (target.classList.contains('code-preview')) {
+        const pane = document.getElementById('previewPane');
+        if (!pane) return;
+        if (!pane.hidden && pane.__code === code) previewClose();
+        else previewOpen(code);
+        return;
+      }
       if (target.classList.contains('code-copy')) {
         copyText(code).then(function (ok) {
-          const old = target.textContent;
-          target.textContent = ok ? 'Copied' : 'Copy failed';
-          target.classList.add('done');
+          target.classList.toggle('done', !!ok);
           clearTimeout(target.__t);
           target.__t = setTimeout(function () {
-            target.textContent = old;
             target.classList.remove('done');
           }, 1200);
         });
@@ -1477,11 +1549,67 @@ R"HTML(      if (m[1] !== undefined) {
     });
   }
 
+  function bindPreviewUI() {
+    const btn = document.getElementById('previewClose');
+    if (btn) btn.addEventListener('click', previewClose);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') previewClose(); });
+
+    // Drag the splitter to resize the preview dock; double-click resets to 50%.
+    const sp = document.getElementById('previewSplitter');
+    if (!sp || sp.__bound) return;
+    sp.__bound = true;
+    let drag = null;
+    sp.addEventListener('pointerdown', function (e) {
+      const pane = document.getElementById('previewPane');
+      const app = document.querySelector('.app');
+      if (!pane || !app) return;
+      drag = {
+        x: e.clientX,
+        w: pane.getBoundingClientRect().width,
+        max: app.getBoundingClientRect().width * 0.85
+      };
+      sp.classList.add('drag');
+      try { sp.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    sp.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      const pane = document.getElementById('previewPane');
+      if (!pane) return;
+      // clientX and the rect are visual px; the style needs CSS px (page zoom).
+      const csW = parseFloat(getComputedStyle(pane).width) || 0;
+      const scale = csW > 0 ? (pane.getBoundingClientRect().width / csW) : 1;
+      let w = drag.w + (drag.x - e.clientX);
+      w = Math.max(320, Math.min(drag.max, w));
+      const px = Math.round(w / (scale || 1));
+      pane.style.flex = '0 0 ' + px + 'px';
+      pane.style.width = px + 'px';
+      pane.style.maxWidth = px + 'px';
+    });
+    function endDrag() {
+      drag = null;
+      sp.classList.remove('drag');
+    }
+    sp.addEventListener('pointerup', endDrag);
+    sp.addEventListener('pointercancel', endDrag);
+    sp.addEventListener('dblclick', function () {
+      const pane = document.getElementById('previewPane');
+      if (!pane) return;
+      pane.style.flex = '';
+      pane.style.width = '';
+      pane.style.maxWidth = '';
+    });
+  }
+
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', function () { bindCodeActions(document); });
+      document.addEventListener('DOMContentLoaded', function () {
+        bindCodeActions(document);
+        bindPreviewUI();
+      });
     } else {
       bindCodeActions(document);
+      bindPreviewUI();
     }
   }
 
@@ -1533,7 +1661,8 @@ R"HTML(      if (m[1] !== undefined) {
     en: {
       new: 'New conversation', ph: 'Type a message…   Enter = send, Shift+Enter = new line',
       send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning',
-      emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
+)HTML"
+R"HTML(      emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
       attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
@@ -1591,8 +1720,7 @@ R"HTML(      if (m[1] !== undefined) {
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
-)HTML"
-R"HTML(      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
+      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
@@ -1733,7 +1861,8 @@ R"HTML(      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otv
     if (!active) newChat(); else { renderList(); renderChat(); }
   }
   function renderList() {
-    const box = $('#chats');
+)HTML"
+R"HTML(    const box = $('#chats');
     box.innerHTML = '';
     const q = chatQuery.trim().toLowerCase();
     const sorted = [...chats].sort((a, b) => {
@@ -1813,7 +1942,7 @@ R"HTML(      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otv
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><pre></pre></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -1832,8 +1961,7 @@ R"HTML(      plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otv
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-)HTML"
-R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -1862,8 +1990,11 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     if (wrap) {
       if (msg.reasoning) {
         wrap.style.display = '';
-        const pre = wrap.querySelector('pre');
-        if (pre) pre.textContent = msg.reasoning;
+        // Render the reasoning channel as markdown: code the model wrote while
+        // thinking then gets the normal code block (Copy/Download/Preview), so it
+        // is no longer trapped in an unselectable <pre>.
+        const tb = wrap.querySelector('.think-body');
+        if (tb) tb.innerHTML = md(msg.reasoning);
         const det = wrap.querySelector('details');
         if (det && !wrap.dataset.opened) {
           det.open = true; // open once while thinking; the user can collapse it
@@ -1998,7 +2129,8 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     }
     if (btn) btn.disabled = !!on || busy;
     document.body.classList.toggle('model-loading', !!on);
-    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
+)HTML"
+R"HTML(    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   }
 
   function updateLoadStrip(st) {
@@ -2109,8 +2241,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     if ($('#loaderTitle')) $('#loaderTitle').textContent = t.loadingModel + ' ' + label;
     if ($('#loaderTime')) $('#loaderTime').textContent = secs + ' ' + t.seconds;
     if ($('#loaderPhase')) $('#loaderPhase').textContent = phaseFor(st.elapsed_ms || 0);
-)HTML"
-R"HTML(    $('#modelName').textContent = t.loadingModel + '…';
+    $('#modelName').textContent = t.loadingModel + '…';
     $('#sideModel').textContent = t.loadingModel + ' ' + label;
     if ($('#loadModel')) $('#loadModel').disabled = true;
     if ($('#scanModels')) $('#scanModels').disabled = true;
@@ -2287,7 +2418,8 @@ R"HTML(    $('#modelName').textContent = t.loadingModel + '…';
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
     if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
-    fetchModels(inp ? inp.value : '');
+)HTML"
+R"HTML(    fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
     syncWeightsSlider(weightsRamLimit || settings.weightsRam);
@@ -2379,8 +2511,7 @@ R"HTML(    $('#modelName').textContent = t.loadingModel + '…';
         c.height = Math.max(1, Math.round(img.height * s));
         const g = c.getContext('2d');
         g.drawImage(img, 0, 0, c.width, c.height);
-)HTML"
-R"HTML(        try { res(c.toDataURL('image/jpeg', 0.72)); } catch { res(null); }
+        try { res(c.toDataURL('image/jpeg', 0.72)); } catch { res(null); }
       };
       img.onerror = () => res(null);
       img.src = url;
@@ -2571,7 +2702,8 @@ R"HTML(        try { res(c.toDataURL('image/jpeg', 0.72)); } catch { res(null); 
     return [
       t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
+)HTML"
+R"HTML(      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
 
@@ -2654,8 +2786,7 @@ R"HTML(        try { res(c.toDataURL('image/jpeg', 0.72)); } catch { res(null); 
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
         'If you need current information or internet access, call fetch_url / web_search.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-)HTML"
-R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
+        'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
     for (const m of c.msgs) {
       if (m === assistant) continue;
@@ -2819,7 +2950,8 @@ R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
   }
 
   async function resumeStop() {
-    // Clear a previous stop-all before a new user message starts generating.
+)HTML"
+R"HTML(    // Clear a previous stop-all before a new user message starts generating.
     try { await fetch(settings.api + '/api/resume', { method: 'POST' }); } catch {}
   }
 
@@ -2925,8 +3057,7 @@ R"HTML(        'Q: What is the capital of Slovakia?\nA: Bratislava.');
   $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
-)HTML"
-R"HTML(  $('#saveSettings').onclick = () => {
+  $('#saveSettings').onclick = () => {
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
@@ -3124,7 +3255,8 @@ R"HTML(  $('#saveSettings').onclick = () => {
   document.body.classList.toggle('no-anim', settings.anim === false);
   document.body.classList.toggle('dark', settings.theme !== 'light');
   if (location.protocol === 'file:') detectStaticServer().then(loadModels);
-  else loadModels();
+)HTML"
+R"HTML(  else loadModels();
   pollMetrics(); setInterval(pollMetrics, 2500);
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
