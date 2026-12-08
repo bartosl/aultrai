@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "model.h"
 #include "model/internal.h"
+#include "model/load_error.h"
 #include "model/inkling_layout.h"
 #include "vk/iq3s_grid.h"
 #include "vk/iq3xxs_tables.h"
@@ -1237,9 +1238,19 @@ void Engine::alloc_buffers() {
         }
         const uint64_t chunk = kWqChunkBytes;
         const int nchunks = (int)((q8_bytes + chunk - 1) / chunk);
-        if (nchunks > kWqChunks)
-            fail("weights need %.1f GiB but the engine supports %.0f GiB (Q8_0 blob)",
-                 q8_bytes / 1073741824.0, (double)kWqChunks * 2.0);
+        if (nchunks > kWqChunks) {
+            LoadError e;
+            e.code = "weights_too_large";
+            e.stage = "alloc:weights";
+            e.needed_bytes = q8_bytes;
+            e.budget_bytes = (uint64_t)kWqChunks * kWqChunkBytes;
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "weights need %.1f GiB but the engine supports %.0f GiB (Q8_0 blob)",
+                     q8_bytes / 1073741824.0, (double)kWqChunks * 2.0);
+            e.message = msg;
+            throw LoadFailure(std::move(e));
+        }
         // A partial residency is not possible with the current host-import
         // backend: the whole q blob is pinned (or copied) as one resident set.
         // Refuse a budget that cannot cover it instead of silently exceeding it.
@@ -1250,14 +1261,24 @@ void Engine::alloc_buffers() {
                                           (uint64_t)act_off_.total * 4 +
                                           (uint64_t)wf_floats * 4 + kv_bytes + (256ull << 20);
             const uint64_t budget = (uint64_t)weight_cache_gb_ << 30;
-            if (budget < min_resident)
-                fail("weights budget %d GB is below the minimum resident set %.1f GB "
-                     "(blob %.1f + sidecars %.1f + KV %.1f + act %.1f + wf %.1f). "
-                     "The current backend cannot stream a partial blob; use a budget >= %.0f GB "
-                     "or --weights-ram 100. The expert-slot cache (planned) removes this limit.",
-                     weight_cache_gb_, min_resident / 1e9, q8_bytes / 1e9,
-                     (s_bytes + (4ull << 20) + wsc_bytes_) / 1e9, kv_bytes / 1e9,
-                     act_off_.total * 4.0 / 1e9, wf_floats * 4.0 / 1e9, min_resident / 1e9);
+            if (budget < min_resident) {
+                LoadError e;
+                e.code = "budget_too_small";
+                e.stage = "alloc:weights";
+                e.needed_bytes = min_resident;
+                e.budget_bytes = budget;
+                char msg[320];
+                snprintf(msg, sizeof(msg),
+                         "weights budget %d GB is below the minimum resident set %.1f GB "
+                         "(blob %.1f + sidecars %.1f + KV %.1f + act %.1f + wf %.1f). "
+                         "The current backend cannot stream a partial blob; use a budget >= %.0f GB "
+                         "or --weights-ram 100. The expert-slot cache (planned) removes this limit.",
+                         weight_cache_gb_, min_resident / 1e9, q8_bytes / 1e9,
+                         (s_bytes + (4ull << 20) + wsc_bytes_) / 1e9, kv_bytes / 1e9,
+                         act_off_.total * 4.0 / 1e9, wf_floats * 4.0 / 1e9, min_resident / 1e9);
+                e.message = msg;
+                throw LoadFailure(std::move(e));
+            }
         }
         if (wq_open_cache(q8_bytes, s_bytes + (4ull << 20), (uint64_t)wf_floats * 4)) {
             logi("[mem] weight blob: %.2f GiB file-backed (mmap), %d window(s) of %.2f GiB",

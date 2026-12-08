@@ -8,6 +8,7 @@
 // Build: tests\server\build_server.bat
 // Run:   build\server\server_chat_test.exe [model.gguf] [chat-cases.json]
 #include "gguf.h"
+#include "model/load_error.h"
 #include "server/chat_msg.h"
 #include "server/json.h"
 #include "server/oai_chunk.h"
@@ -197,9 +198,66 @@ static void run_tool_unit_tests() {
     }
 }
 
+// PORT-3: the structured load-error contract the server returns after an
+// out-of-memory model load (shape + failed-load retry semantics live in App).
+static void run_load_error_tests() {
+    LoadError e;
+    e.code = "out_of_device_memory";
+    e.message = "alloc(wqx): out_of_device_memory (needs 6144 MB, budget 4096 MB)";
+    e.needed_bytes = 6442450944ull;
+    e.budget_bytes = 4294967296ull;
+    e.stage = "alloc";
+
+    const std::string js = load_error_json(e);
+    JV v;
+    const bool parsed = json_parse_full(js, v);
+    check(parsed, "load error: valid json", "{}", js);
+    check(parsed && v.get("error") && v.get("stage") && v.get("needed_bytes") &&
+              v.get("budget_bytes") && v.get("code"),
+          "load error: all diagnosis keys present", "error/stage/needed_bytes/budget_bytes/code",
+          js);
+    check(parsed && v.get("stage")->s() == "alloc", "load error: stage", "alloc",
+          parsed ? v.get("stage")->s() : std::string());
+    check(parsed && v.get("needed_bytes")->n(0) == 6442450944.0,
+          "load error: needed_bytes", "6442450944",
+          parsed ? std::to_string((long long)v.get("needed_bytes")->n(0)) : std::string());
+    check(parsed && v.get("budget_bytes")->n(0) == 4294967296.0,
+          "load error: budget_bytes", "4294967296",
+          parsed ? std::to_string((long long)v.get("budget_bytes")->n(0)) : std::string());
+
+    // The legacy string must remain usable as the "error" text, so an existing
+    // UI that only reads `error` still shows the reason.
+    check(parsed && v.get("error")->s() == e.message, "load error: message in error field",
+          e.message, parsed ? v.get("error")->s() : std::string());
+
+    // Escaping survives a quote/newline in the message.
+    LoadError q;
+    q.message = "a\"b\nc";
+    q.code = "load_failed";
+    q.stage = "init";
+    JV qv;
+    check(json_parse_full(load_error_json(q), qv) && qv.get("error") &&
+              qv.get("error")->s() == q.message,
+          "load error: escapes quotes/newlines", q.message,
+          json_parse_full(load_error_json(q), qv) && qv.get("error") ? qv.get("error")->s()
+                                                                     : std::string());
+
+    // LoadFailure carries the struct through the catch path used by App::load.
+    bool carried = false;
+    try {
+        throw LoadFailure(e);
+    } catch (const LoadFailure& lf) {
+        carried = lf.error().code == "out_of_device_memory" &&
+                  lf.error().needed_bytes == e.needed_bytes &&
+                  lf.error().budget_bytes == e.budget_bytes;
+    }
+    check(carried, "load error: LoadFailure carries code/bytes");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--unit-only") {
         run_tool_unit_tests();
+        run_load_error_tests();
         run_sampling_defaults_tests(g_pass, g_fail);
         printf("\n%s: %d passed, %d failed\n",
                g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS", g_pass, g_fail);
@@ -336,6 +394,7 @@ int main(int argc, char** argv) {
 
     // ---- tool rendering/parsing (shared with --unit-only) -----------------
     run_tool_unit_tests();
+    run_load_error_tests();
     run_sampling_defaults_tests(g_pass, g_fail);
 
     printf("\n%s: %d passed, %d failed\n", g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS",

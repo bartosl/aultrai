@@ -3,6 +3,7 @@
 #include "server/models.h"
 #include "server/tools.h"
 #include "model.h"
+#include "model/load_error.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -32,6 +33,7 @@ struct App {
     std::mutex load_mu;
     std::mutex start_mu; // serializes start_load() calls
     std::atomic<int> load_state{0}; // 0 idle, 1 loading, 2 error
+    LoadError load_err;             // structured reason when the last load failed
     std::string load_target, load_error, load_current, load_path;
     double load_started = 0;
     int load_ctx = 0;
@@ -65,6 +67,7 @@ struct App {
             load_current = model_name;
             load_path = path;
             load_error.clear();
+            load_err = LoadError{};
             load_started = now_ms();
             load_ctx = (want_ctx >= 1024 && want_ctx <= 1048576) ? want_ctx : opt.ctx;
             load_weights_ram = want_ram < 0 ? opt.weights_ram_pct : std::max(0, std::min(100, want_ram));
@@ -76,12 +79,15 @@ struct App {
         }
         load_thread = std::thread([this, path, want_ctx, want_ram, ple, want_mtp, want_mtp_n]() {
             std::string err;
+            LoadError lerr;
             bool ok = false;
             {
                 std::lock_guard<std::timed_mutex> lk(eng);
                 if (g_stop.load()) {
                     std::lock_guard<std::mutex> lk2(load_mu);
                     load_error = "server stopping";
+                    load_err.code = "stopping";
+                    load_err.message = load_error;
                     load_state.store(0);
                     return;
                 }
@@ -91,11 +97,14 @@ struct App {
                 if (want_mtp >= 0) opt.mtp = want_mtp != 0;
                 if (want_mtp_n >= 1)
                     opt.mtp_n = std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
-                ok = load(path, ple, &err);
+                ok = load(path, ple, &err, &lerr);
             }
             {
                 std::lock_guard<std::mutex> lk(load_mu);
                 load_error = ok ? "" : (err.empty() ? "load failed" : err);
+                load_err = ok ? LoadError{} : lerr;
+                if (!ok && load_err.message.empty()) load_err.message = load_error;
+                if (!ok && load_err.code.empty()) load_err.code = "load_failed";
                 load_current = model_name;
                 load_path = model_path;
                 load_ctx = opt.ctx;
@@ -103,8 +112,9 @@ struct App {
                 load_mtp = opt.mtp ? 1 : 0;
                 load_mtp_n = opt.mtp_n;
                 load_mtp_active = (ok && engine && engine->mtp_active()) ? 1 : 0;
-                // A failed load that restored the previous model is not an error
-                // state for chat: only "no engine at all" is fatal.
+                // A failed load leaves the engine either restored or empty; the
+                // error state is published so the UI can show the reason and
+                // the status endpoint never stays on "loading".
                 load_state.store(ok ? 0 : (engine ? 0 : 2));
             }
         });
@@ -119,16 +129,23 @@ struct App {
     std::string load_status_json() {
         const int state = load_state.load();
         std::lock_guard<std::mutex> lk(load_mu);
-        char buf[900];
+        // Keep the structured diagnosis even when only the legacy string was set
+        // (e.g. an early "server stopping").
+        LoadError le = load_err;
+        if (le.message.empty() && !load_error.empty()) {
+            le.message = load_error;
+            if (le.code.empty()) le.code = "load_failed";
+        }
+        const std::string ef = load_error_fields(le);
+        char buf[1400];
         const double elapsed = state == 1 ? (now_ms() - load_started) : 0.0;
         const int ram = load_weights_ram >= 0 ? load_weights_ram : opt.weights_ram_pct;
         snprintf(buf, sizeof(buf),
-                 "{\"state\":\"%s\",\"target\":%s,\"error\":%s,\"elapsed_ms\":%.0f,"
+                 "{\"state\":\"%s\",\"target\":%s,%s,\"elapsed_ms\":%.0f,"
                  "\"current\":%s,\"ctx\":%d,\"weights_ram\":%d,"
                  "\"mtp\":%s,\"mtp_n\":%d,\"mtp_active\":%s}",
-                 state == 1 ? "loading" : (state == 2 ? "error" : "idle"),
-                 jstr(load_target).c_str(), jstr(load_error).c_str(), elapsed,
-                 jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx, ram,
+                 state == 1 ? "loading" : (state == 2 ? "error" : "idle"), jstr(load_target).c_str(),
+                 ef.c_str(), elapsed, jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx, ram,
                  (load_mtp < 0 ? opt.mtp : load_mtp != 0) ? "true" : "false",
                  load_mtp_n < 1 ? opt.mtp_n : load_mtp_n,
                  load_mtp_active == 1 ? "true" : "false");
@@ -147,7 +164,8 @@ struct App {
     } st;
     double t_start = now_ms();
 
-    bool load_impl(const std::string& path, const std::string& ple, std::string* err) {
+    bool load_impl(const std::string& path, const std::string& ple, std::string* err,
+                   LoadError* lerr = nullptr) {
         auto e = std::make_unique<Engine>();
         Engine::Options eo;
         eo.model = path;
@@ -179,8 +197,21 @@ struct App {
         eo.verbose = true;
         try {
             e->init(eo);
+        } catch (const LoadFailure& lf) {
+            // Allocation/capacity failure: release the partially created engine
+            // (Vulkan device + all buffers) and report the structured reason.
+            e->shutdown();
+            if (err) *err = lf.error().message;
+            if (lerr) *lerr = lf.error();
+            return false;
         } catch (const std::exception& ex) {
+            e->shutdown();
             if (err) *err = ex.what();
+            if (lerr) {
+                lerr->code = "load_failed";
+                lerr->stage = "init";
+                lerr->message = ex.what();
+            }
             return false;
         }
         opt.ctx = e->cfg.ctx; // publish the auto-resolved context to routes/UI
@@ -194,17 +225,19 @@ struct App {
 
     // Frees the current model first (UMA machines cannot hold two of them),
     // and restores the previous one if the new file cannot be loaded.
-    bool load(const std::string& path, const std::string& ple, std::string* err) {
+    bool load(const std::string& path, const std::string& ple, std::string* err,
+              LoadError* lerr = nullptr) {
         std::string prev = model_path, prev_ple = model_ple;
         if (engine) {
             engine->shutdown();
             engine.reset();
         }
         model_path.clear();
-        if (load_impl(path, ple, err)) return true;
+        if (load_impl(path, ple, err, lerr)) return true;
         if (!prev.empty() && prev != path) {
             std::string e2;
-            load_impl(prev, prev_ple, &e2);
+            LoadError l2;
+            load_impl(prev, prev_ple, &e2, &l2);
         }
         return false;
     }

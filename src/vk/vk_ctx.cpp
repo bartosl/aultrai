@@ -1,5 +1,6 @@
 #include "vk_ctx.h"
 #include "shaders_spv.h"
+#include "model/load_error.h"
 
 #include <cstring>
 #include <algorithm>
@@ -11,6 +12,61 @@ namespace aul {
 // touches only vk_ctx.cpp; weights.cpp declares the getters.
 static uint64_t g_host_import_align = 1;
 static bool g_host_import_available = false;
+
+// PORT-3 test hooks: cap the cumulative allocation budget so an out-of-memory
+// load can be reproduced on a large GPU. Read once at the first VkCtx::init;
+// 0 = no cap. `AULTRAI_OOM_FAILS` (default 1) is how many loads the cap fails
+// before it removes itself, so a retry in the same process can succeed.
+static uint64_t g_cap_device_bytes = 0;
+static uint64_t g_cap_host_bytes = 0;
+static uint64_t g_device_heap_bytes = 0;
+static bool g_caps_loaded = false;
+static int g_oom_fail_budget = 0;
+
+static uint64_t env_cap_bytes(const char* name) {
+    const char* e = getenv(name);
+    if (!e || !*e) return 0;
+    const long long mb = atoll(e);
+    return mb > 0 ? ((uint64_t)mb << 20) : 0;
+}
+
+// Translate a failed Vulkan allocation into the structured load error. Only
+// memory/handle results are recoverable; everything else is a programming error
+// and keeps going through fail().
+[[noreturn]] static void throw_alloc_error(VkResult r, const char* stage, uint64_t needed,
+                                           uint64_t budget, const char* detail) {
+    LoadError e;
+    switch (r) {
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY: e.code = "out_of_device_memory"; break;
+        case VK_ERROR_OUT_OF_HOST_MEMORY: e.code = "out_of_host_memory"; break;
+        case VK_ERROR_INVALID_EXTERNAL_HANDLE: e.code = "invalid_external_handle"; break;
+        case VK_ERROR_MEMORY_MAP_FAILED: e.code = "memory_map_failed"; break;
+        case VK_ERROR_TOO_MANY_OBJECTS: e.code = "too_many_objects"; break;
+        default: e.code = "vulkan_error"; break;
+    }
+    e.stage = stage;
+    e.needed_bytes = needed;
+    e.budget_bytes = budget;
+    char msg[512];
+    snprintf(msg, sizeof(msg), "%s(%s): %s (needs %.0f MB, budget %.0f MB)", stage,
+             detail ? detail : "?", e.code.c_str(), (double)needed / 1048576.0,
+             (double)budget / 1048576.0);
+    e.message = msg;
+    throw LoadFailure(std::move(e));
+}
+
+// Cap check before a successful allocation is committed. `used` is the bytes
+// already allocated through this VkCtx; the cap is the test budget.
+static void check_cap(uint64_t used, uint64_t add, uint64_t cap, const char* stage,
+                      const char* detail) {
+    if (cap && used + add > cap) {
+        if (g_oom_fail_budget > 0 && --g_oom_fail_budget == 0) {
+            logi("[mem] simulated OOM cap disabled after its failure budget was used");
+            g_cap_device_bytes = g_cap_host_bytes = 0;
+        }
+        throw_alloc_error(VK_ERROR_OUT_OF_DEVICE_MEMORY, stage, used + add, cap, detail);
+    }
+}
 
 uint64_t host_import_alignment(const VkCtx&) { return g_host_import_align; }
 bool host_import_available(const VkCtx&) { return g_host_import_available; }
@@ -32,6 +88,22 @@ static const char* vk_result_str(VkResult r) {
 
 void VkCtx::init(bool enable_validation) {
     validation = enable_validation;
+    if (!g_caps_loaded) {
+        g_caps_loaded = true;
+        g_cap_device_bytes = env_cap_bytes("AULTRAI_MAX_DEVICE_MB");
+        g_cap_host_bytes = env_cap_bytes("AULTRAI_MAX_HOST_MB");
+        if (g_cap_device_bytes || g_cap_host_bytes) {
+            const char* f = getenv("AULTRAI_OOM_FAILS");
+            g_oom_fail_budget = (f && *f) ? atoi(f) : 1;
+            if (g_oom_fail_budget < 1) g_oom_fail_budget = 1;
+        }
+    }
+    if (g_cap_device_bytes)
+        logi("[mem] AULTRAI_MAX_DEVICE_MB cap = %.0f MB (simulated OOM, %d load(s))",
+             (double)g_cap_device_bytes / 1048576.0, g_oom_fail_budget);
+    if (g_cap_host_bytes)
+        logi("[mem] AULTRAI_MAX_HOST_MB cap = %.0f MB (simulated OOM, %d load(s))",
+             (double)g_cap_host_bytes / 1048576.0, g_oom_fail_budget);
 
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "aultrai";
@@ -91,6 +163,12 @@ void VkCtx::init(bool enable_validation) {
     gpu = gpus[(size_t)best];
     vkGetPhysicalDeviceProperties(gpu, &props);
     vkGetPhysicalDeviceMemoryProperties(gpu, &memprops);
+    g_device_heap_bytes = 0;
+    for (uint32_t i = 0; i < memprops.memoryHeapCount; i++) {
+        const VkMemoryHeap& h = memprops.memoryHeaps[i];
+        if ((h.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && h.size > g_device_heap_bytes)
+            g_device_heap_bytes = h.size;
+    }
     uma = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     max_shared = (uint32_t)props.limits.maxComputeSharedMemorySize;
     subgroup_size = 64;
@@ -355,10 +433,19 @@ GpuBuffer VkCtx::alloc(VkDeviceSize size, const char* name, bool cpu_read) {
     bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VKCHK(vkCreateBuffer(dev, &bci, nullptr, &b.buf));
+    VkResult cr = vkCreateBuffer(dev, &bci, nullptr, &b.buf);
+    if (cr != VK_SUCCESS) throw_alloc_error(cr, "alloc", size, g_cap_device_bytes, name);
 
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(dev, b.buf, &req);
+
+    // AULTRAI_MAX_DEVICE_MB: deterministic simulated OOM, checked before the
+    // allocation so a test on a large GPU fails exactly like a real one.
+    const uint64_t used = (uint64_t)(mem_used_mb * 1048576.0);
+    if (g_cap_device_bytes && used + (uint64_t)req.size > g_cap_device_bytes) {
+        vkDestroyBuffer(dev, b.buf, nullptr);
+        check_cap(used, (uint64_t)req.size, g_cap_device_bytes, "alloc", name);
+    }
 
     struct Cand { uint32_t idx; uint64_t heap; int devlocal; int coherent; int cached; };
     std::vector<Cand> cands;
@@ -402,8 +489,26 @@ GpuBuffer VkCtx::alloc(VkDeviceSize size, const char* name, bool cpu_read) {
             if (size >= (64ull << 20))
                 logi("[mem] %-4s %.0f MB: memory type %u (devlocal=%d cached=%d)", name, size / 1048576.0,
                      c.idx, c.devlocal, c.cached);
-            VKCHK(vkBindBufferMemory(dev, b.buf, b.mem, 0));
-            VKCHK(vkMapMemory(dev, b.mem, 0, VK_WHOLE_SIZE, 0, &b.ptr));
+            VkResult br = vkBindBufferMemory(dev, b.buf, b.mem, 0);
+            if (br != VK_SUCCESS) {
+                vkFreeMemory(dev, b.mem, nullptr);
+                b.mem = VK_NULL_HANDLE;
+                vkDestroyBuffer(dev, b.buf, nullptr);
+                b.buf = VK_NULL_HANDLE;
+                throw_alloc_error(br, "bind", used + (uint64_t)req.size,
+                                  g_cap_device_bytes ? g_cap_device_bytes : g_device_heap_bytes,
+                                  name);
+            }
+            VkResult mr = vkMapMemory(dev, b.mem, 0, VK_WHOLE_SIZE, 0, &b.ptr);
+            if (mr != VK_SUCCESS) {
+                vkFreeMemory(dev, b.mem, nullptr);
+                b.mem = VK_NULL_HANDLE;
+                vkDestroyBuffer(dev, b.buf, nullptr);
+                b.buf = VK_NULL_HANDLE;
+                throw_alloc_error(mr, "map", used + (uint64_t)req.size,
+                                  g_cap_device_bytes ? g_cap_device_bytes : g_device_heap_bytes,
+                                  name);
+            }
             break;
         }
         last = r;
@@ -415,7 +520,10 @@ GpuBuffer VkCtx::alloc(VkDeviceSize size, const char* name, bool cpu_read) {
             logi("  memtype %u: flags=0x%x heap=%u size=%.0f MB", i, mt.propertyFlags, mt.heapIndex,
                  memprops.memoryHeaps[mt.heapIndex].size / 1048576.0);
         }
-        fail("vkAllocateMemory(%s, %.1f MB) failed: %d", name, size / 1048576.0, (int)last);
+        vkDestroyBuffer(dev, b.buf, nullptr);
+        b.buf = VK_NULL_HANDLE;
+        throw_alloc_error(last, "alloc", used + (uint64_t)req.size,
+                          g_cap_device_bytes ? g_cap_device_bytes : g_device_heap_bytes, name);
     }
     memset(b.ptr, 0, (size_t)std::min<VkDeviceSize>(size, 64ull << 20));
     mem_used_mb += (double)size / (1024.0 * 1024.0);
@@ -451,9 +559,24 @@ GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
             fail("import_host(%s): size %llu is not a multiple of alignment %llu", name,
                  (unsigned long long)size, (unsigned long long)align);
     }
-    if (max_alloc && (uint64_t)size > (uint64_t)max_alloc)
-        fail("import_host(%s): %llu MB exceeds maxMemoryAllocationSize %llu MB", name,
-             (unsigned long long)(size >> 20), (unsigned long long)(max_alloc >> 20));
+    if (max_alloc && (uint64_t)size > (uint64_t)max_alloc) {
+        LoadError e;
+        e.code = "exceeds_max_allocation";
+        e.stage = "import";
+        e.needed_bytes = (uint64_t)size;
+        e.budget_bytes = (uint64_t)max_alloc;
+        char msg[256];
+        snprintf(msg, sizeof(msg), "import_host(%s): %llu MB exceeds maxMemoryAllocationSize %llu MB",
+                 name, (unsigned long long)(size >> 20), (unsigned long long)(max_alloc >> 20));
+        e.message = msg;
+        throw LoadFailure(std::move(e));
+    }
+    // AULTRAI_MAX_HOST_MB: same deterministic simulated-OOM hook for the
+    // host-imported (streaming) path.
+    if (g_cap_host_bytes) {
+        const uint64_t used = (uint64_t)(mem_used_mb * 1048576.0);
+        check_cap(used, (uint64_t)size, g_cap_host_bytes, "import", name);
+    }
 
     GpuBuffer b;
     b.size = size;
@@ -463,10 +586,16 @@ GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
     bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VKCHK(vkCreateBuffer(dev, &bci, nullptr, &b.buf));
+    VkResult cr = vkCreateBuffer(dev, &bci, nullptr, &b.buf);
+    if (cr != VK_SUCCESS) throw_alloc_error(cr, "import", size, 0, name);
 
     VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VKCHK(fn(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &hp));
+    VkResult hr = fn(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &hp);
+    if (hr != VK_SUCCESS) {
+        vkDestroyBuffer(dev, b.buf, nullptr);
+        b.buf = VK_NULL_HANDLE;
+        throw_alloc_error(hr, "import", size, 0, name);
+    }
 
     uint32_t type = UINT32_MAX;
     bool coherent = false, cached = false;
@@ -496,8 +625,20 @@ GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
     ai.pNext = &imp;
     ai.allocationSize = size;
     ai.memoryTypeIndex = type;
-    VKCHK(vkAllocateMemory(dev, &ai, nullptr, &b.mem));
-    VKCHK(vkBindBufferMemory(dev, b.buf, b.mem, 0));
+    VkResult ar = vkAllocateMemory(dev, &ai, nullptr, &b.mem);
+    if (ar != VK_SUCCESS) {
+        vkDestroyBuffer(dev, b.buf, nullptr);
+        b.buf = VK_NULL_HANDLE;
+        throw_alloc_error(ar, "import", size, 0, name);
+    }
+    VkResult br = vkBindBufferMemory(dev, b.buf, b.mem, 0);
+    if (br != VK_SUCCESS) {
+        vkFreeMemory(dev, b.mem, nullptr);
+        b.mem = VK_NULL_HANDLE;
+        vkDestroyBuffer(dev, b.buf, nullptr);
+        b.buf = VK_NULL_HANDLE;
+        throw_alloc_error(br, "bind", size, 0, name);
+    }
     mem_used_mb += (double)size / 1048576.0;
     if (size >= (64ull << 20))
         logi("[mem] %-4s %.0f MB: host import type %u coherent=%d cached=%d (align %llu)", name,

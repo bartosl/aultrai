@@ -549,6 +549,13 @@ int serve(const ServeOptions& opt_in) {
         res.set_content("{\"ok\":true,\"path\":" + jstr(path) + "}", "application/json");
     });
 
+    // Read-only loader state (same JSON as /api/load/status): a client that asks
+    // /api/load after a failed POST sees the structured error, stage and bytes.
+    svr.Get("/api/load", [&app](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Cache-Control", "no-cache");
+        res.set_content(app.load_status_json(), "application/json");
+    });
+
     svr.Post("/api/load", [&app](const httplib::Request& req, httplib::Response& res) {
         JV j;
         std::string name, ple;
