@@ -54,6 +54,21 @@ deliberately weak hardware, not a discrete GPU. Exact files, commands and both
 options: [VALIDATION.md](VALIDATION.md). Qwen4-Exp 4B is supported but not
 listed: it was not re-measured on the current build.
 
+**Daily driver, IQ3_XXS (measured 2026-12-08, build 195, Minisforum UM790 Pro,
+Radeon 780M, **Windows 11**, stock clocks, quiet machine):** `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS`
+(3.06 bpw, 14.5 GB) + the IQ4_NL ngram table, MTP on, 64-token runs, three runs
+each; best of the three:
+
+| Test | Best |
+|---|---:|
+| decode, ctx 4096 | **26.35 t/s** |
+| decode, ctx 16384 | **26.61 t/s** |
+| pp2048, ctx 4096 | **157.7 t/s** |
+
+The same setup re-measured after an hour of continuous benchmarking drops to
+25.2 t/s, so read 26.3-26.6 as a quiet-machine figure. MTP draft acceptance on
+this file is 90 % (45/50 drafts, 1.90 tokens per pass).
+
 **MTP (lossless speculative decoding):** **~27 t/s** on the integrated 780M in
 quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
 A 2026-12-07 build-195 check measured **26.30 t/s at ctx 4096** and **25.73 t/s
