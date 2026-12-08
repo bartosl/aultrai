@@ -73,7 +73,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools,
                const std::function<bool(const ToolCallOut&)>& on_tool,
                const std::function<bool()>& peer_alive,
-               const std::function<bool(const std::string&)>& on_reason) {
+               const std::function<bool(const std::string&)>& on_reason, float presence,
+               float frequency, float repetition) {
     Engine& e = *app.engine;
     g = GenOut{};
     const bool lfm = e.tok.lfm2;
@@ -351,7 +352,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         if (!g.aborted && peer_alive && !peer_alive()) g.aborted = true;
         return g.aborted;
     };
-    e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop);
+    e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop, presence, frequency,
+               repetition);
     flush_reason(true);
     flush(true);
     g.hit_limit = !g.aborted && g.n_out >= max_tokens;

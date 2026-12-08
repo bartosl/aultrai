@@ -7,19 +7,20 @@
 
 namespace aul {
 // Repeat penalty (reference semantics: positive logits are divided, negative ones
-// multiplied) over the recently generated tokens, applied in place to one row of
-// logits. Shared with the speculative path, which needs it per verify row.
-void Engine::apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent, float pen) {
-    if (pen <= 1.0f || recent.empty()) return;
-    for (int32_t id : recent)
-        if (id >= 0 && id < n_vocab) lg[id] = lg[id] > 0 ? lg[id] / pen : lg[id] * pen;
+// multiplied) over the recently generated tokens, plus the presence/frequency
+// penalties over the full context. Applied in place to one row of logits and
+// shared with the speculative path, which needs it per verify row.
+void Engine::apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent, float pen,
+                             const PenaltyCounts& counts, float presence, float frequency) {
+    apply_sampling_penalties(lg, n_vocab, counts, presence, frequency, recent, pen);
 }
 
 int32_t Engine::sample(float temp, int top_k, float top_p, uint64_t& rng) {
-    // Repetition penalty over the recently generated tokens. Without it this model
-    // falls into "fruit = fruit = fruit" / byte-token loops. Applied on the host
-    // because the GPU argmax ran before the penalty was applied.
-    apply_penalties(const_cast<float*>(logits()), n_vocab_, recent_, repeat_penalty_);
+    // Repeat/presence/frequency penalties. Without them this model falls into
+    // "fruit = fruit = fruit" / byte-token loops. Applied on the host because the
+    // GPU argmax ran before the penalties were applied.
+    apply_penalties(const_cast<float*>(logits()), n_vocab_, recent_, repeat_penalty_,
+                    penalty_counts_, presence_penalty_, frequency_penalty_);
     return sample_row(logits(), temp, top_k, top_p, rng);
 }
 
@@ -37,7 +38,9 @@ int32_t Engine::sample_row(const float* lg, float temp, int top_k, float top_p, 
     const int n = n_vocab_;
     // Keep only the best `want` logits in a small min-heap while scanning once:
     // no 600 KB scratch array, no expf over the whole vocab.
-    const int want = std::max(8, std::min(n, std::max(top_k, 1) + 8));
+    // top_k <= 0 means "no top-k cut": keep a wide pool so top-p still sees a
+    // realistic tail (max(top_k,1) used to turn 0 into a hidden top-8 cut).
+    const int want = std::max(8, std::min(n, top_k > 0 ? top_k + 8 : 256));
     static std::vector<std::pair<float, int>> heap;
     heap.clear();
     heap.reserve((size_t)want + 1);
@@ -88,9 +91,18 @@ int32_t Engine::sample_row(const float* lg, float temp, int top_k, float top_p, 
 std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_predict, float temp,
                                       int top_k, float top_p, uint64_t seed,
                                       const std::function<void(int32_t, bool)>& on_token,
-                                      const std::function<bool()>& should_stop) {
+                                      const std::function<bool()>& should_stop, float presence,
+                                      float frequency, float repetition) {
+    const float saved_repeat = repeat_penalty_;
+    if (repetition >= 0.0f) repeat_penalty_ = repetition;
+    presence_penalty_ = presence;
+    frequency_penalty_ = frequency;
     reset();
     recent_.clear();
+    penalty_counts_.clear();
+    if (presence_penalty_ != 0.0f || frequency_penalty_ != 0.0f)
+        for (int32_t id : prompt)
+            if (id >= 0) penalty_counts_[id]++;
     if (seed == 0) seed = 0x9E3779B97F4A7C15ull;
     uint64_t rng = seed;
     stats = {};
@@ -129,8 +141,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 // Emit the pending token first (it was sampled by the previous step
                 // and never went through spec_round), then extend the trunk by it.
                 out.push_back(t);
-                recent_.push_back(t);
-                if (recent_.size() > 64) recent_.erase(recent_.begin());
+                push_recent(t);
                 if (on_token) on_token(t, first);
                 first = false;
                 produced++;
@@ -188,8 +199,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         dbg_sample += now_ms() - ts0;
         if (tok.is_eog(t)) break;
         out.push_back(t);
-        recent_.push_back(t);
-        if (recent_.size() > 64) recent_.erase(recent_.begin());
+        push_recent(t);
         if (on_token) on_token(t, i == 0);
         if (i + 1 < n_predict) { ingest(t, true); gpu_sum += gpu_ms_last_; }
     }
@@ -202,6 +212,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         for (int32_t id : out) printf(" %d", id);
         printf("\n");
     }
+    repeat_penalty_ = saved_repeat;
     return out;
 }
 

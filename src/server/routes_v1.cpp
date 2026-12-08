@@ -4,10 +4,12 @@
 #include "server/gen.h"
 #include "server/json.h"
 #include "server/models.h"
+#include "model/sampling_defaults.h"
 #include "server/tools.h"
 #include "server/v1_trace.h"
 #include "model.h"
 #include <httplib.h>
+#include <cstdlib>
 
 namespace aul {
 
@@ -23,6 +25,42 @@ static bool reject_loading_or_unloaded(App& app, httplib::Response& res) {
         return true;
     }
     return false;
+}
+
+// Resolve one request's sampling values: the architecture table fills every
+// field the JSON omits, AULTRAI_REPEAT_PENALTY overrides the table value, and an
+// explicit request field always wins. Pure apart from the env override + log.
+struct ResolvedSampling {
+    float temp = 0.7f;
+    float top_p = 0.9f;
+    int top_k = 40;
+    float presence = 0.0f;
+    float frequency = 0.0f;
+    float repetition = 1.0f;
+};
+
+static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking, const JV& j) {
+    const SamplingDefaults d = sampling_defaults_for(arch, thinking);
+    ResolvedSampling r;
+    r.temp = d.temp;
+    r.top_p = d.top_p;
+    r.top_k = d.top_k;
+    r.presence = d.presence_penalty;
+    r.frequency = d.frequency_penalty;
+    r.repetition = d.repetition_penalty;
+    if (auto* v = j.get("temperature")) r.temp = (float)v->n(r.temp);
+    if (auto* v = j.get("top_p")) r.top_p = (float)v->n(r.top_p);
+    if (auto* v = j.get("top_k")) r.top_k = (int)v->n(r.top_k);
+    if (auto* v = j.get("presence_penalty")) r.presence = (float)v->n(r.presence);
+    if (auto* v = j.get("frequency_penalty")) r.frequency = (float)v->n(r.frequency);
+    if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) r.repetition = (float)atof(rp);
+    if (auto* v = j.get("repetition_penalty")) r.repetition = (float)v->n(r.repetition);
+    if (getenv("AULTRAI_DBG_SAMPLING") || arch == "minicpm5_moe")
+        logi("[sampling] arch=%s thinking=%d temp=%.2f top_p=%.2f top_k=%d presence=%.2f "
+             "frequency=%.2f repetition=%.3f",
+             arch.c_str(), thinking ? 1 : 0, (double)r.temp, (double)r.top_p, r.top_k,
+             (double)r.presence, (double)r.frequency, (double)r.repetition);
+    return r;
 }
 
 void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
@@ -133,6 +171,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         std::vector<ChatMsg> msgs;
         bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
              qwen35_template = false, minicpm5 = false;
+        std::string arch;
         {
             // Parsing needs the tokenizer flags, but a concurrent /api/load
             // resets app.engine. Hold the engine briefly (try-lock: never wait
@@ -151,23 +190,23 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             qwen35moe = app.engine->tok.qwen35moe;
             qwen35_template = app.engine->tok.qwen35_template;
             minicpm5 = app.engine->tok.minicpm5;
+            arch = app.engine->arch();
         }
         parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
         max_tokens = std::max(1, std::min(8192, max_tokens));
-        float temp = 0.7f, top_p = 0.9f;
-        int top_k = 40;
-        if (auto* v = j.get("temperature")) temp = (float)v->n(0.7);
-        if (auto* v = j.get("top_p")) top_p = (float)v->n(0.9);
-        if (auto* v = j.get("top_k")) top_k = (int)v->n(40);
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
         bool no_think = false;
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
+        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j);
+        const float temp = sp.temp, top_p = sp.top_p;
+        const int top_k = sp.top_k;
+        const float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
         std::string reasoning_effort;
         if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
         else if (auto* k = j.get("chat_template_kwargs"))
@@ -278,7 +317,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 return;
             }
             GenOut g;
-            gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g, tools_enabled);
+            gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g, tools_enabled,
+                    nullptr, nullptr, nullptr, presence, frequency, repetition);
             note_gen_stats(app, g);  // /v1 must update /metrics too (UI context panel)
             const long long ts = (long long)std::time(nullptr);
             const long long tid = (long long)now_ms();
@@ -330,7 +370,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         res.set_chunked_content_provider(
             "text/event-stream",
             [&app, st, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, no_think,
-             system_block, tools_enabled, inkling, chat_tools, reasoning_effort](
+             system_block, tools_enabled, inkling, chat_tools, reasoning_effort, presence, frequency,
+             repetition](
                 size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& delta, const char* fin,
                                                const std::string& extra = std::string()) {
@@ -451,7 +492,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                         return chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr);
                     };
                     gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, tools_enabled, on_t,
-                            [&sink] { return sink.is_writable(); }, on_reason);
+                            [&sink] { return sink.is_writable(); }, on_reason, presence, frequency,
+                            repetition);
                     note_gen_stats(app, g);  // UI context panel reads /metrics
                     logi("[gen] stream: prompt=%zu gen=%d calls=%zu finish=%s chars=%zu", ids.size(),
                          g.n_out, g.calls.size(),
@@ -492,11 +534,22 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("n_predict")) max_tokens = (int)v->n(512);
         max_tokens = std::max(1, std::min(8192, max_tokens));
-        float temp = 0.7f, top_p = 0.9f;
-        int top_k = 40;
-        if (auto* v = j.get("temperature")) temp = (float)v->n(0.7);
-        if (auto* v = j.get("top_p")) top_p = (float)v->n(0.9);
-        if (auto* v = j.get("top_k")) top_k = (int)v->n(40);
+        std::string arch;
+        {
+            // Copy the arch under the same brief try-lock discipline as chat:
+            // never wait for a multi-GB load just to pick defaults.
+            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) arch = app.engine->arch();
+        }
+        bool no_think = false;
+        if (auto* v = j.get("no_think")) no_think = v->flag(false);
+        if (auto* k = j.get("chat_template_kwargs"))
+            if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
+        if (arch.empty()) logi("[sampling] arch unavailable; using legacy defaults");
+        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j);
+        const float temp = sp.temp, top_p = sp.top_p;
+        const int top_k = sp.top_k;
+        const float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
         uint64_t seed = 1234;
@@ -534,7 +587,8 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                 return;
             }
             GenOut g;
-            gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g);
+            gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g, false, nullptr,
+                    nullptr, nullptr, presence, frequency, repetition);
             note_gen_stats(app, g);  // /v1 must update /metrics too
             const long long ts = (long long)std::time(nullptr);
             std::string out =
@@ -558,7 +612,8 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         res.set_header("X-Accel-Buffering", "no");
         res.set_chunked_content_provider(
             "text/event-stream",
-            [&app, prompt_p, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed](
+            [&app, prompt_p, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, presence,
+             frequency, repetition](
                 size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& text, const char* fin) {
                     std::string p = "{\"id\":" + jstr(rid) +
@@ -598,7 +653,8 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                     GenOut g;
                     auto on_d = [&](const std::string& d) { return chunk(d, nullptr); };
                     gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, false, nullptr,
-                            [&sink] { return sink.is_writable(); });
+                            [&sink] { return sink.is_writable(); }, nullptr, presence, frequency,
+                            repetition);
                     note_gen_stats(app, g);  // /v1 must update /metrics too
                     chunk("", g.hit_limit ? "length" : "stop");
                 } catch (const std::exception& ex) {

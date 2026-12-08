@@ -3,6 +3,7 @@
 #include "common.h"
 #include "model/internal.h"
 #include "gguf.h"
+#include "model/sampling_defaults.h"
 #include "tokenizer.h"
 #include "vk/vk_ctx.h"
 #include "platform.h"
@@ -93,6 +94,8 @@ public:
     // True when the loaded file has a nextn/MTP block and it survived the layer
     // load: i.e. speculation is actually active (requested + available).
     bool mtp_active() const { return mtp_on_; }
+    // Architecture name from the GGUF metadata (e.g. "minicpm5_moe").
+    const std::string& arch() const { return arch_; }
     // Draft logits of the most recent mtp_draft() step (diagnostics: rank of the real token)
     const float* mtp_draft_logits() const { return (const float*)act_.ptr + act_off_.MTP_LOGITS; }
 
@@ -111,21 +114,27 @@ public:
     VkCommandBuffer cmd_verify_ = VK_NULL_HANDLE;
     // Sample next token from the logits produced by the last ingest().
     int32_t sample(float temp, int top_k, float top_p, uint64_t& rng);
-    // reference-style repetition penalty over `recent`, applied in place to one row of
-    // logits (positive divided, negative multiplied). Shared by the plain and the
-    // speculative sampler so the two paths can never disagree.
+    // reference-style repetition penalty over `recent`, plus the presence /
+    // frequency penalties over `counts`, applied in place to one row of logits.
+    // Shared by the plain and the speculative sampler so the two paths can never
+    // disagree. Neutral values leave the row untouched.
     static void apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>& recent,
-                                float pen);
+                                float pen, const PenaltyCounts& counts, float presence,
+                                float frequency);
     // Track the tokens the penalty window has already seen. The speculative path emits
     // several tokens per round, so it maintains this itself.
     void push_recent(int32_t id) {
         recent_.push_back(id);
         if (recent_.size() > 64) recent_.erase(recent_.begin());
+        if (presence_penalty_ != 0.0f || frequency_penalty_ != 0.0f) penalty_counts_[id]++;
     }
     float repeat_penalty_ = 1.0f;          // OFF by default: our windowed apply (recent_ 64)
                                            // at 1.1 destroys short answers (Mie...) -
                                            // measured 2026-10-30; AULTRAI_REPEAT_PENALTY to tune
+    float presence_penalty_ = 0.0f;        // per request, 0 = off
+    float frequency_penalty_ = 0.0f;       // per request, 0 = off
     std::vector<int32_t> recent_;          // last N sampled tokens
+    PenaltyCounts penalty_counts_;         // context counts (prompt + generated), on demand
     int32_t argmax_last();
 
     void reset();
@@ -133,7 +142,9 @@ public:
     std::vector<int32_t> generate(const std::vector<int32_t>& prompt, int n_predict,
                                   float temp, int top_k, float top_p, uint64_t seed,
                                   const std::function<void(int32_t, bool)>& on_token,
-                                  const std::function<bool()>& should_stop = nullptr);
+                                  const std::function<bool()>& should_stop = nullptr,
+                                  float presence = 0.0f, float frequency = 0.0f,
+                                  float repetition = -1.0f);
 
     // raw logits (n_vocab) for probes
     const float* logits() const;

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "minicpm5",
+    "model": "llm/minicpm5-15b-a2.5b-q4_k_m.gguf",
+    "prompt": "Write one short sentence about the sea:",
+    "n": 16
+  },
+  {
+    "name": "lfm2",
+    "model": "llm/lfm2.5-24b-a2b-q4_k_m.gguf",
+    "prompt": "Write one short sentence about the sea:",
+    "n": 16
+  },
+  {
+    "name": "ornith",
+    "model": "llm/ornith-1.5-35b-a3b-apex-i-mini.gguf",
+    "prompt": "Write one short sentence about the sea:",
+    "n": 16
+  },
+  {
+    "name": "qwen17b",
+    "model": "llm/qwen-1.7b-coder-q6_k.gguf",
+    "prompt": "Write one short sentence about the sea:",
+    "n": 16
+  }
+]

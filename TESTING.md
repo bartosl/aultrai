@@ -229,7 +229,7 @@ remaining prompt/tokenizer/chat fixtures.
 | `aultrai_gguf` / `gguf` | `tests/gguf/test_gguf.cpp` | none (optional model argv) | Synthetic GGUF v2/v3 headers, KV parsing, alignment, tensor table, >4 GiB offsets, truncation and fd cleanup; optional real-model dump | **15/15 executed (27 source sites)** |
 | `aultrai_quant` / `quant` | `tests/quant/quant_test.cpp` | optional model | IQ4_NL known blocks against an independent reference, Q2_0 regression, type-coverage audit of an Inkling GGUF; exits 2 when the model is absent | **8/8 checks, 15/15 types** |
 | `aultrai_chat` / `chat` | `tests/chat/chat_render_test.cpp` | model | Inkling `chat_prompt` byte-for-byte vs C1-C6 fixtures, effort bounds, tool ids, message parts, unknown roles | **33/33 executed (20 source sites)** |
-| `aultrai_server_chat` / `server_chat` | `tests/server/server_chat_test.cpp` | model | Request JSON -> `ChatMsg`/`ChatTool` -> prompt, Inkling parser fields, Qwen/LFM flattening, OpenAI SSE chunk wire shape | **19/19 executed (14 source sites)** |
+| `aultrai_server_chat` / `server_chat` | `tests/server/server_chat_test.cpp` | model | Request JSON -> `ChatMsg`/`ChatTool` -> prompt, Inkling parser fields, Qwen/LFM flattening, OpenAI SSE chunk wire shape, per-arch sampling defaults + penalty math | **19/19 executed (14 source sites)** |
 | `aultrai_stream_policy` / `stream_policy` | `tests/test_stream_policy.cpp` | model | Deterministic Inkling control-token policy: reasoning vs text vs tool markers, no leaked control tokens | **14/14 markers (7 source sites)** |
 | `aultrai_loader_check` / `loader_check` | `tests/inkling/loader_check.cpp` | model | Inkling tensor manifest covers every GGUF tensor 1:1, gate/up split, cache-slot mapping, `wf_` float budget | **704/704 entries (asset, 0 check sites)** |
 | `aultrai_micro` (no CTest) | `tests/micro/micro.cpp` | Windows | CPU microbench for JSON, tools, UTF-8, quant and trace paths; not a correctness pass/fail suite | not run in this snapshot |
@@ -271,7 +271,7 @@ Windows runners (PowerShell 7):
 | `pwsh tests\quant\run_quant.ps1 -Model <gguf>` | `quant_test.exe` |
 | `pwsh tests\chat\run_chat.ps1 -Model <gguf>` | `chat_render_test.exe` with `tests/reference/inkling/chat-cases.json` |
 | `pwsh tests\server\run_server.ps1 -Model <gguf>` | `server_chat_test.exe` |
-| `build\server\server_chat_test.exe --unit-only` | MiniCPM5 tool system block, `<param>`/CDATA parsing, assistant history render (no model needed) |
+| `build\server\server_chat_test.exe --unit-only` | MiniCPM5 tool system block, `<param>`/CDATA parsing, assistant history render, per-arch sampling defaults, presence/frequency/repetition math (no model needed) |
 | `pwsh tests\test_stream_policy.ps1 -Model <gguf>` | builds and runs `test_stream_policy.exe` |
 | `pwsh tests\run_inkling_loader.ps1 -Model <gguf>` | builds and runs `loader_check.exe` |
 | `pwsh tests\test_tokenizer.ps1 -Model <gguf> -Inkling -Exe .\aultrai.exe` | 20 tokenizer prompts + 6 chat cases + no-BOS check; exit 2 on missing model/fixtures |

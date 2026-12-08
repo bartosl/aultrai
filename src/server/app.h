@@ -238,6 +238,15 @@ struct ChatReq {
     float temp = 0.7f;
     int top_k = 40;
     float top_p = 0.9f;
+    bool temp_set = false;
+    bool top_k_set = false;
+    bool top_p_set = false;
+    float presence = 0.0f;
+    float frequency = 0.0f;
+    float repetition = 1.0f;
+    bool presence_set = false;
+    bool frequency_set = false;
+    bool repetition_set = false;
     bool no_think = false;
     bool raw = false;
 };

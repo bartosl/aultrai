@@ -4,9 +4,11 @@
 #include "server/gen.h"
 #include "server/json.h"
 #include "server/models.h"
+#include "model/sampling_defaults.h"
 #include "server/tools.h"
 #include "model.h"
 #include <httplib.h>
+#include <cstdlib>
 
 namespace aul {
 
@@ -44,9 +46,21 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 if (keep) rq.msgs.push_back(std::move(cm));
             }
             if (auto* v = j.get("n_predict")) rq.n_predict = std::max(1, std::min(8192, (int)v->n(512)));
-            if (auto* v = j.get("temp")) rq.temp = (float)v->n(0.7);
-            if (auto* v = j.get("top_k")) rq.top_k = (int)v->n(40);
-            if (auto* v = j.get("top_p")) rq.top_p = (float)v->n(0.9);
+            if (auto* v = j.get("temp")) { rq.temp = (float)v->n(0.7); rq.temp_set = true; }
+            if (auto* v = j.get("top_k")) { rq.top_k = (int)v->n(40); rq.top_k_set = true; }
+            if (auto* v = j.get("top_p")) { rq.top_p = (float)v->n(0.9); rq.top_p_set = true; }
+            if (auto* v = j.get("presence_penalty")) {
+                rq.presence = (float)v->n(0.0);
+                rq.presence_set = true;
+            }
+            if (auto* v = j.get("frequency_penalty")) {
+                rq.frequency = (float)v->n(0.0);
+                rq.frequency_set = true;
+            }
+            if (auto* v = j.get("repetition_penalty")) {
+                rq.repetition = (float)v->n(1.0);
+                rq.repetition_set = true;
+            }
             if (auto* v = j.get("no_think")) rq.no_think = v->flag(false);
             if (auto* v = j.get("raw")) rq.raw = v->flag(false);
         }
@@ -231,8 +245,24 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     if (!aborted && !sink.is_writable()) aborted = true;
                     return aborted;
                 };
-                e.generate(ids, req_ptr->n_predict, req_ptr->temp, req_ptr->top_k, req_ptr->top_p, 1234,
-                           on_token, stop);
+                const SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
+                const float temp = req_ptr->temp_set ? req_ptr->temp : sd.temp;
+                const int top_k = req_ptr->top_k_set ? req_ptr->top_k : sd.top_k;
+                const float top_p = req_ptr->top_p_set ? req_ptr->top_p : sd.top_p;
+                const float presence =
+                    req_ptr->presence_set ? req_ptr->presence : sd.presence_penalty;
+                const float frequency =
+                    req_ptr->frequency_set ? req_ptr->frequency : sd.frequency_penalty;
+                float repetition = sd.repetition_penalty;
+                if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repetition = (float)atof(rp);
+                if (req_ptr->repetition_set) repetition = req_ptr->repetition;
+                if (getenv("AULTRAI_DBG_SAMPLING") || e.arch() == "minicpm5_moe")
+                    logi("[sampling] arch=%s thinking=%d temp=%.2f top_p=%.2f top_k=%d presence=%.2f "
+                         "frequency=%.2f repetition=%.3f",
+                         e.arch().c_str(), req_ptr->no_think ? 0 : 1, (double)temp, (double)top_p,
+                         top_k, (double)presence, (double)frequency, (double)repetition);
+                e.generate(ids, req_ptr->n_predict, temp, top_k, top_p, 1234, on_token, stop, presence,
+                           frequency, repetition);
                 if (!aborted) flush_pend(true);
                 double total = now_ms() - t0;
                 const GenStats& gs = e.stats;

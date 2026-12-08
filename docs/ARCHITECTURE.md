@@ -209,10 +209,14 @@ For `POST /v1/chat/completions` (`src/server/routes_v1.cpp`):
    a nextn/MTP block, `Engine::spec_round` drafts up to `kMaxDraft = 4` tokens,
    verifies them in one batched trunk pass, and lets the target sampler decide
    every row. Rejected rows restore KV/state history.
-6. **Sample and stream.** `Engine::sample` applies temperature, top-k, top-p and
-   repetition penalties. `gen_run` splits reasoning text, tool calls and visible
+6. **Sample and stream.** `Engine::sample` applies temperature, top-k, top-p,
+   presence/frequency and repetition penalties (the penalties also run on every
+   MTP verify row). `gen_run` splits reasoning text, tool calls and visible
    text, then writes SSE events through `oai_chunk.cpp`. A stop string can hold
-   back trailing bytes until it is certain.
+   back trailing bytes until it is certain. The server fills omitted sampling
+   fields from `src/server/sampling_defaults.cpp`: MiniCPM5 (`minicpm5_moe`) gets
+   the vendor values for its thinking/non-thinking mode, every other
+   architecture keeps the legacy 0.7 / 0.9 / 40 neutral defaults.
 7. **Finish.** The response reports `finish_reason`, `usage`, timings, and
    `tool_calls` when the parser found a complete call. `note_gen_stats` updates
    the counters exposed by `/metrics`.

@@ -21,6 +21,9 @@
 
 using namespace aul;
 
+// Defined in sampling_defaults_test.cpp; shares the counters with this runner.
+void run_sampling_defaults_tests(int& g_pass, int& g_fail);
+
 static int g_fail = 0;
 static int g_pass = 0;
 
@@ -197,6 +200,7 @@ static void run_tool_unit_tests() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--unit-only") {
         run_tool_unit_tests();
+        run_sampling_defaults_tests(g_pass, g_fail);
         printf("\n%s: %d passed, %d failed\n",
                g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS", g_pass, g_fail);
         return g_fail ? 1 : 0;
@@ -332,6 +336,7 @@ int main(int argc, char** argv) {
 
     // ---- tool rendering/parsing (shared with --unit-only) -----------------
     run_tool_unit_tests();
+    run_sampling_defaults_tests(g_pass, g_fail);
 
     printf("\n%s: %d passed, %d failed\n", g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS",
            g_pass, g_fail);

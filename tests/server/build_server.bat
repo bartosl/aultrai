@@ -16,9 +16,11 @@ if not exist "%BUILD%\server" mkdir "%BUILD%\server"
 cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /EHsc /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /utf-8 ^
   /I"%ROOT%\src" /I"%ROOT%\third_party" ^
   /Fo"%BUILD%\server\\" ^
-  "%ROOT%\tests\server\server_chat_test.cpp" "%ROOT%\src\tokenizer.cpp" ^
+  "%ROOT%\tests\server\server_chat_test.cpp" "%ROOT%\tests\server\sampling_defaults_test.cpp" ^
+  "%ROOT%\src\tokenizer.cpp" ^
   "%ROOT%\src\gguf.cpp" "%ROOT%\src\platform_win.cpp" "%ROOT%\src\server\json.cpp" "%ROOT%\src\server\tools.cpp" ^
   "%ROOT%\src\server\chat_msg.cpp" "%ROOT%\src\server\oai_chunk.cpp" ^
+  "%ROOT%\src\model\sampling_defaults.cpp" ^
   /link /OUT:"%BUILD%\server\server_chat_test.exe" winhttp.lib shell32.lib ole32.lib comdlg32.lib user32.lib gdi32.lib >"%BUILD%\server\build.log" 2>&1
 if errorlevel 1 (
   echo [server] BUILD FAILED:

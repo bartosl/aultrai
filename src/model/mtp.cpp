@@ -911,7 +911,8 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
     push_recent(tok_in);
     for (int i = 0; i < n_draft; i++) {
         float* row = lg + (size_t)i * (size_t)cfg.n_vocab;
-        apply_penalties(row, n_vocab_, recent_, repeat_penalty_);
+        apply_penalties(row, n_vocab_, recent_, repeat_penalty_, penalty_counts_, presence_penalty_,
+                        frequency_penalty_);
         const int32_t t = sample_row(row, temp, top_k, top_p, rng);
         if (t != d[i]) { bonus = t; break; }
         out[n_emit++] = d[i];
@@ -922,7 +923,8 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
     if (accepted == n_draft) {
         // every draft matched: the last row still yields a free bonus token
         float* row = lg + (size_t)n_draft * (size_t)cfg.n_vocab;
-        apply_penalties(row, n_vocab_, recent_, repeat_penalty_);
+        apply_penalties(row, n_vocab_, recent_, repeat_penalty_, penalty_counts_, presence_penalty_,
+                        frequency_penalty_);
         bonus = sample_row(row, temp, top_k, top_p, rng);
     }
     if (ple_on) {
