@@ -23,7 +23,56 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
             d.frequency_penalty = 0.0f;
             d.repetition_penalty = 1.0f;
         }
+    } else if (arch == "qwen4exp" || arch == "qwen3next") {
+        // Qwen4-35B-A3B / Qwen3.8-Flash-Next cards (two independent sources, the
+        // GGUF general.sampling.* agrees).
+        if (thinking) {
+            d.temp = 1.0f;
+            d.top_p = 0.95f;
+            d.top_k = 20;
+        } else {
+            d.temp = 0.7f;
+            d.top_p = 0.80f;
+            d.top_k = 20;
+            d.presence_penalty = 1.5f;
+        }
+    } else if (arch == "qwen3" || arch == "qwen3moe") {
+        // Qwen3 family: 0.6/0.95/20 thinking, 0.7/0.8/20 non-thinking; the card
+        // warns "DO NOT use greedy decoding".
+        if (thinking) {
+            d.temp = 0.6f;
+            d.top_p = 0.95f;
+            d.top_k = 20;
+        } else {
+            d.temp = 0.7f;
+            d.top_p = 0.80f;
+            d.top_k = 20;
+        }
+    } else if (arch == "qwen35") {
+        // Qwen3.5 card: general tasks. The "reasoning" non-thinking row conflicts
+        // inside the same card, so only the two clean general rows are used.
+        d.top_p = thinking ? 0.95f : 0.80f;
+        d.temp = thinking ? 1.0f : 0.7f;
+        d.top_k = 20;
+        d.presence_penalty = 1.5f;
+    } else if (arch == "lfm2moe") {
+        // LiquidAI LFM2.5-24B-A2B: 0.1 / top_k 50 / repetition 1.05. top_p is not
+        // published, so the legacy 0.9 stays.
+        d.temp = 0.1f;
+        d.top_k = 50;
+        d.repetition_penalty = 1.05f;
+    } else if (arch == "inkling2_loop") {
+        // Inkling-2-Mini publishes no sampling except the config's temperature.
+        d.temp = 1.0f;
+    } else if (arch == "flint") {
+        // RecursiveSI flint-v1.1 recommended generation settings.
+        d.temp = 1.0f;
+        d.top_p = 0.95f;
+        d.top_k = 20;
     }
+    // qwen35moe deliberately keeps the legacy row: two vendors ship the same arch
+    // key with different recommendations (Ornith 0.6 vs upstream 1.0), so an
+    // unconditional default would be wrong for one of them.
     return d; // everything else: legacy 0.7 / 0.9 / 40, neutral penalties
 }
 

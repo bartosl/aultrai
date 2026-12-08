@@ -36,8 +36,30 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail) {
               "defaults: minicpm5_moe non-thinking (0.7/0.80/20/1.5/0/1.0)");
     }
 
+    // ---- vendor rows for the other supported architectures -----------------
+    auto row = [&](const char* arch, bool thinking, float temp, float top_p, int top_k,
+                   float presence, float repetition, const std::string& name) {
+        const SamplingDefaults d = sampling_defaults_for(arch, thinking);
+        check(near(d.temp, temp) && near(d.top_p, top_p) && d.top_k == top_k &&
+                  near(d.presence_penalty, presence) && near(d.frequency_penalty, 0.0f) &&
+                  near(d.repetition_penalty, repetition),
+              name);
+    };
+    row("qwen4exp", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: qwen4exp thinking");
+    row("qwen4exp", false, 0.7f, 0.80f, 20, 1.5f, 1.0f, "defaults: qwen4exp non-thinking");
+    row("qwen3next", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: qwen3next thinking");
+    row("qwen3next", false, 0.7f, 0.80f, 20, 1.5f, 1.0f, "defaults: qwen3next non-thinking");
+    row("qwen3", true, 0.6f, 0.95f, 20, 0.0f, 1.0f, "defaults: qwen3 thinking");
+    row("qwen3", false, 0.7f, 0.80f, 20, 0.0f, 1.0f, "defaults: qwen3 non-thinking");
+    row("qwen3moe", true, 0.6f, 0.95f, 20, 0.0f, 1.0f, "defaults: qwen3moe thinking");
+    row("qwen35", true, 1.0f, 0.95f, 20, 1.5f, 1.0f, "defaults: qwen35 thinking");
+    row("qwen35", false, 0.7f, 0.80f, 20, 1.5f, 1.0f, "defaults: qwen35 non-thinking");
+    row("lfm2moe", true, 0.1f, 0.9f, 50, 0.0f, 1.05f, "defaults: lfm2moe (top_p stays legacy)");
+    row("inkling2_loop", true, 1.0f, 0.9f, 40, 0.0f, 1.0f, "defaults: inkling2_loop temp only");
+    row("flint", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: flint");
+
     // ---- every other / unknown arch keeps the legacy constants -------------
-    for (const char* arch : {"qwen3", "qwen35moe", "lfm2", "", "not_a_real_arch"}) {
+    for (const char* arch : {"qwen35moe", "", "not_a_real_arch"}) {
         const SamplingDefaults a = sampling_defaults_for(arch, true);
         const SamplingDefaults b = sampling_defaults_for(arch, false);
         const bool legacy = near(a.temp, 0.7f) && near(a.top_p, 0.9f) && a.top_k == 40 &&
