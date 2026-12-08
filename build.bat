@@ -45,10 +45,14 @@ for /f "usebackq delims=" %%i in (`git rev-list --count HEAD 2^>nul`) do set "BU
 set "BUILD_STAMP="
 for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'"`) do set "BUILD_STAMP=%%i"
 if not defined BUILD_STAMP set "BUILD_STAMP=%DATE% %TIME%"
+set "BUILD_VER="
+for /f "usebackq delims=" %%i in (`git describe --tags --always --dirty 2^>nul`) do set "BUILD_VER=%%i"
+if not defined BUILD_VER set "BUILD_VER=dev"
 > "%BUILD%\build_id.h" echo #pragma once
 >> "%BUILD%\build_id.h" echo #define AULTRAI_BUILD_NO %BUILD_NO%
 >> "%BUILD%\build_id.h" echo #define AULTRAI_BUILD_STAMP "%BUILD_STAMP%"
-echo [build] build %BUILD_NO% - %BUILD_STAMP%
+>> "%BUILD%\build_id.h" echo #define AULTRAI_VERSION "%BUILD_VER%"
+echo [build] build %BUILD_NO% - %BUILD_STAMP% - %BUILD_VER%
 
 rem ---- shaders: compile .comp -> .spv -> embedded header ----
 rem A crashed glslc exits with a negative NTSTATUS (e.g. 0xC00000FD for a shader

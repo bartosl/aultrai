@@ -25,6 +25,19 @@
 
 using namespace aul;
 
+#if __has_include("build_id.h")
+#include "build_id.h"
+#endif
+#ifndef AULTRAI_BUILD_NO
+#define AULTRAI_BUILD_NO 0
+#endif
+#ifndef AULTRAI_BUILD_STAMP
+#define AULTRAI_BUILD_STAMP "dev"
+#endif
+#ifndef AULTRAI_VERSION
+#define AULTRAI_VERSION "dev"
+#endif
+
 int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
@@ -138,6 +151,10 @@ int real_main(int argc, char** argv) {
         else if (a == "--barrier") nobarrier = false;
         else if (a == "--layers" && i + 1 < argc) n_layers = atoi(argv[++i]);
         else if (a == "--dump-x" && i + 1 < argc) dump_x_path = argv[++i];
+        else if (a == "--version" || a == "-v") {
+            printf("aultrai %s (build %d, %s)\n", AULTRAI_VERSION, AULTRAI_BUILD_NO, AULTRAI_BUILD_STAMP);
+            return 0;
+        }
         else if (a == "--help" || a == "-h") { cli::usage(); return 0; }
         else { fprintf(stderr, "Unknown argument: %s\n", a.c_str()); cli::usage(); return 1; }
     }

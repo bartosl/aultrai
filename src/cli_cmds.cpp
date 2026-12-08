@@ -21,6 +21,7 @@ void usage() {
         "Run with no arguments to start the server and open the web UI.\n"
         "\n"
         "Commands:\n"
+        "  --version                  build version, number and date\n"
         "  --info                     model + tokenizer info\n"
         "  --dump-tensors             list GGUF tensors\n"
         "  --tokenize \"text\"          token ids\n"

@@ -30,6 +30,13 @@ Qwen4-35B-A3B (`qwen4exp`) support. Native Q2_K weights (dense + MoE) now run
 on the GPU, the default context is 16k (adjustable in the UI), and the web UI
 answers directly unless thinking is enabled in settings.
 
+**Download:** the latest Windows build is a single `aultrai.exe` (static
+runtime, shaders and the web UI embedded, no DLLs next to it) on the
+[Releases](https://github.com/bartosl/aultrai/releases) page, with a SHA256
+next to it. You still need an AMD Vulkan driver - the executable uses the one
+installed by the graphics driver. Run `aultrai.exe --version` to check what you
+have.
+
 **Milestone:** Qwen4-35B-A3B (35B total, 3B active per token) runs at
 **19-20 t/s decode** and **~27 t/s with lossless MTP** on the **integrated
 Radeon 780M (12 CU, shared DDR5)** - a laptop-class iGPU, no discrete GPU.
