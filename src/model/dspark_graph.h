@@ -1,0 +1,76 @@
+// DSpark draft graph layout (MCP5-P4.3).
+//
+// Host-side only: computes where the draft's F16 weights (fc + the 5 blocks)
+// live in the FP16 weight buffer, where the F32 norm weights live in wf_, and
+// where the draft activations / context cache live in the act arena. The
+// engine allocates; this file owns the arithmetic so dspark_graph.cpp and
+// weights.cpp cannot drift.
+#pragma once
+
+#include "model/dspark.h"
+
+#include <cstdint>
+
+namespace aul {
+namespace dspark {
+
+// The draft weight buffer (dspark_w_) is bound in place of the target's 64 MiB
+// FP16 scratch. Bytes [0, kDsparkWOff) stay available to the target's coopmat
+// dequant path; the draft F16 weights start at kDsparkWOff. 64 MiB is the
+// largest target write (cm_ok caps it at 64<<19 f16 elements), so 96 MiB is
+// safe headroom.
+constexpr uint32_t kDsparkWOff = 96u << 20;
+
+// Absolute offsets (already include the arena bases passed to plan()).
+struct Layout {
+    bool ctx_norm = false; // AULTRAI_DSPARK_CTX_NORM: attn_norm before ctx K/V
+    bool ctx_rope = true;  // AULTRAI_DSPARK_CTX_ROPE=0: do not RoPE ctx K
+    bool causal = false;   // AULTRAI_DSPARK_CAUSAL=1: causal inside the block
+    bool row_base1 = false; // AULTRAI_DSPARK_ROW_BASE=1: predict rows 1..7
+    bool fc_rev = false;   // AULTRAI_DSPARK_FC_ORDER=rev: reverse fc slices
+    bool ctx_excl = false; // AULTRAI_DSPARK_CTX_EXCL=1: context excludes the anchor position
+    bool row0_hctx = false; // AULTRAI_DSPARK_ROW0_HCTX=1: row 0 input is H_ctx, not embed(anchor)
+    int pos_off = 0;       // AULTRAI_DSPARK_POS=n: shift the block row positions by n
+
+    uint32_t wf_base = 0;
+    uint32_t w_base = 0; // f16 units into dspark_w_
+    uint32_t act_base = 0;
+
+    // F32 norm weights (wf_ float offsets).
+    uint32_t enc_norm = 0, out_norm = 0;
+    uint32_t attn_norm[5] = {}, ffn_norm[5] = {}, q_norm[5] = {}, k_norm[5] = {};
+
+    // F16 projection weights (dspark_w_ float16 offsets).
+    uint32_t w_fc = 0;
+    uint32_t w_q[5] = {}, w_k[5] = {}, w_v[5] = {}, w_o[5] = {};
+    uint32_t w_gate[5] = {}, w_up[5] = {}, w_down[5] = {};
+
+    // Draft activations (act_ float offsets).
+    uint32_t HCTX = 0;   // [ctx][E] f32 cached context features
+    uint32_t HCTXN = 0;  // [ctx][E] f32 ctx_norm scratch (only when ctx_norm)
+    uint32_t CTXK = 0;   // 5 x [ctx][kv_rows] projected context K
+    uint32_t CTXV = 0;   // 5 x [ctx][kv_rows] projected context V
+    uint32_t ctx_layer = 0; // float stride between CTXK/CTXV layers
+    uint32_t BLKQKV = 0; // [64][q_rows + 2*kv_rows] packed block q/k/v
+    uint32_t BLKK = 0;   // [64][kv_rows] RoPE'd block K
+    uint32_t BLKV = 0;   // [64][kv_rows] block V
+    uint32_t DX = 0, DXB = 0, DRES = 0, DATTN = 0, DGU = 0, DUP = 0;
+    uint32_t DLOGITS = 0; // [8][n_vocab] f32
+    uint64_t w_f16 = 0;   // F16 element count of the projection weights
+};
+
+struct Plan {
+    Layout l;
+    uint64_t wf_floats = 0; // norm floats appended to wf_
+    uint64_t w_f16 = 0;     // F16 elements of draft weights
+    uint64_t act_floats = 0; // floats appended to act_
+};
+
+// `ctx` is the resolved context capacity. Offsets in the returned layout are
+// absolute: norm offsets include wf_base, weight offsets include w_base (f16
+// units), activation offsets include act_base.
+Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint32_t act_base,
+          uint32_t w_base);
+
+} // namespace dspark
+} // namespace aul

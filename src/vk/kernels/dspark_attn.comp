@@ -1,0 +1,96 @@
+#version 450
+// P4.3 DSpark draft block attention: one warp per (block row, q-head).
+//
+// The keys/values are the concatenation of the projected target-context K/V
+// ([n_ctx][kv][hd], already RoPE'd by the engine at their absolute positions)
+// and the 8-row draft block K/V ([n_block][kv][hd], RoPE'd by dspark_kv). The
+// block is bidirectional; the context is fully visible. The 1/sqrt(hd) scale is
+// applied exactly once, after the subgroup dot, matching attn_prefill2.
+//
+// Fixed draft shape (MCP5-P4.1): 32 q-heads / 2 kv-heads (group 16), hd 128,
+// block row stride = 32*128 + 2*2*128 = 4608, out stride = 4096, kv stride 256.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;   // packed Q row 0 / head 0
+    uint out_off; // attention output row 0 / head 0
+    uint ck;      // context K [n_ctx][kv][hd]
+    uint cv;      // context V
+    uint bk;      // block K [n_block][kv][hd]
+    uint bv;      // block V
+    uint _r;      // reserved
+    uint flags;   // low 8 = n_block, bits 8..15 = n_rows, bit 16 = causal block
+} pc;
+
+const uint N_HEADS = 32u;
+const uint KV_HEADS = 2u;
+const uint GROUP = 16u; // N_HEADS / KV_HEADS
+const uint HD = 128u;
+const uint QSTRIDE = 4608u;
+const uint OSTRIDE = 4096u;
+const uint KVSTRIDE = 256u;
+
+void main() {
+    const uint gid = gl_WorkGroupID.x;
+    const uint row = gid / N_HEADS;
+    const uint qh = gid - row * N_HEADS;
+    const uint n_rows = (pc.flags >> 8u) & 0xFFu;
+    const uint n_block = pc.flags & 0xFFu;
+    const uint n_ctx = dyn[1];
+    const bool causal = (pc.flags & 0x10000u) != 0u;
+    if (row >= n_rows) return;
+
+    const uint kvh = qh / GROUP;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint dA = lane * 2u;
+    const float scale = inversesqrt(float(HD));
+
+    const uint qb = pc.q_off + row * QSTRIDE + qh * HD;
+    float q0 = act[qb + dA];
+    float q1 = act[qb + dA + 1u];
+
+    float m = -3.0e38;
+    float l = 0.0;
+    float a0 = 0.0, a1 = 0.0;
+
+    // Context: every cached position is visible.
+    for (uint p = 0u; p < n_ctx; p++) {
+        const uint ko = pc.ck + p * KVSTRIDE + kvh * HD + dA;
+        const uint vo = pc.cv + p * KVSTRIDE + kvh * HD + dA;
+        float s = q0 * act[ko] + q1 * act[ko + 1u];
+        s = subgroupAdd(s) * scale;
+        const float mn = max(m, s);
+        const float r = exp(m - mn);
+        const float w = exp(s - mn);
+        m = mn;
+        l = l * r + w;
+        a0 = a0 * r + w * act[vo];
+        a1 = a1 * r + w * act[vo + 1u];
+    }
+
+    // Block: bidirectional (or causal when the diagnostic flag is set).
+    const uint limit = causal ? (row + 1u) : n_block;
+    for (uint b = 0u; b < limit; b++) {
+        const uint ko = pc.bk + b * KVSTRIDE + kvh * HD + dA;
+        const uint vo = pc.bv + b * KVSTRIDE + kvh * HD + dA;
+        float s = q0 * act[ko] + q1 * act[ko + 1u];
+        s = subgroupAdd(s) * scale;
+        const float mn = max(m, s);
+        const float r = exp(m - mn);
+        const float w = exp(s - mn);
+        m = mn;
+        l = l * r + w;
+        a0 = a0 * r + w * act[vo];
+        a1 = a1 * r + w * act[vo + 1u];
+    }
+
+    const float inv = 1.0 / l;
+    const uint ob = pc.out_off + row * OSTRIDE + qh * HD + dA;
+    act[ob] = a0 * inv;
+    act[ob + 1u] = a1 * inv;
+}

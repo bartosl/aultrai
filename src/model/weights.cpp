@@ -1185,6 +1185,30 @@ void Engine::alloc_buffers() {
             }
         }
     }
+    // DSpark P4.3: reserve the draft's F16 weights, F32 norms and activations.
+    // Opt-in only - with --draft absent nothing below is touched (L2/L3).
+    dspark::Plan dspark_plan;
+    if (dspark_) {
+        // Auto context sizes the KV from the target's buffers and cannot see the
+        // draft yet; require an explicit context for a draft run (the P4.3 gate
+        // uses --ctx 4096).
+        if (cfg.ctx <= 0)
+            fail("--draft needs an explicit --ctx (auto sizing does not count the draft yet)");
+        if (!vk.coopmat)
+            fail("--draft requires the FP16 cooperative-matrix GEMM path (coopmat)");
+        const uint32_t wf_base = (uint32_t)wf_floats;
+        const uint32_t act_base = act_off_.total;
+        dspark_plan = dspark::plan(dspark_->info(), cfg.ctx, E, HD, wf_base, act_base,
+                                   dspark::kDsparkWOff / 2u);
+        dspark_l_ = dspark_plan.l;
+        wf_floats += dspark_plan.wf_floats;
+        act_off_.total += (uint32_t)dspark_plan.act_floats;
+        logi("[mem] draft: weights F16 %.1f MB + norms %.1f KB | ctx cache %.1f MB | "
+             "draft act %.1f MB | ctx %d",
+             dspark_plan.w_f16 * 2.0 / 1048576.0, dspark_plan.wf_floats * 4.0 / 1024.0,
+             (double)cfg.ctx * E * 4.0 / 1048576.0,
+             (dspark_plan.act_floats - (uint64_t)cfg.ctx * E) * 4.0 / 1048576.0, cfg.ctx);
+    }
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
          (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
          (double)kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2 / 1048576.0,
@@ -1316,7 +1340,10 @@ void Engine::alloc_buffers() {
     asc_ = vk.alloc((uint64_t)kPrefillMax * (kmax / 32) * 2, "asc");
     asum_ = vk.alloc((uint64_t)kPrefillMax * (kmax / 16) * 4, "asum");
     af16_ = vk.alloc((uint64_t)kPrefillMax * kmax * 2, "af16");
-    wscratch_ = vk.alloc(64ull << 20, "wscratch"); // 64 MiB fp16 scratch
+    if (dspark_)
+        dspark_w_ = vk.alloc((uint64_t)dspark::kDsparkWOff + dspark_plan.w_f16 * 2, "dspark_w");
+    else
+        wscratch_ = vk.alloc(64ull << 20, "wscratch"); // 64 MiB fp16 scratch
     // 0..9 graph; 16..31 single-token MoE routing; 16.. (2*k*M) interleaved
     // per-token routing for the batched (prefill) MoE path; after that the
     // expert-grouped map (start[n_exp+1] + cursors[n_exp] + list[M*k]).

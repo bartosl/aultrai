@@ -4,6 +4,7 @@
 // engine (plane-major inside a row: dst + row*planes*width + plane*width + i)
 // and the runtime row mask dyn[4] is exercised separately.
 #include "vk_harness.h"
+#include <algorithm>
 
 namespace aul {
 
@@ -51,5 +52,146 @@ static bool c_dspark_capture(H& h) {
 }
 
 VK_REGISTER_CASE("dspark_capture", c_dspark_capture);
+
+// P4.3: draft block attention. 3 context positions + 3 block rows, fixed
+// production shape (32/2 heads, hd 128, group 16). The reference uses the same
+// packed strides; the bidirectional reference proves that block row 0 sees
+// rows 1..2 (the causal variant must differ).
+static bool c_dspark_attn(H& h) {
+    const int rows = 3, nctx = 3, nblk = 3;
+    const uint32_t QO = A_X, OO = A_LOGITS, CK = A_TMP, CV = A_BIG, BK = A_DNOUT, BV = A_SSMX;
+    const int qstride = 4608, ostride = 4096, kvstride = 256;
+    std::vector<float> q((size_t)rows * qstride), ck((size_t)nctx * kvstride),
+        cv((size_t)nctx * kvstride), bk((size_t)nblk * kvstride), bv((size_t)nblk * kvstride);
+    for (auto& v : q) v = h.rndf();
+    for (auto& v : ck) v = h.rndf();
+    for (auto& v : cv) v = h.rndf();
+    for (auto& v : bk) v = h.rndf();
+    for (auto& v : bv) v = h.rndf();
+    h.set_act(QO, q.data(), q.size());
+    h.set_act(CK, ck.data(), ck.size());
+    h.set_act(CV, cv.data(), cv.size());
+    h.set_act(BK, bk.data(), bk.size());
+    h.set_act(BV, bv.data(), bv.size());
+
+    auto ref = [&](bool causal, std::vector<double>& out) {
+        out.assign((size_t)rows * ostride, 0.0);
+        const double scale = 1.0 / std::sqrt(128.0);
+        for (int r = 0; r < rows; r++)
+            for (int qh = 0; qh < 32; qh++) {
+                const int kvh = qh / 16;
+                std::vector<double> s;
+                std::vector<const float*> kv;
+                for (int p = 0; p < nctx; p++) {
+                    const float* k = &ck[(size_t)p * kvstride + kvh * 128];
+                    double d = 0;
+                    for (int i = 0; i < 128; i++) d += (double)q[(size_t)r * qstride + qh * 128 + i] * k[i];
+                    s.push_back(d * scale);
+                    kv.push_back(&cv[(size_t)p * kvstride + kvh * 128]);
+                }
+                const int lim = causal ? (r + 1) : nblk;
+                for (int b = 0; b < lim; b++) {
+                    const float* k = &bk[(size_t)b * kvstride + kvh * 128];
+                    double d = 0;
+                    for (int i = 0; i < 128; i++) d += (double)q[(size_t)r * qstride + qh * 128 + i] * k[i];
+                    s.push_back(d * scale);
+                    kv.push_back(&bv[(size_t)b * kvstride + kvh * 128]);
+                }
+                double mx = s[0];
+                for (double v : s) mx = std::max(mx, v);
+                double sum = 0;
+                std::vector<double> w(s.size());
+                for (size_t i = 0; i < s.size(); i++) { w[i] = std::exp(s[i] - mx); sum += w[i]; }
+                for (int i = 0; i < 128; i++) {
+                    double a = 0;
+                    for (size_t j = 0; j < s.size(); j++) a += w[j] * kv[j][i];
+                    out[(size_t)r * ostride + qh * 128 + i] = a / sum;
+                }
+            }
+    };
+
+    std::vector<double> refbi, refc;
+    ref(false, refbi);
+    ref(true, refc);
+
+    PC pc{};
+    pc.u[0] = QO; pc.u[1] = OO; pc.u[2] = CK; pc.u[3] = CV; pc.u[4] = BK; pc.u[5] = BV;
+    pc.u[6] = 0; pc.u[7] = (uint32_t)nblk | ((uint32_t)rows << 8);
+    uint32_t d[16] = {0};
+    d[1] = (uint32_t)nctx;
+    h.wr(h.dyn, 0, d, sizeof(d));
+    VkPipeline p = h.pipe("dspark_attn");
+    h.dispatch(p, (uint32_t)rows * 32u, 1, 1, pc);
+    auto got = h.get_act(OO, (size_t)rows * ostride);
+    bool ok = h.cmp("dspark_attn", got.data(), refbi.data(), refbi.size(), 2e-4, 2e-5);
+
+    // Causal arm: the diagnostic flag must reproduce the causal reference and
+    // must differ from the bidirectional one (row 0 sees block rows 1..2).
+    pc.u[7] = (uint32_t)nblk | ((uint32_t)rows << 8) | 0x10000u;
+    h.dispatch(p, (uint32_t)rows * 32u, 1, 1, pc);
+    got = h.get_act(OO, (size_t)rows * ostride);
+    ok = h.cmp("dspark_attn_causal", got.data(), refc.data(), refc.size(), 2e-4, 2e-5) && ok;
+    double maxdiff = 0;
+    for (size_t i = 0; i < refbi.size(); i++) maxdiff = std::max(maxdiff, std::fabs(refbi[i] - refc[i]));
+    if (maxdiff < 1e-3) { fprintf(stderr, "dspark_attn: causal refs are identical\n"); ok = false; }
+
+    pc.u[7] = (uint32_t)nblk | ((uint32_t)rows << 8);
+    double ns = h.bench(p, (uint32_t)rows * 32u, 1, 1, pc, h.iters);
+    h.report("dspark_attn", ok, ns, (double)rows * ostride * 4);
+    return ok;
+}
+
+VK_REGISTER_CASE("dspark_attn", c_dspark_attn);
+
+// P4.3: dspark_kv rotates the block K pair (j, j+64) and copies V into the
+// compact [row][kv][hd] draft layout.
+static bool c_dspark_kv(H& h) {
+    const int rows = 2, kvh_n = 2, hd = 128, stride = 4608;
+    const uint32_t KS = A_K, VS = A_V, KD = A_TMP, VD = A_BIG, WF = 64;
+    const uint32_t pos0 = 5, invoff = 64;
+    std::vector<float> k((size_t)rows * stride), v((size_t)rows * stride);
+    for (auto& x : k) x = h.rndf();
+    for (auto& x : v) x = h.rndf();
+    h.set_act(KS, k.data(), k.size());
+    h.set_act(VS, v.data(), v.size());
+    std::vector<float> inv(64);
+    for (int i = 0; i < 64; i++) inv[i] = 0.25f / (float)(i + 1);
+    h.wr(h.wf, (size_t)invoff * 4, inv.data(), inv.size() * 4);
+
+    PC pc{};
+    pc.u[0] = KS; pc.u[1] = VS; pc.u[2] = KD; pc.u[3] = VD;
+    pc.u[4] = stride; pc.u[5] = invoff; pc.u[6] = 0; pc.u[7] = hd;
+    uint32_t d[16] = {0};
+    d[0] = pos0;
+    h.wr(h.dyn, 0, d, sizeof(d));
+    VkPipeline p = h.pipe("dspark_kv");
+    h.dispatch(p, (uint32_t)(rows * kvh_n), 1, 1, pc);
+    auto gk = h.get_act(KD, (size_t)rows * kvh_n * hd);
+    auto gv = h.get_act(VD, (size_t)rows * kvh_n * hd);
+
+    std::vector<double> rk(gk.size()), rv(gv.size());
+    const int halfd = hd / 2;
+    for (int r = 0; r < rows; r++)
+        for (int hh = 0; hh < kvh_n; hh++) {
+            const int sb = r * stride + hh * hd;
+            const int db = (r * kvh_n + hh) * hd;
+            const double pos = (double)(pos0 + (uint32_t)r);
+            for (int j = 0; j < halfd; j++) {
+                const double ang = pos * (double)inv[j];
+                const double c = std::cos(ang), s = std::sin(ang);
+                const double x0 = k[sb + j], x1 = k[sb + j + halfd];
+                rk[db + j] = x0 * c - x1 * s;
+                rk[db + j + halfd] = x1 * c + x0 * s;
+            }
+            for (int i = 0; i < hd; i++) rv[db + i] = v[sb + i];
+        }
+    bool ok = h.cmp("dspark_kv_k", gk.data(), rk.data(), rk.size(), 2e-4, 2e-5);
+    ok = h.cmp("dspark_kv_v", gv.data(), rv.data(), rv.size(), 0.0, 0.0) && ok;
+    double ns = h.bench(p, (uint32_t)(rows * kvh_n), 1, 1, pc, h.iters);
+    h.report("dspark_kv", ok, ns, (double)rows * kvh_n * hd * 2 * 4);
+    return ok;
+}
+
+VK_REGISTER_CASE("dspark_kv", c_dspark_kv);
 
 } // namespace aul

@@ -137,6 +137,7 @@ void Engine::init(const Options& opt) {
     if (const char* e = getenv("AUL_Q4K_ONLY")) q4k_only_ = e;
     alloc_buffers();
     repack_weights();
+    if (dspark_) dspark_load_weights(); // P4.3: BF16 draft -> F16 weights + F32 norms
     bool gguf_released = false;
     if (wq_file_mode_) {
         // Only a freshly repacked cache needs the ready flag + 20 GB flush;
@@ -189,7 +190,7 @@ void Engine::init(const Options& opt) {
         bl.push_back(iq3xxs_tbl_.buf ? &iq3xxs_tbl_ : &dyn_); // binding 28 (IQ3_XXS tables)
         bl.push_back(wsc_.buf ? &wsc_ : &dyn_);              // binding 29 (compact expert side data)
         bl.push_back(&af16_);                                // binding 30 (fp16 activations, coopmat)
-        bl.push_back(&wscratch_);                            // binding 31 (fp16 dequantized weights)
+        bl.push_back(dspark_ ? &dspark_w_ : &wscratch_);     // binding 31 (fp16 weights/scratch)
         while ((int)bl.size() < kBindingCount) bl.push_back(&dyn_); // unused slots
         vk.bind_all(bl);
     }
@@ -220,6 +221,7 @@ void Engine::init(const Options& opt) {
     build_prefill_graph(false, -1);
     if (!caps_.inkling) build_prefill_graph(false, 32, &cmd_pre_small_); // short prompts
     }
+    if (dspark_) build_dspark_graph(); // P4.3: ctx projection + 8-row draft block
 
     start_ram_guard();
     trim_memory(1);

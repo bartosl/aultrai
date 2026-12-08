@@ -92,6 +92,14 @@ std::unique_ptr<DSparkCtx> DSparkCtx::load(const std::string& path, int n_target
 // trace_x copies, so the two are the same position.
 void Engine::dspark_dump() {
     if (!dspark_) return;
+    if (const char* ag = getenv("AULTRAI_DSPARK_AGREE"); ag && *ag && strcmp(ag, "0")) {
+        // P4.3 measurement harness: fixed prompt, greedy, agreement table.
+        // It resets the engine and runs its own short generation, so restore the
+        // stats the caller is about to print.
+        GenStats saved = stats;
+        dspark_agree();
+        stats = saved;
+    }
     const char* path = getenv("AULTRAI_DSPARK_DUMP");
     if (!path || !*path) return;
     if (!act_.ptr || act_off_.DSPARK_CAP == 0) return;

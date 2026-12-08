@@ -1,0 +1,55 @@
+#version 450
+// P4.3 DSpark draft block KV store. The draft block rows carry raw K (post
+// k-norm) and V in the packed [row][q_rows | k_rows | v_rows] buffer; this
+// kernel writes them into the draft block layout with RoPE applied to K at the
+// row's absolute position.
+//
+// Shape is fixed by the validated draft (MCP5-P4.1): 32/2 heads, hd 128, so
+// kv_rows = 256, halfd = 64. One workgroup = one (row, kv-head); 64 lanes own
+// the pair (j, j+halfd) exactly like rope_batch.
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint ksrc;        // float offset of row 0 / head 0 of K
+    uint vsrc;        // float offset of row 0 / head 0 of V
+    uint kdst;        // float offset of dst block K [row][kv][hd]
+    uint vdst;        // float offset of dst block V [row][kv][hd]
+    uint row_stride;  // floats between source rows (q_rows + 2*kv_rows)
+    uint invfreq_off; // wf float offset of the RoPE inverse frequencies
+    uint _p;          // reserved
+    uint n_rot;       // rotated dims (128 for this draft)
+} pc;
+
+const uint KV_HEADS = 2u;
+const uint HD = 128u;
+
+void main() {
+    const uint wg = gl_WorkGroupID.x;
+    const uint row = wg / KV_HEADS;
+    const uint kvh = wg - row * KV_HEADS;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint halfd = pc.n_rot / 2u;
+    const uint pos = dyn[0] + row;
+
+    const uint sbase = row * pc.row_stride + kvh * HD;
+    const uint dbase = (row * KV_HEADS + kvh) * HD;
+
+    // K: rotate the NeoX pair (j, j+halfd) and store.
+    for (uint j = lane; j < halfd; j += 64u) {
+        float angle = float(pos) * wf[pc.invfreq_off + j];
+        float c = cos(angle);
+        float s = sin(angle);
+        float x0 = act[pc.ksrc + sbase + j];
+        float x1 = act[pc.ksrc + sbase + j + halfd];
+        act[pc.kdst + dbase + j] = x0 * c - x1 * s;
+        act[pc.kdst + dbase + j + halfd] = x1 * c + x0 * s;
+    }
+    // V: raw copy (2 dims per lane).
+    for (uint d = lane * 2u; d < HD; d += 128u) {
+        act[pc.vdst + dbase + d] = act[pc.vsrc + sbase + d];
+        act[pc.vdst + dbase + d + 1u] = act[pc.vsrc + sbase + d + 1u];
+    }
+}

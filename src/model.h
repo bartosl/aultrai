@@ -4,6 +4,7 @@
 #include "model/internal.h"
 #include "gguf.h"
 #include "model/dspark_ctx.h"
+#include "model/dspark_graph.h"
 #include "model/sampling_defaults.h"
 #include "tokenizer.h"
 #include "vk/vk_ctx.h"
@@ -452,6 +453,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_trace_x_ = VK_NULL_HANDLE;
     // DSpark P4.2 capture (created only when a draft is loaded).
     VkPipeline p_dspark_cap_ = VK_NULL_HANDLE;
+    // DSpark P4.3 draft graph (created only when a draft is loaded).
+    VkPipeline p_dspark_attn_ = VK_NULL_HANDLE, p_dspark_kv_ = VK_NULL_HANDLE;
     VkPipeline p_copyf_ = VK_NULL_HANDLE, p_dbgraw_ = VK_NULL_HANDLE, p_shexp_ = VK_NULL_HANDLE,
                p_shexp_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_moe_ = VK_NULL_HANDLE;
@@ -584,6 +587,23 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // DSpark draft context (P4.2). Null unless --draft loaded successfully;
     // destroying it is the unload path (host-side only for now).
     std::unique_ptr<dspark::DSparkCtx> dspark_;
+    // DSpark P4.3: draft-owned F16 weights (bound in place of wscratch_ when a
+    // draft is loaded) + the resolved layout and the two captured draft graphs.
+    GpuBuffer dspark_w_;
+    dspark::Layout dspark_l_;
+    VkCommandBuffer cmd_dspark_ctx_ = VK_NULL_HANDLE; // ctx K/V projection
+    VkCommandBuffer cmd_dspark_blk_ = VK_NULL_HANDLE; // 8-row draft block
+    void dspark_load_weights();
+    void build_dspark_graph();
+    // Compute H_ctx for `nrows` capture-staging rows starting at `src_row`,
+    // writing to HCTX[dst_row*E ..]. `nrows` <= 256 (aq_ holds 256*10240 floats).
+    void dspark_ctx_features(int dst_row, int src_row, int nrows);
+    // Run the 8-row draft block anchored at `anchor` (absolute pos `pos_anchor`)
+    // and write 7 greedy draft tokens. Returns the number written (7).
+    int dspark_draft_block(int32_t anchor, int32_t* out);
+    int32_t dspark_pos_anchor_ = 0, dspark_n_ctx_ = 0;
+    // AULTRAI_DSPARK_AGREE=1 measurement harness (fixed prompt, greedy).
+    void dspark_agree();
     bool has_mtp_ = false;
     bool mtp_on_ = false;       // active speculation: requested and block present
     int spec_n_draft_ = 1;      // draft tokens per round (Options::mtp_n, clamped)
