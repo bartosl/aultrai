@@ -2,6 +2,7 @@
 #include "gguf.h"
 #include "tokenizer.h"
 #include "model.h"
+#include "model/dspark.h"
 #include "cli_cmds.h"
 #include "server.h"
 #include "platform.h"
@@ -41,7 +42,7 @@ using namespace aul;
 int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
-    std::string cmd, text, lz4_path, lz4_raw, ple_path;
+    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
     int pp_tokens = 512;
@@ -72,6 +73,15 @@ int real_main(int argc, char** argv) {
         if (a == "--model" && i + 1 < argc) { model_path = argv[++i]; model_set = true; }
         else if (a == "--detok") { cmd = "detok"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--info" || a == "--gguf-info") cmd = "info";
+        else if (a == "--draft-info") {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--draft-info requires a GGUF path\n");
+                cli::usage();
+                return 1;
+            }
+            cmd = "draftinfo";
+            draft_path = argv[++i];
+        }
         else if (a == "--dump-tensors") cmd = "dump";
         else if (a == "--tokenize") { cmd = "tokenize"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--tokenize-file") { cmd = "tokenize-file"; if (i + 1 < argc) text = argv[++i]; }
@@ -197,6 +207,16 @@ int real_main(int argc, char** argv) {
     }
 
     try {
+        if (cmd == "draftinfo") {
+            dspark::DraftInfo di;
+            std::string err;
+            if (!dspark::load_draft(draft_path, di, err)) {
+                fprintf(stderr, "--draft-info: %s\n", err.c_str());
+                return 1;
+            }
+            fputs(dspark::summary(di).c_str(), stdout);
+            return 0;
+        }
         if (cmd == "serve") {
             ServeOptions so;
             if (model_set) so.model = model_path;

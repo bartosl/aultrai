@@ -8,6 +8,8 @@ set(AULTRAI_TEST_MODEL "" CACHE FILEPATH
     "Optional GGUF model used by chat/stream/server/loader tests")
 set(AULTRAI_TEST_MINICPM5 "" CACHE FILEPATH
     "Optional MiniCPM5-15B-A2.5B Q4_K_M GGUF for the pre-tokenizer parity test")
+set(AULTRAI_TEST_DSPARK "" CACHE FILEPATH
+    "Optional MiniCPM5 DSpark draft GGUF for the draft loader test")
 
 set(AULTRAI_TEST_INCLUDES
     "${CMAKE_SOURCE_DIR}/src"
@@ -40,6 +42,12 @@ aul_add_test_target(aultrai_platform_test
 # --- GGUF reader (synthetic fixtures; optional real model via argv[1]) ------
 aul_add_test_target(aultrai_gguf
     "${CMAKE_SOURCE_DIR}/tests/gguf/test_gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
+
+# --- DSpark draft loader (read-only; optional real draft + target) ----------
+aul_add_test_target(aultrai_dspark
+    "${CMAKE_SOURCE_DIR}/tests/gguf/test_dspark_load.cpp"
+    "${CMAKE_SOURCE_DIR}/src/model/dspark_load.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
 
 # --- chat template rendering (tokenizer + GGUF + JSON/tools) ----------------
@@ -166,6 +174,22 @@ endif()
 add_test(NAME gguf COMMAND ${_aultrai_gguf_cmd})
 set_tests_properties(gguf PROPERTIES
     LABELS "${_aultrai_gguf_labels}"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    SKIP_RETURN_CODE 2)
+
+# --- DSpark draft loader ----------------------------------------------------
+set(_aultrai_dspark_cmd aultrai_dspark)
+set(_aultrai_dspark_labels portable)
+if(AULTRAI_TEST_DSPARK)
+    list(APPEND _aultrai_dspark_cmd "${AULTRAI_TEST_DSPARK}")
+    if(AULTRAI_TEST_MODEL)
+        list(APPEND _aultrai_dspark_cmd "${AULTRAI_TEST_MODEL}")
+    endif()
+    list(APPEND _aultrai_dspark_labels model)
+endif()
+add_test(NAME dspark_load COMMAND ${_aultrai_dspark_cmd})
+set_tests_properties(dspark_load PROPERTIES
+    LABELS "${_aultrai_dspark_labels}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     SKIP_RETURN_CODE 2)
 
