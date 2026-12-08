@@ -45,13 +45,17 @@ foreach ($m in $models) {
     $argv = @("--gen-raw", $m.prompt, "-n", "$($m.n)", "--temp", "0", "--ctx", "4096", "--model", $path)
     if ($m.args) { $argv += @($m.args) }
     $out = & $exe @argv 2>&1
-    $line = ($out | Select-String -Pattern '^genids:' | Select-Object -Last 1)
+    $line = ($out | Select-String -Pattern 'genids:' | Select-Object -Last 1)
     if (-not $line) {
         $results += [pscustomobject]@{ model = $m.name; status = "FAIL"; detail = "no genids line" }
         $failed++
         continue
     }
-    $ids = @(($line.Line -replace '^genids:\s*', '') -split '\s+' | Where-Object { $_ -ne "" } | ForEach-Object { [int]$_ })
+    # The generated text is printed without a trailing newline, so the marker can
+    # share a line with it: take everything after "genids:".
+    $text = [string]$line.Line
+    $at = $text.IndexOf('genids:')
+    $ids = @(($text.Substring($at + 7)) -split '\s+' | Where-Object { $_ -ne "" } | ForEach-Object { [int]$_ })
     if ($Update) {
         $golden[$m.name] = $ids
         $updated++
