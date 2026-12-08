@@ -107,10 +107,15 @@ bool is_structural_tag(const std::string& t) {
 std::string xml_function_name(const std::string& body, size_t& pos) {
     size_t f = body.find("<function=");
     if (f != std::string::npos) {
-        size_t fe = body.find('>', f);
+        // Some models (qwen35moe) omit the '>' after the name and go straight to
+        // the first parameter: "<function=write_file<parameter=path>". Stop the
+        // name at either delimiter so it does not absorb the parameter tag.
+        size_t fe = body.find_first_of("><", f + 10);
         if (fe == std::string::npos) return {};
-        pos = fe + 1;
-        return trim_ws(body.substr(f + 10, fe - f - 10));
+        std::string name = trim_ws(body.substr(f + 10, fe - f - 10));
+        if (name.empty()) return {};
+        pos = (body[fe] == '>') ? fe + 1 : fe;
+        return name;
     }
     f = body.find("<function");
     if (f != std::string::npos) {

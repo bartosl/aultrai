@@ -11,6 +11,7 @@
 #include "server/chat_msg.h"
 #include "server/json.h"
 #include "server/oai_chunk.h"
+#include "server/tools.h"
 #include "tokenizer.h"
 
 #include <algorithm>
@@ -228,6 +229,31 @@ int main(int argc, char** argv) {
             "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"aultrai\":{\"n\":1}}\n\n";
         check(oai_chunk("x", "m", "{}", "stop", "{\"n\":1}") == fwant, "sse: finish chunk + metrics",
               fwant, oai_chunk("x", "m", "{}", "stop", "{\"n\":1}"));
+    }
+
+    // ---- tool call parsing ------------------------------------------------
+    {
+        // qwen35moe omits the '>' after the function name and goes straight to
+        // the first parameter; the name must not absorb "<parameter=path".
+        ToolCallOut tc;
+        const std::string compact =
+            "<tool_call>\n<function=write_file<parameter=path>hello.txt</parameter>"
+            "<parameter=content>hi</parameter></function>\n</tool_call>";
+        const bool ok = parse_tool_call(compact, tc);
+        check(ok && tc.name == "write_file", "tool: compact <function=name<parameter=", "write_file",
+              tc.name);
+        check(tc.arguments.find("\"path\"") != std::string::npos &&
+                  tc.arguments.find("hello.txt") != std::string::npos,
+              "tool: compact args parsed", "{\"path\":\"hello.txt\"}", tc.arguments);
+
+        ToolCallOut tc2;
+        const bool ok2 = parse_tool_call(
+            "<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n"
+            "</function>\n</tool_call>",
+            tc2);
+        check(ok2 && tc2.name == "write_file", "tool: canonical <function=name>", "write_file", tc2.name);
+        check(tc2.arguments.find("\"path\"") != std::string::npos, "tool: canonical args parsed",
+              "{\"path\":\"a.txt\"}", tc2.arguments);
     }
 
     printf("\n%s: %d passed, %d failed\n", g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS",

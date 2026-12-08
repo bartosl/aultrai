@@ -17,9 +17,9 @@ cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /EHsc /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_W
   /I"%ROOT%\src" /I"%ROOT%\third_party" ^
   /Fo"%BUILD%\server\\" ^
   "%ROOT%\tests\server\server_chat_test.cpp" "%ROOT%\src\tokenizer.cpp" ^
-  "%ROOT%\src\gguf.cpp" "%ROOT%\src\server\json.cpp" "%ROOT%\src\server\tools.cpp" ^
+  "%ROOT%\src\gguf.cpp" "%ROOT%\src\platform_win.cpp" "%ROOT%\src\server\json.cpp" "%ROOT%\src\server\tools.cpp" ^
   "%ROOT%\src\server\chat_msg.cpp" "%ROOT%\src\server\oai_chunk.cpp" ^
-  /link /OUT:"%BUILD%\server\server_chat_test.exe" >"%BUILD%\server\build.log" 2>&1
+  /link /OUT:"%BUILD%\server\server_chat_test.exe" winhttp.lib shell32.lib ole32.lib comdlg32.lib user32.lib gdi32.lib >"%BUILD%\server\build.log" 2>&1
 if errorlevel 1 (
   echo [server] BUILD FAILED:
   findstr /C:"error" "%BUILD%\server\build.log"
