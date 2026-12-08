@@ -46,7 +46,7 @@ set "BUILD_STAMP="
 for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'"`) do set "BUILD_STAMP=%%i"
 if not defined BUILD_STAMP set "BUILD_STAMP=%DATE% %TIME%"
 set "BUILD_VER="
-for /f "usebackq delims=" %%i in (`git describe --tags --always --dirty 2^>nul`) do set "BUILD_VER=%%i"
+for /f "usebackq delims=" %%i in (`git describe --tags --match "v*" --always --dirty 2^>nul`) do set "BUILD_VER=%%i"
 if not defined BUILD_VER set "BUILD_VER=dev"
 > "%BUILD%\build_id.h" echo #pragma once
 >> "%BUILD%\build_id.h" echo #define AULTRAI_BUILD_NO %BUILD_NO%
