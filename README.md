@@ -69,6 +69,23 @@ The same setup re-measured after an hour of continuous benchmarking drops to
 25.2 t/s, so read 26.3-26.6 as a quiet-machine figure. MTP draft acceptance on
 this file is 90 % (45/50 drafts, 1.90 tokens per pass).
 
+**Second daily driver, MiniCPM5-15B-A2.5B (measured 2026-12-08, commit `15378f6`,
+Minisforum UM790 Pro, Radeon 780M, Windows 11, stock clocks, quiet machine):**
+`MiniCPM5-15B-A2.5B-Q4_K_M` (9.1 GB, 15B total / 2.5B active per token),
+64-token runs, three runs each:
+
+| Test | Best |
+|---|---:|
+| decode, ctx 4096 | **26.02 t/s** |
+| decode, ctx 16384 | **26.05 t/s** |
+| load to ready | 5.8-7.3 s |
+| tool call, no-think / thinking | 2.2 s / 3.9 s |
+
+Greedy output matches a reference implementation on a 32-token prompt; the
+tokenizer and prefill gates are in `tests/`. The file ships no nextn block, so
+MTP does not apply. Context is memory-bound: 16k is measured, higher contexts fit
+as VRAM allows.
+
 **MTP (lossless speculative decoding):** **~27 t/s** on the integrated 780M in
 quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
 A 2026-12-07 build-195 check measured **26.30 t/s at ctx 4096** and **25.73 t/s
