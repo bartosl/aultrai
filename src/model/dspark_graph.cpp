@@ -49,6 +49,7 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     l.fc_rev = fco && !strcmp(fco, "rev");
     l.ctx_excl = env_flag("AULTRAI_DSPARK_CTX_EXCL", true);
     l.row0_hctx = env_flag("AULTRAI_DSPARK_ROW0_HCTX");
+    l.markov = env_flag("AULTRAI_DSPARK_MARKOV", true);
     if (const char* po = getenv("AULTRAI_DSPARK_POS")) l.pos_off = atoi(po);
 
     const int L = info.layers;
@@ -75,8 +76,8 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     p.wf_floats = wf;
 
     uint64_t w = 0;
-    auto w_take = [&](uint64_t n) {
-        const uint64_t o = (w + 15) & ~15ull; // 32-byte alignment
+    auto w_take = [&](uint64_t n, uint64_t align = 16) {
+        const uint64_t o = (w + align - 1) & ~(align - 1);
         w = o + n;
         return w_base + (uint32_t)o;
     };
@@ -90,6 +91,12 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
         l.w_up[i] = w_take((uint64_t)F * E);
         l.w_down[i] = w_take((uint64_t)E * F);
     }
+    // Markov head (P4.4). W2 is dispatched as a Q8_0 GEMV from these regions,
+    // so both buffers are 256-byte aligned for the descriptor offset.
+    const uint64_t R = (uint64_t)kMarkovRank;
+    l.w_mw1 = w_take((uint64_t)V * R);
+    l.w_mw2q = w_take((uint64_t)V * (R / 2), 128);
+    l.w_mw2s = w_take((uint64_t)V * (R / 32), 128);
     p.w_f16 = w;
     l.w_f16 = w;
 
@@ -115,6 +122,7 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     l.DGU = a_take(64ull * (uint64_t)F);
     l.DUP = a_take(64ull * (uint64_t)F);
     l.DLOGITS = a_take((uint64_t)(kBlockRows + 1) * V);
+    l.MARKX = a_take((uint64_t)kMarkovRank);
     p.act_floats = a;
     return p;
 }
@@ -344,9 +352,9 @@ void Engine::build_dspark_graph() {
     }
     vk.end(cb);
     logi("[dspark] graph: ctx [%d] + %d block layers, %d block rows, ctx_norm=%d ctx_knorm=%d "
-         "ctx_rope=%d ctx_excl=%d causal=%d row_base=%d",
+         "ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
          ctx_alloc, L, nb, (int)l.ctx_norm, (int)l.ctx_knorm, (int)l.ctx_rope, (int)l.ctx_excl,
-         (int)l.causal, (int)l.row_base1);
+         (int)l.causal, (int)l.row_base1, (int)l.markov);
 }
 
 // ---------------------------------------------------------------------------
@@ -485,8 +493,15 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
         }
     }
     // Logits from every block row: row r predicts the token at anchor_pos + 1 + r.
+    // P4.4: vanilla markov head, left to right. Row 0 starts from the anchor
+    // token, each sampled token becomes the next state lookup. AULTRAI_DSPARK_
+    // MARKOV=0 restores the raw-argmax A/B baseline.
     const float* lg = (const float*)act_.ptr + dspark_l_.DLOGITS;
     const int base = dspark_l_.row_base1 ? 1 : 0;
+    if (dspark_l_.markov) {
+        dspark_sample_block(lg + (size_t)base * (size_t)cfg.n_vocab, anchor, out, 0.0f);
+        return 7;
+    }
     for (int k = 0; k < 7; k++) {
         const float* row = lg + (size_t)(base + k) * (size_t)cfg.n_vocab;
         int best = 0;
@@ -528,10 +543,19 @@ void Engine::dspark_agree() {
     presence_penalty_ = frequency_penalty_ = 0.0f;
     uint64_t rng = 0x9E3779B97F4A7C15ull;
     std::vector<std::vector<int32_t>> pred_at((size_t)N + 1, std::vector<int32_t>(7, -1));
+    double blk_ms = 0, markov_ms = 0;
+    int blk_n = 0;
+    auto run_block = [&](int32_t a, int32_t* o) {
+        const double t0 = now_ms();
+        dspark_draft_block(a, o);
+        blk_ms += now_ms() - t0;
+        markov_ms += dspark_markov_ms_;
+        blk_n++;
+    };
 
     dspark_pos_anchor_ = P - 1;
     dspark_n_ctx_ = P - (dspark_l_.ctx_excl ? 1 : 0);
-    dspark_draft_block(prompt.back(), pred_at[0].data());
+    run_block(prompt.back(), pred_at[0].data());
 
     int agree[8] = {0}, tot[8] = {0};
     // ROW_BASE (diagnostic): row 0 then predicts anchor_pos + 2, so the step ->
@@ -553,7 +577,7 @@ void Engine::dspark_agree() {
             dspark_ctx_features(P + step, 0, 1); // dst row, decode M=1 capture row 0
             dspark_pos_anchor_ = P + step;
             dspark_n_ctx_ = P + step + 1 - (dspark_l_.ctx_excl ? 1 : 0);
-            dspark_draft_block(g, pred_at[(size_t)step + 1].data());
+            run_block(g, pred_at[(size_t)step + 1].data());
         }
     }
     repeat_penalty_ = saved_rep;
@@ -570,6 +594,9 @@ void Engine::dspark_agree() {
     logi("[dspark] agree mean: %.3f (%d/%d) on %d tokens, ctx %d, layers [%s]",
          atot ? (double)aok / atot : 0.0, aok, atot, N, cfg.ctx,
          dspark_->layers_overridden() ? "override" : "metadata");
+    if (blk_n)
+        logi("[dspark] block: %.2f ms/round (markov %.2f ms), markov=%d, %d rounds",
+             blk_ms / blk_n, markov_ms / blk_n, (int)dspark_l_.markov, blk_n);
 }
 
 } // namespace aul

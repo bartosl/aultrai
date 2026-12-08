@@ -10,6 +10,7 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace aul {
 
@@ -91,6 +92,24 @@ void Engine::dspark_load_weights() {
         const uint8_t* src = g.tensor_data(t);
         for (int i = 0; i < n; i++) wf[off + i] = read_val(src, t.type, (size_t)i);
     };
+    // P4.4 markov: W2 goes to the engine's split Q8_0 layout (int8 bytes into
+    // dspark_w_, one f16 scale per 32 into the matching scale region). The CPU
+    // quantizer is the same math as quantize_q8_0.comp, so the GPU GEMV reads
+    // the row exactly as it reads a repacked target weight.
+    auto to_q8 = [&](const std::string& name, uint32_t qoff, uint32_t soff, int rows, int cols) {
+        const GGUFTensor& t = take(name);
+        const uint8_t* src = g.tensor_data(t);
+        const uint32_t ty = t.type;
+        int8_t* qd = (int8_t*)(wb + (size_t)qoff * 2);
+        uint16_t* sd = (uint16_t*)(wb + (size_t)soff * 2);
+        std::vector<float> row((size_t)cols);
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++)
+                row[(size_t)c] = read_val(src, ty, (size_t)r * cols + (size_t)c);
+            quantize_row_q8(row.data(), cols, qd + (size_t)r * cols,
+                            sd + (size_t)r * (cols / 32));
+        }
+    };
 
     to_f16("fc.weight", l.w_fc, E, 5 * E, l.fc_rev);
     to_f32("enc.output_norm.weight", l.enc_norm, E);
@@ -109,6 +128,8 @@ void Engine::dspark_load_weights() {
         to_f32(p + "attn_q_norm.weight", l.q_norm[i], HD);
         to_f32(p + "attn_k_norm.weight", l.k_norm[i], HD);
     }
+    to_f16("markov_w1.weight", l.w_mw1, info.vocab, dspark::kMarkovRank, false);
+    to_q8("markov_w2.weight", l.w_mw2q, l.w_mw2s, info.vocab, dspark::kMarkovRank);
     vk.flush(dspark_w_);
     vk.flush(wf_);
     if (getenv("AULTRAI_DSPARK_DBG")) {
@@ -121,9 +142,12 @@ void Engine::dspark_load_weights() {
              (double)half_to_float(g0[1]), n0[0], n0[1]);
     }
     const int norm_floats = 2 * E + info.layers * (2 * E + 2 * HD);
-    logi("[dspark] weights: F16 %.1f MB + F32 norms %.1f KB (%d layers, fc slice order %s)",
+    logi("[dspark] weights: F16 %.1f MB + F32 norms %.1f KB (%d layers, fc slice order %s), "
+         "markov W1+W2 %.1f MB",
          (double)l.w_f16 * 2.0 / 1048576.0, (double)norm_floats * 4.0 / 1024.0,
-         info.layers, l.fc_rev ? "reversed" : "metadata");
+         info.layers, l.fc_rev ? "reversed" : "metadata",
+         (double)(info.vocab * (dspark::kMarkovRank + dspark::kMarkovRank / 2 +
+                                dspark::kMarkovRank / 32)) * 2.0 / 1048576.0);
 }
 
 } // namespace aul

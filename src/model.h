@@ -601,7 +601,12 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // Run the 8-row draft block anchored at `anchor` (absolute pos `pos_anchor`)
     // and write 7 greedy draft tokens. Returns the number written (7).
     int dspark_draft_block(int32_t anchor, int32_t* out);
+    // P4.4 markov head: apply W2 @ W1[prev] before sampling each of the 7 block
+    // rows (left to right, prev starts at `anchor`) and write the 7 tokens.
+    int dspark_sample_block(const float* base_logits, int32_t anchor, int32_t out[7],
+                            float temp);
     int32_t dspark_pos_anchor_ = 0, dspark_n_ctx_ = 0;
+    double dspark_markov_ms_ = 0; // last markov pass duration (P4.4 timing)
     // AULTRAI_DSPARK_AGREE=1 measurement harness (fixed prompt, greedy).
     void dspark_agree();
     bool has_mtp_ = false;

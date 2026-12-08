@@ -25,6 +25,10 @@ constexpr uint32_t kDsparkWOff = 96u << 20;
 // token; row r predicts anchor_pos + 1 + r. Positions are anchor_pos + 0..6.
 constexpr int kBlockRows = 7;
 
+// Markov head rank r=256 (P4.4): W1 is a token -> state table, W2 a state ->
+// vocabulary bias. Both draft tensors have ne=[256, 130560].
+constexpr int kMarkovRank = 256;
+
 // Absolute offsets (already include the arena bases passed to plan()).
 struct Layout {
     bool ctx_norm = false; // AULTRAI_DSPARK_CTX_NORM: attn_norm before ctx K/V
@@ -36,6 +40,7 @@ struct Layout {
     bool ctx_excl = true;  // AULTRAI_DSPARK_CTX_EXCL=0: context includes the anchor position
     bool row0_hctx = false; // AULTRAI_DSPARK_ROW0_HCTX=1: row 0 input is H_ctx, not embed(anchor)
     int pos_off = 0;       // AULTRAI_DSPARK_POS=n: shift the block row positions by n
+    bool markov = true;    // AULTRAI_DSPARK_MARKOV=0: raw argmax (P4.4 A/B)
 
     uint32_t wf_base = 0;
     uint32_t w_base = 0; // f16 units into dspark_w_
@@ -49,6 +54,12 @@ struct Layout {
     uint32_t w_fc = 0;
     uint32_t w_q[5] = {}, w_k[5] = {}, w_v[5] = {}, w_o[5] = {};
     uint32_t w_gate[5] = {}, w_up[5] = {}, w_down[5] = {};
+    // P4.4 markov head, also in dspark_w_ (f16 units = byte offset / 2):
+    // W1 token->state table [vocab][256] F16 (host gather), W2 [vocab][256] Q8_0
+    // split into the engine's SoA layout (int8 bytes + one f16 scale per 32).
+    uint32_t w_mw1 = 0;   // [vocab][256] f16
+    uint32_t w_mw2q = 0;  // [vocab][256] int8 = [vocab][128] f16 units
+    uint32_t w_mw2s = 0;  // [vocab][8] f16
 
     // Draft activations (act_ float offsets).
     uint32_t HCTX = 0;   // [ctx][E] f32 cached context features
@@ -61,6 +72,7 @@ struct Layout {
     uint32_t BLKV = 0;   // [64][kv_rows] block V
     uint32_t DX = 0, DXB = 0, DRES = 0, DATTN = 0, DGU = 0, DUP = 0;
     uint32_t DLOGITS = 0; // [kBlockRows(+1)][n_vocab] f32
+    uint32_t MARKX = 0;   // [kMarkovRank] f32 markov input row (P4.4)
     uint64_t w_f16 = 0;   // F16 element count of the projection weights
 };
 

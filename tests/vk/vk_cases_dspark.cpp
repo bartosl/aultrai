@@ -242,4 +242,73 @@ static bool c_dspark_ctx_knorm(H& h) {
 
 VK_REGISTER_CASE("dspark_ctx_knorm", c_dspark_ctx_knorm);
 
+// P4.4: markov head wiring. W2 (vocab x 256) is Q8_0 and dispatched through
+// gemv_q8_0_n16 with accumulate=1 into the base logits row; W1[prev] is a host
+// gather quantized with the same CPU Q8_0 math. This case reproduces the exact
+// production dispatch sequence (7 rows, prev = the previous argmax) and checks
+// both the logits rows and the sampled tokens against the CPU matvec.
+static bool c_dspark_markov(H& h) {
+    const int rows = 64, cols = 256, steps = 7;
+    const int ntok = rows; // every sampled id must index a valid W1 row
+    std::vector<float> refw;
+    h.put_q8(rows, cols, refw); // W2 int8 -> wq, scales -> ws (offset 0)
+    std::vector<float> w1((size_t)ntok * cols), base((size_t)steps * rows);
+    for (auto& v : w1) v = h.rndf();
+    for (auto& v : base) v = h.rndf();
+    h.set_act(A_LOGITS, base.data(), base.size());
+
+    VkPipeline p = h.pipe("gemv_q8_0_n16");
+    const uint32_t gx = (uint32_t)((rows + 31) / 32); // cols 256 -> 8 rows/warp
+
+    std::vector<std::vector<double>> ref((size_t)steps, std::vector<double>(rows));
+    std::vector<int> ref_tok(steps);
+    int prev = 0; // anchor token
+    bool ok = true;
+    for (int k = 0; k < steps; k++) {
+        std::vector<float> x(w1.begin() + (size_t)prev * cols,
+                            w1.begin() + (size_t)(prev + 1) * cols);
+        std::vector<double> xq;
+        h.feed_act_q8(x, xq);
+        for (int r = 0; r < rows; r++) {
+            const float* w = refw.data() + (size_t)r * cols;
+            double acc = 0;
+            for (int c = 0; c < cols; c++) acc += (double)w[c] * xq[c];
+            ref[(size_t)k][(size_t)r] = (double)base[(size_t)k * rows + r] + acc;
+        }
+        ref_tok[k] = 0;
+        for (int r = 1; r < rows; r++)
+            if (ref[(size_t)k][(size_t)r] > ref[(size_t)k][(size_t)ref_tok[k]]) ref_tok[k] = r;
+
+        PC pc{};
+        pc.u[0] = 0; pc.u[1] = 0; pc.u[2] = 0; pc.u[3] = 0;
+        pc.u[4] = (uint32_t)cols;
+        pc.u[5] = (uint32_t)(A_LOGITS + k * rows);
+        pc.u[6] = (uint32_t)rows;
+        pc.u[7] = 1; // accumulate into the base logits row
+        h.dispatch(p, gx, 1, 1, pc);
+        auto got = h.get_act((uint32_t)(A_LOGITS + k * rows), rows);
+        ok = h.cmp("dspark_markov_row", got.data(), ref[(size_t)k].data(), rows, 3e-3, 2e-3) &&
+             ok;
+        int best = 0;
+        for (int r = 1; r < rows; r++)
+            if (got[r] > got[best]) best = r;
+        if (best != ref_tok[k]) {
+            std::fprintf(stderr, "dspark_markov: step %d token %d != ref %d\n", k, best,
+                         ref_tok[k]);
+            ok = false;
+        }
+        prev = best;
+    }
+    PC bench_pc{};
+    bench_pc.u[4] = (uint32_t)cols;
+    bench_pc.u[5] = (uint32_t)A_LOGITS;
+    bench_pc.u[6] = (uint32_t)rows;
+    bench_pc.u[7] = 1;
+    double ns = h.bench(p, gx, 1, 1, bench_pc, h.iters);
+    h.report("dspark_markov", ok, ns, (double)rows * cols + cols * 4.0 + rows * 4.0);
+    return ok;
+}
+
+VK_REGISTER_CASE("dspark_markov", c_dspark_markov);
+
 } // namespace aul
