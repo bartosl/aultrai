@@ -2,10 +2,14 @@
 // P4.3 DSpark draft block attention: one warp per (block row, q-head).
 //
 // The keys/values are the concatenation of the projected target-context K/V
-// ([n_ctx][kv][hd], already RoPE'd by the engine at their absolute positions)
-// and the 8-row draft block K/V ([n_block][kv][hd], RoPE'd by dspark_kv). The
-// block is bidirectional; the context is fully visible. The 1/sqrt(hd) scale is
-// applied exactly once, after the subgroup dot, matching attn_prefill2.
+// ([n_ctx][kv][hd], k_normed at commit time and RoPE'd at their own absolute
+// positions) and the draft block K/V ([n_block][kv][hd], k_normed by
+// rmsnorm_heads and RoPE'd by dspark_kv at anchor_pos + row). The block is
+// bidirectional, every block row sees every context key (positions strictly
+// before the anchor: dyn[1] already excludes it) and all n_block rows. The
+// reference block has 7 rows (anchor + 6 masks); n_block is the flags low byte.
+// The 1/sqrt(hd) scale is applied exactly once, after the subgroup dot, matching
+// attn_prefill2.
 //
 // Fixed draft shape (MCP5-P4.1): 32 q-heads / 2 kv-heads (group 16), hd 128,
 // block row stride = 32*128 + 2*2*128 = 4608, out stride = 4096, kv stride 256.
@@ -24,7 +28,7 @@ layout(push_constant) uniform PC {
     uint bk;      // block K [n_block][kv][hd]
     uint bv;      // block V
     uint _r;      // reserved
-    uint flags;   // low 8 = n_block, bits 8..15 = n_rows, bit 16 = causal block
+    uint flags;   // low 8 = n_block (7), bits 8..15 = n_rows, bit 16 = causal block
 } pc;
 
 const uint N_HEADS = 32u;

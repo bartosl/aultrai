@@ -53,12 +53,14 @@ static bool c_dspark_capture(H& h) {
 
 VK_REGISTER_CASE("dspark_capture", c_dspark_capture);
 
-// P4.3: draft block attention. 3 context positions + 3 block rows, fixed
-// production shape (32/2 heads, hd 128, group 16). The reference uses the same
-// packed strides; the bidirectional reference proves that block row 0 sees
-// rows 1..2 (the causal variant must differ).
+// P4.3/P4.3b: draft block attention. 3 context positions + 7 block rows
+// (production block_size), n_rows=3 so a mix-up between the flags' n_block and
+// n_rows fields cannot cancel. Fixed production shape (32/2 heads, hd 128,
+// group 16). The reference uses the same packed strides; the bidirectional
+// reference proves that block row 0 sees all 7 block rows and every context key
+// (the causal variant must differ).
 static bool c_dspark_attn(H& h) {
-    const int rows = 3, nctx = 3, nblk = 3;
+    const int rows = 3, nctx = 3, nblk = 7;
     const uint32_t QO = A_X, OO = A_LOGITS, CK = A_TMP, CV = A_BIG, BK = A_DNOUT, BV = A_SSMX;
     const int qstride = 4608, ostride = 4096, kvstride = 256;
     std::vector<float> q((size_t)rows * qstride), ck((size_t)nctx * kvstride),
@@ -126,7 +128,7 @@ static bool c_dspark_attn(H& h) {
     bool ok = h.cmp("dspark_attn", got.data(), refbi.data(), refbi.size(), 2e-4, 2e-5);
 
     // Causal arm: the diagnostic flag must reproduce the causal reference and
-    // must differ from the bidirectional one (row 0 sees block rows 1..2).
+    // must differ from the bidirectional one (row 0 sees block rows 1..6).
     pc.u[7] = (uint32_t)nblk | ((uint32_t)rows << 8) | 0x10000u;
     h.dispatch(p, (uint32_t)rows * 32u, 1, 1, pc);
     got = h.get_act(OO, (size_t)rows * ostride);
@@ -193,5 +195,51 @@ static bool c_dspark_kv(H& h) {
 }
 
 VK_REGISTER_CASE("dspark_kv", c_dspark_kv);
+
+// P4.3b: k_norm covers the CONCATENATION [ctx K ; block K] per head, not the
+// block part alone. The graph normalizes the cached context keys in the ctx
+// command buffer (rmsnorm_heads, same per-layer weight, same per-head
+// addressing) before RoPE, then the block rows with the same kernel; V is never
+// normed. This case reproduces that dispatch over one tensor holding 3 context
+// + 7 block rows and checks every key vector against the CPU per-head RMS.
+static bool c_dspark_ctx_knorm(H& h) {
+    const int nctx = 3, nblk = 7, kvh = 2, hd = 128, stride = 256, woff = 40;
+    const int nrows = nctx + nblk;
+    std::vector<float> k((size_t)nrows * stride);
+    for (auto& v : k) v = h.rndf();
+    std::vector<float> w((size_t)hd);
+    for (auto& v : w) v = h.rndpos();
+    h.set_act(A_X, k.data(), k.size());
+    h.wr(h.wf, (size_t)woff * 4, w.data(), w.size() * 4);
+
+    const float epsf = 1e-6f;
+    PC pc{};
+    pc.u[0] = A_X; pc.u[1] = A_X; pc.u[2] = woff; pc.u[3] = hd;
+    pc.u[4] = kvh;
+    memcpy(&pc.u[5], &epsf, 4);
+    pc.u[6] = stride; pc.u[7] = 0;
+    uint32_t d[16] = {0};
+    d[4] = (uint32_t)nrows;
+    h.wr(h.dyn, 0, d, sizeof(d));
+    VkPipeline p = h.pipe("rmsnorm_heads");
+    h.dispatch(p, (uint32_t)(nrows * kvh), 1, 1, pc);
+    auto got = h.get_act(A_X, k.size());
+
+    std::vector<double> ref(k.size());
+    for (int t = 0; t < nrows; t++)
+        for (int hh = 0; hh < kvh; hh++) {
+            const size_t b = (size_t)t * stride + (size_t)hh * hd;
+            double ss = 0;
+            for (int i = 0; i < hd; i++) ss += (double)k[b + i] * k[b + i];
+            const double rstd = 1.0 / std::sqrt(ss / hd + (double)epsf);
+            for (int i = 0; i < hd; i++) ref[b + i] = (double)k[b + i] * rstd * w[i];
+        }
+    bool ok = h.cmp("dspark_ctx_knorm", got.data(), ref.data(), ref.size(), 1e-5, 1e-6);
+    double ns = h.bench(p, (uint32_t)(nrows * kvh), 1, 1, pc, h.iters);
+    h.report("dspark_ctx_knorm", ok, ns, (double)k.size() * 4 * 2);
+    return ok;
+}
+
+VK_REGISTER_CASE("dspark_ctx_knorm", c_dspark_ctx_knorm);
 
 } // namespace aul

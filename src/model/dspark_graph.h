@@ -21,14 +21,19 @@ namespace dspark {
 // safe headroom.
 constexpr uint32_t kDsparkWOff = 96u << 20;
 
+// Reference block size (P4.3b): row 0 = the anchor token, rows 1..6 = the mask
+// token; row r predicts anchor_pos + 1 + r. Positions are anchor_pos + 0..6.
+constexpr int kBlockRows = 7;
+
 // Absolute offsets (already include the arena bases passed to plan()).
 struct Layout {
     bool ctx_norm = false; // AULTRAI_DSPARK_CTX_NORM: attn_norm before ctx K/V
+    bool ctx_knorm = true; // AULTRAI_DSPARK_CTX_KNORM=0: no k_norm on the cached ctx K
     bool ctx_rope = true;  // AULTRAI_DSPARK_CTX_ROPE=0: do not RoPE ctx K
     bool causal = false;   // AULTRAI_DSPARK_CAUSAL=1: causal inside the block
-    bool row_base1 = false; // AULTRAI_DSPARK_ROW_BASE=1: predict rows 1..7
+    bool row_base1 = false; // AULTRAI_DSPARK_ROW_BASE=1: diagnostic 8-row block, logits 1..7
     bool fc_rev = false;   // AULTRAI_DSPARK_FC_ORDER=rev: reverse fc slices
-    bool ctx_excl = false; // AULTRAI_DSPARK_CTX_EXCL=1: context excludes the anchor position
+    bool ctx_excl = true;  // AULTRAI_DSPARK_CTX_EXCL=0: context includes the anchor position
     bool row0_hctx = false; // AULTRAI_DSPARK_ROW0_HCTX=1: row 0 input is H_ctx, not embed(anchor)
     int pos_off = 0;       // AULTRAI_DSPARK_POS=n: shift the block row positions by n
 
@@ -55,7 +60,7 @@ struct Layout {
     uint32_t BLKK = 0;   // [64][kv_rows] RoPE'd block K
     uint32_t BLKV = 0;   // [64][kv_rows] block V
     uint32_t DX = 0, DXB = 0, DRES = 0, DATTN = 0, DGU = 0, DUP = 0;
-    uint32_t DLOGITS = 0; // [8][n_vocab] f32
+    uint32_t DLOGITS = 0; // [kBlockRows(+1)][n_vocab] f32
     uint64_t w_f16 = 0;   // F16 element count of the projection weights
 };
 
