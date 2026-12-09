@@ -306,6 +306,18 @@ void Engine::create_pipelines() {
             p_moe_q6k_mg_ = vk.make_pipeline_optional("moe_gemm_q6k_mg", 32);
             p_moe_q8_mg_ = vk.make_pipeline_optional("moe_gemm_q8_mg", 32);
         }
+        // O2g order-preserving grouped expert GEMM (default ON): same lane
+        // math, activation block staged in LDS and a larger weight-reuse
+        // chunk. AULTRAI_NO_MOE_GROUPED restores the old path; an explicit
+        // AULTRAI_MOE_GROUPED still forces it on. Optional, so a stale blob
+        // keeps the old path (no silent fallback: the graph only takes it when
+        // present).
+        if (getenv("AULTRAI_MOE_GROUPED") || getenv("AULTRAI_NO_MOE_GROUPED") == nullptr) {
+            p_moe_q4k_mg16_ = vk.make_pipeline_optional("moe_gemm_q4k_mg16", 32);
+            p_moe_q5k_mg16_ = vk.make_pipeline_optional("moe_gemm_q5k_mg16", 32);
+            p_moe_q6k_mg16_ = vk.make_pipeline_optional("moe_gemm_q6k_mg16", 32);
+            p_moe_q8_mg16_ = vk.make_pipeline_optional("moe_gemm_q8_mg16", 32);
+        }
         p_moe_sort_b_ = vk.make_pipeline("moe_sort_b", 32);
         p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
         p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);

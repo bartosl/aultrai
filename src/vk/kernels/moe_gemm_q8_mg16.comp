@@ -1,0 +1,161 @@
+#version 450
+// moe_gemm_q8_mg16 - grouped Q8_0 expert GEMM, lane math of gemv_q8_moe_b
+// unchanged, with the activation block staged in LDS per 1024-value pass.
+//
+// Same scheduler and PC contract as moe_gemm_q8_mg. Q8_0 already splits K into
+// 1024-value passes, so the stage holds one pass (JMAX=16 tokens x 64 words):
+// aq 16 KB + asc 1 KB = 17 KB. Per-token contribution is the reference's
+// `acc += float(s) * dw * da`, so the output is byte-identical.
+#define NROW 16u
+#define JMAX 16u
+#define NW 64u
+#define NA 32u
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 1024) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint ws_off;
+    uint map_off;
+    uint cols;
+    uint out_off;
+    uint rows;
+    uint flags;
+    uint nslot;
+    uint stride;
+} pc;
+
+shared uvec4 saq[JMAX * NW];
+shared float16_t sasc[JMAX * NA];
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row = gl_WorkGroupID.y * NROW + gl_SubgroupID;
+    const uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];
+    if (gl_WorkGroupID.x >= dyn[co_]) return;
+    const uint e = dyn[co_ + 1u + gl_WorkGroupID.x];
+    const uint st = dyn[pc.map_off + 1u + e];
+    const uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+    const bool row_ok = row < pc.rows;
+
+    const uint blocks = pc.cols / 32u;
+    const uint ucols = pc.cols / 16u;
+    const uint wrow = pc.wq_off + e * pc.stride + row * ucols;
+    const uint srow = pc.ws_off + e * (pc.stride / 2u) + row * blocks;
+
+    #define AROW(T) (((pc.flags & 2u) != 0u) ? dyn[listb + st + j0 + (T)] \
+                                             : (dyn[listb + st + j0 + (T)] / pc.nslot))
+    #define TOK(T, ACC)                                                          \
+        if ((T) < jn) {                                                          \
+            ivec4 av = ivec4(saq[(T) * NW + lane]);                              \
+            int s = dotPacked4x8EXT(wi.x, av.x) + dotPacked4x8EXT(wi.y, av.y)    \
+                  + dotPacked4x8EXT(wi.z, av.z) + dotPacked4x8EXT(wi.w, av.w);   \
+            float da = float(sasc[(T) * NA + sl]);                               \
+            ACC += float(s) * dw * da;                                           \
+        }
+    #define WRITE(T, ACC)                                                        \
+        if ((T) < jn) {                                                          \
+            uint entry = dyn[listb + st + j0 + (T)];                             \
+            float rw = ((pc.flags & 8u) != 0u)                                   \
+                           ? uintBitsToFloat(dyn[16u + 2u * entry + 1u]) : 1.0;   \
+            float c_ = subgroupAdd(ACC) * rw;                                    \
+            if (lane == 0u) act[pc.out_off + entry * pc.rows + row] = c_;        \
+        }
+
+    for (uint j0 = 0u; j0 < cnt; j0 += JMAX) {
+        const uint jn = min(JMAX, cnt - j0);
+        float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        float a4 = 0.0, a5 = 0.0, a6 = 0.0, a7 = 0.0;
+        float a8 = 0.0, a9 = 0.0, a10 = 0.0, a11 = 0.0;
+        float a12 = 0.0, a13 = 0.0, a14 = 0.0, a15 = 0.0;
+        for (uint base = 0u; base < pc.cols; base += 1024u) {
+            const uint w0 = base / 16u;
+            const uint s0 = base / 32u;
+            const uint pw = min(NW, ucols - w0);
+            const uint pa = min(NA, blocks - s0);
+            for (uint i = tid; i < JMAX * NW; i += 1024u) {
+                uint t = i / NW, w = i - t * NW;
+                if (t < jn && w < pw) saq[i] = aq[AROW(t) * ucols + w0 + w];
+            }
+            for (uint i = tid; i < JMAX * NA; i += 1024u) {
+                uint t = i / NA, s = i - t * NA;
+                if (t < jn && s < pa) sasc[i] = asc[AROW(t) * blocks + s0 + s];
+            }
+            barrier();
+
+            if (row_ok) {
+                uint ci = w0 + lane;
+                if (ci < ucols) {
+                    uvec4 w = wq_load(wrow + ci);
+                    ivec4 wi = ivec4(w);
+                    uint blk = ci / 2u;
+                    float dw = float(ws[srow + blk]);
+                    const uint sl = blk - s0;
+                    TOK(0u, a0) TOK(1u, a1) TOK(2u, a2) TOK(3u, a3)
+                    TOK(4u, a4) TOK(5u, a5) TOK(6u, a6) TOK(7u, a7)
+                    TOK(8u, a8) TOK(9u, a9) TOK(10u, a10) TOK(11u, a11)
+                    TOK(12u, a12) TOK(13u, a13) TOK(14u, a14) TOK(15u, a15)
+                }
+            }
+            barrier();
+        }
+        if (row_ok) {
+            WRITE(0u, a0) WRITE(1u, a1) WRITE(2u, a2) WRITE(3u, a3)
+            WRITE(4u, a4) WRITE(5u, a5) WRITE(6u, a6) WRITE(7u, a7)
+            WRITE(8u, a8) WRITE(9u, a9) WRITE(10u, a10) WRITE(11u, a11)
+            WRITE(12u, a12) WRITE(13u, a13) WRITE(14u, a14) WRITE(15u, a15)
+        }
+    }
+}

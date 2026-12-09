@@ -431,6 +431,11 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // math, run once per expert over the sorted entry list.
     VkPipeline p_moe_q4k_mg_ = VK_NULL_HANDLE, p_moe_q5k_mg_ = VK_NULL_HANDLE,
                p_moe_q6k_mg_ = VK_NULL_HANDLE, p_moe_q8_mg_ = VK_NULL_HANDLE;
+    // O2g order-preserving grouped expert GEMM (AULTRAI_MOE_GROUPED): same mg
+    // lane math with the activation block staged in LDS and a 8/16-entry
+    // weight-reuse chunk.
+    VkPipeline p_moe_q4k_mg16_ = VK_NULL_HANDLE, p_moe_q5k_mg16_ = VK_NULL_HANDLE,
+               p_moe_q6k_mg16_ = VK_NULL_HANDLE, p_moe_q8_mg16_ = VK_NULL_HANDLE;
     bool coopmat_ = false;
     VkPipeline p_gemv_q4k_moe_b_ = VK_NULL_HANDLE, p_gemv_q6k_moe_b_ = VK_NULL_HANDLE,
                p_gemv_q5k_moe_b_ = VK_NULL_HANDLE,
