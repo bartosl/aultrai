@@ -1,7 +1,7 @@
 name: nightly-release
 
 # One build per night (03:00 UTC). Publishes the same content twice:
-#   - branch `release`: aultrai.exe, vulkan-1.dll, SHA256SUMS.txt, VERSION.txt
+#   - branch `release`: aultrai.exe, vulkan-1-fallback.dll, SHA256SUMS.txt, VERSION.txt
 #     (force-pushed, so the branch holds only the latest build - no repo bloat)
 #   - rolling GitHub Release tagged `nightly`, for the Releases page
 # Manual runs are allowed; pushing a normal commit does not publish anything.
@@ -103,7 +103,7 @@ jobs:
             ${{ github.sha }}
           files: |
             release/aultrai.exe
-            release/vulkan-1.dll
+            release/vulkan-1-fallback.dll
             release/SHA256SUMS.txt
             release/VERSION.txt
           fail_on_unmatched_files: false

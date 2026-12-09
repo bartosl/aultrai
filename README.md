@@ -32,13 +32,15 @@ answers directly unless thinking is enabled in settings.
 
 ## Download
 
-Windows x64, one executable. The Vulkan loader is normally already installed by
-your graphics driver - you only need the DLL if it is missing.
+Windows x64, one executable. The Vulkan loader is normally installed by your
+graphics driver and that one is preferred; the loader is a thin dispatch layer,
+so an older copy is not slower - the driver does the work. The release ships a
+fallback under a different name so it never shadows the driver's.
 
 | File | What it is |
 |---|---|
 | [`aultrai.exe`](https://github.com/bartosl/aultrai/raw/release/aultrai.exe) | the engine, shaders and web UI embedded |
-| [`vulkan-1.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1.dll) | optional: unmodified Khronos loader (Apache-2.0), for systems where the driver does not install one. Official source: [LunarG Vulkan runtime](https://vulkan.lunarg.com/sdk/home) / [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) |
+| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1-fallback.dll) | optional fallback loader (unmodified Khronos loader, Apache-2.0), for a machine with no loader; rename to `vulkan-1.dll` only then. Official source: [LunarG Vulkan runtime](https://vulkan.lunarg.com/sdk/home) / [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) |
 | `SHA256SUMS.txt` | checksum |
 | `VERSION.txt` | version, build number and build time |
 
