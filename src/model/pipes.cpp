@@ -313,20 +313,34 @@ void Engine::create_pipelines() {
             // (4 rounds, paired): +2.1..+6.6 %. DEFAULT ON, escape below.
             if (!getenv("AULTRAI_MOE_NO_M8W"))
                 p_moe_q4k_m8w_ = vk.make_pipeline("moe_gemm_q4k_m8w1", 32);
+            // Flat (expert, 16-entry tile) worklist for gate/up: same integer
+            // lane math as m8w1, but one workgroup per 16-entry chunk so a hot
+            // expert cannot serialize 4-8 weight passes on the critical path.
+            // Default ON after the 2026-12-09 A/B (pp512 +9.3 %, pp2048
+            // +8.3 %, byte-identical to m8w1). AULTRAI_MOE_NO_GU_FLAT restores
+            // the per-expert loop. Optional: a stale blob keeps m8w1.
+            if (getenv("AULTRAI_MOE_NO_GU_FLAT") == nullptr)
+                p_moe_q4k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wf", 32);
             // Wide-row DOWN arm (same trick at K=512, per-entry rows + rw).
             // Micro: 6.39 vs 18.41 ms (-65 %); model A/B: +12.1 % (unanimous).
             // The q4k-down bucket was 610 ms of the 2420 ms prefill profile.
             // AULTRAI_MOE_NO_DN_M8WD=1 restores the coopmat down path.
             if (!getenv("AULTRAI_MOE_NO_DN_M8WD"))
                 p_moe_q4k_m8wd_ = vk.make_pipeline("moe_gemm_q4k_m8wd", 32);
+            // Flat (expert,16-entry tile) down: same math as m8wd, one
+            // workgroup per descriptor. Default ON after the A/B (m8wdf down
+            // 1.41x, pp2048 +8.3 %); AULTRAI_MOE_NO_DN_FLAT restores m8wd.
+            if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr)
+                p_moe_q4k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wdf", 32);
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }
         // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default off):
-        // one workgroup per (expert, 64-row tile) walks the sorted entries in
-        // 32-entry chunks so the weight tile is decoded once per chunk instead
-        // of once per 8-entry m8 block. Optional, so a stale blob falls back to
-        // the old arm (the graph logs the fallback once).
+        // one workgroup per (expert, 128-row tile) walks the sorted entries in
+        // 32-entry chunks with the integer dot, so the weight tile is reused
+        // across twice as many entries as m8w1 without a 32-accumulator lane.
+        // Optional, so a stale blob falls back to the old arm (the graph logs
+        // the fallback once).
         if (coopmat_ && getenv("AULTRAI_MOE_TILE"))
             p_moe_q4k_ema_ = vk.make_pipeline_optional("moe_gemm_q4k_ema", 32);
         // O2f grouped-exact expert GEMM (AULTRAI_MOE_GEMM2, default OFF):

@@ -1,34 +1,29 @@
 #version 450
-// moe_gemm_q4k_ema - expert-major Q4_K MoE gate/up tile (AULTRAI_MOE_TILE).
+// moe_gemm_q4k_ema - expert-major Q4_K MoE gate/up tile, INTEGER dot.
 //
-// One workgroup = 4 subgroups (256 threads) owns ONE expert and ONE BN=64 row
-// tile. It walks that expert's sorted entry list (moe_sort_b) in chunks of
-// ENT=32 entries and reads/dequantizes the expert's weight tile once per
-// (entry chunk, BK block) instead of once per 8-entry m8 block. With the
-// production ~51 entries/expert at pp512 that is ~2 weight passes instead of
-// ~7, and the B tile is no longer re-read by every output-row warp.
+// Same output contract as the m8w1/m8 arms (one workgroup per (expert, row
+// tile), walks the moe_sort_b entry list), but loops 32 entries per weight
+// pass and keeps the Q4_K integer dot and the Q8 integer activation instead
+// of dequantizing both to f16 and running cooperative-matrix MMAs. m8w1
+// proved the integer dot is already ~45 % of the f16 probe; the f16 tile lost
+// because the Q4K->f16 decode plus the LDS/barrier traffic cost more than the
+// weight re-read it saved.
 //
-// Math class: the Q4_K superblock is decoded with the same integer
-// q * (d, dmin) f32 combine as the coopmat group kernel (moe_gemm_q4k_cmz),
-// staged as f16 into LDS together with the Q8 activation tile, and the
-// 16x16x16 fp16 cooperative-matrix MMAs accumulate in f32. This is NOT the
-// dp4a m8w arm; exactness is not a gate, but the integer decode + f32 combine
-// is preserved (no garbage).
+// Each lane owns half of the 32-entry chunk (16 tokens) and walks all of K.
+// Both lanes of a row pair request the same weight address; the duplicate is
+// served by L2, which is why the extra pass is affordable. Registers stay at
+// m8w1's 16 accumulators + one hoisted superblock (a 32-accumulator lane
+// spilled and was slower).
 //
-// Grid (n_experts, ceil(nfe/BN)); x indexes the compact touched-expert list
-// (dyn[5]); y is the output-row tile. cnt==0 returns before any barrier.
-//
-// LDS (KP=136 padded stride):
-//   sA  ENT*KP f16 = 32*136*2 =  8704 B
-//   sB  BN *KP f16 = 64*136*2 = 17408 B
-//   stage 4*256 f32            =  4096 B
-//   total                      = 30208 B (29.5 KiB, under the 32 KiB min limit)
-// Each subgroup owns 16 output rows and 2 m-tiles (32 entries) => 2 f32
-// accumulators (8 f32/lane each). With ~30 KiB/workgroup two workgroups fit a
-// 64 KiB LDS CU (2*256 = 512 threads), 24 on 12 CUs.
-#extension GL_KHR_cooperative_matrix : require
-#extension GL_KHR_memory_scope_semantics : require
+// LDS: aq 32*32 uvec4 = 16 KB, asum 32*32 int = 4 KB, asc 32*16 f16 = 1 KB
+// (21 KB), same as m8w1.
+#define NTOK 32u           // routed entries per block (staged token count)
+#define NW 32u             // aq words staged per token per pass (512 K values)
+#define NROW 128u          // rows per workgroup = 256 threads / 2 lanes
+#define NLANE 2u           // lanes cooperating on one output row
+#extension GL_EXT_integer_dot_product : require
 #extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
@@ -52,6 +47,7 @@ layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 
 layout(push_constant) uniform PC {
@@ -60,19 +56,14 @@ layout(push_constant) uniform PC {
     uint cols;
     uint out_off;
     uint rows;
-    uint flags;   // bit1 per-slot activation rows (same contract as cmz)
+    uint flags;   // bit1 per-slot activation rows (same contract as m8b/cmz)
     uint nslot;
     uint stride;  // uvec4 per expert
 } pc;
 
-#define ENT 32u
-#define BN 64u
-#define BK 128u
-#define KP 136u
-
-shared float16_t sA[ENT * KP];
-shared float16_t sB[BN * KP];
-shared float stage[4u * 256u];
+shared uvec4 saq[NTOK * NW];        // 16 KB
+shared int   sasum[NTOK * NW];      // 4 KB
+shared float16_t sasc[NTOK * 16u];  // 1 KB
 
 uvec4 wq_load(uint u) {
     uint c = u >> 27u;
@@ -107,132 +98,140 @@ void kmins(uvec4 hw, uint j, out uint d, out uint m) {
     }
 }
 
+#define DOT4(Q, V) (dotPacked4x8EXT((Q).x, (V).x) + dotPacked4x8EXT((Q).y, (V).y) \
+                  + dotPacked4x8EXT((Q).z, (V).z) + dotPacked4x8EXT((Q).w, (V).w))
+
+// TB(t): global token index for this lane's half of the 32-entry chunk
+#define TB(t) (lane * 16u + (t))
+
+// one routed token against one 32-value group whose word pair starts at SBASE
+#define TOK1(T, ACC)                                                            \
+    if ((T) < jn) {                                                             \
+        float daA = float(sasc[(T) * 16u + sb * 8u + 2u * j]);                  \
+        float daB = float(sasc[(T) * 16u + sb * 8u + 2u * j + 1u]);             \
+        uint s0 = (T) * NW + sb * 16u + 4u * j;                                 \
+        ivec4 v0 = ivec4(saq[s0]);                                              \
+        ivec4 v1 = ivec4(saq[s0 + 1u]);                                         \
+        int dotA = DOT4(pv0, v0) + DOT4(pv1, v1);                               \
+        int sumA = sasum[s0] + sasum[s0 + 1u];                                  \
+        ivec4 v2 = ivec4(saq[s0 + 2u]);                                         \
+        ivec4 v3 = ivec4(saq[s0 + 3u]);                                         \
+        int dotB = DOT4(ph0, v2) + DOT4(ph1, v3);                               \
+        int sumB = sasum[s0 + 2u] + sasum[s0 + 3u];                             \
+        ACC += (wcA * float(dotA) - mcA * float(sumA)) * daA                    \
+             + (wcB * float(dotB) - mcB * float(sumB)) * daB;                   \
+    }
+
+// one 64-value pair of Q4_K sub-blocks against this lane's 16 tokens
+#define JIT(J, QA, QB)                                                          \
+    {                                                                           \
+        const uint j = (J);                                                     \
+        uint sA_, mA_, sB_, mB_;                                                \
+        kmins(hw, 2u * j, sA_, mA_);                                            \
+        kmins(hw, 2u * j + 1u, sB_, mB_);                                       \
+        const float wcA = d * float(sA_);                                       \
+        const float mcA = dmin * float(mA_);                                    \
+        const float wcB = d * float(sB_);                                       \
+        const float mcB = dmin * float(mB_);                                    \
+        const ivec4 pv0 = ivec4((QA) & uvec4(0x0F0F0F0Fu));                     \
+        const ivec4 pv1 = ivec4((QB) & uvec4(0x0F0F0F0Fu));                     \
+        const ivec4 ph0 = ivec4(((QA) >> 4u) & uvec4(0x0F0F0F0Fu));             \
+        const ivec4 ph1 = ivec4(((QB) >> 4u) & uvec4(0x0F0F0F0Fu));             \
+        TOK1(TB(0u), acc0) TOK1(TB(1u), acc1) TOK1(TB(2u), acc2) TOK1(TB(3u), acc3)   \
+        TOK1(TB(4u), acc4) TOK1(TB(5u), acc5) TOK1(TB(6u), acc6) TOK1(TB(7u), acc7)   \
+        TOK1(TB(8u), acc8) TOK1(TB(9u), acc9) TOK1(TB(10u), acc10) TOK1(TB(11u), acc11) \
+        TOK1(TB(12u), acc12) TOK1(TB(13u), acc13) TOK1(TB(14u), acc14) TOK1(TB(15u), acc15) \
+    }
+
+// the lane pair splits the token set, not K: each output element is complete
+// in one lane, so no shuffle reduction is needed.
+#define OUT(T, ACC)                                                             \
+    if ((T) < jn) {                                                             \
+        uint entry = dyn[listb + st + j0 + (T)];                                \
+        act[pc.out_off + entry * pc.rows + row] = ACC;                          \
+    }
+
 void main() {
     const uint tid = gl_LocalInvocationID.x;
-    const uint sg = gl_SubgroupID;
-    const uint lane = gl_SubgroupInvocationID;
-    const uint row0 = gl_WorkGroupID.y * BN;
-
-    const uint n_exp = dyn[pc.map_off];
+    const uint lane = tid & (NLANE - 1u);
+    const uint row = gl_WorkGroupID.y * NROW + tid / NLANE;
     const uint co_ = dyn[5u];   // compact touched-expert list
     if (gl_WorkGroupID.x >= dyn[co_]) return;
     const uint e = dyn[co_ + 1u + gl_WorkGroupID.x];
     const uint st = dyn[pc.map_off + 1u + e];
     const uint cnt = dyn[pc.map_off + 2u + e] - st;
-    if (cnt == 0u) return;      // uniform: safe before any barrier
+    if (cnt == 0u) return;
+    const uint n_exp = dyn[pc.map_off];
     const uint listb = pc.map_off + 2u + 2u * n_exp;
-    const uint nblk = pc.cols / 256u;
+    if (row >= pc.rows) return;
+    const uint ncol16 = pc.cols / 16u;
+    const uint nsb = pc.cols / 256u;
+    if ((ncol16 % NW) != 0u) return;   // host dispatches cols % 512 == 0
 
-    // ---- B-tile decode lane decomposition (one row x one 32-value group) ----
-    const uint b_row = tid / 4u;
-    const uint b_u = tid % 4u;
-    const uint b_local = (b_u / 2u) * 64u + (b_u % 2u) * 16u;
+    float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+    float acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+    float acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+    float acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
 
-    for (uint j0 = 0u; j0 < cnt; j0 += ENT) {
-        const uint jn = min(ENT, cnt - j0);
-
-        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc0;
-        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc1;
-        acc0 = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
-        acc1 = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
-
-        for (uint kb = 0u; kb < pc.cols; kb += BK) {
-            // ---- weights: BN x BK values, dequantized once into sB ----
-            {
-                const uint row = row0 + b_row;
-                if (row < pc.rows) {
-                    const uint khalf = (kb % 256u) / 128u;
-                    const uint sb = kb / 256u;
-                    const uint u = khalf * 4u + b_u;
-                    const uint sboff = pc.wq_off + e * pc.stride + row * nblk * 9u + sb * 9u;
-                    uvec4 hdr = wq_load(sboff);
-                    uvec4 qs = wq_load(sboff + 1u + u);
-                    float d = unpackHalf2x16(hdr.x).x;
-                    float dmin = unpackHalf2x16(hdr.x).y;
-                    uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
-                    uint s1, m1, s2, m2;
-                    kmins(hw, (u / 2u) * 2u, s1, m1);
-                    kmins(hw, (u / 2u) * 2u + 1u, s2, m2);
-                    float w1 = d * float(s1), c1 = dmin * float(m1);
-                    float w2 = d * float(s2), c2 = dmin * float(m2);
-                    uvec4 lo = uvec4(qs.x & 0x0F0F0F0Fu, qs.y & 0x0F0F0F0Fu,
-                                     qs.z & 0x0F0F0F0Fu, qs.w & 0x0F0F0F0Fu);
-                    uvec4 hi = uvec4((qs.x >> 4u) & 0x0F0F0F0Fu, (qs.y >> 4u) & 0x0F0F0F0Fu,
-                                     (qs.z >> 4u) & 0x0F0F0F0Fu, (qs.w >> 4u) & 0x0F0F0F0Fu);
-                    for (uint j = 0u; j < 4u; j++) {
-                        uint lv = (j == 0u) ? lo.x : ((j == 1u) ? lo.y : ((j == 2u) ? lo.z : lo.w));
-                        uint hv = (j == 0u) ? hi.x : ((j == 1u) ? hi.y : ((j == 2u) ? hi.z : hi.w));
-                        for (uint k = 0u; k < 4u; k++) {
-                            uint ql = (lv >> ((k & 3u) * 8u)) & 0xFFu;
-                            uint qh = (hv >> ((k & 3u) * 8u)) & 0xFFu;
-                            sB[b_row * KP + b_local + j * 4u + k] = float16_t(w1 * float(ql) - c1);
-                            sB[b_row * KP + b_local + 32u + j * 4u + k] =
-                                float16_t(w2 * float(qh) - c2);
-                        }
-                    }
+    for (uint j0 = 0u; j0 < cnt; j0 += NTOK) {
+        const uint jn = min(NTOK, cnt - j0);
+        for (uint kw = 0u; kw < ncol16; kw += NW) {
+            // ---- stage the token activation block for this 512-value pass ----
+            for (uint i = tid; i < NTOK * NW; i += 256u) {
+                uint t = i / NW, w = i - t * NW;
+                if (t < jn) {
+                    uint entry = dyn[listb + st + j0 + t];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    uint b = aqo * ncol16 + kw;
+                    saq[i] = aq[b + w];
+                    sasum[i] = asum[b + w];
                 } else {
-                    for (uint k = b_u; k < BK; k += 4u) sB[b_row * KP + k] = float16_t(0.0);
+                    saq[i] = uvec4(0u);
+                    sasum[i] = 0;
                 }
             }
-
-            // ---- activations: ENT x BK values (Q8 -> f16) into sA ----
-            for (uint i = tid; i < ENT * BK; i += 256u) {
-                const uint r = i / BK;
-                const uint k = i - r * BK;
-                if (r < jn) {
-                    const uint entry = dyn[listb + st + j0 + r];
-                    const uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
-                    const uint idx = aqo * pc.cols + kb + k;
-                    uvec4 av = aq[idx >> 4u];
-                    uint w = av[(idx >> 2u) & 3u];
-                    int qq = int((w >> ((idx & 3u) * 8u)) & 0xFFu);
-                    qq = (qq << 24) >> 24;
-                    sA[r * KP + k] = float16_t(float(asc[idx >> 5u]) * float(qq));
-                } else {
-                    sA[r * KP + k] = float16_t(0.0);
-                }
+            for (uint i = tid; i < NTOK * 16u; i += 256u) {
+                uint t = i / 16u, s = i - t * 16u;
+                if (t < jn) {
+                    uint entry = dyn[listb + st + j0 + t];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    sasc[i] = asc[((aqo * ncol16 + kw) >> 1) + s];
+                } else sasc[i] = float16_t(0.0);
             }
             barrier();
 
-            for (uint kk = 0u; kk < BK; kk += 16u) {
-                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am0;
-                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am1;
-                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
-                coopMatLoad(bm, sB, sg * 16u * KP + kk, KP,
-                            gl_CooperativeMatrixLayoutColumnMajor);
-                coopMatLoad(am0, sA, 0u * KP + kk, KP,
-                            gl_CooperativeMatrixLayoutRowMajor);
-                coopMatLoad(am1, sA, 16u * KP + kk, KP,
-                            gl_CooperativeMatrixLayoutRowMajor);
-                acc0 = coopMatMulAdd(am0, bm, acc0);
-                acc1 = coopMatMulAdd(am1, bm, acc1);
+            // 512 values = 2 superblocks. Both row-pair lanes walk all of K
+            // for their own 16-entry half; the duplicate weight address is
+            // merged by the memory unit, so the tile is fetched once per 32
+            // entries instead of once per 16.
+            for (uint sb = 0u; sb < 2u; sb++) {
+                const uint sboff = pc.wq_off + e * pc.stride +
+                                   row * nsb * 9u + (kw / 16u + sb) * 9u;
+                uvec4 hdr = wq_load(sboff);
+                uvec4 qA = wq_load(sboff + 1u);
+                uvec4 qB = wq_load(sboff + 2u);
+                uvec4 qC = wq_load(sboff + 3u);
+                uvec4 qD = wq_load(sboff + 4u);
+                uvec4 qE = wq_load(sboff + 5u);
+                uvec4 qF = wq_load(sboff + 6u);
+                uvec4 qG = wq_load(sboff + 7u);
+                uvec4 qH = wq_load(sboff + 8u);
+                float d = unpackHalf2x16(hdr.x).x;
+                float dmin = unpackHalf2x16(hdr.x).y;
+                uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
+                JIT(0u, qA, qB) JIT(1u, qC, qD) JIT(2u, qE, qF) JIT(3u, qG, qH)
             }
-            barrier();   // next K block overwrites sA/sB
+            barrier();   // next pass overwrites the stage
         }
 
-        // ---- scatter the two m-tiles (entries 0..15, 16..31) ----
-        coopMatStore(acc0, stage, sg * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
-        barrier();
-        for (uint i = lane; i < 256u; i += 64u) {
-            const uint r = i / 16u;
-            const uint c = i - r * 16u;
-            if (r < jn) {
-                const uint entry = dyn[listb + st + j0 + r];
-                act[pc.out_off + entry * pc.rows + row0 + sg * 16u + c] = stage[sg * 256u + i];
-            }
-        }
-        barrier();
+        OUT(TB(0u), acc0) OUT(TB(1u), acc1) OUT(TB(2u), acc2) OUT(TB(3u), acc3)
+        OUT(TB(4u), acc4) OUT(TB(5u), acc5) OUT(TB(6u), acc6) OUT(TB(7u), acc7)
+        OUT(TB(8u), acc8) OUT(TB(9u), acc9) OUT(TB(10u), acc10) OUT(TB(11u), acc11)
+        OUT(TB(12u), acc12) OUT(TB(13u), acc13) OUT(TB(14u), acc14) OUT(TB(15u), acc15)
 
-        coopMatStore(acc1, stage, sg * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
-        barrier();
-        for (uint i = lane; i < 256u; i += 64u) {
-            const uint r = 16u + i / 16u;
-            const uint c = i - (i / 16u) * 16u;
-            if (r < jn) {
-                const uint entry = dyn[listb + st + j0 + r];
-                act[pc.out_off + entry * pc.rows + row0 + sg * 16u + c] = stage[sg * 256u + i];
-            }
-        }
-        barrier();
+        acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+        acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+        acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+        acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
     }
 }

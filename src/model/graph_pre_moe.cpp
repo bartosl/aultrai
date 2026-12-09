@@ -343,7 +343,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                 4u, "pre moe g22 up");
                 } else if (tile_layer) {
                     // Expert-major Q4_K gate/up tile: one workgroup per (expert,
-                    // 64-row tile) over the sorted entry list, 32-entry chunks.
+                    // 128-row tile) over the sorted entry list, 32-entry chunks.
                     auto tile_gu = [&](uint64_t q, uint32_t out, uint32_t stride,
                                        const char* label) {
                         PC m{};
@@ -356,7 +356,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         m.u[6] = (uint32_t)cfg.n_expert_used;
                         m.u[7] = stride;
                         dispatch2(p_moe_q4k_ema_, (uint32_t)cfg.n_expert,
-                                  (nfe + 63u) / 64u, m, label);
+                                  (nfe + 127u) / 128u, m, label);
                     };
                     tile_gu(L.ge_q, act_off_.MOE_GU, L.ge_stride, "pre moe tile gate");
                     tile_gu(L.ue_q, act_off_.MOE_UP, L.ue_stride, "pre moe tile up");
@@ -385,7 +385,16 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         m.u[5] = 4u;
                         m.u[6] = (uint32_t)cfg.n_expert_used;
                         m.u[7] = stride;
-                        if (p_moe_q4k_m8w_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
+                        if (p_moe_q4k_m8wf_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
+                            (E % 1024u) == 0u) {
+                            // flat (expert,16-entry tile) worklist from sort_b;
+                            // E + total/16 is a safe upper bound on the count.
+                            const uint32_t tc = (uint32_t)std::min<size_t>(
+                                1024, (size_t)cfg.n_expert +
+                                          ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                            dispatch2(p_moe_q4k_m8wf_, tc, (nfe + 255u) / 256u, m,
+                                      "pre moe cmf gate");
+                        } else if (p_moe_q4k_m8w_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
                             (E % 1024u) == 0u)
                             dispatch2(p_moe_q4k_m8w_, egrid, (nfe + 255u) / 256u, m,
                                       "pre moe cm gate");
@@ -549,8 +558,15 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 m.u[5] = 2u | 8u;
                 m.u[6] = (uint32_t)cfg.n_expert_used;
                 m.u[7] = (uint32_t)L.de_stride;
-                dispatch2(p_moe_q4k_m8wd_, egrid, ((uint32_t)E + 255u) / 256u, m,
-                          "pre moe m8wd down");
+                if (p_moe_q4k_m8wdf_ != VK_NULL_HANDLE) {
+                    const uint32_t tc = (uint32_t)std::min<size_t>(
+                        1024, (size_t)cfg.n_expert +
+                                  ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                    dispatch2(p_moe_q4k_m8wdf_, tc, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe m8wdf down");
+                } else
+                    dispatch2(p_moe_q4k_m8wd_, egrid, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe m8wd down");
                 PC rp{};
                 rp.u[0] = act_off_.MOE_DNP;
                 rp.u[1] = act_off_.X;
