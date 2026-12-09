@@ -175,6 +175,23 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             default: return VK_NULL_HANDLE;
         }
     };
+    // AULTRAI_MOE_ALLG (default OFF): MiniCPM5's all-Q4_K expert layers run
+    // the fast but non-exact m8w/m8wd arm. This routes exactly those layers
+    // (gate, up and down all Q4_K) through the O2g grouped-exact mg16 kernel;
+    // mixed-format layers keep their existing path. AULTRAI_NO_MOE_GROUPED
+    // wins over it. g16_pipe's cols guard applies; a shape that does not fit
+    // keeps the old arm and logs once.
+    const bool allg = M >= 2 && getenv("AULTRAI_MOE_ALLG") != nullptr &&
+                      getenv("AULTRAI_NO_MOE_GROUPED") == nullptr;
+    const bool allg_layer = allg && L.fmt_ge == 1 && L.fmt_ue == 1 && L.fmt_de == 1;
+    auto allg_fallback = [&](const char* which) {
+        static bool warned = false;
+        if (!warned) {
+            logi("[moe] AULTRAI_MOE_ALLG: %s Q4_K shape not groupable "
+                 "(cols must be a 256 multiple and <= 2048); using the old m8w arm", which);
+            warned = true;
+        }
+    };
             if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
             else {
             const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
@@ -291,11 +308,22 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
                 map_ready = true;
                 if (!no_gu) {
+                VkPipeline ag16 = allg_layer ? g16_pipe(1u, (uint32_t)E, true)
+                                              : VK_NULL_HANDLE;
+                if (allg_layer && ag16 == VK_NULL_HANDLE) allg_fallback("gate/up");
                 if (wide22_gu) {
                     emit_wide22(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.ge_stride,
                                 4u, "pre moe g22 gate");
                     emit_wide22(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.ue_stride,
                                 4u, "pre moe g22 up");
+                } else if (allg_layer && ag16 != VK_NULL_HANDLE) {
+                    // AULTRAI_MOE_ALLG: same-format Q4_K gate/up through the
+                    // grouped-exact kernel (per-entry output, no routing
+                    // weight, exactly the flags the mixed path uses).
+                    mg_dispatch(ag16, L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU,
+                                L.ge_stride, 4u, "pre moe g16 gate");
+                    mg_dispatch(ag16, L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP,
+                                L.ue_stride, 4u, "pre moe g16 up");
                 } else if ((coopmat_ || p_moe_q4k_m8_ != VK_NULL_HANDLE) &&
                     !getenv("AULTRAI_NO_MOE_CM") && L.fmt_ge == 1 && L.fmt_ue == 1 &&
                     (nfe % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_GU") == nullptr) {
@@ -425,6 +453,11 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                  getenv("AULTRAI_MOE_NO_DN_M8WD") == nullptr;
             const bool q8_dn = p_moe_q8_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 0 &&
                                getenv("AULTRAI_DN_Q8") != nullptr && (nfe % 16u) == 0u;
+            // AULTRAI_MOE_ALLG: all-Q4_K down takes the grouped-exact kernel
+            // before the m8wd wide arm it currently uses. g16_pipe's cols
+            // guard applies; otherwise the m8wd/cm arm runs and we log once.
+            VkPipeline ad16 = allg_layer ? g16_pipe(L.fmt_de, nfe, false) : VK_NULL_HANDLE;
+            if (allg_layer && ad16 == VK_NULL_HANDLE) allg_fallback("down");
             if (q8_dn) {
                 // Q8_0-expanded down (AULTRAI_DN_Q8): one coalesced 16-lane row
                 // read + 1 dp4a stream, replaces the 13-chunk q6k unpack
@@ -443,6 +476,22 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 rp.u[2] = (uint32_t)E;
                 rp.u[3] = (uint32_t)cfg.n_expert_used;
                 dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), rp,
+                         "pre moe dn sum");
+            } else if (allg_layer && ad16 != VK_NULL_HANDLE) {
+                // AULTRAI_MOE_ALLG: all-Q4_K down through mg16, same per-entry
+                // partial + slot-order reduce as the mixed-format g16 arm.
+                if (!map_ready) {
+                    mg_sort();
+                    map_ready = true;
+                }
+                mg_dispatch(ad16, L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.MOE_DNP,
+                            L.de_stride, 2u | 8u, "pre moe g16 down");
+                PC pc{};
+                pc.u[0] = act_off_.MOE_DNP;
+                pc.u[1] = act_off_.X;
+                pc.u[2] = (uint32_t)E;
+                pc.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
                          "pre moe dn sum");
             } else if (m8wd_dn) {
                 // wide-row dp4a down: 256 rows/wg, 1 lane per row, per-entry
