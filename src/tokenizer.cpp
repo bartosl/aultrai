@@ -218,6 +218,7 @@ void Tokenizer::load(const GGUF& g) {
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
         "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "minicpm5",
+        "granite-docling",
     };
     bool known_pre = false;
     for (const char* p : kKnownPre) known_pre = known_pre || pre_type == p;
@@ -266,6 +267,8 @@ void Tokenizer::load(const GGUF& g) {
         flint = (pre_type == "flint");
         minicpm5 = (pre_type == "minicpm5");
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
+        granite = (arch == "granite");
+        granite_docling = (pre_type == "granite-docling");
     }
     eos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eos_token_id", -1);
     bos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.bos_token_id", -1);
@@ -380,6 +383,64 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
                 if (j > i) end = j;
             }
             if (end == SIZE_MAX) end = i + 1; // regex always consumes at least one codepoint
+            i = end;
+            spans.emplace_back((size_t)cps[start].off, (size_t)cps[i].off);
+            continue;
+        }
+
+        if (granite_docling) {
+            // Granite-docling is the GPT-2 pre-tokenizer:
+            //   's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)
+            // The differences from the qwen2 fallback are the whole-number run
+            // and the optional single leading space on letters/numbers/symbols.
+            size_t end = SIZE_MAX;
+            if (c0 == '\'' && i + 1 < n) { // contractions (lowercase, as in GPT-2)
+                uint32_t a = cps[i + 1].c;
+                uint32_t b = (i + 2 < n) ? cps[i + 2].c : 0;
+                size_t take = 0;
+                if (a == 's' || a == 't' || a == 'm' || a == 'd') take = 2;
+                else if ((a == 'r' || a == 'v') && b == 'e') take = 3;
+                else if (a == 'l' && b == 'l') take = 3;
+                if (take && i + take <= n) end = i + take;
+            }
+            if (end == SIZE_MAX) { // " ?\p{L}+"
+                size_t j = i;
+                if (cps[j].c == ' ') j++;
+                if (j < n && is_letter(cps[j].c)) {
+                    j++;
+                    while (j < n && is_letter(cps[j].c)) j++;
+                    end = j;
+                }
+            }
+            if (end == SIZE_MAX) { // " ?\p{N}+"
+                size_t j = i;
+                if (cps[j].c == ' ') j++;
+                if (j < n && is_number(cps[j].c)) {
+                    j++;
+                    while (j < n && is_number(cps[j].c)) j++;
+                    end = j;
+                }
+            }
+            if (end == SIZE_MAX) { // " ?[^\s\p{L}\p{N}]+"
+                size_t j = i;
+                if (cps[j].c == ' ') j++;
+                if (j < n && !is_space(cps[j].c) && !is_letter(cps[j].c) &&
+                    !is_number(cps[j].c)) {
+                    j++;
+                    while (j < n && !is_space(cps[j].c) && !is_letter(cps[j].c) &&
+                           !is_number(cps[j].c))
+                        j++;
+                    end = j;
+                }
+            }
+            if (end == SIZE_MAX) { // "\s+(?!\S)": leave one whitespace for the next match
+                size_t j = i;
+                while (j < n && is_space(cps[j].c)) j++;
+                const size_t run = j - i;
+                if (j == n) end = j;
+                else if (run >= 2) end = i + run - 1;
+            }
+            if (end == SIZE_MAX) end = i + 1; // the regex always consumes >= 1 codepoint
             i = end;
             spans.emplace_back((size_t)cps[start].off, (size_t)cps[i].off);
             continue;
@@ -1037,12 +1098,29 @@ static std::string chat_prompt_inkling(const std::vector<ChatMsg>& msgs,
     return out;
 }
 
+// IBM Granite 4.x: plain ChatML turns using the tokenizer's <|im_start|> /
+// <|im_end|> control tokens. No reasoning-effort block and no  thinking wrapper.
+static std::string chat_prompt_granite(const std::vector<ChatMsg>& msgs, bool gen) {
+    std::string out;
+    for (const ChatMsg& m : msgs) {
+        std::string role = (m.role == "developer") ? "system" : m.role;
+        if (role != "system" && role != "user" && role != "assistant" && role != "tool")
+            role = "user";
+        out += "<|im_start|>" + role + "\n" + m.content;
+        if (!m.tool_calls.empty()) out += m.tool_calls;
+        out += "<|im_end|>\n";
+    }
+    if (gen) out += "<|im_start|>assistant\n";
+    return out;
+}
+
 std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_generation_prompt,
                                   bool enable_thinking, const std::string& system_block,
                                   const std::vector<ChatTool>& tools,
                                   const std::string& reasoning_effort) const {
     if (inkling)
         return chat_prompt_inkling(msgs, tools, reasoning_effort);
+    if (granite) return chat_prompt_granite(msgs, add_generation_prompt);
     if (flint)
         return chat_prompt_flint(msgs, add_generation_prompt, system_block);
     if (lfm2)

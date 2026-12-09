@@ -88,6 +88,8 @@ public:
     bool minicpm5 = false;        // MiniCPM5: gpt2 BPE with \p{N}{1,3} number groups
     bool gpt4o = false;           // Inkling (`inkling2`): GPT4O pre-rules (case split,
                                 // \p{N}{1,3}) + the ignore_merges whole-word shortcut
+    bool granite = false;         // IBM Granite 4.x: ChatML turns, no  thinking
+    bool granite_docling = false; // `granite-docling`: the GPT-2 pre-tokenizer rules
     bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)
     bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab
     bool add_bos = false;         // GGUF tokenizer.ggml.add_bos_token; encode() is BOS-free

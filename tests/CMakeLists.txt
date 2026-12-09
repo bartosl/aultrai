@@ -8,6 +8,8 @@ set(AULTRAI_TEST_MODEL "" CACHE FILEPATH
     "Optional GGUF model used by chat/stream/server/loader tests")
 set(AULTRAI_TEST_MINICPM5 "" CACHE FILEPATH
     "Optional MiniCPM5-15B-A2.5B Q4_K_M GGUF for the pre-tokenizer parity test")
+set(AULTRAI_TEST_GRANITE "" CACHE FILEPATH
+    "Optional Granite 4.x GGUF for the pre-tokenizer parity test")
 set(AULTRAI_TEST_DSPARK "" CACHE FILEPATH
     "Optional MiniCPM5 DSpark draft GGUF for the draft loader test")
 
@@ -61,6 +63,13 @@ aul_add_test_target(aultrai_chat
 # --- MiniCPM5 pre-tokenizer parity (needs a MiniCPM5 GGUF) ------------------
 aul_add_test_target(aultrai_minicpm5_tok
     "${CMAKE_SOURCE_DIR}/tests/chat/minicpm5_tokenizer_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+
+# --- Granite pre-tokenizer / chat-template parity (needs a Granite GGUF) ----
+aul_add_test_target(aultrai_granite_tok
+    "${CMAKE_SOURCE_DIR}/tests/chat/granite_tokenizer_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
@@ -279,6 +288,15 @@ if(AULTRAI_TEST_MINICPM5)
     set_tests_properties(minicpm5_prefill PROPERTIES
         LABELS "gpu;model;slow" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         FAIL_REGULAR_EXPRESSION "MISMATCH" TIMEOUT 900)
+endif()
+
+# --- Granite tokenizer (own cache var: the test model is a specific file) ---
+if(AULTRAI_TEST_GRANITE)
+    add_test(NAME granite_tokenizer
+        COMMAND aultrai_granite_tok "${AULTRAI_TEST_GRANITE}")
+    set_tests_properties(granite_tokenizer PROPERTIES
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2)
 endif()
 
 # --- GPU (skip unsupported setups: vk_main returns 2 on setup failure) ------
