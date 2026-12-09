@@ -441,6 +441,11 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_moe_q4k_m8wd_ = VK_NULL_HANDLE; // wide-row MoE DOWN (AULTRAI_MOE_DN_M8WD)
     VkPipeline p_moe_q4k_m8wdf_ = VK_NULL_HANDLE; // wide-row DOWN + flat worklist (AULTRAI_MOE_DN_FLAT)
     VkPipeline p_moe_q6k_m8wd_ = VK_NULL_HANDLE; // wide-row Q6_K DOWN (AULTRAI_MOE_DN_Q6WD)
+    // Flat (expert,16-entry tile) DOWN for the mixed-format layers
+    // (AULTRAI_NO_MOE_MIXED_FLAT restores the old cm/g16 arms).
+    VkPipeline p_moe_q6k_m8wdf_ = VK_NULL_HANDLE; // Q6_K down flat
+    VkPipeline p_moe_q5k_m8wdf_ = VK_NULL_HANDLE; // Q5_K down flat
+    VkPipeline p_moe_q8_m8wdf_ = VK_NULL_HANDLE;  // Q8_0 down flat
     // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default off).
     VkPipeline p_moe_q4k_ema_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q6k_m8_ = VK_NULL_HANDLE; // dp4a grouped Q6_K down (T-071 perf)

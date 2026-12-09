@@ -337,6 +337,15 @@ void Engine::create_pipelines() {
             // 1.41x, pp2048 +8.3 %); AULTRAI_MOE_NO_DN_FLAT restores m8wd.
             if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr)
                 p_moe_q4k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wdf", 32);
+            // Flat down for the mixed-format layers: Q6_K/Q5_K/Q8_0 arms of the
+            // same worklist so the down matrices stop paying the grouped/cm
+            // activation re-stage. Optional: a stale blob keeps cm/g16, and
+            // AULTRAI_NO_MOE_MIXED_FLAT keeps the graph off them.
+            if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr) {
+                p_moe_q6k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q6k_m8wdf", 36);
+                p_moe_q5k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q5k_m8wdf", 36);
+                p_moe_q8_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q8_m8wdf", 36);
+            }
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }

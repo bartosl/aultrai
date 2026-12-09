@@ -617,12 +617,58 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                  getenv("AULTRAI_MOE_NO_DN_M8WD") == nullptr;
             const bool q8_dn = p_moe_q8_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 0 &&
                                getenv("AULTRAI_DN_Q8") != nullptr && (nfe % 16u) == 0u;
+            // Mixed-format down through the flat (expert,16-entry tile)
+            // worklist: Q6_K/Q5_K/Q8_0 each have their own wide-row arm over
+            // the same sorted map and per-entry partial contract as m8wd/g16.
+            // Same gate as the mixed gate/up flat arm; AULTRAI_NO_MOE_MIXED_FLAT
+            // restores the old cm/g16 path. Shape: a 512-value pass, the
+            // production ffn_down K. A missing pipe keeps the old arm.
+            const bool mixed_flat_dn = getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
+                                       getenv("AULTRAI_NO_MOE_CM") == nullptr &&
+                                       getenv("AULTRAI_NO_MOE_MIXED_FLAT") == nullptr;
+            auto flat_dn_pipe = [&](uint8_t fmt) -> VkPipeline {
+                if (fmt == 4) return p_moe_q6k_m8wdf_;
+                if (fmt == 2) return p_moe_q5k_m8wdf_;
+                if (fmt == 0) return p_moe_q8_m8wdf_;
+                return VK_NULL_HANDLE;
+            };
+            VkPipeline fd = (mixed_flat_dn && (nfe % 512u) == 0u)
+                                ? flat_dn_pipe(L.fmt_de) : VK_NULL_HANDLE;
             // AULTRAI_MOE_ALLG: all-Q4_K down takes the grouped-exact kernel
             // before the m8wd wide arm it currently uses. g16_pipe's cols
             // guard applies; otherwise the m8wd/cm arm runs and we log once.
             VkPipeline ad16 = allg_layer ? g16_pipe(L.fmt_de, nfe, false) : VK_NULL_HANDLE;
             if (allg_layer && ad16 == VK_NULL_HANDLE) allg_fallback("down");
-            if (q8_dn) {
+            if (fd != VK_NULL_HANDLE) {
+                if (!map_ready) {
+                    mg_sort();
+                    map_ready = true;
+                }
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = (L.fmt_de == 2) ? 0u : (uint32_t)(L.de_s / 2);
+                m.u[2] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[3] = nfe;
+                m.u[4] = act_off_.MOE_DNP;
+                m.u[5] = (uint32_t)E;
+                m.u[6] = 2u | 8u;
+                m.u[7] = (uint32_t)cfg.n_expert_used;
+                m.u[8] = (uint32_t)L.de_stride;
+                const uint32_t tc = (uint32_t)std::min<size_t>(
+                    1024, (size_t)cfg.n_expert +
+                              ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                const char* lab = L.fmt_de == 4 ? "pre moe q6k wdf down"
+                                : L.fmt_de == 2 ? "pre moe q5k wdf down"
+                                                : "pre moe q8 wdf down";
+                dispatch2(fd, tc, ((uint32_t)E + 255u) / 256u, m, lab);
+                PC rp{};
+                rp.u[0] = act_off_.MOE_DNP;
+                rp.u[1] = act_off_.X;
+                rp.u[2] = (uint32_t)E;
+                rp.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), rp,
+                         "pre moe dn sum");
+            } else if (q8_dn) {
                 // Q8_0-expanded down (AULTRAI_DN_Q8): one coalesced 16-lane row
                 // read + 1 dp4a stream, replaces the 13-chunk q6k unpack
                 PC m{};
