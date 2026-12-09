@@ -364,7 +364,7 @@ benchmark shaders and debug helpers; the production dispatch is selected in
 |---|---|---|
 | GEMV | `gemv_q8_0`, `gemv_q4k`, `gemv_q6k`, `gemv_iq2*`, `gemv_iq3*` | M=1 decode |
 | GEMM | `gemm_q4k`, `gemm_q6k`, `gemm_iq2*`, `gemm_*_n2` | batched prefill |
-| MoE | `gemv_*_moe`, `moe_gemm_*`, `moe_route`, `moe_sort_b`, `moe_reduce` | routed experts |
+| MoE | `gemv_*_moe`, `gemv_{q4k,q6k}_moe_b2`, `moe_gemm_*`, `moe_route`, `moe_sort_b`, `moe_reduce` | routed experts (the two-experts-per-warp `_b2` GEMV is the default; `AULTRAI_NO_MOE_GEMV2` restores `_b`) |
 | Attention | `attn_decode`, `attn_prefill`, `attn_prefill2`, `attn_prefill3`, `attn_gate` | KV attention |
 | GDN / SSM | `ssm_scan*`, `ssm_conv`, `ssm_norm`, `ssm_prep` | hybrid state-space layers |
 | Elementwise | `rmsnorm`, `rope`, `swiglu`, `add`, `mix`, `copy*` | layer plumbing |
