@@ -90,6 +90,22 @@ uvec4 wq_load(uint u) {
         ACC += dw * float(p_) * float(sasc[(T) * NA + (w >> 1u)]);              \
     }
 
+// One staged word against token T: ACC += dw * dot8(q, a) * asc.
+#define Q8ADD(T, ACC, QQ, DW, W)                                                \
+    ACC += (DW) * float(DOT4((QQ), ivec4(saq[(T) * NW + (W)]))) *               \
+           float(sasc[(T) * NA + ((W) >> 1u)]);
+
+// Eight staged words against one token under a single dead-slot check; the
+// per-word ACC updates stay in ascending word order (same sum, ULP-level FMA
+// grouping only).
+#define Q8TOK(T, ACC, WB)                                                       \
+    if ((T) < jn) {                                                             \
+        Q8ADD(T, ACC, v0, dw0, (WB) + 0u) Q8ADD(T, ACC, v1, dw1, (WB) + 1u)     \
+        Q8ADD(T, ACC, v2, dw2, (WB) + 2u) Q8ADD(T, ACC, v3, dw3, (WB) + 3u)     \
+        Q8ADD(T, ACC, v4, dw4, (WB) + 4u) Q8ADD(T, ACC, v5, dw5, (WB) + 5u)     \
+        Q8ADD(T, ACC, v6, dw6, (WB) + 6u) Q8ADD(T, ACC, v7, dw7, (WB) + 7u)     \
+    }
+
 #define RED(ACC)                                                                \
     if (NLANE > 1u) ACC += subgroupShuffleXor(ACC, 1u);                          \
     if (NLANE > 2u) ACC += subgroupShuffleXor(ACC, 2u);
@@ -156,13 +172,32 @@ void main() {
 
             const uint wbase = pc.wq_off + e * pc.stride + row * rowq;
             const uint sbase = pc.ws_off + e * (pc.stride / 2u) + row * blocks;
-            for (uint w = 0u; w < NW; w++) {
-                const ivec4 q = ivec4(wq_load(wbase + kw + w));
-                const float dw = float(ws[sbase + (kw + w) / 2u]);
-                TOK(0u, acc0) TOK(1u, acc1) TOK(2u, acc2) TOK(3u, acc3)
-                TOK(4u, acc4) TOK(5u, acc5) TOK(6u, acc6) TOK(7u, acc7)
-                TOK(8u, acc8) TOK(9u, acc9) TOK(10u, acc10) TOK(11u, acc11)
-                TOK(12u, acc12) TOK(13u, acc13) TOK(14u, acc14) TOK(15u, acc15)
+            // Stage 8 words at a time so the branchy wq_load calls and the
+            // weight/scale reads overlap instead of serialising per word; the
+            // per-word dot list and its order are unchanged.
+            for (uint c = 0u; c < NW; c += 8u) {
+                const ivec4 v0 = ivec4(wq_load(wbase + kw + c + 0u));
+                const ivec4 v1 = ivec4(wq_load(wbase + kw + c + 1u));
+                const ivec4 v2 = ivec4(wq_load(wbase + kw + c + 2u));
+                const ivec4 v3 = ivec4(wq_load(wbase + kw + c + 3u));
+                const ivec4 v4 = ivec4(wq_load(wbase + kw + c + 4u));
+                const ivec4 v5 = ivec4(wq_load(wbase + kw + c + 5u));
+                const ivec4 v6 = ivec4(wq_load(wbase + kw + c + 6u));
+                const ivec4 v7 = ivec4(wq_load(wbase + kw + c + 7u));
+                const float dw0 = float(ws[sbase + (kw + c + 0u) / 2u]);
+                const float dw1 = float(ws[sbase + (kw + c + 1u) / 2u]);
+                const float dw2 = float(ws[sbase + (kw + c + 2u) / 2u]);
+                const float dw3 = float(ws[sbase + (kw + c + 3u) / 2u]);
+                const float dw4 = float(ws[sbase + (kw + c + 4u) / 2u]);
+                const float dw5 = float(ws[sbase + (kw + c + 5u) / 2u]);
+                const float dw6 = float(ws[sbase + (kw + c + 6u) / 2u]);
+                const float dw7 = float(ws[sbase + (kw + c + 7u) / 2u]);
+                Q8TOK(0u, acc0, c) Q8TOK(1u, acc1, c) Q8TOK(2u, acc2, c)
+                Q8TOK(3u, acc3, c) Q8TOK(4u, acc4, c) Q8TOK(5u, acc5, c)
+                Q8TOK(6u, acc6, c) Q8TOK(7u, acc7, c) Q8TOK(8u, acc8, c)
+                Q8TOK(9u, acc9, c) Q8TOK(10u, acc10, c) Q8TOK(11u, acc11, c)
+                Q8TOK(12u, acc12, c) Q8TOK(13u, acc13, c) Q8TOK(14u, acc14, c)
+                Q8TOK(15u, acc15, c)
             }
             barrier();   // next pass overwrites the stage
         }
