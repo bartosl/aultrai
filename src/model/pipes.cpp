@@ -205,9 +205,9 @@ void Engine::create_pipelines() {
     p_kvstore_b_ = vk.make_pipeline("kv_store_batch", 32);
     p_attn_pre_ = vk.make_pipeline("attn_prefill", 32);
     p_attn_pre2_ = vk.make_pipeline("attn_prefill2", 32);
-    // GQA-16 tiled prefill (PREFILL-ATTN-16), opt-in while it is A/B tested.
-    // Optional so a blob built without it still starts and falls back.
-    if (getenv("AULTRAI_ATTN16"))
+    // GQA-16 tiled prefill (PREFILL-ATTN-16): default ON. Optional so a blob
+    // built without it still starts and falls back; AULTRAI_NO_ATTN16 skips it.
+    if (!getenv("AULTRAI_NO_ATTN16"))
         p_attn_pre3_ = vk.make_pipeline_optional("attn_prefill3", 48);
     p_swiglu_b_ = vk.make_pipeline("swiglu_batch", 32);
     p_add_b_ = vk.make_pipeline("add_batch", 32);
