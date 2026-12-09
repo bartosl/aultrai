@@ -91,6 +91,54 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                       : p_gemv_q8_moe_b_;
         dispatch2(pl, (uint32_t)M, wide ? (rows + 15u) / 16u : (rows + 3u) / 4u, pc, label);
     };
+    // O2f grouped-exact expert GEMM (AULTRAI_MOE_GEMM2, default OFF). Only the
+    // layers that currently fall back to the per-token batched GEMV use it, so
+    // replacing them cannot move ids: moe_gemm_*_mg runs gemv_*_moe_b's exact
+    // 64-lane split and subgroupAdd over the sorted entry list.
+    const bool gemm2 = M >= 2 && getenv("AULTRAI_MOE_GEMM2") != nullptr;
+    // Down is opt-in: the grouped-exact down kernel is bit-identical in
+    // tests/vk but flips one --test-prefill top-1 probe on MiniCPM5, so the
+    // default GEMM2 path only routes gate/up. AULTRAI_MOE_GEMM2_DN enables it.
+    const bool g2gu = gemm2;
+    const bool g2dn = gemm2 && getenv("AULTRAI_MOE_GEMM2_DN") != nullptr;
+    auto mg_pipe = [&](uint8_t fmt) -> VkPipeline {
+        switch (fmt) {
+            case 1: return p_moe_q4k_mg_;
+            case 2: return p_moe_q5k_mg_;
+            case 4: return p_moe_q6k_mg_;
+            case 0: return p_moe_q8_mg_;
+            default: return VK_NULL_HANDLE;
+        }
+    };
+    // Gate/up: Q6_K is DOWN-only on the mg path. The grouped gate/up Q6_K
+    // kernel re-associates the per-lane sum by 1-4 ULP vs gemv_q6k_moe_b
+    // (tests/vk moe_gemm2_exact), so it is not routed; down Q6_K is verified
+    // bit-identical.
+    auto mg_gu_pipe = [&](uint8_t fmt) -> VkPipeline {
+        return fmt == 4 ? VK_NULL_HANDLE : mg_pipe(fmt);
+    };
+    auto mg_dispatch = [&](VkPipeline pl, uint64_t q, uint64_t so, uint32_t rows, uint32_t cols,
+                           uint32_t out, uint32_t stride, uint32_t flags, const char* label) {
+        PC m{};
+        m.u[0] = (uint32_t)(q / 16);
+        m.u[1] = (uint32_t)(so / 2);          // ws_off (q6k/q8; ignored by q4k/q5k)
+        m.u[2] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+        m.u[3] = cols;
+        m.u[4] = out;
+        m.u[5] = rows;
+        m.u[6] = flags;
+        m.u[7] = (uint32_t)cfg.n_expert_used;
+        m.u[8] = stride;
+        dispatch2(pl, egrid, (rows + 15u) / 16u, m, label);
+    };
+    auto mg_sort = [&]() {
+        PC pc{};
+        pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+        pc.u[1] = (uint32_t)cfg.n_expert;
+        pc.u[2] = (uint32_t)cfg.n_expert_used;
+        pc.u[3] = (uint32_t)M;
+        dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
+    };
             if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
             else {
             const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
@@ -258,10 +306,33 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 }
                 } // AULTRAI_SKIP_MOE_GU
             } else if (!no_gu) {
+                // GEMM2: group each expert format on its own (MiniCPM5's mixed
+                // gate Q4_K / up Q6_K layers cannot use the fmt-equality grouped
+                // arm). Bit-identical to the per-token gemv path it replaces.
+                VkPipeline pg = g2gu ? mg_gu_pipe(L.fmt_ge) : VK_NULL_HANDLE;
+                VkPipeline pu = g2gu ? mg_gu_pipe(L.fmt_ue) : VK_NULL_HANDLE;
+                if (gemm2 && (pg != VK_NULL_HANDLE || pu != VK_NULL_HANDLE) &&
+                    (E % 256u) == 0u) {
+                    mg_sort();
+                    map_ready = true;
+                    if (pg != VK_NULL_HANDLE)
+                        mg_dispatch(pg, L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU,
+                                    L.ge_stride, 4u, "pre moe mg gate");
+                    else
+                        moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge,
+                                   L.ge_stride, 4u, "pre moe gate");
+                    if (pu != VK_NULL_HANDLE)
+                        mg_dispatch(pu, L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP,
+                                    L.ue_stride, 4u, "pre moe mg up");
+                    else
+                        moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue,
+                                   L.ue_stride, 4u, "pre moe up");
+                } else {
                 moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge, L.ge_stride,
                            4u, "pre moe gate");
                 moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue, L.ue_stride,
                            4u, "pre moe up");
+                }
             }
             if (!no_sw) {
             {
@@ -466,6 +537,24 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
                          "pre moe dn sum");
             } else {
+                // GEMM2: grouped-exact down (same partial per entry the GEMV
+                // wrote, then moe_reduce_b adds the slots into X in slot order).
+                VkPipeline pd = g2dn ? mg_pipe(L.fmt_de) : VK_NULL_HANDLE;
+                if (gemm2 && pd != VK_NULL_HANDLE && (nfe % 256u) == 0u) {
+                    if (!map_ready) {
+                        mg_sort();
+                        map_ready = true;
+                    }
+                    mg_dispatch(pd, L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.MOE_DNP,
+                                L.de_stride, 2u | 8u, "pre moe mg down");
+                    PC pc{};
+                    pc.u[0] = act_off_.MOE_DNP;
+                    pc.u[1] = act_off_.X;
+                    pc.u[2] = (uint32_t)E;
+                    pc.u[3] = (uint32_t)cfg.n_expert_used;
+                    dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                             "pre moe dn sum");
+                } else
                 moe_gemv_b(L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.X, L.fmt_de, L.de_stride, 11u,
                            "pre moe down");
             }

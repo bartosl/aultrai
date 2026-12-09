@@ -295,6 +295,17 @@ void Engine::create_pipelines() {
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }
+        // O2f grouped-exact expert GEMM (AULTRAI_MOE_GEMM2, default OFF):
+        // same per-output lane math as the batched gemv_*_moe_b, but one
+        // workgroup per (expert, 16-row tile) that walks the sorted entry list,
+        // so an expert's weights are read once per chunk instead of per token.
+        // Optional: a stale build without the shaders keeps the old path.
+        if (getenv("AULTRAI_MOE_GEMM2")) {
+            p_moe_q4k_mg_ = vk.make_pipeline_optional("moe_gemm_q4k_mg", 32);
+            p_moe_q5k_mg_ = vk.make_pipeline_optional("moe_gemm_q5k_mg", 32);
+            p_moe_q6k_mg_ = vk.make_pipeline_optional("moe_gemm_q6k_mg", 32);
+            p_moe_q8_mg_ = vk.make_pipeline_optional("moe_gemm_q8_mg", 32);
+        }
         p_moe_sort_b_ = vk.make_pipeline("moe_sort_b", 32);
         p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
         p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);
