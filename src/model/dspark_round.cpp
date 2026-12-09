@@ -37,59 +37,74 @@ void Engine::build_dspark_verify() {
         const int kv = atoi(k);
         dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
     }
-    const int nb = dspark_ndraft_ + 1; // pending + k drafts
-    if (nb < 2 || nb > dspark::kBlockRows + 1)
-        fail("dspark verify: bad draft count %d (1..%d)", dspark_ndraft_, dspark::kBlockRows);
     const int E = cfg.n_embd, V = cfg.n_vocab;
     // The verify graph runs the full MoE trunk over several rows. Recorded
     // barriers are mandatory here regardless of --nobarrier (that debug flag
     // removes them from the whole graph and the MoE kernels race).
     const bool saved_nobarrier = nobarrier_;
     nobarrier_ = false;
-    // Batched trunk pass: writes the nb KV rows and the post-layer residuals
-    // (the draft capture hook fires over M=nb), no head.
-    build_prefill_graph(false, nb);
-
-    VkCommandBuffer cb = vk.begin(false);
-    cmd_dspark_head_ = cb;
-    auto disp = [&](VkPipeline p, uint32_t gx, const PC& pc) {
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
-        vkCmdDispatch(cb, gx, 1, 1);
-        if (!nobarrier_) vk.barrier(cb);
+    // Build one (verify, head) pair for k verified drafts. The short pair is
+    // the auto controller's probe (k=2); the long pair is the normal block.
+    auto build_pair = [&](int k, VkCommandBuffer& verify, VkCommandBuffer& head) {
+        const int nb = k + 1;
+        if (nb < 2 || nb > dspark::kBlockRows + 1)
+            fail("dspark verify: bad draft count %d (1..%d)", k, dspark::kBlockRows);
+        // Batched trunk pass: writes the nb KV rows and the post-layer
+        // residuals (the draft capture hook fires over M=nb), no head.
+        build_prefill_graph(false, nb, &verify);
+        VkCommandBuffer cb = vk.begin(false);
+        head = cb;
+        auto disp = [&](VkPipeline p, uint32_t gx, const PC& pc) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0,
+                                    nullptr);
+            vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC),
+                               pc.u);
+            vkCmdDispatch(cb, gx, 1, 1);
+            if (!nobarrier_) vk.barrier(cb);
+        };
+        {
+            PC r{};
+            r.u[0] = act_off_.X;
+            r.u[1] = act_off_.XB;
+            r.u[2] = out_norm_;
+            r.u[3] = (uint32_t)E;
+            r.u[4] = (uint32_t)nb;
+            memcpy(&r.u[5], &cfg.rms_eps, 4);
+            disp(p_rms_, (uint32_t)nb, r);
+        }
+        {
+            PC q{};
+            q.u[0] = act_off_.XB;
+            q.u[3] = (uint32_t)(nb * E);
+            disp(p_quant_, (uint32_t)(nb * E) / 64u, q);
+        }
+        {
+            PC h{};
+            h.u[0] = (uint32_t)(head_q_ / 16);
+            h.u[1] = (uint32_t)(head_s_ / 2);
+            h.u[2] = dspark_l_.DLOGITS;
+            h.u[3] = 0;
+            h.u[4] = 0;
+            h.u[5] = (uint32_t)E;
+            h.u[6] = (uint32_t)V;
+            h.u[7] = (uint32_t)V;
+            disp(p_gemm_, ((uint32_t)V + 7u) / 8u, h);
+        }
+        vk.end(cb);
     };
-    {
-        PC r{};
-        r.u[0] = act_off_.X;
-        r.u[1] = act_off_.XB;
-        r.u[2] = out_norm_;
-        r.u[3] = (uint32_t)E;
-        r.u[4] = (uint32_t)nb;
-        memcpy(&r.u[5], &cfg.rms_eps, 4);
-        disp(p_rms_, (uint32_t)nb, r);
+    dspark_short_k_ = std::min(2, dspark_ndraft_);
+    if (dspark_short_k_ == dspark_ndraft_) {
+        build_pair(dspark_ndraft_, cmd_verify_, cmd_dspark_head_);
+        cmd_verify_short_ = cmd_verify_;
+        cmd_dspark_head_short_ = cmd_dspark_head_;
+    } else {
+        build_pair(dspark_ndraft_, cmd_verify_, cmd_dspark_head_);
+        build_pair(dspark_short_k_, cmd_verify_short_, cmd_dspark_head_short_);
     }
-    {
-        PC q{};
-        q.u[0] = act_off_.XB;
-        q.u[3] = (uint32_t)(nb * E);
-        disp(p_quant_, (uint32_t)(nb * E) / 64u, q);
-    }
-    {
-        PC h{};
-        h.u[0] = (uint32_t)(head_q_ / 16);
-        h.u[1] = (uint32_t)(head_s_ / 2);
-        h.u[2] = dspark_l_.DLOGITS;
-        h.u[3] = 0;
-        h.u[4] = 0;
-        h.u[5] = (uint32_t)E;
-        h.u[6] = (uint32_t)V;
-        h.u[7] = (uint32_t)V;
-        disp(p_gemm_, ((uint32_t)V + 7u) / 8u, h);
-    }
-    vk.end(cb);
     nobarrier_ = saved_nobarrier;
-    logi("[dspark] verify graph built (batched head, %d rows)", nb);
+    logi("[dspark] verify graphs built (long k=%d, short k=%d)", dspark_ndraft_,
+         dspark_short_k_);
 }
 
 int Engine::dspark_propose(int32_t anchor, int32_t* out) {
@@ -101,6 +116,8 @@ int Engine::dspark_propose(int32_t anchor, int32_t* out) {
     dspark_n_ctx_ = (int32_t)pos_ + 1 - (dspark_l_.ctx_excl ? 1 : 0);
     int32_t ds[7] = {0};
     dspark_draft_block(anchor, ds);
+    if (getenv("AULTRAI_DSPARK_TIME"))
+        logi("[dspark] conf %.3f", dspark_conf_);
     if (getenv("AULTRAI_DSPARK_NO_LOOKUP")) {
         for (int k = 0; k < 7; k++) out[k] = ds[k];
         return 7;
@@ -119,15 +136,23 @@ int Engine::dspark_propose(int32_t anchor, int32_t* out) {
 
 int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_draft, float temp,
                                 int top_k, float top_p, uint64_t& rng, int32_t* out,
-                                int32_t* next_tok) {
-    if (!dspark_ || cmd_verify_ == VK_NULL_HANDLE || cmd_dspark_head_ == VK_NULL_HANDLE) return 0;
-    // Hard bounds: the verify graph and head graph are captured for exactly
-    // dspark_ndraft_ + 1 rows (<= 8). A bad value here would dispatch the
-    // prefill graph past its capture, so clamp before anything is recorded.
+                                int32_t* next_tok, bool short_block) {
+    if (!dspark_ || !drafts) return 0;
+    // Auto's probe uses the shorter captured graph; force/1 and the long mode
+    // use the full 7-draft graph. Fall back to the long pair if the short pair
+    // was not built (AULTRAI_DSPARK_K=1/2 aliases them at init).
+    if (short_block && (!cmd_verify_short_ || !cmd_dspark_head_short_)) short_block = false;
+    const VkCommandBuffer vcb = short_block ? cmd_verify_short_ : cmd_verify_;
+    const VkCommandBuffer hcb = short_block ? cmd_dspark_head_short_ : cmd_dspark_head_;
+    const int max_k = short_block ? dspark_short_k_ : dspark_ndraft_;
+    if (vcb == VK_NULL_HANDLE || hcb == VK_NULL_HANDLE) return 0;
+    // Hard bounds: each verify graph and head graph is captured for exactly
+    // max_k + 1 rows (<= 8). A bad value here would dispatch the prefill graph
+    // past its capture, so clamp before anything is recorded.
     if (n_draft < 1) n_draft = 1;
-    if (n_draft > dspark_ndraft_) n_draft = dspark_ndraft_;
+    if (n_draft > max_k) n_draft = max_k;
     if (n_draft > dspark::kBlockRows) n_draft = dspark::kBlockRows;
-    if (dspark_ndraft_ < 1 || dspark_ndraft_ > dspark::kBlockRows || !drafts) return 0;
+    if (max_k < 1 || max_k > dspark::kBlockRows) return 0;
     const int vm = n_draft + 1;
     if (vm < 2 || vm > dspark::kBlockRows + 1) return 0;
     const int E = cfg.n_embd, V = cfg.n_vocab;
@@ -148,7 +173,7 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
     vk.flush(dyn_);
 
     const double t_verify = now_ms();
-    vk.submit(cmd_verify_);
+    vk.submit(vcb);
     {
         // Separate submission: make the verify writes visible to the head pass.
         VkCommandBuffer bar = vk.begin(true);
@@ -160,7 +185,7 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
     }
     const double trunk_ms = now_ms() - t_verify;
     const double t_head = now_ms();
-    vk.submit(cmd_dspark_head_);
+    vk.submit(hcb);
     vk.wait();
     const double head_ms = now_ms() - t_head;
     const double verify_ms = now_ms() - t_verify;

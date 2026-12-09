@@ -651,10 +651,19 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     int32_t dspark_pos_anchor_ = 0, dspark_n_ctx_ = 0;
     int dspark_ctx_done_ = 0; // context rows already projected into CTXK/CTXV
     double dspark_markov_ms_ = 0; // last markov pass duration (P4.4 timing)
+    // Mean top1-top2 logit margin over the draft's tail rows (positions 3..7),
+    // computed while the markov head already reads those rows. The adaptive
+    // controller uses it to decide long vs short verify without another sync.
+    float dspark_conf_ = 0;
     // P4.5 verify wiring (AULTRAI_DSPARK=1): one batched target pass over the
     // pending token + 7 drafts, then the shared lm_head for all 8 rows.
     VkCommandBuffer cmd_dspark_head_ = VK_NULL_HANDLE;
     int dspark_ndraft_ = 7; // verified drafts per round (AULTRAI_DSPARK_K, 1..7)
+    // Adaptive controller short probe (auto mode): a k=2 verify graph. The long
+    // graph is only enabled after repeated full short acceptances.
+    VkCommandBuffer cmd_verify_short_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_dspark_head_short_ = VK_NULL_HANDLE;
+    int dspark_short_k_ = 2;
     void build_dspark_verify();
     // Propose a 7-token block at the current pos_ (the pending token is at
     // pos_): the DSpark block plus the longest-suffix lookup over the request
@@ -664,7 +673,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // prefix, commits the draft context rows and returns the token count.
     int dspark_verify_round(int32_t pending, const int32_t* drafts, int n_draft, float temp,
                             int top_k, float top_p, uint64_t& rng, int32_t* out,
-                            int32_t* next_tok);
+                            int32_t* next_tok, bool short_block = false);
     std::vector<int32_t> dspark_hist_; // prompt + committed tokens (lookup source)
     // AULTRAI_DSPARK_AGREE=1 measurement harness (fixed prompt, greedy).
     void dspark_agree();

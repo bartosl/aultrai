@@ -31,6 +31,25 @@
 
 namespace aul {
 
+// Top1 minus top2 over one logits row; also returns the argmax. One pass, so
+// the adaptive controller's confidence signal adds no extra read.
+static float argmax_margin(const float* row, int n, int32_t* tok) {
+    int b = 0;
+    float bv = row[0], sv = -3.0e38f;
+    for (int i = 1; i < n; i++) {
+        const float v = row[i];
+        if (v > bv) {
+            sv = bv;
+            b = i;
+            bv = v;
+        } else if (v > sv) {
+            sv = v;
+        }
+    }
+    *tok = b;
+    return bv - sv;
+}
+
 int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_t out[7],
                                 float temp) {
     constexpr int R = dspark::kMarkovRank;
@@ -81,6 +100,7 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
 
     const double t0 = now_ms();
     uint64_t rng = 0x9E3779B97F4A7C15ull ^ (uint64_t)(anchor + 1) * 0xD1B54A32D192ED03ull;
+    float margins[7] = {0};
 
     // One sequential W2 row: gather W1[prev], quantize, GEMV-add into logits k,
     // then sample. This is the P4.4 path and the exact fallback.
@@ -115,7 +135,14 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
 
         const size_t row_off = lg_off + (size_t)k * (size_t)V;
         vk.invalidate_range(act_, (uint64_t)row_off * 4, (uint64_t)V * 4);
-        *tok = sample_row(base_logits + (size_t)k * (size_t)V, temp, 0, 1.0f, rng);
+        const float* row = base_logits + (size_t)k * (size_t)V;
+        if (temp <= 0.0f) {
+            int32_t best = 0;
+            margins[k] = argmax_margin(row, V, &best);
+            *tok = best;
+        } else {
+            *tok = sample_row(row, temp, 0, 1.0f, rng);
+        }
     };
 
     // Exact left-to-right state is the default (acceptance lever, see header);
@@ -186,15 +213,19 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
                     const float* b = bias + (size_t)k * (size_t)V;
                     const float* g = base + (size_t)k * (size_t)V;
                     int best = 0;
-                    float bv = g[0] + b[0];
+                    float bv = g[0] + b[0], sv = -3.0e38f;
                     for (int v = 1; v < V; v++) {
                         const float x = g[v] + b[v];
                         if (x > bv) {
+                            sv = bv;
                             bv = x;
                             best = v;
+                        } else if (x > sv) {
+                            sv = x;
                         }
                     }
                     out[k] = best;
+                    margins[k] = bv - sv;
                 }
             } else {
                 std::vector<float> row((size_t)V);
@@ -216,6 +247,11 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
             prev = out[k];
         }
     }
+    // Tail confidence = mean margin over positions 3..7 (rows 2..6); the first
+    // two positions are predictable on prose too, so they are not the signal.
+    float csum = 0;
+    for (int k = 2; k < NROW; k++) csum += margins[k];
+    dspark_conf_ = csum / (float)(NROW - 2);
     dspark_markov_ms_ = now_ms() - t0;
 
     // Restore the target weight bindings exactly as model.cpp bound them.
