@@ -2,6 +2,7 @@
 #include "gguf.h"
 #include "tokenizer.h"
 #include "model.h"
+#include "model/autofit.h"
 #include "model/dspark.h"
 #include "cli_cmds.h"
 #include "server.h"
@@ -25,6 +26,30 @@
 #include <vector>
 
 using namespace aul;
+
+// PORT-4: compute the headless plan. The probe is created and destroyed before
+// the engine starts, so only one GPU consumer exists at any time.
+static bool cli_autofit_plan(const std::string& path, int ctx, bool validation,
+                             AutoFitResult& out) {
+    AutoFitDevice dev;
+    {
+        VkCtx probe;
+        probe.init(validation);
+        dev = autofit_device_from_vk(probe);
+        probe.shutdown();
+    }
+    out = autofit_plan(path, dev, ctx > 0 ? ctx : 16384, Engine::kPrefillMax);
+    if (!out.ok()) {
+        fprintf(stderr, "[autofit] plan failed: %s\n", out.error.c_str());
+        return false;
+    }
+    logi("%s", autofit_log_line(out.plan, out.input).c_str());
+    if (out.plan.placement == Placement::Refuse) {
+        fprintf(stderr, "[autofit] refusing to load: %s\n", out.plan.reason.c_str());
+        return false;
+    }
+    return true;
+}
 
 #if __has_include("build_id.h")
 #include "build_id.h"
@@ -62,6 +87,8 @@ int real_main(int argc, char** argv) {
     int opt_weights_ram = 100;
     bool opt_open = false;
     bool opt_defer_load = false;
+    bool opt_auto_fit = false;
+    bool ctx_set = false; // --ctx given explicitly (the plan must not override it)
     std::string dump_x_path;
     std::string logits_bin; // --logits-bin: dump the full logits vector as f32
     std::string logits_dir; // --logits-dir: teacher-forced per-step logits
@@ -95,6 +122,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--open") opt_open = true;
         else if (a == "--no-open") opt_open = false;
         else if (a == "--defer-load" || a == "--no-auto-load") opt_defer_load = true;
+        else if (a == "--auto-fit") opt_auto_fit = true;
         else if (a == "--list-models") cmd = "listmodels";
         else if (a == "--native-q4k") native_q4k = true;
         else if (a == "--no-native-q4k") native_q4k = false;
@@ -151,7 +179,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--temp" && i + 1 < argc) temp = (float)atof(argv[++i]);
         else if (a == "--top-k" && i + 1 < argc) top_k = atoi(argv[++i]);
         else if (a == "--top-p" && i + 1 < argc) top_p = (float)atof(argv[++i]);
-        else if (a == "--ctx" && i + 1 < argc) ctx = atoi(argv[++i]);
+        else if (a == "--ctx" && i + 1 < argc) { ctx = atoi(argv[++i]); ctx_set = true; }
         else if (a == "--runs" && i + 1 < argc) runs = atoi(argv[++i]);
         else if (a == "--prefill-chunk" && i + 1 < argc) prefill_chunk = atoi(argv[++i]);
         else if (a == "--no-think") no_think = true;
@@ -221,6 +249,20 @@ int real_main(int argc, char** argv) {
         if (cmd == "serve") {
             if (!opt_draft.empty())
                 logi("[dspark] --draft is wired into one-shot commands only in P4.2; --serve ignores it");
+            if (opt_auto_fit && model_set) {
+                AutoFitResult ar;
+                if (!cli_autofit_plan(model_path, ctx, validation, ar)) return 1;
+                if (!ctx_set) ctx = ar.plan.ctx;
+                const bool stream = ar.plan.placement == Placement::Stream ||
+                                    ar.plan.placement == Placement::HostImport;
+                opt_stream = stream;
+                opt_auto = false;
+                opt_cache_gb = 0;
+                opt_weights_ram = 100;
+                if (ar.plan.placement == Placement::Partial)
+                    logi("[autofit] partial layers (%d) are applied by the HTTP auto_fit "
+                         "path; serving all layers", ar.plan.layers);
+            }
             ServeOptions so;
             if (model_set) so.model = model_path;
             so.ple_path = ple_path;
@@ -567,6 +609,17 @@ int real_main(int argc, char** argv) {
             return 0;
         }
 
+        if (opt_auto_fit) {
+            AutoFitResult ar;
+            if (!cli_autofit_plan(model_path, ctx, validation, ar)) return 1;
+            if (!ctx_set) ctx = ar.plan.ctx;
+            n_layers = ar.plan.placement == Placement::Partial ? ar.plan.layers : 0;
+            opt_stream = ar.plan.placement == Placement::Stream ||
+                         ar.plan.placement == Placement::HostImport;
+            opt_auto = false;
+            opt_cache_gb = 0;
+            opt_weights_ram = 100;
+        }
         Engine engine;
         Engine::Options opt;
         opt.model = model_path;

@@ -1,6 +1,7 @@
 // HTTP server + web UI (README 6.8): chat over SSE, model picker, /metrics.
 #include "server.h"
 #include "model.h"
+#include "model/autofit.h"
 #include "gguf.h"
 #include "server/json.h"
 #include "server/web.h"
@@ -549,6 +550,18 @@ int serve(const ServeOptions& opt_in) {
         res.set_content("{\"ok\":true,\"path\":" + jstr(path) + "}", "application/json");
     });
 
+    // PORT-4: the device numbers the planner needs. PORT-1's probe is not in
+    // the tree yet, so take exactly what VkCtx::init already queries. The
+    // probe allocates no buffers and submits no work; it is destroyed before
+    // start_load(), so it is never a second model consumer.
+    auto autofit_device = [&app]() -> AutoFitDevice {
+        VkCtx probe;
+        probe.init(app.opt.validation);
+        AutoFitDevice d = autofit_device_from_vk(probe);
+        probe.shutdown();
+        return d;
+    };
+
     // Read-only loader state (same JSON as /api/load/status): a client that asks
     // /api/load after a failed POST sees the structured error, stage and bytes.
     svr.Get("/api/load", [&app](const httplib::Request&, httplib::Response& res) {
@@ -556,13 +569,15 @@ int serve(const ServeOptions& opt_in) {
         res.set_content(app.load_status_json(), "application/json");
     });
 
-    svr.Post("/api/load", [&app](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/load", [&app, &autofit_device](const httplib::Request& req,
+                                                  httplib::Response& res) {
         JV j;
         std::string name, ple;
         int want_ctx = 0;
         int want_ram = -1;
         int want_mtp = -1;  // -1 = server default (on; auto-off without a nextn block)
         int want_mtp_n = 0; // 0 = server default (1)
+        bool want_auto_fit = false;
         if (json_parse(req.body, j)) {
             auto* m = j.get("model");
             if (m) name = m->s();
@@ -572,6 +587,8 @@ int serve(const ServeOptions& opt_in) {
             if (auto* t = j.get("mtp"))
                 want_mtp = t->type == JV::BOOL ? (t->b ? 1 : 0) : (t->n(1) != 0 ? 1 : 0);
             if (auto* d = j.get("mtp_n")) want_mtp_n = (int)d->n(0);
+            if (auto* a = j.get("auto_fit"))
+                want_auto_fit = a->type == JV::BOOL ? a->b : (a->n(0) != 0);
         }
         if (name.empty()) {
             res.status = 400;
@@ -601,6 +618,114 @@ int serve(const ServeOptions& opt_in) {
                 return;
             }
         }
+        // PORT-4: build the plan from the header + device before anything is
+        // allocated. Refuse returns the PORT-3 error shape and starts no load.
+        if (want_auto_fit) {
+            if (app.load_state.load() == 1) {
+                res.status = 409;
+                res.set_content(
+                    "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
+                    "application/json");
+                return;
+            }
+            {
+                // Two failed auto-fit loads are enough; never re-plan in a loop.
+                std::lock_guard<std::mutex> lk(app.load_mu);
+                if (app.autofit_failures >= 2) {
+                    LoadError e;
+                    e.code = "autofit_exhausted";
+                    e.stage = "plan";
+                    e.message =
+                        "auto-fit already failed twice for this device; refusing to retry";
+                    res.status = 409;
+                    res.set_content("{\"ok\":false,\"state\":\"error\"," +
+                                        load_error_fields(e) + "}",
+                                    "application/json");
+                    return;
+                }
+            }
+            const int fit_ctx = (want_ctx >= 1024 && want_ctx <= 1048576)
+                                    ? want_ctx
+                                    : (app.opt.ctx > 0 ? app.opt.ctx : 16384);
+            AutoFitResult ar;
+            try {
+                ar = autofit_plan(path, autofit_device(), fit_ctx, app.opt.prefill_chunk);
+            } catch (const std::exception& ex) {
+                LoadError e;
+                e.code = "autofit_probe";
+                e.stage = "probe";
+                e.message = ex.what();
+                res.status = 500;
+                res.set_content("{\"ok\":false," + load_error_fields(e) + "}",
+                                "application/json");
+                return;
+            }
+            if (!ar.ok()) {
+                LoadError e;
+                e.code = "autofit_plan";
+                e.stage = "plan";
+                e.message = ar.error;
+                res.status = 400;
+                res.set_content("{\"ok\":false," + load_error_fields(e) + "}",
+                                "application/json");
+                return;
+            }
+            const std::string line = autofit_log_line(ar.plan, ar.input);
+            logi("%s", line.c_str()); // one paste-able line per plan
+            if (ar.plan.placement == Placement::Refuse) {
+                res.status = 409;
+                res.set_content(autofit_refuse_json(ar.plan, ar.input), "application/json");
+                return;
+            }
+            // Request fields always win: an explicit ctx/weights_ram is kept.
+            const bool ctx_explicit = want_ctx >= 1024 && want_ctx <= 1048576;
+            const int applied_ctx = ctx_explicit ? want_ctx : ar.plan.ctx;
+            const int applied_ram =
+                want_ram >= 0
+                    ? std::max(0, std::min(100, want_ram))
+                    : (ar.plan.placement == Placement::Stream ? ar.plan.weights_ram_pct : 100);
+            const int applied_layers =
+                ar.plan.placement == Placement::Partial ? ar.plan.layers : 0;
+            int ov_stream = -1, ov_auto = -1, ov_cache = -1;
+            if (want_ram < 0) {
+                // Execute the plan's placement; a request split is left alone.
+                ov_stream = (ar.plan.placement == Placement::Stream ||
+                             ar.plan.placement == Placement::HostImport)
+                                ? 1
+                                : 0;
+                ov_auto = 0;
+                ov_cache = 0;
+            }
+            if (!app.start_load(path, applied_ctx, applied_ram, ple_path, want_mtp, want_mtp_n,
+                                applied_layers, ov_stream, ov_auto, ov_cache, true)) {
+                res.status = 409;
+                res.set_content(
+                    "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
+                    "application/json");
+                return;
+            }
+            FitPlan shown = ar.plan;
+            shown.ctx = applied_ctx;
+            shown.layers = applied_layers;
+            shown.weights_ram_pct = applied_ram;
+            res.set_content(
+                "{\"ok\":true,\"state\":\"loading\",\"model\":" +
+                    jstr(fs::path(path).filename().string()) + ",\"ple\":" +
+                    jstr(ple_path.empty() ? std::string()
+                                          : fs::path(ple_path).filename().string()) +
+                    ",\"ctx\":" + std::to_string(applied_ctx) + ",\"weights_ram\":" +
+                    std::to_string(applied_ram) + ",\"mtp\":" +
+                    (((want_mtp < 0 ? (app.opt.mtp ? 1 : 0) : want_mtp) != 0) ? "true" : "false") +
+                    ",\"mtp_n\":" +
+                    std::to_string(want_mtp_n < 1
+                                       ? app.opt.mtp_n
+                                       : std::max(1, std::min(Engine::kMaxDraft, want_mtp_n))) +
+                    ",\"applied\":" + autofit_applied_json(shown, applied_ram) +
+                    ",\"autofit\":" + jstr(line) + "}",
+                "application/json");
+            return;
+        }
+
         // A bigger context only takes effect on reload (the KV/SSM buffers are
         // sized at init). Loading runs on a worker thread; the UI polls
         // /api/info or /api/load/status for the loader state.

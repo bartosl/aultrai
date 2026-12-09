@@ -56,6 +56,7 @@ void usage() {
         "  --draft PATH    DSpark draft GGUF (minicpm5_moe target; P4.2 captures only)\n"
   "  --stream-weights  keep the weights on disk (models larger than RAM)\n"
   "  --auto-memory     fit the model into --cache-gb (RAM if it fits, else disk)\n"
+  "  --auto-fit        plan ctx/layers/streaming for this device, then load (headless)\n"
   "  --cache-gb N      RAM budget in that mode (0 = half of RAM)\n"
   "  --weights-ram P   % of weights kept in RAM; the rest streams from disk (0-100, default 100)\n"
   "  --ple PATH        external n-gram/PLE shard for split GGUFs (the -00002 part)\n"

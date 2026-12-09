@@ -8,6 +8,8 @@
 // Build: tests\server\build_server.bat
 // Run:   build\server\server_chat_test.exe [model.gguf] [chat-cases.json]
 #include "gguf.h"
+#include "model/autofit.h"
+#include "model/fit_plan.h"
 #include "model/load_error.h"
 #include "server/chat_msg.h"
 #include "server/json.h"
@@ -254,10 +256,70 @@ static void run_load_error_tests() {
     check(carried, "load error: LoadFailure carries code/bytes");
 }
 
+// PORT-4: the two JSON shapes /api/load returns with auto_fit: the applied plan
+// and a refusal (same diagnosis keys as the PORT-3 load error).
+static void run_autofit_tests() {
+    FitPlan p;
+    p.placement = Placement::Stream;
+    p.ctx = 8192;
+    p.layers = 0;
+    p.weights_ram_pct = 0;
+    p.changes = {"weights streamed from disk, 9.0 GB stays on the SSD"};
+    p.warnings = {"disk streaming: much slower decode than a RAM load"};
+    const std::string js = autofit_applied_json(p, 0);
+    JV v;
+    const bool parsed = json_parse_full(js, v);
+    check(parsed, "autofit: applied JSON valid", "{}", js);
+    check(parsed && v.get("ctx") && v.get("ctx")->n(0) == 8192,
+          "autofit: applied ctx", "8192", js);
+    check(parsed && v.get("layers") && v.get("layers")->n(-1) == 0,
+          "autofit: applied layers", "0", js);
+    check(parsed && v.get("placement") && v.get("placement")->s() == "stream",
+          "autofit: applied placement", "stream", js);
+    check(parsed && v.get("weights_ram") && v.get("weights_ram")->n(-1) == 0,
+          "autofit: applied weights_ram", "0", js);
+    check(parsed && v.get("changes") && v.get("changes")->arr.size() == 1 &&
+              v.get("changes")->arr[0].s() == p.changes[0],
+          "autofit: applied changes", p.changes[0], js);
+    check(parsed && v.get("warnings") && v.get("warnings")->arr.size() == 1 &&
+              v.get("warnings")->arr[0].s() == p.warnings[0],
+          "autofit: applied warnings", p.warnings[0], js);
+
+    FitInput in;
+    in.weights_bytes = 9ull * 1000 * 1000 * 1000;
+    in.kv_bytes_per_token = 81920;
+    in.act_bytes = 300ull << 20;
+    in.scratch_bytes = 100ull << 20;
+    in.ctx_requested = 16384;
+    in.device_budget = 4ull << 30;
+    FitPlan r;
+    r.placement = Placement::Refuse;
+    r.reason = "model 9.0 GB + KV/act do not fit 4.0 GB of device memory";
+    const std::string rj = autofit_refuse_json(r, in);
+    JV rv;
+    const bool rp = json_parse_full(rj, rv);
+    check(rp, "autofit refuse: valid JSON", "{}", rj);
+    check(rp && rv.get("ok") && rv.get("ok")->b == false && rv.get("state") &&
+              rv.get("state")->s() == "error",
+          "autofit refuse: ok=false state=error", "false/error", rj);
+    check(rp && rv.get("error") && rv.get("error")->s() == r.reason,
+          "autofit refuse: reason in error field", r.reason, rj);
+    check(rp && rv.get("code") && rv.get("code")->s() == "autofit_refuse" &&
+              rv.get("stage") && rv.get("stage")->s() == "plan",
+          "autofit refuse: code/stage", "autofit_refuse/plan", rj);
+    check(rp && rv.get("budget_bytes") &&
+              rv.get("budget_bytes")->n(0) == (double)in.device_budget,
+          "autofit refuse: budget_bytes", "4294967296", rj);
+    check(rp && rv.get("needed_bytes") &&
+              rv.get("needed_bytes")->n(0) > rv.get("budget_bytes")->n(0),
+          "autofit refuse: needed_bytes > budget", "", rj);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--unit-only") {
         run_tool_unit_tests();
         run_load_error_tests();
+        run_autofit_tests();
         run_sampling_defaults_tests(g_pass, g_fail);
         printf("\n%s: %d passed, %d failed\n",
                g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS", g_pass, g_fail);
@@ -395,6 +457,7 @@ int main(int argc, char** argv) {
     // ---- tool rendering/parsing (shared with --unit-only) -----------------
     run_tool_unit_tests();
     run_load_error_tests();
+    run_autofit_tests();
     run_sampling_defaults_tests(g_pass, g_fail);
 
     printf("\n%s: %d passed, %d failed\n", g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS",

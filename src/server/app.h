@@ -41,6 +41,13 @@ struct App {
     int load_mtp = -1;         // MTP requested for the current/last load (<0 = use opt)
     int load_mtp_n = 0;        // draft depth requested (<1 = use opt)
     int load_mtp_active = -1;  // 1 = engine speculates, 0 = off (no nextn block or disabled)
+    // PORT-4 auto-fit overrides for the current load (-1 = server default).
+    int load_layers = 0;           // >0 = load only a prefix (plan PARTIAL)
+    int load_stream_override = -1; // 0/1 = force stream_weights off/on
+    int load_auto_override = -1;   // 0/1 = force auto_memory off/on
+    int load_cache_override = -1;  // weight_cache_gb when streaming
+    bool load_autofit = false;     // this load was started from a plan
+    int autofit_failures = 0;      // consecutive failed auto-fit loads (guard, max 2)
     std::thread load_thread;
 
     std::string models_dir_get() {
@@ -57,7 +64,9 @@ struct App {
     }
 
     bool start_load(const std::string& path, int want_ctx, int want_ram = -1,
-                    const std::string& ple = "", int want_mtp = -1, int want_mtp_n = 0) {
+                    const std::string& ple = "", int want_mtp = -1, int want_mtp_n = 0,
+                    int want_layers = -1, int want_stream = -1, int want_auto = -1,
+                    int want_cache_gb = -1, bool autofit = false) {
         std::lock_guard<std::mutex> start_lk(start_mu);
         if (load_state.load() == 1) return false;
         if (load_thread.joinable()) load_thread.join();
@@ -75,6 +84,12 @@ struct App {
             load_mtp_n = want_mtp_n < 1 ? opt.mtp_n
                                         : std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
             load_mtp_active = -1;
+            load_layers = want_layers < 0 ? 0 : want_layers;
+            load_stream_override = want_stream;
+            load_auto_override = want_auto;
+            load_cache_override = want_cache_gb;
+            load_autofit = autofit;
+            if (!autofit) autofit_failures = 0; // a manual load starts a fresh budget
             load_state.store(1); // publish state together with the fields
         }
         load_thread = std::thread([this, path, want_ctx, want_ram, ple, want_mtp, want_mtp_n]() {
@@ -93,7 +108,9 @@ struct App {
                 }
                 if (want_ctx >= 1024 && want_ctx <= 1048576) opt.ctx = want_ctx;
                 else if (want_ctx == 0) opt.ctx = 0; // re-run auto sizing for the new model
-                if (want_ram >= 0) opt.weights_ram_pct = std::max(0, std::min(100, want_ram));
+                // weights_ram is per load (load_weights_ram): do not overwrite
+                // the server default, so a later load without the field is not
+                // silently streamed because of an earlier auto-fit plan.
                 if (want_mtp >= 0) opt.mtp = want_mtp != 0;
                 if (want_mtp_n >= 1)
                     opt.mtp_n = std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
@@ -108,13 +125,18 @@ struct App {
                 load_current = model_name;
                 load_path = model_path;
                 load_ctx = opt.ctx;
-                load_weights_ram = opt.weights_ram_pct;
+                // load_weights_ram was set per load in start_load().
                 load_mtp = opt.mtp ? 1 : 0;
                 load_mtp_n = opt.mtp_n;
                 load_mtp_active = (ok && engine && engine->mtp_active()) ? 1 : 0;
                 // A failed load leaves the engine either restored or empty; the
                 // error state is published so the UI can show the reason and
                 // the status endpoint never stays on "loading".
+                if (load_autofit) {
+                    if (ok) autofit_failures = 0;
+                    else autofit_failures++;
+                }
+                load_autofit = false;
                 load_state.store(ok ? 0 : (engine ? 0 : 2));
             }
         });
@@ -175,7 +197,8 @@ struct App {
         eo.prefill_chunk = opt.prefill_chunk;
         eo.mtp = opt.mtp;
         eo.mtp_n = opt.mtp_n;
-        const int ram_pct = std::max(0, std::min(100, opt.weights_ram_pct));
+        eo.layers = load_layers;
+        const int ram_pct = std::max(0, std::min(100, load_weights_ram));
         if (ram_pct < 100) {
             // Explicit memory split: keep `ram_pct` of the on-disk weights in
             // RAM and stream the rest. auto_memory would otherwise pick its own
@@ -184,15 +207,25 @@ struct App {
             const auto sz = fs::file_size(path, ec);
             const double file_gb = ec ? 0.0 : (double)sz / 1073741824.0;
             eo.stream_weights = true;
-            eo.weight_cache_gb = std::max(1, (int)std::llround(file_gb * ram_pct / 100.0));
+            // 0 % is the auto-fit STREAM plan: no partial blob in RAM, let the
+            // engine pick the page-cache budget (weight_cache_gb = 0).
+            eo.weight_cache_gb =
+                ram_pct > 0 ? std::max(1, (int)std::llround(file_gb * ram_pct / 100.0)) : 0;
             eo.auto_memory = false;
-            logi("[mem] weights split: %d%% in RAM (~%d GB budget), %d%% from disk", ram_pct,
-                 eo.weight_cache_gb, 100 - ram_pct);
+            if (ram_pct > 0)
+                logi("[mem] weights split: %d%% in RAM (~%d GB budget), %d%% from disk", ram_pct,
+                     eo.weight_cache_gb, 100 - ram_pct);
+            else
+                logi("[mem] weights split: 0%% in RAM, all from disk (page cache auto)");
         } else {
             // 100% (the default) keeps the historical behaviour untouched.
-            eo.stream_weights = opt.stream_weights;
-            eo.weight_cache_gb = opt.weight_cache_gb;
-            eo.auto_memory = opt.auto_memory;
+            // Auto-fit plans may still force streaming without a RAM split.
+            eo.stream_weights =
+                load_stream_override >= 0 ? load_stream_override != 0 : opt.stream_weights;
+            eo.weight_cache_gb =
+                load_cache_override >= 0 ? load_cache_override : opt.weight_cache_gb;
+            eo.auto_memory =
+                load_auto_override >= 0 ? load_auto_override != 0 : opt.auto_memory;
         }
         eo.verbose = true;
         try {
@@ -235,6 +268,14 @@ struct App {
         model_path.clear();
         if (load_impl(path, ple, err, lerr)) return true;
         if (!prev.empty() && prev != path) {
+            // Restore the previous model with the server defaults, not with the
+            // failed plan's layer/streaming overrides (they describe another
+            // file and could truncate or stream it).
+            load_layers = 0;
+            load_stream_override = -1;
+            load_auto_override = -1;
+            load_cache_override = -1;
+            load_weights_ram = std::max(0, std::min(100, opt.weights_ram_pct));
             std::string e2;
             LoadError l2;
             load_impl(prev, prev_ple, &e2, &l2);
