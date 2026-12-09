@@ -321,6 +321,11 @@ void Engine::create_pipelines() {
             // the per-expert loop. Optional: a stale blob keeps m8w1.
             if (getenv("AULTRAI_MOE_NO_GU_FLAT") == nullptr)
                 p_moe_q4k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wf", 32);
+            // Q6_K arm of the same flat worklist, for the gate/up shape of the
+            // mixed gate(Q4_K)/up(Q6_K) layers (MiniCPM5 L1-L6) and L27's Q6_K
+            // gate. Optional: a stale blob keeps the grouped-exact / GEMV arm.
+            if (getenv("AULTRAI_MOE_NO_GU_FLAT") == nullptr)
+                p_moe_q6k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q6k_m8wf", 36);
             // Wide-row DOWN arm (same trick at K=512, per-entry rows + rw).
             // Micro: 6.39 vs 18.41 ms (-65 %); model A/B: +12.1 % (unanimous).
             // The q4k-down bucket was 610 ms of the 2420 ms prefill profile.
