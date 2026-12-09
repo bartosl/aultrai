@@ -38,6 +38,12 @@
       plePath: 'N-gram/PLE shard (optional, --ple)', openPleFile: 'Open',
       pleHint: 'For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.',
       openModelFile: 'Open model file…', advanced: 'Advanced: scan a folder',
+      addFile: 'Add file', addFilePath: 'Model file path', browse: 'Browse',
+      browseUp: 'Up', browseClose: 'Close', browseEmpty: 'No subfolders or .gguf files here.',
+      browseError: 'Browse failed:',
+      draftPath: 'Draft model (optional)',
+      draftHint: 'DSpark draft GGUF for speculative decoding.',
+      draftAttached: 'attached; used by speculative decoding when enabled',
       pickFailed: 'Could not open the file dialog:',
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
@@ -85,6 +91,12 @@
       plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
+      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
+      browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
+      browseError: 'Prehliadanie zlyhalo:',
+      draftPath: 'Draft model (voliteľné)',
+      draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
+      draftAttached: 'priložený; použije sa pri špekulatívnom dekódovaní, keď je zapnuté',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
@@ -141,6 +153,11 @@
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
     });
+    const dn = $('#draftNote');
+    if (dn) {
+      const dp = $('#draftPath');
+      dn.textContent = (dp && dp.value.trim()) ? t.draftAttached : t.draftHint;
+    }
     renderApiChip();
   }
 
@@ -183,11 +200,27 @@
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
   let lastLoadPath = '';
+  // Last paths are persisted for convenience only; nothing is auto-loaded.
+  const LS_PATHS = 'aultrai_web_paths_v1';
+  const storedPaths = safeParse(localStorage.getItem(LS_PATHS), {});
+  let lastModelPath = typeof storedPaths.model === 'string' ? storedPaths.model : '';
+  let lastDraftPath = typeof storedPaths.draft === 'string' ? storedPaths.draft : '';
+  let browseDir = typeof storedPaths.browse === 'string' ? storedPaths.browse : '';
+  let browseTarget = 'model';
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+  function savePaths() {
+    try {
+      localStorage.setItem(LS_PATHS, JSON.stringify({
+        model: ($('#addFilePath') && $('#addFilePath').value || lastModelPath || '').trim(),
+        draft: ($('#draftPath') && $('#draftPath').value || lastDraftPath || '').trim(),
+        browse: browseDir || ''
+      }));
+    } catch {}
+  }
   function current() { return chats.find(c => c.id === active) || null; }
 
   /* ---------------------------------------------------------------- markdown */
@@ -447,6 +480,13 @@
       }
     }
     if (j.models_dir) modelsDir = j.models_dir;
+    {
+      const dn = $('#draftNote');
+      if (dn) {
+        const d = j.load && j.load.draft;
+        dn.textContent = d ? (d.split(/[\\/]/).pop() + ' – ' + L().draftAttached) : L().draftHint;
+      }
+    }
     $('#modelName').textContent = j.model || 'no model';
     $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
     $('#sideModel').textContent = j.model || 'no model';
@@ -614,7 +654,12 @@
 
   async function startLoad(path, wantCtx, wantWeightsRam) {
     if (!path || loading) return false;
+    const draftEl = $('#draftPath');
+    const draft = draftEl ? draftEl.value.trim() : (lastDraftPath || '');
     lastLoadPath = path;
+    lastModelPath = path;
+    lastDraftPath = draft;
+    savePaths();
     setLoading(true, path.split(/[\\/]/).pop());
     try {
       const r = await fetch(settings.api + '/api/load', {
@@ -625,7 +670,8 @@
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
-          ple: (plePathInput && plePathInput.value || '').trim() || undefined
+          ple: (plePathInput && plePathInput.value || '').trim() || undefined,
+          draft: draft || undefined
         })
       });
       const j = await r.json().catch(() => ({}));
@@ -1466,6 +1512,8 @@
       }
       if (j.path) {
         $('#modelPathInput').value = j.path;
+        const af = $('#addFilePath');
+        if (af) af.value = j.path;
         startLoad(j.path, ctxLimit);
       }
     } catch (e) {
@@ -1523,6 +1571,113 @@
   $('#modelPathInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
   });
+
+  /* ---------------------------------------------------------- add file / browse */
+  function pathDir(p) {
+    const s = String(p || '').trim();
+    if (!s) return '';
+    if (/^[A-Za-z]:[\\/]?$/.test(s)) return s;
+    if (/[\\/]$/.test(s)) return s.replace(/[\\/]+$/, '');
+    const m = /^(.*)[\\/][^\\/]*$/.exec(s);
+    return m ? m[1] : '';
+  }
+  function setBrowseFile(f) {
+    const el = browseTarget === 'draft' ? $('#draftPath') : $('#addFilePath');
+    if (el) { el.value = f; el.focus(); }
+    if (browseTarget === 'draft') {
+      const dn = $('#draftNote');
+      if (dn) dn.textContent = L().draftAttached;
+    }
+    const panel = $('#browsePanel');
+    if (panel) panel.hidden = true;
+    savePaths();
+  }
+  function renderBrowse(j) {
+    const box = $('#browseList');
+    const bp = $('#browsePath');
+    if (bp) bp.textContent = j.path || '';
+    if (!box) return;
+    box.innerHTML = '';
+    const dirs = j.dirs || [], files = j.files || [];
+    if (!dirs.length && !files.length) {
+      box.innerHTML = '<div class="muted-note">' + esc(L().browseEmpty) + '</div>';
+      return;
+    }
+    for (const d of dirs) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'model-card browse-entry';
+      b.innerHTML = '<div class="mc-main"><div class="mc-name">📁 ' +
+        esc(d.split(/[\\/]/).filter(Boolean).pop() || d) + '</div></div>';
+      b.onclick = () => browseTo(d);
+      box.appendChild(b);
+    }
+    for (const f of files) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'model-card browse-entry';
+      b.innerHTML = '<div class="mc-main"><div class="mc-name">' +
+        esc(f.split(/[\\/]/).filter(Boolean).pop() || f) + '</div></div>';
+      b.onclick = () => setBrowseFile(f);
+      box.appendChild(b);
+    }
+  }
+  async function browseTo(dir) {
+    try {
+      const r = await fetch(settings.api + '/api/browse?path=' + encodeURIComponent(dir || ''), { cache: 'no-store' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast(L().browseError + ' ' + (j.error || ('HTTP ' + r.status)), true); return; }
+      browseDir = j.path || dir || '';
+      savePaths();
+      renderBrowse(j);
+    } catch (e) {
+      toast(L().browseError + ' ' + e.message, true);
+    }
+  }
+  function openBrowse(target) {
+    browseTarget = target;
+    const el = target === 'draft' ? $('#draftPath') : $('#addFilePath');
+    const start = (el && el.value.trim()) || browseDir || settings.modelsDir || modelsDir || '';
+    const panel = $('#browsePanel');
+    if (panel) panel.hidden = false;
+    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
+  }
+  function restorePaths() {
+    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
+    if (af && lastModelPath) af.value = lastModelPath;
+    if (mp && lastModelPath) mp.value = lastModelPath;
+    if (dp && lastDraftPath) dp.value = lastDraftPath;
+    if (af && lastModelPath) { const p = $('#addFilePanel'); if (p) p.hidden = false; }
+    const dn = $('#draftNote');
+    if (dn) dn.textContent = lastDraftPath ? L().draftAttached : L().draftHint;
+  }
+  $('#addFileToggle').onclick = () => {
+    const p = $('#addFilePanel');
+    if (!p) return;
+    p.hidden = !p.hidden;
+    if (!p.hidden) $('#addFilePath').focus();
+    savePaths();
+  };
+  $('#addFileLoad').onclick = () => {
+    const p = ($('#addFilePath').value || '').trim();
+    if (!p) { toast(L().pathRequired, true); return; }
+    if (!loading) startLoad(p, ctxLimit);
+  };
+  $('#addFilePath').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('#addFileLoad').click(); }
+  });
+  $('#addFileBrowse').onclick = () => openBrowse('model');
+  $('#draftBrowse').onclick = () => openBrowse('draft');
+  $('#browseClose').onclick = () => { const p = $('#browsePanel'); if (p) p.hidden = true; };
+  $('#browseUp').onclick = () => {
+    const up = pathDir(browseDir);
+    if (up && up !== browseDir) browseTo(up);
+  };
+  $('#draftPath').addEventListener('input', () => {
+    const dn = $('#draftNote');
+    if (dn) dn.textContent = $('#draftPath').value.trim() ? L().draftAttached : L().draftHint;
+  });
+
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('.copy');
     if (!b) return;
@@ -1609,6 +1764,7 @@
   if (!chats.length) newChat();
   else { renderList(); renderChat(); }
   applyI18n();
+  restorePaths();
   document.body.classList.toggle('no-anim', settings.anim === false);
   document.body.classList.toggle('dark', settings.theme !== 'light');
   if (location.protocol === 'file:') detectStaticServer().then(loadModels);

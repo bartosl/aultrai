@@ -203,8 +203,22 @@
       <button class="icon-btn" id="closeModels">x</button>
     </div>
 
-    <button class="pick-btn" id="pickModel" data-i18n="openModelFile">Open model file…</button>
+    <div class="models-dir-row">
+      <button class="pick-btn" id="pickModel" data-i18n="openModelFile">Open model file…</button>
+      <button class="ghost" id="addFileToggle" data-i18n="addFile">Add file</button>
+    </div>
     <div class="muted-note" id="pickHint"></div>
+
+    <div id="addFilePanel" hidden>
+      <div class="models-dir-row">
+        <label class="field grow">
+          <span data-i18n="addFilePath">Model file path</span>
+          <input id="addFilePath" type="text" spellcheck="false" placeholder="C:\models\model.gguf">
+        </label>
+        <button class="ghost" id="addFileLoad" data-i18n="loadPath">Load</button>
+        <button class="ghost" id="addFileBrowse" data-i18n="browse">Browse</button>
+      </div>
+    </div>
 
     <div class="models-dir-row">
       <label class="field grow">
@@ -222,6 +236,24 @@
       <button class="ghost" id="pickPle" data-i18n="openPleFile">Open</button>
     </div>
     <div class="muted-note" data-i18n="pleHint">For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.</div>
+
+    <div class="models-dir-row">
+      <label class="field grow">
+        <span data-i18n="draftPath">Draft model (optional)</span>
+        <input id="draftPath" type="text" spellcheck="false" placeholder="C:\models\dspark-draft.gguf">
+      </label>
+      <button class="ghost" id="draftBrowse" data-i18n="browse">Browse</button>
+    </div>
+    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
+
+    <div id="browsePanel" hidden>
+      <div class="models-dir-row browse-head">
+        <button class="ghost" id="browseUp" data-i18n="browseUp">Up</button>
+        <span class="muted-note grow" id="browsePath"></span>
+        <button class="ghost" id="browseClose" data-i18n="browseClose">Close</button>
+      </div>
+      <div class="model-list browse-list" id="browseList"></div>
+    </div>
 
     <div class="models-dir-row ctx-row">
       <label class="field grow">

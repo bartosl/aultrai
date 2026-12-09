@@ -7,6 +7,7 @@
 #include "server/web.h"
 #include "server/tools.h"
 #include "server/models.h"
+#include "server/browse.h"
 #include "server/app.h"
 #include "server/gen.h"
 #include "server/routes.h"
@@ -539,6 +540,23 @@ int serve(const ServeOptions& opt_in) {
         res.set_content("{\"ok\":true,\"path\":" + jstr(path) + "}", "application/json");
     });
 
+    // Read-only file browser for the UI (load arbitrary paths, including the
+    // DSpark draft). Lists immediate subdirectories and *.gguf files. No shell,
+    // no globbing, no writes.
+    svr.Get("/api/browse", [](const httplib::Request& req, httplib::Response& res) {
+        const std::string want = req.has_param("path") ? req.get_param_value("path") : "";
+        const BrowseResult b = browse_dir(want);
+        res.set_header("Cache-Control", "no-cache");
+        if (!b.ok()) {
+            res.status = 404;
+            res.set_content("{\"ok\":false,\"path\":" + jstr(b.path) + ",\"error\":" +
+                                jstr(b.error) + "}",
+                            "application/json");
+            return;
+        }
+        res.set_content(browse_json(b), "application/json");
+    });
+
     svr.Post("/api/pick-ple", [](const httplib::Request&, httplib::Response& res) {
         std::string path, err;
         if (!plat::pick_file("Open n-gram/PLE shard", "*.*", path, err)) {
@@ -572,7 +590,7 @@ int serve(const ServeOptions& opt_in) {
     svr.Post("/api/load", [&app, &autofit_device](const httplib::Request& req,
                                                   httplib::Response& res) {
         JV j;
-        std::string name, ple;
+        std::string name, ple, draft;
         int want_ctx = 0;
         int want_ram = -1;
         int want_mtp = -1;  // -1 = server default (on; auto-off without a nextn block)
@@ -580,8 +598,10 @@ int serve(const ServeOptions& opt_in) {
         bool want_auto_fit = false;
         if (json_parse(req.body, j)) {
             auto* m = j.get("model");
+            if (!m) m = j.get("path"); // /api/load also accepts {path:...}
             if (m) name = m->s();
             if (auto* p = j.get("ple")) ple = p->s();
+            if (auto* dr = j.get("draft")) draft = dr->s();
             if (auto* c = j.get("ctx")) want_ctx = (int)c->n(0);
             if (auto* w = j.get("weights_ram")) want_ram = (int)w->n(100);
             if (auto* t = j.get("mtp"))
@@ -595,10 +615,17 @@ int serve(const ServeOptions& opt_in) {
             res.set_content("{\"ok\":false,\"error\":\"missing model\"}", "application/json");
             return;
         }
-        std::string path = (fs::path(name).is_absolute())
-                               ? name
-                               : (fs::path(app.models_dir_get()) / name).string();
         std::error_code ec;
+        // Absolute, then cwd-relative, then models_dir-relative: a path from the
+        // UI file browser or a shell (`llm\x.gguf`) both work.
+        std::string path;
+        if (fs::path(name).is_absolute()) {
+            path = name;
+        } else if (fs::is_regular_file(name, ec)) {
+            path = name;
+        } else {
+            path = (fs::path(app.models_dir_get()) / name).string();
+        }
         if (!fs::is_regular_file(path, ec)) {
             res.status = 404;
             res.set_content("{\"ok\":false,\"error\":" + jstr("model not found: " + path) + "}",
@@ -607,13 +634,37 @@ int serve(const ServeOptions& opt_in) {
         }
         std::string ple_path;
         if (!ple.empty()) {
-            ple_path = (fs::path(ple).is_absolute())
-                           ? ple
-                           : (fs::path(app.models_dir_get()) / ple).string();
+            if (fs::path(ple).is_absolute()) {
+                ple_path = ple;
+            } else if (fs::is_regular_file(ple, ec)) {
+                ple_path = ple;
+            } else {
+                ple_path = (fs::path(app.models_dir_get()) / ple).string();
+            }
             if (!fs::is_regular_file(ple_path, ec)) {
                 res.status = 404;
                 res.set_content(
                     "{\"ok\":false,\"error\":" + jstr("PLE shard not found: " + ple_path) + "}",
+                    "application/json");
+                return;
+            }
+        }
+        // DSpark draft: absolute, then cwd-relative, then models_dir-relative, so
+        // both `llm\x.gguf` and a picker path work. Never blocks the load as long
+        // as the file exists; the engine validates the target arch.
+        std::string draft_path;
+        if (!draft.empty()) {
+            if (fs::path(draft).is_absolute()) {
+                draft_path = draft;
+            } else if (fs::is_regular_file(draft, ec)) {
+                draft_path = draft;
+            } else {
+                draft_path = (fs::path(app.models_dir_get()) / draft).string();
+            }
+            if (!fs::is_regular_file(draft_path, ec)) {
+                res.status = 404;
+                res.set_content(
+                    "{\"ok\":false,\"error\":" + jstr("draft model not found: " + draft_path) + "}",
                     "application/json");
                 return;
             }
@@ -696,8 +747,8 @@ int serve(const ServeOptions& opt_in) {
                 ov_auto = 0;
                 ov_cache = 0;
             }
-            if (!app.start_load(path, applied_ctx, applied_ram, ple_path, want_mtp, want_mtp_n,
-                                applied_layers, ov_stream, ov_auto, ov_cache, true)) {
+            if (!app.start_load(path, applied_ctx, applied_ram, ple_path, draft_path, want_mtp,
+                                want_mtp_n, applied_layers, ov_stream, ov_auto, ov_cache, true)) {
                 res.status = 409;
                 res.set_content(
                     "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
@@ -713,6 +764,9 @@ int serve(const ServeOptions& opt_in) {
                     jstr(fs::path(path).filename().string()) + ",\"ple\":" +
                     jstr(ple_path.empty() ? std::string()
                                           : fs::path(ple_path).filename().string()) +
+                    ",\"draft\":" +
+                    jstr(draft_path.empty() ? std::string()
+                                            : fs::path(draft_path).filename().string()) +
                     ",\"ctx\":" + std::to_string(applied_ctx) + ",\"weights_ram\":" +
                     std::to_string(applied_ram) + ",\"mtp\":" +
                     (((want_mtp < 0 ? (app.opt.mtp ? 1 : 0) : want_mtp) != 0) ? "true" : "false") +
@@ -736,7 +790,8 @@ int serve(const ServeOptions& opt_in) {
         const int applied_mtp_n =
             want_mtp_n < 1 ? app.opt.mtp_n
                            : std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
-        if (!app.start_load(path, want_ctx, want_ram, ple_path, want_mtp, want_mtp_n)) {
+        if (!app.start_load(path, want_ctx, want_ram, ple_path, draft_path, want_mtp,
+                            want_mtp_n)) {
             res.status = 409;
             res.set_content(
                 "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
@@ -747,6 +802,9 @@ int serve(const ServeOptions& opt_in) {
                             jstr(fs::path(path).filename().string()) + ",\"ple\":" +
                             jstr(ple_path.empty() ? std::string()
                                                   : fs::path(ple_path).filename().string()) +
+                            ",\"draft\":" +
+                            jstr(draft_path.empty() ? std::string()
+                                                    : fs::path(draft_path).filename().string()) +
                             ",\"ctx\":" + std::to_string(applied) + ",\"weights_ram\":" +
                             std::to_string(applied_ram) +
                             ",\"mtp\":" + (applied_mtp ? "true" : "false") +

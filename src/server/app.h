@@ -23,7 +23,7 @@ extern std::atomic<uint64_t> g_gen_stop;
 struct App {
     std::timed_mutex eng; // serializes generation and model (re)loads; requests queue instead of 429
     std::unique_ptr<Engine> engine;
-    std::string model_path, model_name, model_ple, last_error;
+    std::string model_path, model_name, model_ple, model_draft, last_error;
     std::string models_dir = "models";
     ServeOptions opt;
 
@@ -34,7 +34,7 @@ struct App {
     std::mutex start_mu; // serializes start_load() calls
     std::atomic<int> load_state{0}; // 0 idle, 1 loading, 2 error
     LoadError load_err;             // structured reason when the last load failed
-    std::string load_target, load_error, load_current, load_path;
+    std::string load_target, load_error, load_current, load_path, load_draft;
     double load_started = 0;
     int load_ctx = 0;
     int load_weights_ram = -1; // % of weights kept in RAM for the current/last load (<0 = use opt)
@@ -64,7 +64,8 @@ struct App {
     }
 
     bool start_load(const std::string& path, int want_ctx, int want_ram = -1,
-                    const std::string& ple = "", int want_mtp = -1, int want_mtp_n = 0,
+                    const std::string& ple = "", const std::string& draft = "",
+                    int want_mtp = -1, int want_mtp_n = 0,
                     int want_layers = -1, int want_stream = -1, int want_auto = -1,
                     int want_cache_gb = -1, bool autofit = false) {
         std::lock_guard<std::mutex> start_lk(start_mu);
@@ -75,6 +76,7 @@ struct App {
             load_target = fs::path(path).filename().string();
             load_current = model_name;
             load_path = path;
+            load_draft = draft;
             load_error.clear();
             load_err = LoadError{};
             load_started = now_ms();
@@ -92,7 +94,7 @@ struct App {
             if (!autofit) autofit_failures = 0; // a manual load starts a fresh budget
             load_state.store(1); // publish state together with the fields
         }
-        load_thread = std::thread([this, path, want_ctx, want_ram, ple, want_mtp, want_mtp_n]() {
+        load_thread = std::thread([this, path, want_ctx, want_ram, ple, draft, want_mtp, want_mtp_n]() {
             std::string err;
             LoadError lerr;
             bool ok = false;
@@ -114,7 +116,7 @@ struct App {
                 if (want_mtp >= 0) opt.mtp = want_mtp != 0;
                 if (want_mtp_n >= 1)
                     opt.mtp_n = std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
-                ok = load(path, ple, &err, &lerr);
+                ok = load(path, ple, draft, &err, &lerr);
             }
             {
                 std::lock_guard<std::mutex> lk(load_mu);
@@ -124,6 +126,7 @@ struct App {
                 if (!ok && load_err.code.empty()) load_err.code = "load_failed";
                 load_current = model_name;
                 load_path = model_path;
+                load_draft = model_draft;
                 load_ctx = opt.ctx;
                 // load_weights_ram was set per load in start_load().
                 load_mtp = opt.mtp ? 1 : 0;
@@ -159,15 +162,16 @@ struct App {
             if (le.code.empty()) le.code = "load_failed";
         }
         const std::string ef = load_error_fields(le);
-        char buf[1400];
+        char buf[2048];
         const double elapsed = state == 1 ? (now_ms() - load_started) : 0.0;
         const int ram = load_weights_ram >= 0 ? load_weights_ram : opt.weights_ram_pct;
         snprintf(buf, sizeof(buf),
                  "{\"state\":\"%s\",\"target\":%s,%s,\"elapsed_ms\":%.0f,"
-                 "\"current\":%s,\"ctx\":%d,\"weights_ram\":%d,"
+                 "\"current\":%s,\"draft\":%s,\"ctx\":%d,\"weights_ram\":%d,"
                  "\"mtp\":%s,\"mtp_n\":%d,\"mtp_active\":%s}",
                  state == 1 ? "loading" : (state == 2 ? "error" : "idle"), jstr(load_target).c_str(),
-                 ef.c_str(), elapsed, jstr(load_current).c_str(), load_ctx ? load_ctx : opt.ctx, ram,
+                 ef.c_str(), elapsed, jstr(load_current).c_str(), jstr(load_draft).c_str(),
+                 load_ctx ? load_ctx : opt.ctx, ram,
                  (load_mtp < 0 ? opt.mtp : load_mtp != 0) ? "true" : "false",
                  load_mtp_n < 1 ? opt.mtp_n : load_mtp_n,
                  load_mtp_active == 1 ? "true" : "false");
@@ -186,12 +190,13 @@ struct App {
     } st;
     double t_start = now_ms();
 
-    bool load_impl(const std::string& path, const std::string& ple, std::string* err,
-                   LoadError* lerr = nullptr) {
+    bool load_impl(const std::string& path, const std::string& ple, const std::string& draft,
+                   std::string* err, LoadError* lerr = nullptr) {
         auto e = std::make_unique<Engine>();
         Engine::Options eo;
         eo.model = path;
         eo.ple_path = ple.empty() ? opt.ple_path : ple;
+        eo.draft = draft;
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;
         eo.prefill_chunk = opt.prefill_chunk;
@@ -252,21 +257,22 @@ struct App {
         model_path = path;
         model_name = fs::path(path).filename().string();
         model_ple = ple;
+        model_draft = draft;
         last_error.clear();
         return true;
     }
 
     // Frees the current model first (UMA machines cannot hold two of them),
     // and restores the previous one if the new file cannot be loaded.
-    bool load(const std::string& path, const std::string& ple, std::string* err,
-              LoadError* lerr = nullptr) {
-        std::string prev = model_path, prev_ple = model_ple;
+    bool load(const std::string& path, const std::string& ple, const std::string& draft,
+              std::string* err, LoadError* lerr = nullptr) {
+        std::string prev = model_path, prev_ple = model_ple, prev_draft = model_draft;
         if (engine) {
             engine->shutdown();
             engine.reset();
         }
         model_path.clear();
-        if (load_impl(path, ple, err, lerr)) return true;
+        if (load_impl(path, ple, draft, err, lerr)) return true;
         if (!prev.empty() && prev != path) {
             // Restore the previous model with the server defaults, not with the
             // failed plan's layer/streaming overrides (they describe another
@@ -278,7 +284,7 @@ struct App {
             load_weights_ram = std::max(0, std::min(100, opt.weights_ram_pct));
             std::string e2;
             LoadError l2;
-            load_impl(prev, prev_ple, &e2, &l2);
+            load_impl(prev, prev_ple, prev_draft, &e2, &l2);
         }
         return false;
     }
