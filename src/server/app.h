@@ -34,7 +34,7 @@ struct App {
     std::mutex start_mu; // serializes start_load() calls
     std::atomic<int> load_state{0}; // 0 idle, 1 loading, 2 error
     LoadError load_err;             // structured reason when the last load failed
-    std::string load_target, load_error, load_current, load_path, load_draft;
+    std::string load_target, load_error, load_current, load_path, load_draft, load_arch;
     double load_started = 0;
     int load_ctx = 0;
     int load_weights_ram = -1; // % of weights kept in RAM for the current/last load (<0 = use opt)
@@ -77,6 +77,7 @@ struct App {
             load_current = model_name;
             load_path = path;
             load_draft = draft;
+            load_arch.clear();
             load_error.clear();
             load_err = LoadError{};
             load_started = now_ms();
@@ -127,6 +128,7 @@ struct App {
                 load_current = model_name;
                 load_path = model_path;
                 load_draft = model_draft;
+                load_arch = ok && engine ? engine->arch() : std::string();
                 load_ctx = opt.ctx;
                 // load_weights_ram was set per load in start_load().
                 load_mtp = opt.mtp ? 1 : 0;

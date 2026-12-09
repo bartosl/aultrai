@@ -824,18 +824,19 @@ int serve(const ServeOptions& opt_in) {
         if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]") host = "127.0.0.1";
         if (host.find(':') != std::string::npos && host.front() != '[') host = "[" + host + "]";
         const std::string root = "http://" + host + ":" + std::to_string(app.opt.port);
-        std::string cur, path;
+        std::string cur, path, arch;
         int ctx = 0;
         {
             std::lock_guard<std::mutex> lk(app.load_mu);
             cur = app.load_current;
             path = app.load_path;
+            arch = app.load_arch;
             ctx = app.load_ctx;
         }
         if (ctx == 0) ctx = app.opt.ctx;
         std::string out = "{\"root_url\":" + jstr(root) + ",\"base_url\":" + jstr(root + "/v1") +
                           ",\"model\":" + jstr(cur) + ",\"model_path\":" + jstr(path) +
-                          ",\"ctx\":" + std::to_string(ctx) +
+                          ",\"arch\":" + jstr(arch) + ",\"ctx\":" + std::to_string(ctx) +
                           ",\"build_no\":" + std::to_string(AULTRAI_BUILD_NO) +
                           ",\"build_stamp\":" + jstr(AULTRAI_BUILD_STAMP) +
                           ",\"api_key_required\":false,\"models_dir\":" +
@@ -908,7 +909,8 @@ int serve(const ServeOptions& opt_in) {
     write_server_state(opt_in.host, chosen_port, url);
 
     if (!boot_model_path.empty()) {
-        if (!app.start_load(boot_model_path, app.opt.ctx, app.opt.weights_ram_pct)) {
+        if (!app.start_load(boot_model_path, app.opt.ctx, app.opt.weights_ram_pct,
+                            app.opt.ple_path, app.opt.draft)) {
             clear_server_state();
             plat::release_single_instance_lock();
             fail("cannot start loading model '%s'", boot_model_path.c_str());

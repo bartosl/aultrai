@@ -55,11 +55,13 @@ static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking,
     if (auto* v = j.get("frequency_penalty")) r.frequency = (float)v->n(r.frequency);
     if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) r.repetition = (float)atof(rp);
     if (auto* v = j.get("repetition_penalty")) r.repetition = (float)v->n(r.repetition);
-    if (getenv("AULTRAI_DBG_SAMPLING") || arch == "minicpm5_moe")
-        logi("[sampling] arch=%s thinking=%d temp=%.2f top_p=%.2f top_k=%d presence=%.2f "
-             "frequency=%.2f repetition=%.3f",
-             arch.c_str(), thinking ? 1 : 0, (double)r.temp, (double)r.top_p, r.top_k,
-             (double)r.presence, (double)r.frequency, (double)r.repetition);
+    // One line per request: what the request actually resolved to after the
+    // vendor table and the request fields. This is the audit trail for the
+    // "penalties are on" check.
+    logi("[sampling] arch=%s thinking=%d temp=%.2f top_p=%.2f top_k=%d presence=%.2f "
+         "frequency=%.2f repetition=%.3f",
+         arch.c_str(), thinking ? 1 : 0, (double)r.temp, (double)r.top_p, r.top_k,
+         (double)r.presence, (double)r.frequency, (double)r.repetition);
     return r;
 }
 
@@ -199,7 +201,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         max_tokens = std::max(1, std::min(8192, max_tokens));
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
-        bool no_think = false;
+        // Thinking is ON by default; the server-wide --no-think (app.opt) is the
+        // only other default. Per-request no_think / enable_thinking=false wins.
+        bool no_think = app.opt.no_think;
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
@@ -541,7 +545,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
             if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) arch = app.engine->arch();
         }
-        bool no_think = false;
+        bool no_think = app.opt.no_think;
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
