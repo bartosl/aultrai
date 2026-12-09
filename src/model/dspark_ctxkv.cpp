@@ -24,6 +24,11 @@ namespace aul {
 
 void Engine::dspark_ctx_project(int base, int nrows) {
     if (!dspark_ || nrows <= 0) return;
+    // CTXK/CTXV are allocated for max(ctx,512)+64 rows. A range outside that
+    // would write past the draft arena; clamp instead of dispatching.
+    const int rows_max = std::max(cfg.ctx, 512) + 64;
+    if (base < 0 || base >= rows_max) return;
+    if (nrows > rows_max - base) nrows = rows_max - base;
     const dspark::Layout& l = dspark_l_;
     const int E = cfg.n_embd, HD = cfg.head_dim;
     const auto& info = dspark_->info();

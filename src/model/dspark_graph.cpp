@@ -138,6 +138,12 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
 void Engine::build_dspark_graph() {
     if (!dspark_ || !p_dspark_attn_ || !p_dspark_kv_ || !p_gemm_f16_cm_)
         fail("dspark: draft graph needs the coopmat F16 GEMM and both draft kernels");
+    // The draft block is a chain of dependent dispatches. --nobarrier is a
+    // timing-only debug mode for the target graph; honouring it here removes
+    // the barriers between a projection and the attention that reads it and
+    // can race into a device fault. Record this graph with barriers always.
+    const bool saved_nobarrier = nobarrier_;
+    nobarrier_ = false;
     const dspark::Layout& l = dspark_l_;
     const int E = cfg.n_embd, HD = cfg.head_dim;
     const int info_kv = dspark_->info().kv_heads, info_h = dspark_->info().heads;
@@ -342,6 +348,7 @@ void Engine::build_dspark_graph() {
         disp(cb, p_gemm_, ((uint32_t)V + 7) / 8, 1, h);
     }
     vk.end(cb);
+    nobarrier_ = saved_nobarrier;
     logi("[dspark] graph: ctx [%d] + %d block layers, %d block rows, proj=%s, ctx_norm=%d "
          "ctx_knorm=%d ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
          ctx_alloc, L, nb, x7 ? "f16_x7" : "gemm64", (int)l.ctx_norm, (int)l.ctx_knorm,
@@ -356,7 +363,13 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     if (dst_row == 0) dspark_ctx_done_ = 0; // new sequence: drop the ctx K/V cache
     const int E = cfg.n_embd, planes = dspark_->planes();
     const int cols = planes * E;
-    if (nrows > 256) fail("dspark_ctx_features: nrows %d > 256", nrows);
+    // src_row/nrows index the [kPrefillMax][planes][E] staging; dst_row indexes
+    // HCTX (allocated for max(ctx,512)+64 rows). Both are internal invariants,
+    // but a bad value would dispatch a read/write past the arena, so hard-stop.
+    if (nrows <= 0 || nrows > 256 || src_row < 0 || src_row + nrows > kPrefillMax ||
+        dst_row < 0 || dst_row + nrows > std::max(cfg.ctx, 512) + 64)
+        fail("dspark_ctx_features: bad range dst=%d src=%d n=%d ctx=%d", dst_row, src_row, nrows,
+             cfg.ctx);
     const uint32_t src = act_off_.DSPARK_CAP + (uint32_t)src_row * (uint32_t)cols;
     const uint32_t dst = dspark_l_.HCTX + (uint32_t)dst_row * (uint32_t)E;
     const int n = nrows * cols;
@@ -422,7 +435,17 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
 // anchor position is excluded as in the reference).
 // ---------------------------------------------------------------------------
 int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
-    if (!dspark_ || cmd_dspark_blk_ == VK_NULL_HANDLE) return 0;
+    if (!dspark_ || cmd_dspark_blk_ == VK_NULL_HANDLE || !out) return 0;
+    // The captured block reads dyn[0] (anchor position) and dyn[1] (live ctx
+    // keys). A negative or out-of-range value would make the attention loop
+    // read past the cached K/V, so refuse to submit.
+    if (dspark_pos_anchor_ < 0 || dspark_pos_anchor_ >= cfg.ctx || dspark_n_ctx_ < 0 ||
+        dspark_n_ctx_ > cfg.ctx) {
+        logi("[dspark] draft block: bad geometry pos=%d ctx=%d (limit %d)", dspark_pos_anchor_,
+             dspark_n_ctx_, cfg.ctx);
+        return 0;
+    }
+    if (anchor < 0 || anchor >= cfg.n_vocab) return 0;
     const double t_emb = now_ms();
     const int E = cfg.n_embd;
     const int mask = dspark_->info().mask_token_id;
@@ -567,6 +590,7 @@ void Engine::dspark_agree() {
     long pref_acc = 0, pref_steps = 0; // pooled leading-prefix acceptance
     long lk_acc = 0, lk_steps = 0, lk_trig = 0; // lookup-only
     long cb_acc = 0, cb_steps = 0;              // lookup-if-available else dspark
+    long pfx[8] = {0};                          // prefix accept truncated to k drafts
     long gen_tokens = 0;
 
     for (int pi = 0; pi < NP; pi++) {
@@ -645,6 +669,7 @@ void Engine::dspark_agree() {
                     else break;
                 pa += acc;
                 pst++;
+                for (int k = 1; k <= 7; k++) pfx[k] += std::min(acc, k);
                 // Lookup proposal from prompt + generated tokens up to the anchor.
                 std::vector<int32_t> hist(prompt);
                 hist.insert(hist.end(), gen.begin(), gen.begin() + (long)a);
@@ -699,6 +724,14 @@ void Engine::dspark_agree() {
          pref_steps ? (double)pref_acc / pref_steps / 7.0 : 0.0,
          pref_steps ? 1.0 + (double)pref_acc / pref_steps : 1.0,
          pref_steps ? (1.0 + (double)pref_acc / pref_steps) / 7.0 : 0.0, pref_steps);
+    if (pref_steps) {
+        char buf[160];
+        int p = snprintf(buf, sizeof buf, "[dspark] prefix by k:");
+        for (int k = 1; k <= 7; k++)
+            p += snprintf(buf + p, sizeof buf - (size_t)p, " k%d %.2f", k,
+                          (double)pfx[k] / pref_steps);
+        logi("%s (emitted/step = accept+1)", buf);
+    }
     logi("[dspark] lookup: trig %ld/%ld, prefix %.2f/7; combined %.2f/7 -> emitted/step %.2f",
          lk_trig, lk_steps, lk_steps ? (double)lk_acc / lk_steps : 0.0,
          cb_steps ? (double)cb_acc / cb_steps : 0.0,
