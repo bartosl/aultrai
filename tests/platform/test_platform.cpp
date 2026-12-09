@@ -10,6 +10,7 @@
 #else
 #  include "platform.h"
 #endif
+#include "model/wq_cache_layout.h"
 
 #include <chrono>
 #include <cstdint>
@@ -462,6 +463,23 @@ static void test_windows_heap_guard() {
 }
 #endif
 
+// Weight-cache layout: q blob and every import window must be host-import
+// aligned; mirrors the Windows branch of Engine::wq_open_cache().
+static void test_weight_cache_layout() {
+    const uint64_t hdr = 65536, q = (2ull << 30) + 12345, s = (7ull << 20) + 3,
+                   wsc = (3ull << 20) + 77;
+    const uint64_t aligns[] = {1, 4096, 65536, 2ull << 20};
+    for (uint64_t a : aligns) {
+        const aul::WqCacheLayout l = aul::wq_cache_layout(q, s, wsc, a, hdr);
+        CHECK(l.blob_start == aul::wq_round_up(hdr, a) && l.blob_start % a == 0);
+        CHECK(l.q_pad == aul::wq_round_up(q, a) && l.q_pad % a == 0);
+        CHECK(l.q_pad >= q && l.q_pad - q < a);
+        CHECK(l.side_off == l.blob_start + l.q_pad && l.wsc_off == l.side_off + s);
+        CHECK(l.want == l.wsc_off + wsc);
+    }
+    CHECK(aul::wq_cache_layout(q, s, wsc, 4096, hdr).side_off != hdr + q); // old raw layout
+}
+
 int main() {
     std::printf("aulrai platform test\n");
     test_basics();
@@ -472,6 +490,7 @@ int main() {
     test_missing();
     test_utf8_path();
     test_sparse_4gib();
+    test_weight_cache_layout();
 #if defined(_WIN32)
     test_windows_heap_guard();
 #endif

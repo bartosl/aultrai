@@ -5,6 +5,7 @@
 #include "model/internal.h"
 #include "model/load_error.h"
 #include "model/inkling_layout.h"
+#include "model/wq_cache_layout.h"
 #include "vk/iq3s_grid.h"
 #include "vk/iq3xxs_tables.h"
 #include <cstdlib>
@@ -85,6 +86,25 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     if (native_q4k_) key ^= 0x9E3779B97F4A7C15ull;
 
 #ifdef _WIN32
+    wq_import_align_ = host_import_alignment(vk);
+    const uint64_t align = wq_import_align_ > 1 ? wq_import_align_ : 1;
+    if (q > UINT64_MAX - (align - 1)) {
+        logi("[mem] weight cache: q_bytes overflow -> RAM blob");
+        return false;
+    }
+    const WqCacheLayout layout = wq_cache_layout(q, s, wsc_bytes_, wq_import_align_, hdr);
+    const uint64_t blob_start = layout.blob_start;
+    const uint64_t q_pad = layout.q_pad;
+    if (blob_start > UINT64_MAX - q_pad) {
+        logi("[mem] weight cache: cache size overflow -> RAM blob");
+        return false;
+    }
+    const uint64_t side_off = layout.side_off;
+    const uint64_t wsc_off = layout.wsc_off;
+    const uint64_t want = layout.want;
+    wq_side_off_ = side_off;
+    wq_wsc_off_ = wsc_off;
+    wq_side_bytes_ = s;
     HANDLE h = CreateFileA(wq_cache_path_.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -92,12 +112,6 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
              GetLastError());
         return false;
     }
-    const uint64_t side_off = hdr + q;
-    const uint64_t wsc_off = side_off + s;
-    const uint64_t want = wsc_off + wsc_bytes_;
-    wq_side_off_ = side_off;
-    wq_wsc_off_ = wsc_off;
-    wq_side_bytes_ = s;
     bool valid = false;
     LARGE_INTEGER sz{};
     if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart >= want) {
@@ -109,8 +123,7 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
             hh.hdr_bytes == (uint32_t)hdr &&
             hh.q_bytes == q && hh.s_bytes == s && hh.wf_bytes == wf && hh.key == key &&
             hh.side_off == side_off && hh.wsc_off == wsc_off &&
-            hh.wsc_bytes == wsc_bytes_ &&
-            (hh.blob_offset == 0 || hh.blob_offset == hdr))
+            hh.wsc_bytes == wsc_bytes_ && hh.blob_offset == blob_start)
             valid = true;
     }
     if (!valid) {
@@ -133,7 +146,7 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
         hh.key = key;
         hh.chunk_bytes = (uint32_t)kWqChunkBytes;
         hh.ready = 0; // set by wq_commit_cache() once repack has written every tensor
-        hh.blob_offset = hdr;
+        hh.blob_offset = blob_start;
         hh.side_off = side_off;
         hh.wsc_off = wsc_off;
         hh.wsc_bytes = wsc_bytes_;
@@ -164,8 +177,8 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     wq_file_ = (void*)h;
     wq_view_ = view;
     wq_view_size_ = (size_t)want;
-    wq_map_ = (uint8_t*)view + hdr;
-    wq_blob_start_ = hdr;
+    wq_map_ = (uint8_t*)view + blob_start;
+    wq_blob_start_ = blob_start;
 #else
     // POSIX: hold an exclusive advisory lock for the whole cache lifetime. A
     // second process (bench vs server, two repacks) backs off to a RAM blob
@@ -567,7 +580,9 @@ void Engine::wq_import_chunks() {
              (unsigned long long)(import_bytes >> 20));
         return;
     } catch (const std::exception& e) {
-        logi("[mem] import failed (%s) -> falling back to a RAM copy", e.what());
+        logi("[mem] import failed (%s) -> falling back to a RAM copy (devlocal=0, ~25%% slower "
+             "decode; delete %s or set AULTRAI_NO_HOST_IMPORT=1 to skip host import)",
+             e.what(), wq_cache_path_.c_str());
     }
     wq_release(); // drop any partially imported windows before copying
     wq_file_mode_ = false;

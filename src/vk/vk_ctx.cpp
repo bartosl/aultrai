@@ -546,11 +546,7 @@ GpuBuffer VkCtx::import_host(void* ptr, VkDeviceSize size, const char* name) {
         dev, "vkGetMemoryHostPointerPropertiesEXT");
     if (!fn) fail("VK_EXT_external_memory_host not available (%s); set AULTRAI_NO_HOST_IMPORT=1 for the RAM fallback", name);
 
-#ifdef _WIN32
-    const uint64_t align = 1; // Windows mapping/import path is unchanged (LIN-004)
-#else
     const uint64_t align = g_host_import_align;
-#endif
     if (align > 1) {
         if ((uintptr_t)ptr % align != 0)
             fail("import_host(%s): pointer %p is not %llu-byte aligned", name, ptr,
