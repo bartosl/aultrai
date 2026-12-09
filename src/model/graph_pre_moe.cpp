@@ -75,14 +75,20 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[5] = flags | (wide ? 16u : 0u);
         pc.u[6] = (uint32_t)cfg.n_expert_used;
         pc.u[7] = stride;
-        // AULTRAI_MOE_GEMV2: two-experts-per-warp kernels, bit-identical per
-        // (row, slot). q4k arm = gate/up (bit2 per-slot output); q6k arm = the
-        // K=512 down shape. Both keep one row per warp, so the grid is
-        // unchanged; only the pipeline differs.
-        const bool b2q4 = getenv("AULTRAI_MOE_GEMV2") != nullptr && !wide && fmt == 1 &&
-                          (flags & 4u) != 0u && p_gemv_q4k_moe_b2_ != VK_NULL_HANDLE;
-        const bool b2q6 = getenv("AULTRAI_MOE_GEMV2") != nullptr && !wide && fmt == 4 &&
-                          cols == 512u && p_gemv_q6k_moe_b2_ != VK_NULL_HANDLE;
+        // O1 expert GEMV v2, default ON: two-experts-per-warp kernels,
+        // bit-identical per (row, slot). q4k arm = gate/up (bit2 per-slot
+        // output); q6k arm = the K=512 down shape. Both keep one row per warp,
+        // so the grid is unchanged; only the pipeline differs. AULTRAI_NO_MOE_
+        // GEMV2 restores the old _b kernels; AULTRAI_MOE_GEMV2 stays accepted
+        // (the arm is already on). Shapes the v2 kernels do not handle fall
+        // back silently (normal format selection, not an error).
+        const bool no_b2 = getenv("AULTRAI_NO_MOE_GEMV2") != nullptr;
+        const bool shape_b2q4 = !wide && fmt == 1 && (flags & 4u) != 0u &&
+                                p_gemv_q4k_moe_b2_ != VK_NULL_HANDLE;
+        const bool shape_b2q6 = !wide && fmt == 4 && cols == 512u &&
+                                p_gemv_q6k_moe_b2_ != VK_NULL_HANDLE;
+        const bool b2q4 = !no_b2 && shape_b2q4;
+        const bool b2q6 = !no_b2 && shape_b2q6;
         const bool b2 = b2q4 || b2q6;
         VkPipeline pl = b2 ? (b2q4 ? p_gemv_q4k_moe_b2_ : p_gemv_q6k_moe_b2_)
                         : (fmt == 1)  ? p_gemv_q4k_moe_b_
