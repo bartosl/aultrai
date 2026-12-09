@@ -843,8 +843,7 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       <label class="field"><span>max tokens</span><input id="maxtok" type="number" value="5120"></label>
     </div>
 
-    <label class="switch"><input type="checkbox" id="samplingAuto"><span data-i18n="samplingAuto">Use model sampling defaults</span></label>
-    <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>
+    <label class="switch"><input type="checkbox" id="nothink"><span>no-think</span></label>
     <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
     <label class="switch"><input type="checkbox" id="dark"><span data-i18n="dark">Dark theme</span></label>
@@ -940,12 +939,12 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       <label class="field grow">
         <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
         <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
-)HTML"
-R"HTML(      </label>
+      </label>
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
     </div>
 
-    <div class="models-dir-row ctx-row">
+)HTML"
+R"HTML(    <div class="models-dir-row ctx-row">
       <label class="switch">
         <input type="checkbox" id="mtpToggle" checked>
         <span data-i18n="mtpOpt">MTP speculative decoding</span>
@@ -1091,9 +1090,9 @@ R"HTML(      </label>
   const TS_KW = JS_KW + ' abstract any as boolean declare enum keyof namespace never number object readonly string symbol type unknown';
 
   const LANGS = {
+    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', triple: true, at: true, backtick: false },
 )HTML"
-R"HTML(    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', triple: true, at: true, backtick: false },
-    javascript: { label: 'JavaScript', file: 'snippet.js', kw: JS_KW, line: '//', block: true, template: true },
+R"HTML(    javascript: { label: 'JavaScript', file: 'snippet.js', kw: JS_KW, line: '//', block: true, template: true },
     typescript: { label: 'TypeScript', file: 'snippet.ts', kw: TS_KW, line: '//', block: true, template: true },
     java: { label: 'Java', file: 'Main.java', kw: JAVA_KW, types: 'String Object Integer Long Double Float Boolean Byte Short Character List Map Set ArrayList HashMap HashSet Optional Stream System Math', line: '//', block: true, at: true },
     csharp: { label: 'C#', file: 'Program.cs', kw: CS_KW, types: 'String Int32 Int64 Double Boolean List Dictionary IEnumerable Task Console Math', line: '//', block: true, at: true, verbatim: true },
@@ -1334,12 +1333,12 @@ R"HTML(    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', tr
     return out;
   }
 
-)HTML"
-R"HTML(  /* ----------------------------------------------------------- filenames */
+  /* ----------------------------------------------------------- filenames */
 
   function sanitizeFilename(name) {
     let n = String(name == null ? '' : name)
-      .replace(/[\u0000-\u001f\u007f]/g, '')
+)HTML"
+R"HTML(      .replace(/[\u0000-\u001f\u007f]/g, '')
       .replace(/[\\/:*?"<>|]/g, '_')
       .replace(/\s+/g, '_')
       .replace(/^[._-]+/, '')
@@ -1641,8 +1640,7 @@ R"HTML(  /* ----------------------------------------------------------- filename
         bindPreviewUI();
       });
     } else {
-)HTML"
-R"HTML(      bindCodeActions(document);
+      bindCodeActions(document);
       bindPreviewUI();
     }
   }
@@ -1651,7 +1649,8 @@ R"HTML(      bindCodeActions(document);
 
   const api = {
     esc: esc,
-    safeUrl: safeUrl,
+)HTML"
+R"HTML(    safeUrl: safeUrl,
     md: md,
     highlight: highlight,
     codeBlock: codeBlock,
@@ -1686,7 +1685,7 @@ R"HTML(      bindCodeActions(document);
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
+    nothink: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -1695,7 +1694,6 @@ R"HTML(      bindCodeActions(document);
     en: {
       new: 'New conversation', ph: 'Type a message…   Enter = send, Shift+Enter = new line',
       send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning',
-      samplingAuto: 'Use model sampling defaults',
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
@@ -1747,11 +1745,11 @@ R"HTML(      bindCodeActions(document);
       loadingBanner: 'Loading'
     },
     sk: {
+      samplingAuto: 'Pouzit predvolene vzorkovanie modelu',
       new: 'Nová konverzácia', ph: 'Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok',
       send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
-      samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
@@ -1836,14 +1834,14 @@ R"HTML(      bindCodeActions(document);
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
   // budget (512 cut long answers mid-sentence; 8k wasted KV on typical chats).
-  // v7 defaulted to direct answers; v12 turns reasoning back ON by default
-  // (vendor recommendation) and adds "use model sampling defaults". Per-model
-  // reasoning choices are stored separately and override this default.
-  // v8: 16k default context; v9: weights-in-RAM slider.
-  const SET_VER = 12;
+  // v7 defaults to direct answers: on a local iGPU a thinking pass can take
+  // minutes before the first visible word; reasoning stays opt-in in settings.
+  // v8: 16k default context, adjustable with the slider in the Models modal.
+  // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
+  const SET_VER = 11;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -1851,12 +1849,12 @@ R"HTML(      bindCodeActions(document);
   const qs = new URLSearchParams(location.search);
   if (qs.get('api')) settings.api = String(qs.get('api')).replace(/\/+$/, '');
   if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang = qs.get('lang');
-)HTML"
-R"HTML(  let chats = safeParse(localStorage.getItem(LS_CHATS), []);
+  let chats = safeParse(localStorage.getItem(LS_CHATS), []);
   // The old embedded UI (served at "/") used aultrai_chats_v2. Import it once
   // so switching to this UI does not lose the conversation list.
   if (!Array.isArray(chats) || !chats.length) {
-    const legacy = safeParse(localStorage.getItem('aultrai_chats_v2'), []);
+)HTML"
+R"HTML(    const legacy = safeParse(localStorage.getItem('aultrai_chats_v2'), []);
     if (Array.isArray(legacy) && legacy.length) {
       const ok = legacy.filter(c => c && c.id && Array.isArray(c.msgs));
       if (ok.length) {
@@ -1886,36 +1884,6 @@ R"HTML(  let chats = safeParse(localStorage.getItem(LS_CHATS), []);
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
-
-  // Per-model reasoning preference (true = thinking on). The wire field stays
-  // `nothink`; this map only remembers what the user chose for each model.
-  const LS_REASON = 'aultrai_reason_v1';
-  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
-  let currentArch = '';
-  const THINKING_ARCHS = ['minicpm5_moe', 'qwen4exp', 'qwen3next', 'qwen3', 'qwen3moe',
-                          'qwen35', 'lfm2moe', 'inkling2_loop'];
-  function thinkingSupported(arch) { return THINKING_ARCHS.includes(arch); }
-  function applyReasoningForModel() {
-    const key = modelPath || modelId;
-    if (!key) return;
-    let arch = currentArch;
-    if (!arch) {
-      const m = models.find(x => x.path === modelPath) || models.find(x => x.name === modelId);
-      arch = (m && m.arch) || '';
-    }
-    if (Object.prototype.hasOwnProperty.call(reasonPrefs, key))
-      settings.nothink = !reasonPrefs[key];
-    else
-      settings.nothink = !thinkingSupported(arch);
-    saveSettings();
-  }
-  function syncSamplingInputs() {
-    const auto = $('#samplingAuto').checked;
-    for (const id of ['temp', 'topk', 'topp']) {
-      const el = $('#' + id);
-      if (el) el.disabled = auto;
-    }
-  }
   function savePaths() {
     try {
       localStorage.setItem(LS_PATHS, JSON.stringify({
@@ -2104,8 +2072,7 @@ R"HTML(  let chats = safeParse(localStorage.getItem(LS_CHATS), []);
     }
     const tr = el.querySelector('.trace');
     if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
-)HTML"
-R"HTML(    const typing = el.querySelector('.typing');
+    const typing = el.querySelector('.typing');
     if (typing)
       typing.hidden = !(msg.role === 'assistant' && !msg.error && !msg.content && !msg.reasoning);
     const errBox = el.querySelector('.chat-error');
@@ -2138,7 +2105,8 @@ R"HTML(    const typing = el.querySelector('.typing');
         const r = await fetch('http://127.0.0.1:' + p + '/api/info', opts);
         if (!r.ok) continue;
         const j = await r.json();
-        if (j && typeof j.root_url === 'string') {
+)HTML"
+R"HTML(        if (j && typeof j.root_url === 'string') {
           settings.api = 'http://127.0.0.1:' + p;
           saveSettings();
           return;
@@ -2170,7 +2138,6 @@ R"HTML(    const typing = el.querySelector('.typing');
     if (!j) return;
     modelId = j.model || modelId;
     modelPath = j.model_path || modelPath;
-    currentArch = j.arch || currentArch;
     if (j.ctx) ctxLimit = j.ctx;
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
@@ -2205,7 +2172,6 @@ R"HTML(    const typing = el.querySelector('.typing');
     }
     updateLoadBanner(j.load);
     renderApiChip();
-    if (!$('#modal').classList.contains('open')) applyReasoningForModel();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
   }
 
@@ -2419,8 +2385,7 @@ R"HTML(    const typing = el.querySelector('.typing');
     }
   }
 
-)HTML"
-R"HTML(  async function fetchModels(dir) {
+  async function fetchModels(dir) {
     try {
       const q = dir ? '?dir=' + encodeURIComponent(dir) : '';
       const r = await fetch(settings.api + '/api/models' + q, { cache: 'no-store' });
@@ -2459,7 +2424,8 @@ R"HTML(  async function fetchModels(dir) {
       String(a.name).localeCompare(String(b.name)));
     box.innerHTML = sorted.map(m => {
       const sel = m.path === selectedPath ? ' selected' : '';
-      const badges = [];
+)HTML"
+R"HTML(      const badges = [];
       if (m.loaded) badges.push('<span class="badge active">' + esc(t.active) + '</span>');
       if (!m.supported) badges.push('<span class="badge bad">' + esc(t.unsupported) + '</span>');
       const meta = [m.arch, m.quant, (m.gb || 0).toFixed(2) + ' GB'].filter(Boolean).join(' · ');
@@ -2686,8 +2652,7 @@ R"HTML(  async function fetchModels(dir) {
   $('#ctxCompact').onclick = compactChat;
 
   // Context slider (Models modal): picking a value reloads the model with that
-)HTML"
-R"HTML(  // KV size; the choice is persisted so restarts keep it.
+  // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
   const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
@@ -2728,7 +2693,8 @@ R"HTML(  // KV size; the choice is persisted so restarts keep it.
       const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
       if (!path) return;
       settings.ctx = v; saveSettings();
-      ctxApply.disabled = true;
+)HTML"
+R"HTML(      ctxApply.disabled = true;
       const ok = await startLoad(path, v);
       if (ok) {
         ctxLimit = v;
@@ -2919,22 +2885,14 @@ R"HTML(  // KV size; the choice is persisted so restarts keep it.
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
-      // With samplingAuto on, omit the sampling fields so the server applies
-      // the vendor defaults for the model and thinking mode. Any explicit
-      // temperature/top_p/top_k (or API field) still wins.
-      const reqBody = {
-        model: 'x', messages: msgs, tools, tool_choice: 'auto',
-        max_tokens: settings.maxtok, stream: true,
-        no_think: !!settings.nothink
-      };
-      if (settings.samplingAuto === false) {
-        reqBody.temperature = settings.temp;
-        reqBody.top_p = settings.topp;
-        reqBody.top_k = settings.topk;
-      }
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reqBody),
+        body: JSON.stringify({
+          model: 'x', messages: msgs, tools, tool_choice: 'auto',
+          max_tokens: settings.maxtok, temperature: settings.temp,
+          top_p: settings.topp, top_k: settings.topk, stream: true,
+          no_think: !!settings.nothink
+        }),
         signal: ctrl ? ctrl.signal : undefined
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -2951,8 +2909,7 @@ R"HTML(  // KV size; the choice is persisted so restarts keep it.
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let j; try { j = JSON.parse(data); } catch { continue; }
-)HTML"
-R"HTML(          // server-side stream errors (e.g. context overflow) arrive without
+          // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
@@ -2986,7 +2943,8 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
         const tname = (tc.function && tc.function.name) || 'tool';
         const callKey = tname + '|' + ((tc.function && tc.function.arguments) || '');
         if (seenTools.has(callKey)) {
-          msgs.push({ role: 'tool', tool_call_id: tc.id,
+)HTML"
+R"HTML(          msgs.push({ role: 'tool', tool_call_id: tc.id,
                       content: 'This exact call was already made. Use the previous result and answer the user without tools.' });
           continue;
         }
@@ -3025,20 +2983,14 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
   async function streamOnce(c, assistant, el) {
     const t0 = performance.now();
     let ntok = 0;
-    const body = {
-      messages: history(c, assistant),
-      n_predict: settings.maxtok,
-      no_think: settings.nothink, raw: settings.raw
-    };
-    // Auto/vendor sampling: omit the fields so the server uses the model row.
-    if (settings.samplingAuto === false) {
-      body.temp = settings.temp;
-      body.top_k = settings.topk;
-      body.top_p = settings.topp;
-    }
     const res = await fetch(settings.api + '/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        messages: history(c, assistant),
+        n_predict: settings.maxtok, temp: settings.temp,
+        top_k: settings.topk, top_p: settings.topp,
+        no_think: settings.nothink, raw: settings.raw
+      }),
       signal: ctrl.signal
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -3169,10 +3121,7 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
     $('#maxtok').value = settings.maxtok;
-    // The switch is labelled "Reasoning": checked = thinking ON.
-    $('#nothink').checked = !settings.nothink;
-    $('#samplingAuto').checked = settings.samplingAuto !== false;
-    syncSamplingInputs();
+    $('#nothink').checked = !!settings.nothink;
     $('#raw').checked = !!settings.raw;
     const tl = settings.tools || {};
     $('#toolFetch').checked = !!tl.fetch;
@@ -3192,8 +3141,7 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
       topp: +$('#topp').value, maxtok: +$('#maxtok').value,
-      nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
-      raw: $('#raw').checked,
+      nothink: $('#nothink').checked, raw: $('#raw').checked,
       lang: settings.lang,
       anim: $('#anim').checked,
       theme: $('#dark').checked ? 'dark' : 'light',
@@ -3204,16 +3152,10 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
-    const rkey = modelPath || modelId;
-    if (rkey) {
-      reasonPrefs[rkey] = !settings.nothink;
-      try { localStorage.setItem(LS_REASON, JSON.stringify(reasonPrefs)); } catch {}
-    }
     saveSettings();
     $('#modal').classList.remove('open');
     applyI18n(); loadModels(); pollMetrics();
   };
-  $('#samplingAuto').onchange = syncSamplingInputs;
   $('#resetSettings').onclick = () => {
     settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); openSettings(); loadModels();
   };
@@ -3228,8 +3170,7 @@ R"HTML(          // server-side stream errors (e.g. context overflow) arrive wit
   });
 
   /* ---------------------------------------------------------------- models UI */
-)HTML"
-R"HTML(  $('#openModels').onclick = openModels;
+  $('#openModels').onclick = openModels;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
@@ -3293,7 +3234,8 @@ R"HTML(  $('#openModels').onclick = openModels;
   $('#modelsDir').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); $('#scanModels').click(); }
   });
-  $('#refreshModels').onclick = () => fetchModels(($('#modelsDir').value || '').trim());
+)HTML"
+R"HTML(  $('#refreshModels').onclick = () => fetchModels(($('#modelsDir').value || '').trim());
   $('#loadModel').onclick = () => {
     const m = models.find(x => x.path === selectedPath);
     if (m && m.supported && !loading) startLoad(m.path, ctxLimit);

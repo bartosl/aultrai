@@ -76,6 +76,7 @@
       loadingBanner: 'Loading'
     },
     sk: {
+      samplingAuto: 'Pouzit predvolene vzorkovanie modelu',
       new: 'Nová konverzácia', ph: 'Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok',
       send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
