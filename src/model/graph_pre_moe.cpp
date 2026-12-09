@@ -200,6 +200,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
     };
             if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
             else {
+            bool route_chain_done = false; // fused router+top-k+sort ran this layer
             const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
             const uint32_t nact = (uint32_t)cfg.n_expert_used * nfe;
             // force_i8: router MUST match the decode gv bit-for-bit. The f16-coopmat
@@ -236,8 +237,35 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 const bool router_old = getenv("AULTRAI_MOE_ROUTER_OLD") != nullptr;
                 const bool tile_ok = !router_old && M >= 8 && E <= 2048 &&
                                      p_gemm_f32_tiled_ != VK_NULL_HANDLE;
+                // DEC-ROUTER-TOPK: at M=1 the f32 router matmul and the
+                // top-k/sort chain are one dispatch (route_chain mode 2: the
+                // last matmul workgroup runs the chain). n_exp > 512 keeps the
+                // old path (the map's 512-slot limit).
+                // AULTRAI_ROUTE_CHAIN_OLD=1 restores all three old dispatches.
+                const bool route_chain_ok = M == 1 && !router_old &&
+                                            getenv("AULTRAI_ROUTE_CHAIN_OLD") == nullptr &&
+                                            (uint32_t)cfg.n_expert <= 512u &&
+                                            p_route_chain_ != VK_NULL_HANDLE;
                 g.u[7] = kTileToks;
-                if (tile_ok) {
+                if (route_chain_ok) {
+                    PC r{};
+                    r.u[0] = 2u;                                // mode 2: fused
+                    r.u[1] = L.rt_f32;                          // wf_off
+                    r.u[2] = act_off_.XB;                       // x_off
+                    r.u[3] = act_off_.MOE_LOG;                  // logits_off
+                    r.u[4] = (uint32_t)cfg.n_expert;            // rows
+                    r.u[5] = (uint32_t)E;                       // cols
+                    r.u[6] = (uint32_t)M;                       // ntok
+                    r.u[7] = (uint32_t)cfg.n_expert_used;       // k == nslot
+                    r.u[8] = (caps_.sigmoid_route ? 1u : 0u) | (L.exp_b ? 2u : 0u);
+                    r.u[9] = L.exp_b;                           // bias_off
+                    const float rs0 = cfg.expert_weights_scale;
+                    memcpy(&r.u[10], &rs0, 4);                  // scale_bits
+                    r.u[11] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+                    dispatch2(p_route_chain_, ((uint32_t)cfg.n_expert + 7u) / 8u,
+                              (uint32_t)M, r, "pre moe route_chain");
+                    route_chain_done = true;
+                } else if (tile_ok) {
                     dispatch2(p_gemm_f32_tiled_,
                               ((uint32_t)cfg.n_expert + kTileRows - 1u) / kTileRows,
                               ((uint32_t)M + kTileToks - 1u) / kTileToks, g,
@@ -264,7 +292,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 pc.u[2] = (uint32_t)cfg.n_expert;
                 dispatch(p_trace_x_, ((uint32_t)cfg.n_expert + 255) / 256, pc, "pre trace router");
             }
-            {
+            if (!route_chain_done) {
                 PC pc{};
                 pc.u[0] = act_off_.MOE_LOG;
                 pc.u[1] = (uint32_t)cfg.n_expert;
@@ -328,7 +356,8 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 m.u[8] = stride;
                 dispatch2(p_gemm_iq3sc_moe_gwd_, egrid, (rows + 255u) / 256u, m, label);
             };
-            bool map_ready = false; // sorted (expert -> entries) map written this layer
+            // The fused M=1 route chain already wrote the sort map.
+            bool map_ready = route_chain_done; // sorted (expert -> entries) map written this layer
             // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default
             // OFF). Same guards as the grouped path plus BN=64 and the
             // moe_sort_b 512-expert limit; AULTRAI_NO_MOE_GROUPED wins. A shape

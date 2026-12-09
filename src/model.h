@@ -478,6 +478,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_gemm_iq2_moe_gwd_ = VK_NULL_HANDLE,
                p_gemm_iq3sc_moe_gwd_ = VK_NULL_HANDLE,
                p_moe_sort_b_ = VK_NULL_HANDLE;
+    // DEC-ROUTER-TOPK: fused M=1 router matmul + top-k + sort map, one
+    // pipeline with a push-constant mode (optional: stale blobs keep the old
+    // three dispatches).
+    VkPipeline p_route_chain_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q4k_cm_ = VK_NULL_HANDLE;
     VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3_ = VK_NULL_HANDLE, p_gemm_iq3_ = VK_NULL_HANDLE;

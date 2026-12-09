@@ -383,6 +383,9 @@ void Engine::create_pipelines() {
         p_moe_sort_b_ = vk.make_pipeline("moe_sort_b", 32);
         p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
         p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);
+        // DEC-ROUTER-TOPK: fused M=1 router+top-k+sort. Optional so a build
+        // without the shader keeps the old three dispatches.
+        p_route_chain_ = vk.make_pipeline_optional("route_chain", 32);
     }
     if (caps_.hybrid || caps_.gated_attn) p_attn_gate_ = vk.make_pipeline("attn_gate", 32);
     if (caps_.hybrid) {
