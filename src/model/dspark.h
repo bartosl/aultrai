@@ -72,6 +72,20 @@ struct DraftInfo {
 // This function never calls fail()/exit: it is safe to probe a user path.
 bool load_draft(const std::string& path, DraftInfo& out, std::string& err);
 
+// Target shapes a draft must match before auto-attachment. Filled from the
+// load-time Cfg; `arch` is the target architecture (only minicpm5_moe today).
+struct DiscoverTarget {
+    std::string arch;
+    int layers = 0, hidden = 0, heads = 0, kv_heads = 0, head_dim = 0, ffn = 0, vocab = 0;
+};
+
+// Looks next to `model_path` for a compatible draft in this order:
+//   <model_stem>-draft.gguf, *dspark*draft*.gguf, *.draft.gguf
+// Returns the first path that passes load_draft() and matches `target`, or an
+// empty string. Never fails the load. AULTRAI_NO_AUTO_DRAFT is checked by the
+// caller so this stays a pure lookup.
+std::string discover(const std::string& model_path, const DiscoverTarget& target);
+
 // Compact one-screen summary used by `aultrai --draft-info PATH`.
 std::string summary(const DraftInfo& info);
 

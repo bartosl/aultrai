@@ -1159,12 +1159,12 @@ void Engine::alloc_buffers() {
     // machine with plenty of RAM gets a usable context instead of a fixed small
     // one. Explicit --ctx always wins. Cap 128k (server/UI limit), the model's
     // trained length, and one Vulkan allocation per K/V buffer.
+    uint64_t heap = 0;
+    for (uint32_t h = 0; h < vk.memprops.memoryHeapCount; h++)
+        if (vk.memprops.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            heap = std::max(heap, (uint64_t)vk.memprops.memoryHeaps[h].size);
+    if (!heap) heap = total_phys_bytes();
     if (cfg.ctx <= 0) {
-        uint64_t heap = 0;
-        for (uint32_t h = 0; h < vk.memprops.memoryHeapCount; h++)
-            if (vk.memprops.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-                heap = std::max(heap, (uint64_t)vk.memprops.memoryHeaps[h].size);
-        if (!heap) heap = total_phys_bytes();
         const uint64_t kv_per_tok = kv_slots * cfg.n_kv_heads * HD * 2 * 2;
         const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
         const uint64_t fixed =
@@ -1204,25 +1204,64 @@ void Engine::alloc_buffers() {
     // Opt-in only - with --draft absent nothing below is touched (L2/L3).
     dspark::Plan dspark_plan;
     if (dspark_) {
+        bool can_attach = true;
         // Auto context sizes the KV from the target's buffers and cannot see the
         // draft yet; require an explicit context for a draft run (the P4.3 gate
-        // uses --ctx 4096).
-        if (cfg.ctx <= 0)
-            fail("--draft needs an explicit --ctx (auto sizing does not count the draft yet)");
-        if (!vk.coopmat)
-            fail("--draft requires the FP16 cooperative-matrix GEMM path (coopmat)");
-        const uint32_t wf_base = (uint32_t)wf_floats;
-        const uint32_t act_base = act_off_.total;
-        dspark_plan = dspark::plan(dspark_->info(), cfg.ctx, E, HD, wf_base, act_base,
-                                   dspark::kDsparkWOff / 2u);
-        dspark_l_ = dspark_plan.l;
-        wf_floats += dspark_plan.wf_floats;
-        act_off_.total += (uint32_t)dspark_plan.act_floats;
-        logi("[mem] draft: weights F16 %.1f MB + norms %.1f KB | ctx cache %.1f MB | "
-             "draft act %.1f MB | ctx %d",
-             dspark_plan.w_f16 * 2.0 / 1048576.0, dspark_plan.wf_floats * 4.0 / 1024.0,
-             (double)cfg.ctx * E * 4.0 / 1048576.0,
-             (dspark_plan.act_floats - (uint64_t)cfg.ctx * E) * 4.0 / 1048576.0, cfg.ctx);
+        // uses --ctx 4096). Auto-discovered drafts are simply skipped.
+        if (cfg.ctx <= 0) {
+            if (dspark_auto_) {
+                logi("[dspark] auto-attach skipped: auto context does not reserve the draft");
+                dspark_.reset();
+                can_attach = false;
+            } else {
+                fail("--draft needs an explicit --ctx (auto sizing does not count the draft yet)");
+            }
+        }
+        if (can_attach && !vk.coopmat) {
+            if (dspark_auto_) {
+                logi("[dspark] auto-attach skipped: no FP16 cooperative-matrix path");
+                dspark_.reset();
+                can_attach = false;
+            } else {
+                fail("--draft requires the FP16 cooperative-matrix GEMM path (coopmat)");
+            }
+        }
+        if (can_attach) {
+            const uint32_t wf_base = (uint32_t)wf_floats;
+            const uint32_t act_base = act_off_.total;
+            dspark_plan = dspark::plan(dspark_->info(), cfg.ctx, E, HD, wf_base, act_base,
+                                       dspark::kDsparkWOff / 2u);
+            dspark_l_ = dspark_plan.l;
+            wf_floats += dspark_plan.wf_floats;
+            act_off_.total += (uint32_t)dspark_plan.act_floats;
+            // Fit guard for auto-attachment: target buffers + explicit KV +
+            // draft weights must fit the largest device-local heap. The draft
+            // act/norms are already in act_off_/wf_floats above; add the weight
+            // blob. Explicit --draft keeps the old hard-fail behaviour.
+            if (dspark_auto_) {
+                const uint64_t kv_per_tok = (uint64_t)kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+                const uint64_t kvb = (uint64_t)cfg.ctx * kv_per_tok;
+                const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
+                const uint64_t fixed =
+                    (stream_weights_ ? (1ull << 30) : q8_bytes) + s_bytes +
+                    (uint64_t)wf_floats * 4 + (uint64_t)act_off_.total * 4 +
+                    (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 * hist +
+                    (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1) * 4 * hist + (2ull << 30);
+                const uint64_t draft_b = (uint64_t)dspark::kDsparkWOff + dspark_plan.w_f16 * 2;
+                if (heap && fixed + kvb + draft_b > heap) {
+                    logi("[dspark] auto-attach skipped: draft + KV needs %.2f GB, heap %.2f GB",
+                         (double)(fixed + kvb + draft_b) / 1e9, (double)heap / 1e9);
+                    dspark_.reset();
+                }
+            }
+            if (dspark_) {
+                logi("[mem] draft: weights F16 %.1f MB + norms %.1f KB | ctx cache %.1f MB | "
+                     "draft act %.1f MB | ctx %d",
+                     dspark_plan.w_f16 * 2.0 / 1048576.0, dspark_plan.wf_floats * 4.0 / 1024.0,
+                     (double)cfg.ctx * E * 4.0 / 1048576.0,
+                     (dspark_plan.act_floats - (uint64_t)cfg.ctx * E) * 4.0 / 1048576.0, cfg.ctx);
+            }
+        }
     }
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
          (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
