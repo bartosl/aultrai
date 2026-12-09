@@ -435,6 +435,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_moe_q4k_m8w_ = VK_NULL_HANDLE; // m8b + wide row tiles (AULTRAI_MOE_M8W)
     VkPipeline p_moe_q4k_m8wd_ = VK_NULL_HANDLE; // wide-row MoE DOWN (AULTRAI_MOE_DN_M8WD)
     VkPipeline p_moe_q6k_m8wd_ = VK_NULL_HANDLE; // wide-row Q6_K DOWN (AULTRAI_MOE_DN_Q6WD)
+    // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default off).
+    VkPipeline p_moe_q4k_ema_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q6k_m8_ = VK_NULL_HANDLE; // dp4a grouped Q6_K down (T-071 perf)
     // O2f grouped-exact expert GEMM (AULTRAI_MOE_GEMM2): the batched GEMV lane
     // math, run once per expert over the sorted entry list.

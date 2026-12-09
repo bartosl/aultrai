@@ -319,6 +319,13 @@ void Engine::create_pipelines() {
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }
+        // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default off):
+        // one workgroup per (expert, 64-row tile) walks the sorted entries in
+        // 32-entry chunks so the weight tile is decoded once per chunk instead
+        // of once per 8-entry m8 block. Optional, so a stale blob falls back to
+        // the old arm (the graph logs the fallback once).
+        if (coopmat_ && getenv("AULTRAI_MOE_TILE"))
+            p_moe_q4k_ema_ = vk.make_pipeline_optional("moe_gemm_q4k_ema", 32);
         // O2f grouped-exact expert GEMM (AULTRAI_MOE_GEMM2, default OFF):
         // same per-output lane math as the batched gemv_*_moe_b, but one
         // workgroup per (expert, 16-row tile) that walks the sorted entry list,

@@ -299,6 +299,25 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 dispatch2(p_gemm_iq3sc_moe_gwd_, egrid, (rows + 255u) / 256u, m, label);
             };
             bool map_ready = false; // sorted (expert -> entries) map written this layer
+            // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default
+            // OFF). Same guards as the grouped path plus BN=64 and the
+            // moe_sort_b 512-expert limit; AULTRAI_NO_MOE_GROUPED wins. A shape
+            // that does not fit keeps the old arm and logs once.
+            const bool tile_flag = getenv("AULTRAI_MOE_TILE") != nullptr &&
+                                   getenv("AULTRAI_NO_MOE_GROUPED") == nullptr;
+            const bool tile_layer = tile_flag && M >= 32 && L.fmt_ge == 1 && L.fmt_ue == 1 &&
+                                    (nfe % 64u) == 0u && (E % 256u) == 0u &&
+                                    (uint32_t)cfg.n_expert <= 512u &&
+                                    p_moe_q4k_ema_ != VK_NULL_HANDLE;
+            if (tile_flag && !tile_layer && grouped_gu && L.fmt_ge == 1 && L.fmt_ue == 1) {
+                static bool tile_warned = false;
+                if (!tile_warned) {
+                    logi("[moe] AULTRAI_MOE_TILE: Q4_K gate/up shape not tileable "
+                         "(M=%d, cols=%d, nfe=%u, experts=%u); using the old arm",
+                         M, E, nfe, (uint32_t)cfg.n_expert);
+                    tile_warned = true;
+                }
+            }
             if (grouped_gu || wide22_gu) {
                 PC pc{};
                 pc.u[0] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
@@ -316,6 +335,25 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                 4u, "pre moe g22 gate");
                     emit_wide22(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.ue_stride,
                                 4u, "pre moe g22 up");
+                } else if (tile_layer) {
+                    // Expert-major Q4_K gate/up tile: one workgroup per (expert,
+                    // 64-row tile) over the sorted entry list, 32-entry chunks.
+                    auto tile_gu = [&](uint64_t q, uint32_t out, uint32_t stride,
+                                       const char* label) {
+                        PC m{};
+                        m.u[0] = (uint32_t)(q / 16);
+                        m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                        m.u[2] = (uint32_t)E;
+                        m.u[3] = out;
+                        m.u[4] = nfe;
+                        m.u[5] = 4u;
+                        m.u[6] = (uint32_t)cfg.n_expert_used;
+                        m.u[7] = stride;
+                        dispatch2(p_moe_q4k_ema_, (uint32_t)cfg.n_expert,
+                                  (nfe + 63u) / 64u, m, label);
+                    };
+                    tile_gu(L.ge_q, act_off_.MOE_GU, L.ge_stride, "pre moe tile gate");
+                    tile_gu(L.ue_q, act_off_.MOE_UP, L.ue_stride, "pre moe tile up");
                 } else if (allg_layer && ag16 != VK_NULL_HANDLE) {
                     // AULTRAI_MOE_ALLG: same-format Q4_K gate/up through the
                     // grouped-exact kernel (per-entry output, no routing
