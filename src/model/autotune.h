@@ -105,6 +105,13 @@ struct AtCache {
     double winner_ms = 0, base_ms = 0;
 };
 
+// Autotune policy. Default OFF (owner decision 2026-12-09): the sweep times
+// kernels in isolation and its selection has not been proven end-to-end on the
+// real graph. Only "1" and "force" opt in; unset/""/"0"/anything else keeps
+// today's dense tiles.
+bool at_env_opt_in(const char* env);
+bool at_env_force(const char* env);
+
 std::string at_device_hash(const std::string& device, const std::string& driver,
                            const std::string& engine);
 std::string at_cache_path(const std::string& device, const std::string& driver,

@@ -305,6 +305,14 @@ AtResult at_sweep(AtFamily fam, const AtLimits& lim, const std::vector<AtShape>&
     return r;
 }
 
+bool at_env_opt_in(const char* env) {
+    if (!env) return false;
+    if (env[0] == '1' && env[1] == 0) return true;
+    return strcmp(env, "force") == 0;
+}
+
+bool at_env_force(const char* env) { return env && strcmp(env, "force") == 0; }
+
 std::string at_device_hash(const std::string& device, const std::string& driver,
                            const std::string& engine) {
     char buf[32];

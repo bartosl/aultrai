@@ -53,11 +53,8 @@ void Engine::autotune_load() {
     at_dense_bm_ = at_dense_bn_ = 0;
 
     const char* env = getenv("AULTRAI_AUTOTUNE");
-    if (env && env[0] == '0' && env[1] == 0) {
-        logi("[hw] autotune: disabled (AULTRAI_AUTOTUNE=0)");
-        return;
-    }
-    const bool force = env && !strcmp(env, "force");
+    const bool opt_in = at_env_opt_in(env);
+    const bool force = at_env_force(env);
     // An explicit AULTRAI_DENSE_TILE is a deliberate override; autotune only
     // owns the "auto" decision.
     const char* dt = getenv("AULTRAI_DENSE_TILE");
@@ -82,6 +79,22 @@ void Engine::autotune_load() {
     const std::string driver = driver_string(vk.props);
     const std::string commit = std::to_string(AULTRAI_BUILD_NO);
     const std::string path = at_cache_path(device, driver, commit);
+
+    // Default-off gate (owner decision 2026-12-09): default-on measured 16-21 %
+    // slower than today's rule in the real graph, so a sweep selection is not
+    // trusted until it is proven end-to-end. A cached profile still logs once
+    // and is not applied.
+    AtCache cached;
+    const bool has_cache = at_cache_read(path, cached);
+    if (!opt_in) {
+        const bool explicit_off = env && env[0] == '0' && env[1] == 0;
+        logi("[hw] autotune: %s - using today's dense tiles%s%s",
+             explicit_off ? "disabled (AULTRAI_AUTOTUNE=0)"
+                          : "off by default (AULTRAI_AUTOTUNE=1 opts in)",
+             has_cache ? "; cached profile ignored: " : "",
+             has_cache ? at_log_body(cached, true).c_str() : "");
+        return;
+    }
 
     auto pipeline_for = [&](const char* spv) -> VkPipeline {
         if (!strcmp(spv, "gemm_f16_cm_q8w")) return p_gemm_f16_cm_q8w_;
@@ -111,8 +124,7 @@ void Engine::autotune_load() {
     };
 
     if (!force) {
-        AtCache cached;
-        if (at_cache_read(path, cached) && cached.device == device && cached.driver == driver &&
+        if (has_cache && cached.device == device && cached.driver == driver &&
             cached.engine == commit && apply(cached)) {
             logi("[hw] autotune: %s", at_log_body(cached, true).c_str());
             return;
