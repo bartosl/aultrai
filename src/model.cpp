@@ -222,7 +222,10 @@ void Engine::init(const Options& opt) {
     build_prefill_graph(false, -1);
     if (!caps_.inkling) build_prefill_graph(false, 32, &cmd_pre_small_); // short prompts
     }
-    if (dspark_) build_dspark_graph(); // P4.3: ctx projection + 8-row draft block
+    if (dspark_) {
+        build_dspark_graph();  // P4.3: ctx projection + 7-row draft block
+        build_dspark_verify(); // P4.5: 8-row target verify + batched head
+    }
 
     start_ram_guard();
     trim_memory(1);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace aul {
 // Repeat penalty (reference semantics: positive logits are divided, negative ones
@@ -98,12 +99,18 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     presence_penalty_ = presence;
     frequency_penalty_ = frequency;
     reset();
+    // DSpark speculation is opt-in while it is measured (AULTRAI_DSPARK=1). Its
+    // draft context is primed from a full prefill, so when it is active it takes
+    // precedence over the MCP5-PX1 resume path below.
+    const char* dsp_env = dspark_ && !has_mtp_ ? getenv("AULTRAI_DSPARK") : nullptr;
+    const bool use_dspark = dsp_env && *dsp_env && strcmp(dsp_env, "0") != 0;
     // MCP5-PX1: resume on prompt KV the previous request already wrote. Only the
-    // server chat path passes this. Stateful architectures (MTP, DSpark) ignore
-    // it because their state is primed during prefill; the caller also gates
-    // them off, this is a second guard.
+    // server chat path passes this. Stateful architectures (MTP, active DSpark)
+    // ignore it because their state is primed during prefill; the caller also
+    // gates them off, this is a second guard. An attached-but-inactive draft
+    // still lets the target KV resume: only the draft cache is skipped.
     uint32_t start = resume_from;
-    if (caps_.hybrid || caps_.shortconv || caps_.inkling || caps_.qwen4 || has_mtp_ || dspark_ ||
+    if (caps_.hybrid || caps_.shortconv || caps_.inkling || caps_.qwen4 || has_mtp_ || use_dspark ||
         start >= prompt.size())
         start = 0;
     if (start) pos_ = start;
@@ -117,7 +124,20 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     stats = {};
     double t0 = now_ms();
     if (!prompt.empty()) {
-        if (start) {
+        if (use_dspark) {
+            // Chunked prefill so each chunk's capture staging is converted to
+            // H_ctx before the next chunk overwrites it; the draft block then
+            // projects only the rows it has not cached yet.
+            const int P = (int)prompt.size();
+            dspark_hist_ = prompt;
+            dspark_ctx_done_ = 0;
+            for (int r = 0; r < P; r += 256) {
+                const int n = std::min(256, P - r);
+                std::vector<int32_t> chunk(prompt.begin() + r, prompt.begin() + r + n);
+                prefill(chunk, r + n == P);
+                dspark_ctx_features(r, 0, n);
+            }
+        } else if (start) {
             const std::vector<int32_t> suffix(prompt.begin() + start, prompt.end());
             prefill(suffix, true);
         } else {
@@ -189,6 +209,69 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             if (s_rounds >= 6 && s_hits * 2 < s_drafts) spec_on = false;
             t = nxt;
         }
+    } else if (use_dspark && !prompt.empty()) {
+        // DSpark: propose 7 tokens (draft block + lookup), verify all 8 rows in
+        // one target pass, accept the longest prefix, roll the draft context
+        // forward. Fall back to plain decode only below ~1 accepted/round.
+        double ts0 = now_ms();
+        int32_t t = sample(temp, top_k, top_p, rng);
+        dbg_sample += now_ms() - ts0;
+        int produced = 0;
+        bool first = true;
+        int32_t acc[dspark::kBlockRows + 1];
+        bool spec_on = true;
+        int s_rounds = 0, s_drafts = 0, s_hits = 0;
+        double spec_ms = 0;
+        while (produced < n_predict && !tok.is_eog(t)) {
+            if (should_stop && should_stop()) break;
+            if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx) spec_on = false;
+            if (!spec_on) {
+                out.push_back(t);
+                push_recent(t);
+                if (on_token) on_token(t, first);
+                first = false;
+                produced++;
+                if (produced >= n_predict) break;
+                double tp = now_ms();
+                ingest(t, true);
+                gpu_sum += gpu_ms_last_;
+                t = sample(temp, top_k, top_p, rng);
+                dbg_sample += now_ms() - tp;
+                if (tok.is_eog(t)) break;
+                continue;
+            }
+            const int a0 = stats.spec_accepted;
+            int32_t nxt = tok.eos_id;
+            int32_t drafts[dspark::kBlockRows];
+            const double tr0 = now_ms();
+            dspark_propose(t, drafts);
+            const int n = dspark_verify_round(t, drafts, dspark_ndraft_, temp, top_k, top_p,
+                                              rng, acc, &nxt);
+            spec_ms += now_ms() - tr0;
+            gpu_sum += now_ms() - tr0;
+            if (n <= 0) break;
+            for (int k = 0; k < n && produced < n_predict; k++) {
+                if (tok.is_eog(acc[k])) { produced = n_predict; break; }
+                out.push_back(acc[k]);
+                if (on_token) on_token(acc[k], first);
+                first = false;
+                produced++;
+            }
+            s_rounds++;
+            s_drafts += dspark_ndraft_;
+            s_hits += stats.spec_accepted - a0;
+            // Break-even on this GPU is ~1 accepted draft per round (round cost
+            // is ~2x one plain token). The MTP 50% rule is far too aggressive
+            // for a 7-wide block; only stop when a round barely breaks even.
+            if (s_rounds >= 6 && s_hits < s_rounds) spec_on = false;
+            t = nxt;
+        }
+        if (stats.spec_rounds)
+            logi("[dspark] %d rounds | drafts accepted %.1f%% | %.2f emitted/step | %.2f ms/round (spec only)",
+                 stats.spec_rounds,
+                 100.0 * stats.spec_accepted / std::max(1, stats.spec_drafts),
+                 1.0 + (double)stats.spec_accepted / stats.spec_rounds,
+                 spec_ms / stats.spec_rounds);
     } else
     for (int i = 0; i < n_predict; i++) {
         if (should_stop && should_stop()) break;
