@@ -1122,15 +1122,16 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // one K/V tile across the 16 heads of a KV group + 2 rows. Runs when
                 // gqa==16 / hd==128 / M>1 and the pipeline is embedded; other shapes
                 // fall back silently (normal, not an error). AULTRAI_NO_ATTN16
-                // restores the old path; explicitly setting AULTRAI_ATTN16 only
-                // forces the arm and warns once if the prefill shape cannot use it.
+                // or AULTRAI_ATTN_OLD restores the old path; explicitly setting
+                // AULTRAI_ATTN16 only forces the arm and warns once if the
+                // prefill shape cannot use it.
                 const bool want16 = getenv("AULTRAI_ATTN16") != nullptr;
                 const bool no16 = getenv("AULTRAI_NO_ATTN16") != nullptr;
                 // Prefill only: this builder also emits the M=1 decode graph
                 // (mrows=-1); decode must keep its existing attention kernel.
                 const bool shape16 = M > 1 && gqa == 16 && cfg.head_dim == 128 &&
                                      p_attn_pre3_ != VK_NULL_HANDLE;
-                const bool fa16 = !no16 && shape16;
+                const bool fa16 = !no16 && !getenv("AULTRAI_ATTN_OLD") && shape16;
                 if (want16 && !no16 && M > 1 && !shape16) {
                     static bool attn16_warned = false;
                     if (!attn16_warned) {

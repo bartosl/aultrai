@@ -9,6 +9,14 @@
 // (2 x 16 KiB = 32 KiB) with an online softmax; the KV traffic per tile drops
 // by 16x versus the per-head kernel.
 //
+// Reduction layout (PREFILL-ATTN4): the 64 lanes of a row subgroup split into
+// 16 groups of 4 lanes, one group per Q head. Each lane owns 32 of the 128 dims
+// (16 packed f16x2 words), so QK is 32 MACs + a 2-step subgroupShuffleXor tree
+// instead of a 6-step 64-lane subgroupAdd per head. The 16 heads reduce in
+// parallel; softmax state is replicated on the 4 lanes of a group; PV updates
+// the lane's own 32 dims with no reduction. Summation order changes; the
+// quality suite (not byte-identical ids) is the gate.
+//
 // Contract is identical to attn_prefill2: same 12-u32 push block, same KV
 // layout [layer][kv_head][pos][head_dim] (f16), same output layout. Causal mask
 // is p <= pos, plus the optional sliding window and the learned sink (an
@@ -19,6 +27,7 @@
 
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 layout(local_size_x = 128) in;
 layout(std430, binding = 2) readonly buffer WF { float wf[]; };
@@ -99,25 +108,29 @@ void main() {
     const uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd;
     const uint base2 = kvbase >> 1;
     const float scale = inversesqrt(float(hd));
-    const uint dA = lane * 2u;
+    // 4 lanes cooperate on one head; each owns 32 dims (16 packed f16x2 words).
+    const uint head = lane >> 2;
+    const uint g4 = lane & 3u;
+    const uint wbase = g4 * 16u;
+    const uint hglob = kvh * group + head;
 
-    // Per-lane state: 2 dims x 16 heads + q + running m/l. The unrolled loops
-    // keep these in registers (16 heads x 6 floats = 96 VGPRs).
-    float q0[GM], q1[GM], m_[GM], l_[GM], a0[GM], a1[GM];
+    // Per-lane state: 32 dims of q and of the value accumulator + scalar m/l.
+    // The unrolled loops keep these in registers (64 floats + temporaries).
+    float q0[16], q1[16], a0[16], a1[16];
     const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
     #pragma unroll
-    for (uint j = 0u; j < GM; j++) {
-        const uint qb = pc.q_off + rq * qstride + (kvh * group + j) * hd + dA;
-        q0[j] = act[qb];
-        q1[j] = act[qb + 1u];
-        // The learned sink is a virtual key with logit `sink` and zero value:
-        // it starts max/sum exactly like attn_prefill2 / the reference.
-        const float sink = has_sink ? wf[pc.sink_off + kvh * group + j] : 0.0;
-        m_[j] = has_sink ? sink : NEG_INF;
-        l_[j] = has_sink ? 1.0 : 0.0;
-        a0[j] = 0.0;
-        a1[j] = 0.0;
+    for (uint t = 0u; t < 16u; t++) {
+        const uint qb = pc.q_off + rq * qstride + hglob * hd + g4 * 32u + 2u * t;
+        q0[t] = act[qb];
+        q1[t] = act[qb + 1u];
+        a0[t] = 0.0;
+        a1[t] = 0.0;
     }
+    // The learned sink is a virtual key with logit `sink` and zero value: it
+    // starts max/sum exactly like attn_prefill2 / the reference.
+    const float sink = has_sink ? wf[pc.sink_off + hglob] : 0.0;
+    float m_ = has_sink ? sink : NEG_INF;
+    float l_ = has_sink ? 1.0 : 0.0;
 
     // Stream every key any row in this workgroup can see: from the smallest
     // p0 (smallest row) to the largest n_kv (largest row). Per-row window and
@@ -140,19 +153,28 @@ void main() {
             for (uint kk = 0u; kk < nkeys; kk++) {
                 const uint p = start + kk;
                 if (p < p0_r || p > pos_r) continue; // causal + window
-                const vec2 kv = unpackHalf2x16(kt[slot][kk * 64u + lane]);
-                const vec2 vv = unpackHalf2x16(vt[slot][kk * 64u + lane]);
+                float s = 0.0;
                 #pragma unroll
-                for (uint j = 0u; j < GM; j++) {
-                    float s = q0[j] * kv.x + q1[j] * kv.y;
-                    s = subgroupAdd(s) * scale;
-                    const float mn = max(m_[j], s);
-                    const float r = exp(m_[j] - mn);
-                    const float w = exp(s - mn);
-                    m_[j] = mn;
-                    l_[j] = l_[j] * r + w;
-                    a0[j] = fma(w, vv.x, a0[j] * r);
-                    a1[j] = fma(w, vv.y, a1[j] * r);
+                for (uint t = 0u; t < 16u; t++) {
+                    const vec2 kv = unpackHalf2x16(kt[slot][kk * 64u + wbase + t]);
+                    s = fma(q0[t], kv.x, s);
+                    s = fma(q1[t], kv.y, s);
+                }
+                // 4-lane tree (offsets 1,2 stay inside the group); all 4 lanes
+                // end with the same full dot, so m/l stay replicated.
+                s += subgroupShuffleXor(s, 1u);
+                s += subgroupShuffleXor(s, 2u);
+                s *= scale;
+                const float mn = max(m_, s);
+                const float r = exp(m_ - mn);
+                const float w = exp(s - mn);
+                m_ = mn;
+                l_ = l_ * r + w;
+                #pragma unroll
+                for (uint t = 0u; t < 16u; t++) {
+                    const vec2 vv = unpackHalf2x16(vt[slot][kk * 64u + wbase + t]);
+                    a0[t] = fma(w, vv.x, a0[t] * r);
+                    a1[t] = fma(w, vv.y, a1[t] * r);
                 }
             }
         }
@@ -161,12 +183,12 @@ void main() {
     }
 
     if (row_active) {
+        const float inv = 1.0 / l_;
+        const uint ob = pc.out_off + row * ostride + hglob * hd + g4 * 32u;
         #pragma unroll
-        for (uint j = 0u; j < GM; j++) {
-            const float inv = 1.0 / l_[j];
-            const uint ob = pc.out_off + row * ostride + (kvh * group + j) * hd + dA;
-            act[ob] = a0[j] * inv;
-            act[ob + 1u] = a1[j] * inv;
+        for (uint t = 0u; t < 16u; t++) {
+            act[ob + 2u * t] = a0[t] * inv;
+            act[ob + 2u * t + 1u] = a1[t] * inv;
         }
     }
 }
