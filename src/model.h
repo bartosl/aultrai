@@ -100,6 +100,12 @@ public:
     // True when the loaded file has a nextn/MTP block and it survived the layer
     // load: i.e. speculation is actually active (requested + available).
     bool mtp_active() const { return mtp_on_; }
+    // True when the file has an MTP/nextn block, even if speculation is off.
+    // Its KV/h state is primed during prefill, so prefix reuse is gated off.
+    bool has_mtp_block() const { return has_mtp_; }
+    // True when a DSpark draft block is attached (--draft). Prefix KV reuse is
+    // gated off because the draft's captured state is primed during prefill.
+    bool draft_active() const { return dspark_ != nullptr; }
     // Architecture name from the GGUF metadata (e.g. "minicpm5_moe").
     const std::string& arch() const { return arch_; }
     // Draft logits of the most recent mtp_draft() step (diagnostics: rank of the real token)
@@ -150,7 +156,7 @@ public:
                                   const std::function<void(int32_t, bool)>& on_token,
                                   const std::function<bool()>& should_stop = nullptr,
                                   float presence = 0.0f, float frequency = 0.0f,
-                                  float repetition = -1.0f);
+                                  float repetition = -1.0f, uint32_t resume_from = 0);
 
     // raw logits (n_vocab) for probes
     const float* logits() const;

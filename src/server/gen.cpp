@@ -1,6 +1,7 @@
 // Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
 #include "server/gen.h"
 #include "server/json.h"
+#include "server/prefix_reuse.h"
 #include "server/tools.h"
 #include "model.h"
 #include <algorithm>
@@ -352,8 +353,36 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         if (!g.aborted && peer_alive && !peer_alive()) g.aborted = true;
         return g.aborted;
     };
+    // MCP5-PX1 prefix KV reuse. Off by default; only the server chat path may
+    // use it, and only for architectures whose only cross-chunk prefill state is
+    // KV. MTP/DSpark are primed during prefill, so a reused trunk prefix would
+    // leave their state stale: gate them off (plus recurrent-state archs).
+    const bool prefix_opt_in = getenv("AULTRAI_PREFIX_REUSE") != nullptr;
+    const bool prefix_batched = getenv("AULTRAI_NO_BATCHED_PREFILL") == nullptr &&
+                                getenv("AULTRAI_MOE_NO_BATCH") == nullptr;
+    const int pchunk = e.prefill_chunk();
+    const bool prefix_eligible =
+        prefix_opt_in && prefix_batched && !e.caps_.hybrid && !e.caps_.shortconv &&
+        !e.caps_.inkling && !e.caps_.qwen4 && !e.has_mtp_block() && !e.draft_active() &&
+        e.moe_batch_ok();
+    uint32_t resume_from = 0;
+    std::string prefix_key;
+    if (prefix_eligible) {
+        prefix_key = e.arch() + "|" + app.model_path + "|" + std::to_string(app.opt.ctx) + "|" +
+                     std::to_string(pchunk);
+        const PrefixMatch pm = prefix_cache().prepare(ids, pchunk, prefix_key);
+        resume_from = (uint32_t)pm.resume;
+        if (pm.resume > 0)
+            logi("[prefix] reuse %zu/%zu (matched %zu, chunk %d)", pm.resume, ids.size(),
+                 pm.matched, pchunk);
+        else if (pm.matched >= (size_t)pchunk)
+            logi("[prefix] no reuse: matched %zu floored below chunk %d", pm.matched, pchunk);
+    }
     e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop, presence, frequency,
-               repetition);
+               repetition, resume_from);
+    // The full prompt is now written: positions < resume_from came from the slot,
+    // the suffix from this run. Remember it for the next turn.
+    if (prefix_eligible) prefix_cache().remember(ids, ids.size(), pchunk, prefix_key);
     flush_reason(true);
     flush(true);
     g.hit_limit = !g.aborted && g.n_out >= max_tokens;
