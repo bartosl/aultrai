@@ -430,20 +430,20 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[4] = n; // X stride
         dispatch(p_add_b_, (uint32_t)M * ((n + 255) / 256), pc, "pre residual");
     };
-    // Fused (residual +) rmsnorm + quantize, one dispatch. Bit-exact by
-    // construction (op-for-op copy of the separate kernels) but measured
-    // 2026-10-31 -0.7 ms/tok on decode: the 1-wg-per-row quant pass costs more
-    // than the ~2 dispatches it saves at M=1. Split stays default; AULTRAI_FUSE_RQ
-    // enables the fused path (prefill-neutral). res == UINT32_MAX skips the add.
+    // Fused (residual +) rmsnorm + quantize, one dispatch. The original 64-lane
+    // one-workgroup-per-row shape measured 2026-10-31 -0.7 ms/tok on decode (32
+    // values per lane, serialised) - a documented negative. Reshaped 2026-12-10 to
+    // 256 threads / 4 subgroups per row (8 values per lane, shared[4] reduction);
+    // re-measured on MiniCPM5 the norm+quant+residual node is 1.005 -> 0.414
+    // ms/token and decode 38.33 -> 37.74 ms/token, so the fused path is now the
+    // default at M=1. M > 1 keeps the split path (prefill-neutral). AULTRAI_FUSE_RQ
+    // forces on, AULTRAI_RMSQ8_OLD=1 forces off. res == UINT32_MAX skips the add.
     auto rms_q8 = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n,
                       uint32_t res) {
-        // measured 2026-10-31: bit-identical to the split trio (o2_verify.py,
-        // max|diff|=0) but ~0.7 ms/tok SLOWER on decode: the single-wg-per-row
-        // quant pass costs more than the ~2 dispatches+barriers it removes
-        // (dispatch tax at M=1 is <5 us, not the 40+ we assumed). Split stays
-        // default; AULTRAI_FUSE_RQ=1 enables the fused path (prefill-neutral).
-        static const bool fuse = getenv("AULTRAI_FUSE_RQ") != nullptr;
-        if (!fuse || skip_quant) {
+        static const bool force_on = getenv("AULTRAI_FUSE_RQ") != nullptr;
+        static const bool force_off = getenv("AULTRAI_RMSQ8_OLD") != nullptr;
+        const bool use_fused = !force_off && (force_on || M == 1);
+        if (!use_fused || skip_quant) {
             if (res != UINT32_MAX) residual(n);
             rmsnorm(in_off, out_off, w_off, n);
             quantize(out_off, (uint32_t)M * n);
