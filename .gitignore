@@ -72,3 +72,6 @@ identity/
 tests/inkling/*_out/
 # machine-specific local launcher (Q4_K/cache env)
 serve_agent.bat
+
+# stray stderr captures
+*.err
