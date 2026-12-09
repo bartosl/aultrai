@@ -1,0 +1,185 @@
+#version 450
+// Fused Q8_0 -> FP16 prefill GEMM (O2b).
+//
+// Same tiling, staging and accumulation order as gemm_f16_cm.comp (BM=64,
+// BN=64, BK=32, 4 subgroups), but the B tile is read straight from the stored
+// Q8_0 weights and expanded to FP16 in shared memory. That removes the separate
+// q8w_to_f16_rows pass: the conversion used to read + write + re-read every
+// weight (1 + 2 + 2 bytes/param); here the GEMM reads 1 byte/param once.
+//
+// The expansion is the exact same arithmetic as q8w_to_f16_rows.comp:
+//   d = float(ws[row*nblk + k/32])   (f16 -> f32)
+//   v = float16_t(d * float(sign_extend8(q)))
+// so the FP16 tile - and therefore the coopmat accumulation - is bit-identical
+// to convert-then-GEMM. BK=32 means each staged B row is one whole Q8 block,
+// so one scale and 32 contiguous bytes feed a row of the tile.
+//
+// pc._b == 1 switches to expand-only mode (tests/vk): the same expansion is
+// written to the FP16 scratch (binding 31) at dst_off + row*cols + k instead of
+// going through the cooperative matrix. Production always passes _b == 0.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+// The weight blob is split over up to 16 x 2 GiB buffers; keep the same chunk
+// window as q8w_to_f16_rows so the fused expansion sees identical bytes.
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) writeonly buffer DST { float16_t dst[]; };
+
+layout(push_constant) uniform PC {
+    uint a_off;   // f16 units (activations)
+    uint wq_off;  // uvec4 units (Q8_0 weight bytes)
+    uint out_off; // float units (out) / f16 units (expand-only dst, pc._b == 1)
+    uint cols;    // K
+    uint rows;    // N
+    uint ostride; // float units between token rows
+    uint ws_off;  // f16 units (Q8_0 block scales)
+    uint _b;      // 1 = expand-only mode (tests); 0 = GEMM
+} pc;
+
+#define BM 64u
+#define BN 64u
+#define BK 32u
+#define KP 40u
+
+shared float16_t sA[BM * KP];
+shared float16_t sB[BN * KP];
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+uint word_of(uvec4 q, uint j) {
+    return (j == 0u) ? q.x : ((j == 1u) ? q.y : ((j == 2u) ? q.z : q.w));
+}
+
+// One Q8 value: sign-extend the byte and round d*q to FP16. Identical to the
+// q8w_to_f16_rows expression (f16 scale widened to f32, product narrowed once).
+float16_t q8_elem(float d, uint word, uint bytei) {
+    int q = int((word >> ((bytei & 3u) * 8u)) & 0xFFu);
+    q = (q << 24) >> 24;
+    return float16_t(d * float(q));
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg = gl_SubgroupID;            // 0..3 -> 16-token slice
+    const uint token0 = gl_WorkGroupID.x * BM;
+    const uint row0 = gl_WorkGroupID.y * BN;
+    const uint ntok = min(dyn[4], 512u);
+    const uint nblk = pc.cols / 32u;
+
+    // B staging: 64 rows x two 16-byte halves = 128 active lanes. Both halves of
+    // a row are in the same 32-value Q8 block (BK == block size), so one scale
+    // fetch per lane and 2 uvec4 loads cover the whole B tile row.
+    const uint br = tid >> 1u;
+    const uint bu = tid & 1u;
+    const bool b_on = tid < 128u;
+
+    if (pc._b != 0u) {
+        // Expand-only: write the exact FP16 tile bytes to dst[row*cols + k].
+        if (!b_on) return;
+        uint row = row0 + br;
+        if (row >= pc.rows) return;
+        for (uint kb = 0u; kb < pc.cols; kb += BK) {
+            uint qi = pc.wq_off + row * (pc.cols / 16u) + kb / 16u + bu;
+            uvec4 q = wq_load(qi);
+            float d = float(ws[pc.ws_off + row * nblk + kb / 32u]);
+            uint base = pc.out_off + row * pc.cols + kb + bu * 16u;
+            for (uint j = 0u; j < 4u; j++) {
+                uint v = word_of(q, j);
+                for (uint k = 0u; k < 4u; k++)
+                    dst[base + j * 4u + k] = q8_elem(d, v, k);
+            }
+        }
+        return;
+    }
+
+    if (token0 >= ntok) return;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bm;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> cm[4];
+    for (uint j = 0u; j < 4u; j++)
+        cm[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint kb = 0u; kb < pc.cols; kb += BK) {
+        for (uint i = tid; i < BM * BK; i += 256u) {
+            uint r = i / BK;
+            uint k = i - r * BK;
+            uint t = token0 + r;
+            sA[r * KP + k] = (t < ntok) ? af[pc.a_off + t * pc.cols + kb + k] : float16_t(0.0);
+        }
+        if (b_on) {
+            uint row = row0 + br;
+            if (row < pc.rows) {
+                uint qi = pc.wq_off + row * (pc.cols / 16u) + kb / 16u + bu;
+                uvec4 q = wq_load(qi);
+                float d = float(ws[pc.ws_off + row * nblk + kb / 32u]);
+                uint o = br * KP + bu * 16u;
+                for (uint j = 0u; j < 4u; j++) {
+                    uint v = word_of(q, j);
+                    for (uint k = 0u; k < 4u; k++)
+                        sB[o + j * 4u + k] = q8_elem(d, v, k);
+                }
+            } else {
+                uint o = br * KP + bu * 16u;
+                for (uint k = 0u; k < 16u; k++) sB[o + k] = float16_t(0.0);
+            }
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < BK; kk += 16u) {
+            coopMatLoad(am, sA, sg * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutRowMajor);
+            for (uint j = 0u; j < 4u; j++) {
+                coopMatLoad(bm, sB, j * 16u * KP + kk, KP, gl_CooperativeMatrixLayoutColumnMajor);
+                cm[j] = coopMatMulAdd(am, bm, cm[j]);
+            }
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < 4u; j++) {
+        coopMatStore(cm[j], act,
+                     pc.out_off + (token0 + sg * 16u) * pc.ostride + row0 + j * 16u,
+                     pc.ostride, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}
