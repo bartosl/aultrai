@@ -99,11 +99,21 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     presence_penalty_ = presence;
     frequency_penalty_ = frequency;
     reset();
-    // DSpark speculation is opt-in while it is measured (AULTRAI_DSPARK=1). Its
-    // draft context is primed from a full prefill, so when it is active it takes
+    // DSpark modes (a loaded --draft is still required for the weights):
+    //   1    force the full 7-draft block on;
+    //   auto / unset  adaptive controller (default when --draft is attached);
+    //   0    off, plain decode.
+    // Its draft context is primed from a full prefill, so when active it takes
     // precedence over the MCP5-PX1 resume path below.
     const char* dsp_env = dspark_ && !has_mtp_ ? getenv("AULTRAI_DSPARK") : nullptr;
-    const bool use_dspark = dsp_env && *dsp_env && strcmp(dsp_env, "0") != 0;
+    bool force_on = false, auto_mode = false;
+    if (dspark_ && !has_mtp_) {
+        if (dsp_env && !strcmp(dsp_env, "1"))
+            force_on = true;
+        else if (!dsp_env || !*dsp_env || !strcmp(dsp_env, "auto"))
+            auto_mode = true;
+    }
+    const bool use_dspark = force_on || auto_mode;
     // MCP5-PX1: resume on prompt KV the previous request already wrote. Only the
     // server chat path passes this. Stateful architectures (MTP, active DSpark)
     // ignore it because their state is primed during prefill; the caller also
@@ -210,22 +220,40 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             t = nxt;
         }
     } else if (use_dspark && !prompt.empty()) {
-        // DSpark: propose 7 tokens (draft block + lookup), verify all 8 rows in
-        // one target pass, accept the longest prefix, roll the draft context
-        // forward. Fall back to plain decode only below ~1 accepted/round.
+        // DSpark proposal + target verify. Auto starts with a short k=2 probe;
+        // after N=2 consecutive full short acceptances it enables the long k=7
+        // block, and one long round with <2 accepted drops straight back to
+        // short. Force-on (=1) stays long. The signal is the previous round's
+        // own accepted count, so no extra device sync is added per step.
         double ts0 = now_ms();
         int32_t t = sample(temp, top_k, top_p, rng);
         dbg_sample += now_ms() - ts0;
         int produced = 0;
         bool first = true;
         int32_t acc[dspark::kBlockRows + 1];
-        bool spec_on = true;
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
+        int short_rounds = 0, long_rounds = 0, low = 0;
+        // Tail-margin gate: the draft's top1-top2 margin over positions 3..7 is
+        // already host-resident from the markov pass. High margin -> the long
+        // verify is worth it; low -> the break-even short probe. No extra sync.
+        float conf_enter = 2.2f;
+        if (const char* ce = getenv("AULTRAI_DSPARK_CONF")) {
+            conf_enter = (float)atof(ce);
+            if (conf_enter < 0.0f) conf_enter = 0.0f;
+        }
+        const float conf_stay = conf_enter > 0.4f ? conf_enter - 0.4f : 0.0f;
+        // Below conf_exit the draft's tail is so uncertain that even the short
+        // verify loses; switch to plain decode for the rest of the request.
+        const float conf_exit = conf_enter > 0.6f ? conf_enter - 0.6f : 0.0f;
+        bool long_mode = force_on;
+        bool plain_mode = false; // auto: sticky low-confidence fallback
         double spec_ms = 0;
         while (produced < n_predict && !tok.is_eog(t)) {
             if (should_stop && should_stop()) break;
-            if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx) spec_on = false;
-            if (!spec_on) {
+            // Never dispatch past the resolved context, and stay on plain decode
+            // when auto has decided this request is not draft-friendly.
+            if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx ||
+                (auto_mode && plain_mode)) {
                 out.push_back(t);
                 push_recent(t);
                 if (on_token) on_token(t, first);
@@ -245,30 +273,61 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             int32_t drafts[dspark::kBlockRows];
             const double tr0 = now_ms();
             dspark_propose(t, drafts);
-            const int n = dspark_verify_round(t, drafts, dspark_ndraft_, temp, top_k, top_p,
-                                              rng, acc, &nxt);
+            // Per-step gate (current draft, host-resident; no extra sync):
+            // enter long above conf_enter, stay until the margin falls below
+            // conf_stay for two consecutive steps.
+            bool want_long = force_on;
+            if (auto_mode) {
+                if (long_mode) {
+                    if (dspark_conf_ < conf_stay) {
+                        // One low step drops to short; two consecutive below
+                        // conf_exit mean this request is not worth drafting.
+                        long_mode = false;
+                        if (dspark_conf_ < conf_exit && ++low >= 4) plain_mode = true;
+                    } else {
+                        low = 0;
+                    }
+                } else if (dspark_conf_ >= conf_enter) {
+                    long_mode = true;
+                    low = 0;
+                } else if (dspark_conf_ < conf_exit) {
+                    if (++low >= 4) plain_mode = true;
+                } else {
+                    low = 0;
+                }
+                want_long = long_mode;
+            }
+            const bool short_block = !want_long;
+            const int k = want_long ? dspark_ndraft_ : dspark_short_k_;
+            const int n = dspark_verify_round(t, drafts, k, temp, top_k, top_p, rng, acc, &nxt,
+                                              short_block);
             spec_ms += now_ms() - tr0;
             gpu_sum += now_ms() - tr0;
             if (n <= 0) break;
-            for (int k = 0; k < n && produced < n_predict; k++) {
-                if (tok.is_eog(acc[k])) { produced = n_predict; break; }
-                out.push_back(acc[k]);
-                if (on_token) on_token(acc[k], first);
+            for (int j = 0; j < n && produced < n_predict; j++) {
+                if (tok.is_eog(acc[j])) { produced = n_predict; break; }
+                out.push_back(acc[j]);
+                if (on_token) on_token(acc[j], first);
                 first = false;
                 produced++;
             }
+            const int accepted = stats.spec_accepted - a0;
             s_rounds++;
-            s_drafts += dspark_ndraft_;
-            s_hits += stats.spec_accepted - a0;
-            // Break-even on this GPU is ~1 accepted draft per round (round cost
-            // is ~2x one plain token). The MTP 50% rule is far too aggressive
-            // for a 7-wide block; only stop when a round barely breaks even.
-            if (s_rounds >= 6 && s_hits < s_rounds) spec_on = false;
+            s_drafts += k;
+            s_hits += accepted;
+            if (short_block) short_rounds++; else long_rounds++;
+            // One bad long step disables the long block immediately; the next
+            // high-margin step may re-enable it.
+            if (auto_mode && want_long && accepted < 2) {
+                long_mode = false;
+                low = 0;
+            }
             t = nxt;
         }
         if (stats.spec_rounds)
-            logi("[dspark] %d rounds | drafts accepted %.1f%% | %.2f emitted/step | %.2f ms/round (spec only)",
-                 stats.spec_rounds,
+            logi("[dspark] %s | %d rounds (%d short, %d long) | drafts accepted %.1f%% | "
+                 "%.2f emitted/step | %.2f ms/round (spec only)",
+                 force_on ? "force" : "auto", stats.spec_rounds, short_rounds, long_rounds,
                  100.0 * stats.spec_accepted / std::max(1, stats.spec_drafts),
                  1.0 + (double)stats.spec_accepted / stats.spec_rounds,
                  spec_ms / stats.spec_rounds);
