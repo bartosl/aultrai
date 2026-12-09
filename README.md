@@ -32,12 +32,13 @@ answers directly unless thinking is enabled in settings.
 
 ## Download
 
-Windows x64, one executable plus the Vulkan loader - nothing else to install:
+Windows x64, one executable. The Vulkan loader is normally already installed by
+your graphics driver - you only need the DLL if it is missing.
 
 | File | What it is |
 |---|---|
 | [`aultrai.exe`](https://github.com/bartosl/aultrai/raw/release/aultrai.exe) | the engine, shaders and web UI embedded |
-| [`vulkan-1.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1.dll) | Khronos Vulkan loader, for systems where the graphics driver does not install one |
+| [`vulkan-1.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1.dll) | optional: unmodified Khronos loader (Apache-2.0), for systems where the driver does not install one. Official source: [LunarG Vulkan runtime](https://vulkan.lunarg.com/sdk/home) / [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) |
 | `SHA256SUMS.txt` | checksum |
 | `VERSION.txt` | version, build number and build time |
 
