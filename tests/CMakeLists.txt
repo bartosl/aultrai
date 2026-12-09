@@ -125,6 +125,11 @@ if(AULTRAI_ENABLE_VULKAN)
         list(APPEND AULTRAI_VK_CASES
             "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_attn16.cpp")
     endif()
+    # PREFILL-INT8-1 Step 2: same guard for the BM128 fused-Q8 case.
+    if(NOT "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_prefill_q8w_bm128.cpp" IN_LIST AULTRAI_VK_CASES)
+        list(APPEND AULTRAI_VK_CASES
+            "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_prefill_q8w_bm128.cpp")
+    endif()
     aul_add_test_target(aultrai_vk_tests
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_main.cpp"
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_harness.cpp"
