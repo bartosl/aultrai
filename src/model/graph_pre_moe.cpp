@@ -489,7 +489,9 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // q4k down joins the coopmat grouped path (2026-10-31): the dp4a
             // grouped gemv cost 1148 ms/chunk vs 228 ms for the same shape in
             // q6k cmz - moe_gemm_q4k_cmz gained flags bit3 (rw) for exactly this.
-            const bool cm_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") && grouped_gu &&
+            // Q6_K down also does not need matching GU formats; cm streams the
+            // expert once. (Q4_K down is handled by m8wd_dn above.)
+            const bool cm_dn = coopmat_ && !getenv("AULTRAI_NO_MOE_CM") &&
                                (E % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_DN") == nullptr &&
                                (L.fmt_de == 4 || (L.fmt_de == 1 && p_moe_q4k_cmz_ != VK_NULL_HANDLE));
             const bool m8_dn = p_moe_q6k_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 4 &&
@@ -501,7 +503,10 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                // cm streams the expert once while m8 re-reads it
                                // per 16-entry block and production routing is
                                // skewed. Model wins over micro here.
-            const bool m8wd_dn = p_moe_q4k_m8wd_ != VK_NULL_HANDLE && grouped_gu &&
+            // Q4_K down does not need the gate/up formats to match: the sort
+            // map is built by whichever grouped GU arm ran (or mg_sort below).
+            // This keeps the 5 mixed Q4_K-down layers off the slow mg16 arm.
+            const bool m8wd_dn = p_moe_q4k_m8wd_ != VK_NULL_HANDLE &&
                                  L.fmt_de == 1 && (nfe % 16u) == 0u &&
                                  getenv("AULTRAI_MOE_NO_DN_M8WD") == nullptr;
             const bool q8_dn = p_moe_q8_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 0 &&
@@ -549,6 +554,10 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             } else if (m8wd_dn) {
                 // wide-row dp4a down: 256 rows/wg, 1 lane per row, per-entry
                 // partials with the routing weight folded in (flags bit3)
+                if (!map_ready) {
+                    mg_sort();
+                    map_ready = true;
+                }
                 PC m{};
                 m.u[0] = (uint32_t)(L.de_q / 16);
                 m.u[1] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
@@ -598,6 +607,10 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // grouped coopmat down: the expert matrix is read once for all
                 // routed entries (reference mul_mat_id shape), partials per entry
                 // are summed with the routing weights already applied
+                if (!map_ready) {
+                    mg_sort();
+                    map_ready = true;
+                }
                 if (L.fmt_de == 1) {
                     // Q4_K down on the gate/up kernel + bit1 (activation row per
                     // entry, MOE_GU is entry-major) + bit3 (fold rw into scatter).
