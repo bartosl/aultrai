@@ -276,13 +276,15 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // turns chat replies into "," garbage. int8 path is bit-identical (0.000).
         if (fmt == 0 && !force_i8 && cm_ok(n_rows, cols)) { // Q8_0 -> FP16 weights + coopmat
             cm_activations(cols);
-            // O2b (AULTRAI_PREFILL_FUSE, default off): expand the Q8_0 weight
-            // tile to f16 inside the coopmat GEMM instead of the separate
-            // q8w_to_f16_rows pass. Same f16 arithmetic -> identical ids; the
-            // weight bytes are read once instead of read+write+read. Only the
-            // normal prefill chunk (mrows -2/0); decode, MTP prime and the
-            // verify batch keep the two-step path.
-            static const bool fuse_q8w = getenv("AULTRAI_PREFILL_FUSE") != nullptr;
+            // O2b (AULTRAI_PREFILL_FUSE, default ON; set =0 to disable): expand
+            // the Q8_0 weight tile to f16 inside the coopmat GEMM instead of the
+            // separate q8w_to_f16_rows pass. Same f16 arithmetic -> identical
+            // ids (all-model matrix PASS); the weight bytes are read once
+            // instead of read+write+read. Only the normal prefill chunk
+            // (mrows -2/0); decode, MTP prime and the verify batch keep the
+            // two-step path.
+            static const char* fuse_env = getenv("AULTRAI_PREFILL_FUSE");
+            static const bool fuse_q8w = !(fuse_env && fuse_env[0] == '0');
             if (fuse_q8w && (mrows == -2 || mrows == 0) && p_gemm_f16_cm_q8w_ != VK_NULL_HANDLE) {
                 PC g{};
                 g.u[0] = 0;                        // f16 activations at offset 0
