@@ -84,7 +84,7 @@ static const ArchDesc kArchs[] = {
     // RMSNorm. Its per-arch attention scale (1/128) and the embedding/residual/
     // logit multipliers are read from the GGUF in load_config().
     {"granite", false, false, false, false, false, false, false, false, false,
-     false, false, false, false, false, false, false, false, true},
+     false, false, false, false, false, false, false, false, false, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
