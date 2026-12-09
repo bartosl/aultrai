@@ -132,6 +132,14 @@ if(AULTRAI_ENABLE_VULKAN)
         list(APPEND AULTRAI_VK_CASES
             "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_prefill_q8w_bm128.cpp")
     endif()
+    # MoE all-groups and tile cases: same guard on Linux and Windows so a stale
+    # configure cannot silently drop them.
+    foreach(_case vk_cases_moe_allg vk_cases_moe_tile)
+        if(NOT "${CMAKE_SOURCE_DIR}/tests/vk/${_case}.cpp" IN_LIST AULTRAI_VK_CASES)
+            list(APPEND AULTRAI_VK_CASES
+                "${CMAKE_SOURCE_DIR}/tests/vk/${_case}.cpp")
+        endif()
+    endforeach()
     aul_add_test_target(aultrai_vk_tests
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_main.cpp"
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_harness.cpp"
@@ -166,6 +174,7 @@ if(AULTRAI_ENABLE_VULKAN)
         COMMAND "${CMAKE_COMMAND}"
             -DAULTRAI_SPV_HEADER=${AULTRAI_SPV_HEADER}
             -DAULTRAI_WEBUI_HEADER=${AULTRAI_WEBUI_HEADER}
+            -DAULTRAI_BUILD_ID_HEADER=${CMAKE_BINARY_DIR}/build_id.h
             -P "${CMAKE_SOURCE_DIR}/cmake/CheckArtifacts.cmake")
     set_tests_properties(build_artifacts PROPERTIES LABELS portable)
 endif()
