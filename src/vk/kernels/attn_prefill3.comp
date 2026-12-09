@@ -1,0 +1,172 @@
+#version 450
+// attn_prefill3 - GQA-16 tiled causal prefill attention.
+//
+// MiniCPM5 is GQA 16 (32 Q heads / 2 KV heads). attn_prefill2 only takes
+// group <= 8, so the old attn_prefill re-reads the same K/V tile once per Q
+// head. Here one 128-thread workgroup owns Br=2 query rows and ONE kv head:
+// both 64-lane subgroups (one row each) share one Bc=32 key tile across all 16
+// Q heads of the group. K/V are streamed through double-buffered LDS
+// (2 x 16 KiB = 32 KiB) with an online softmax; the KV traffic per tile drops
+// by 16x versus the per-head kernel.
+//
+// Contract is identical to attn_prefill2: same 12-u32 push block, same KV
+// layout [layer][kv_head][pos][head_dim] (f16), same output layout. Causal mask
+// is p <= pos, plus the optional sliding window and the learned sink (an
+// extra zero-valued key, exactly the reference behaviour). RoPE is already
+// applied to Q/K by the graph. head_dim must be 128 (host guarantees it).
+// K and V tiles are stored in LDS as packed f16x2 pairs (one 32-bit word per
+// lane per key), so each lane reads exactly the two dims it owns.
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 128) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+// f16 KV cache reinterpreted as packed f16x2 words: element 2*i and 2*i+1 live
+// in kc2[i]. head_dim=128 keeps every cache row 4-byte aligned.
+layout(std430, binding = 7) readonly buffer KC { uint kc2[]; };
+layout(std430, binding = 8) readonly buffer VC { uint vc2[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint out_off;
+    uint layer;        // kv_slot, same meaning as in attn_prefill.comp
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;     // 128
+    uint ctx;
+    uint qstride;      // 0 = fused QKV rows
+    uint sink_off;     // wf offset of per-head sinks (0xFFFFFFFF = none)
+    uint window;       // 0 = full causal
+    uint rel_bias_off; // unused here (host selects only the no-bias path)
+    uint rel_extent;
+} pc;
+
+#define BR 2u
+#define BC 32u
+#define GM 16u
+#define NEG_INF (-3.0e38)
+
+shared uint kt[2][BC * 64u]; // [buffer][key*64 + dim pair] packed f16x2
+shared uint vt[2][BC * 64u];
+
+// Cooperative tile load: 128 threads copy BC*64 packed words (BC*128 halves)
+// of K and V. Keys past nkv_max are zero-filled; the compute loop masks them
+// per row anyway.
+void load_tile(uint slot, uint start, uint nkv_max, uint base2, uint tid) {
+    for (uint i = tid; i < BC * 64u; i += 128u) {
+        const uint kk = i >> 6;
+        const uint dd = i & 63u;
+        const uint p = start + kk;
+        uint ku = 0u, vu = 0u;
+        if (p < nkv_max) {
+            const uint o2 = base2 + p * 64u + dd;
+            ku = kc2[o2];
+            vu = vc2[o2];
+        }
+        kt[slot][i] = ku;
+        vt[slot][i] = vu;
+    }
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sub = tid >> 6;      // query row inside the tile (0..BR-1)
+    const uint lane = tid & 63u;
+    const uint gid = gl_WorkGroupID.x;
+    const uint kvh = gid % pc.n_kv_heads;
+    const uint row_tile = gid / pc.n_kv_heads;
+    const uint rows = dyn[4];
+    const uint group = pc.n_heads / pc.n_kv_heads;
+    // This arm is GQA-16 only; the host falls back for anything else.
+    if (rows == 0u || group != GM || pc.head_dim != 128u) return;
+
+    const uint hd = pc.head_dim;
+    const uint row_max = min(row_tile * BR + BR - 1u, rows - 1u);
+    const uint row = row_tile * BR + sub;
+    const bool row_active = row < rows;
+    const uint rq = row_active ? row : row_max; // keep inactive lanes in range
+    const uint pos_r = dyn[0] + rq;
+    const uint n_kv_r = pos_r + 1u;
+    const uint p0_r = (pc.window != 0u && n_kv_r > pc.window) ? n_kv_r - pc.window : 0u;
+
+    const uint qstride = pc.qstride != 0u
+                             ? pc.qstride
+                             : (pc.n_heads + 2u * pc.n_kv_heads) * hd;
+    const uint ostride = pc.n_heads * hd;
+    const uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd;
+    const uint base2 = kvbase >> 1;
+    const float scale = inversesqrt(float(hd));
+    const uint dA = lane * 2u;
+
+    // Per-lane state: 2 dims x 16 heads + q + running m/l. The unrolled loops
+    // keep these in registers (16 heads x 6 floats = 96 VGPRs).
+    float q0[GM], q1[GM], m_[GM], l_[GM], a0[GM], a1[GM];
+    const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
+    #pragma unroll
+    for (uint j = 0u; j < GM; j++) {
+        const uint qb = pc.q_off + rq * qstride + (kvh * group + j) * hd + dA;
+        q0[j] = act[qb];
+        q1[j] = act[qb + 1u];
+        // The learned sink is a virtual key with logit `sink` and zero value:
+        // it starts max/sum exactly like attn_prefill2 / the reference.
+        const float sink = has_sink ? wf[pc.sink_off + kvh * group + j] : 0.0;
+        m_[j] = has_sink ? sink : NEG_INF;
+        l_[j] = has_sink ? 1.0 : 0.0;
+        a0[j] = 0.0;
+        a1[j] = 0.0;
+    }
+
+    // Stream every key any row in this workgroup can see: from the smallest
+    // p0 (smallest row) to the largest n_kv (largest row). Per-row window and
+    // causal limits are applied in the compute loop.
+    const uint pos_first = dyn[0] + row_tile * BR;
+    const uint nkv_first = pos_first + 1u;
+    const uint p0_min = (pc.window != 0u && nkv_first > pc.window)
+                            ? nkv_first - pc.window
+                            : 0u;
+    const uint nkv_max = dyn[0] + row_max + 1u;
+
+    uint slot = 0u;
+    load_tile(slot, p0_min, nkv_max, base2, tid);
+    barrier();
+    for (uint start = p0_min; start < nkv_max; start += BC) {
+        const uint next = start + BC;
+        if (next < nkv_max) load_tile(slot ^ 1u, next, nkv_max, base2, tid);
+        if (row_active) {
+            const uint nkeys = min(BC, nkv_max - start);
+            for (uint kk = 0u; kk < nkeys; kk++) {
+                const uint p = start + kk;
+                if (p < p0_r || p > pos_r) continue; // causal + window
+                const vec2 kv = unpackHalf2x16(kt[slot][kk * 64u + lane]);
+                const vec2 vv = unpackHalf2x16(vt[slot][kk * 64u + lane]);
+                #pragma unroll
+                for (uint j = 0u; j < GM; j++) {
+                    float s = q0[j] * kv.x + q1[j] * kv.y;
+                    s = subgroupAdd(s) * scale;
+                    const float mn = max(m_[j], s);
+                    const float r = exp(m_[j] - mn);
+                    const float w = exp(s - mn);
+                    m_[j] = mn;
+                    l_[j] = l_[j] * r + w;
+                    a0[j] = fma(w, vv.x, a0[j] * r);
+                    a1[j] = fma(w, vv.y, a1[j] * r);
+                }
+            }
+        }
+        barrier(); // compute of this buffer is done before it is reloaded
+        slot ^= 1u;
+    }
+
+    if (row_active) {
+        #pragma unroll
+        for (uint j = 0u; j < GM; j++) {
+            const float inv = 1.0 / l_[j];
+            const uint ob = pc.out_off + row * ostride + (kvh * group + j) * hd + dA;
+            act[ob] = a0[j] * inv;
+            act[ob + 1u] = a1[j] * inv;
+        }
+    }
+}
