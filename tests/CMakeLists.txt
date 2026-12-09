@@ -102,6 +102,7 @@ aul_add_test_target(aultrai_server_chat
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/model/sampling_defaults.cpp"
+    "${CMAKE_SOURCE_DIR}/src/model/fit_plan.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/tools.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/chat_msg.cpp"
