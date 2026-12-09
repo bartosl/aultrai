@@ -92,12 +92,21 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                                       int top_k, float top_p, uint64_t seed,
                                       const std::function<void(int32_t, bool)>& on_token,
                                       const std::function<bool()>& should_stop, float presence,
-                                      float frequency, float repetition) {
+                                      float frequency, float repetition, uint32_t resume_from) {
     const float saved_repeat = repeat_penalty_;
     if (repetition >= 0.0f) repeat_penalty_ = repetition;
     presence_penalty_ = presence;
     frequency_penalty_ = frequency;
     reset();
+    // MCP5-PX1: resume on prompt KV the previous request already wrote. Only the
+    // server chat path passes this. Stateful architectures (MTP, DSpark) ignore
+    // it because their state is primed during prefill; the caller also gates
+    // them off, this is a second guard.
+    uint32_t start = resume_from;
+    if (caps_.hybrid || caps_.shortconv || caps_.inkling || caps_.qwen4 || has_mtp_ || dspark_ ||
+        start >= prompt.size())
+        start = 0;
+    if (start) pos_ = start;
     recent_.clear();
     penalty_counts_.clear();
     if (presence_penalty_ != 0.0f || frequency_penalty_ != 0.0f)
@@ -107,9 +116,16 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     uint64_t rng = seed;
     stats = {};
     double t0 = now_ms();
-    if (!prompt.empty()) prefill(prompt, true);
+    if (!prompt.empty()) {
+        if (start) {
+            const std::vector<int32_t> suffix(prompt.begin() + start, prompt.end());
+            prefill(suffix, true);
+        } else {
+            prefill(prompt, true);
+        }
+    }
     stats.prefill_ms = now_ms() - t0;
-    stats.prefill_tokens = (int)prompt.size();
+    stats.prefill_tokens = (int)(prompt.size() - (size_t)start);
     stats.ttft_ms = stats.prefill_ms;
 
     std::vector<int32_t> out;

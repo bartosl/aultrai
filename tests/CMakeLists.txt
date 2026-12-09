@@ -99,6 +99,7 @@ endif()
 aul_add_test_target(aultrai_server_chat
     "${CMAKE_SOURCE_DIR}/tests/server/server_chat_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/server/sampling_defaults_test.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/server/prefix_reuse_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/model/sampling_defaults.cpp"
@@ -106,7 +107,8 @@ aul_add_test_target(aultrai_server_chat
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/tools.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/chat_msg.cpp"
-    "${CMAKE_SOURCE_DIR}/src/server/oai_chunk.cpp")
+    "${CMAKE_SOURCE_DIR}/src/server/oai_chunk.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/prefix_reuse.cpp")
 
 # --- Inkling loader/manifest check (no weights) -----------------------------
 aul_add_test_target(aultrai_loader_check
