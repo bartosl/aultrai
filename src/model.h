@@ -441,6 +441,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_gemv_q5k_moe_b_ = VK_NULL_HANDLE,
                p_gemv_q5k_moe_ = VK_NULL_HANDLE,
                p_gemv_q8_moe_b_ = VK_NULL_HANDLE, p_moe_route_b_ = VK_NULL_HANDLE;
+    // O1 expert GEMV v2 (AULTRAI_MOE_GEMV2, default off). Bit-identical per
+    // (row, slot): two experts per slot step, one row per warp; q4k = gate/up,
+    // q6k = the K=512 down shape. Old _b kernels stay the default path.
+    VkPipeline p_gemv_q4k_moe_b2_ = VK_NULL_HANDLE, p_gemv_q6k_moe_b2_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_c_moe_b_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,

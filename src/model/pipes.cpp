@@ -224,6 +224,12 @@ void Engine::create_pipelines() {
         p_moe_route_ = vk.make_pipeline("moe_route", 32);
         p_moe_reduce_ = vk.make_pipeline("moe_reduce", 32);
         p_gemv_q4k_moe_b_ = vk.make_pipeline("gemv_q4k_moe_b", 32);
+        // O1 (AULTRAI_MOE_GEMV2): two-experts-per-warp expert GEMV, bit-identical
+        // per (row, slot) to the _b kernels. Default off so the old path is the baseline.
+        if (getenv("AULTRAI_MOE_GEMV2")) {
+            p_gemv_q4k_moe_b2_ = vk.make_pipeline("gemv_q4k_moe_b2", 32);
+            p_gemv_q6k_moe_b2_ = vk.make_pipeline("gemv_q6k_moe_b2", 32);
+        }
         p_gemv_q3k_moe_ = vk.make_pipeline("gemv_q3k_moe", 32);
         p_gemv_q3k_moe_b_ = vk.make_pipeline("gemv_q3k_moe_b", 32);
         p_gemv_q2k_moe_ = vk.make_pipeline("gemv_q2k_moe", 32);
