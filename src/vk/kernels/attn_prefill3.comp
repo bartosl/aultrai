@@ -98,7 +98,10 @@ void main() {
     const uint ostride = pc.n_heads * hd;
     const uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd;
     const uint base2 = kvbase >> 1;
-    const float scale = inversesqrt(float(hd));
+    // Granite explicit QK scale carried in the unused rel_bias_off slot.
+    const float scale = (pc.rel_bias_off != 0u && pc.rel_bias_off != 0xFFFFFFFFu)
+                            ? uintBitsToFloat(pc.rel_bias_off)
+                            : inversesqrt(float(hd));
     const uint dA = lane * 2u;
 
     // Per-lane state: 2 dims x 16 heads + q + running m/l. The unrolled loops

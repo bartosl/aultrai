@@ -13,6 +13,9 @@ void Engine::build_graph(bool with_head) {
     const bool q35 = caps_.hybrid;
     const int qkv_rows = q35 ? (2 * q_rows + 2 * k_rows) : (q_rows + 2 * k_rows);
     const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
+    // Granite explicit QK scale; 0 = the kernel's 1/sqrt(head_dim) default.
+    uint32_t attn_scale_bits = 0;
+    if (cfg.attn_scale > 0.0f) memcpy(&attn_scale_bits, &cfg.attn_scale, 4);
 
     VkCommandBuffer cb_ = vk.begin(false);
     if (with_head) cmd_ = cb_; else cmd_nohead_ = cb_;
@@ -261,6 +264,7 @@ void Engine::build_graph(bool with_head) {
                 pc.u[6] = (uint32_t)cfg.ctx;
                 pc.u[8] = L.attn_sinks;
                 pc.u[9] = L.sliding ? (uint32_t)cfg.sliding_window : 0u;
+                pc.u[7] = attn_scale_bits; // Granite explicit QK scale (0 = default)
                 dispatch(p_attn_, (uint32_t)cfg.n_heads, pc, "attn");
             }
             if (q35 || caps_.gated_attn)

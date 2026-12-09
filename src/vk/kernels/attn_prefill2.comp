@@ -53,7 +53,12 @@ void main() {
     const uint n_kv = pos + 1u;
     const uint p0 = (pc.window != 0u && n_kv > pc.window) ? n_kv - pc.window : 0u;
     const uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd;
-    const float scale = inversesqrt(float(hd));
+    // Granite encodes an explicit QK scale in the otherwise-zero rel_bias_off
+    // slot; rel_extent stays 0 when there is no learned relative bias.
+    const bool rel_scale = pc.rel_extent == 0u && pc.rel_bias_off != 0u &&
+                           pc.rel_bias_off != 0xFFFFFFFFu;
+    const float scale = rel_scale ? uintBitsToFloat(pc.rel_bias_off)
+                                  : inversesqrt(float(hd));
 
     // each lane owns dims {2*lane, 2*lane+1} and (hd=256) {2*lane+128, +129}
     const uint dA = lane * 2u;

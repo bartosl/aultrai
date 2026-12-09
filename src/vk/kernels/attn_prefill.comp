@@ -25,6 +25,7 @@ layout(push_constant) uniform PC {
     uint _d;
     uint sink_off;
     uint window;
+    uint scale_bits; // Granite explicit QK scale (0 = 1/sqrt(head_dim))
 } pc;
 
 shared float scores[4096];
@@ -49,7 +50,8 @@ void main() {
     uint qbase = pc.q_off + row * qstride + h * pc.head_dim;
     uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * pc.head_dim;
 
-    float scale = inversesqrt(float(pc.head_dim));
+    float scale = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits)
+                                      : inversesqrt(float(pc.head_dim));
     for (uint p = p0; p < n_kv; p++) {
         float s = 0.0;
         for (uint d = d0; d < pc.head_dim; d += 128u) {

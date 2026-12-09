@@ -15,6 +15,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     const bool q35 = caps_.hybrid;
     const int qkv_rows = q35 ? (2 * q_rows + 2 * k_rows) : (q_rows + 2 * k_rows);
     const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;
+    // Granite's explicit QK scale: 0 bits means "use 1/sqrt(head_dim)" in the
+    // kernels, so every other arch is unchanged.
+    uint32_t attn_scale_bits = 0;
+    if (cfg.attn_scale > 0.0f) memcpy(&attn_scale_bits, &cfg.attn_scale, 4);
     // mrows: -1 = decode (M=1), -2 = normal prefill chunk (M=prefill_chunk_),
     // -3 = MTP prompt KV prime for a prefill chunk (M=prefill_chunk_),
     // -4 = the same prime for a short prompt (M=32),
@@ -1112,6 +1116,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[7] = q35 ? (uint32_t)q_rows : 0;
                 pc.u[8] = L.attn_sinks; // flint learned attention sinks (wf offset)
                 pc.u[9] = L.sliding ? (uint32_t)cfg.sliding_window : 0u;
+                // Granite: explicit QK scale (0 = kernel default). attn_prefill3
+                // reads it from the unused rel_bias_off slot; attn_prefill2 only
+                // when rel_extent is 0 (no relative bias).
+                pc.u[10] = attn_scale_bits;
                 // attn_prefill2: GQA-fused online softmax (one warp per row x kv-head).
                 // Falls back to attn_prefill for group>8 / hd not 128 or 256 (the kernel
                 // owns dims 2*lane{,+1} and +128) or AULTRAI_ATTN_OLD.

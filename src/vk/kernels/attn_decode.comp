@@ -26,7 +26,7 @@ layout(push_constant) uniform PC {
     uint n_kv_heads;
     uint head_dim;
     uint ctx;
-    uint _d;
+    uint scale_bits; // Granite explicit QK scale (0 = 1/sqrt(head_dim)); was _d
     uint sink_off;
     uint window;
 } pc;
@@ -44,7 +44,8 @@ void main() {
     uint n_kv = dyn[1];
     uint p0 = (pc.window != 0u && n_kv > pc.window) ? n_kv - pc.window : 0u;
     uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * pc.head_dim;
-    float scale = inversesqrt(float(pc.head_dim));
+    float scale = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits)
+                                      : inversesqrt(float(pc.head_dim));
 
     // Online softmax state. The learned sink is a zero-valued key: it starts
     // the running denominator at 1 and the running max at sink.
