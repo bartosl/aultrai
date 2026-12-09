@@ -15,7 +15,8 @@ layout(push_constant) uniform PC {
     uint n;
     uint row_dyn;  // dyn[] slot holding the row index to normalize
     uint eps_bits;
-    uint _c, _d;
+    uint scale_bits; // nonzero = multiply the normalized row by this float (Granite logit_scale)
+    uint _d;
 } pc;
 
 void main() {
@@ -30,8 +31,9 @@ void main() {
     }
     ss = subgroupAdd(ss);
     float rstd = inversesqrt(ss / float(pc.n) + eps);
+    float lscale = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits) : 1.0;
 
     for (uint i = lane; i < pc.n; i += 64u) {
-        act[pc.dst + i] = act[base + i] * rstd * wf[pc.w_off + i];
+        act[pc.dst + i] = act[base + i] * rstd * wf[pc.w_off + i] * lscale;
     }
 }

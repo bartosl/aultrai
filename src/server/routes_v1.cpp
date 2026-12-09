@@ -5,6 +5,7 @@
 #include "server/json.h"
 #include "server/models.h"
 #include "model/sampling_defaults.h"
+#include "server/sampling_gguf.h"
 #include "server/tools.h"
 #include "server/v1_trace.h"
 #include "model.h"
@@ -39,8 +40,10 @@ struct ResolvedSampling {
     float repetition = 1.0f;
 };
 
-static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking, const JV& j) {
-    const SamplingDefaults d = sampling_defaults_for(arch, thinking);
+static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking, const JV& j,
+                                         const VendorSampling* vs = nullptr) {
+    SamplingDefaults d = sampling_defaults_for(arch, thinking);
+    if (vs) apply_vendor_sampling(*vs, d);
     ResolvedSampling r;
     r.temp = d.temp;
     r.top_p = d.top_p;
@@ -174,6 +177,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
              qwen35_template = false, minicpm5 = false;
         std::string arch;
+        VendorSampling vs; // GGUF general.sampling.* (granite only)
         {
             // Parsing needs the tokenizer flags, but a concurrent /api/load
             // resets app.engine. Hold the engine briefly (try-lock: never wait
@@ -193,6 +197,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             qwen35_template = app.engine->tok.qwen35_template;
             minicpm5 = app.engine->tok.minicpm5;
             arch = app.engine->arch();
+            if (arch == "granite") vs = read_vendor_sampling(app.engine->gguf);
         }
         parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5);
         int max_tokens = 512;
@@ -207,7 +212,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
-        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j);
+        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j, &vs);
         const float temp = sp.temp, top_p = sp.top_p;
         const int top_k = sp.top_k;
         const float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
@@ -539,18 +544,20 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         else if (auto* v = j.get("n_predict")) max_tokens = (int)v->n(512);
         max_tokens = std::max(1, std::min(8192, max_tokens));
         std::string arch;
+        VendorSampling vs; // GGUF general.sampling.* (granite only)
         {
             // Copy the arch under the same brief try-lock discipline as chat:
             // never wait for a multi-GB load just to pick defaults.
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
             if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) arch = app.engine->arch();
+            if (arch == "granite" && app.engine) vs = read_vendor_sampling(app.engine->gguf);
         }
         bool no_think = app.opt.no_think;
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
         if (arch.empty()) logi("[sampling] arch unavailable; using legacy defaults");
-        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j);
+        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j, &vs);
         const float temp = sp.temp, top_p = sp.top_p;
         const int top_k = sp.top_k;
         const float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;

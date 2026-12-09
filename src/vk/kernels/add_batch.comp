@@ -10,7 +10,9 @@ layout(push_constant) uniform PC {
     uint n;
     uint sstride;
     uint dstride;
-    uint _c, _d, _e;
+    uint _c;
+    uint scale_bits; // nonzero = multiply the residual by this float (Granite residual_scale)
+    uint _e;
 } pc;
 
 void main() {
@@ -20,5 +22,6 @@ void main() {
     uint i = (wg - row * per_row) * 256u + gl_LocalInvocationID.x;
     if (row >= dyn[4] || i >= pc.n) return;
     uint d = pc.dst_off + row * pc.dstride + i;
-    act[d] += act[pc.src_off + row * pc.sstride + i];
+    float s = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits) : 1.0;
+    act[d] += act[pc.src_off + row * pc.sstride + i] * s;
 }

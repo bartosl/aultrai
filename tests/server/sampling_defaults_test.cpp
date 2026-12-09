@@ -57,6 +57,10 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail) {
     row("lfm2moe", true, 0.1f, 0.9f, 50, 0.0f, 1.05f, "defaults: lfm2moe (top_p stays legacy)");
     row("inkling2_loop", true, 1.0f, 0.9f, 40, 0.0f, 1.0f, "defaults: inkling2_loop temp only");
     row("flint", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: flint");
+    // Granite: 1.0/0.95 balanced, no top-k cut, neutral penalties (thinking and
+    // non-thinking share the one published config).
+    row("granite", true, 1.0f, 0.95f, 0, 0.0f, 1.0f, "defaults: granite thinking");
+    row("granite", false, 1.0f, 0.95f, 0, 0.0f, 1.0f, "defaults: granite non-thinking");
 
     // ---- every other / unknown arch keeps the legacy constants -------------
     for (const char* arch : {"qwen35moe", "", "not_a_real_arch"}) {

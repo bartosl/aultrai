@@ -69,6 +69,13 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
         d.temp = 1.0f;
         d.top_p = 0.95f;
         d.top_k = 20;
+    } else if (arch == "granite") {
+        // IBM Granite 4.x balanced config: temperature 1.0 / top_p 0.95. The
+        // GGUF's general.sampling.* keys (same value here) are overlaid by the
+        // server; no top-k or penalties are published, so leave them neutral.
+        d.temp = 1.0f;
+        d.top_p = 0.95f;
+        d.top_k = 0;
     }
     // qwen35moe deliberately keeps the legacy row: two vendors ship the same arch
     // key with different recommendations (Ornith 0.6 vs upstream 1.0), so an

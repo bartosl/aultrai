@@ -432,6 +432,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[2] = n;
         pc.u[3] = n; // RES stride
         pc.u[4] = n; // X stride
+        if (cfg.res_scale != 1.0f) memcpy(&pc.u[5], &cfg.res_scale, 4);
         dispatch(p_add_b_, (uint32_t)M * ((n + 255) / 256), pc, "pre residual");
     };
     // Fused (residual +) rmsnorm + quantize, one dispatch. Bit-exact by
@@ -1271,6 +1272,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = 3; // dyn[3] = row of the last token in the chunk
             memcpy(&pc.u[5], &cfg.rms_eps, 4);
+            if (cfg.logit_scale != 1.0f) memcpy(&pc.u[6], &cfg.logit_scale, 4);
             dispatch(p_rms_last_, 1, pc, "pre out_norm");
             quantize(act_off_.XB, (uint32_t)E);
         }

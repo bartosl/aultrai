@@ -14,6 +14,12 @@ void Engine::embed_to(int32_t token, uint32_t off) {
     }
     const int blocks = E / 32;
     float* out = (float*)act_.ptr + off;
+    // Granite embedding_scale: multiply the looked-up row. 1.0 for every other
+    // architecture (and typically for Granite too), so this is a no-op there.
+    auto apply_emb_scale = [&]() {
+        if (cfg.emb_scale != 1.0f)
+            for (int i = 0; i < E; i++) out[i] *= cfg.emb_scale;
+    };
     if (emb_fmt_ == 2) { // raw quantized rows, dequantized on the CPU (one row/token)
         const uint8_t* src = nullptr;
         std::vector<uint8_t> row((size_t)emb_rowbytes_);
@@ -24,6 +30,7 @@ void Engine::embed_to(int32_t token, uint32_t off) {
             src = row.data();
         }
         dequant_blocks(emb_type_, src, E, out);
+        apply_emb_scale();
         if (getenv("AULTRAI_DBG_EMB"))
             logi("[dbg] emb tok=%d type=%d rb=%u raw=%02x%02x%02x%02x out=%.4f %.4f %.4f %.4f",
                  token, (int)emb_type_, emb_rowbytes_, src[0], src[1], src[2], src[3], out[0], out[1],
@@ -33,6 +40,7 @@ void Engine::embed_to(int32_t token, uint32_t off) {
     if (emb_fmt_) { // native Q4_K embedding table (untied models only)
         const uint8_t* p = wq_ptr(emb_q_ + (size_t)token * (E / 256) * 144);
         dequant_blocks(12, p, E, out);
+        apply_emb_scale();
         return;
     }
     const uint8_t* q = wq_ptr(emb_q_ + (size_t)token * E);
@@ -41,6 +49,7 @@ void Engine::embed_to(int32_t token, uint32_t off) {
         float d = half_to_float(s[b]);
         for (int i = 0; i < 32; i++) out[b * 32 + i] = (float)(int8_t)q[b * 32 + i] * d;
     }
+    apply_emb_scale();
 }
 
 void Engine::embed_row(int32_t token, int row) {

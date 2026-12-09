@@ -5,6 +5,7 @@
 #include "server/json.h"
 #include "server/models.h"
 #include "model/sampling_defaults.h"
+#include "server/sampling_gguf.h"
 #include "server/tools.h"
 #include "model.h"
 #include <httplib.h>
@@ -248,7 +249,9 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     if (!aborted && !sink.is_writable()) aborted = true;
                     return aborted;
                 };
-                const SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
+                SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
+                if (e.arch() == "granite")
+                    apply_vendor_sampling(read_vendor_sampling(e.gguf), sd);
                 const float temp = req_ptr->temp_set ? req_ptr->temp : sd.temp;
                 const int top_k = req_ptr->top_k_set ? req_ptr->top_k : sd.top_k;
                 const float top_p = req_ptr->top_p_set ? req_ptr->top_p : sd.top_p;
