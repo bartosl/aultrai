@@ -228,7 +228,10 @@ route with `"stream": true`; both share `gen_run` and the same sampler.
 
 - **Prefill** is chunked, not one giant dispatch. The default is 512 tokens per
   chunk (`Engine::kPrefillMax`), which bounds activation memory and keeps the
-  grouped expert path efficient. Hybrid and Qwen4-class models can fall back to
+  grouped expert path efficient. The grouped exact expert GEMM
+  (`moe_gemm_*_mg16`, LDS-staged activation block) is on by default for the
+  mixed-format expert layers; `AULTRAI_NO_MOE_GROUPED` restores the per-token
+  batched GEMV. Hybrid and Qwen4-class models can fall back to
   the sequential path when the batched graph would drift from decode; the
   environment switches `AULTRAI_NO_BATCHED_PREFILL` and `AULTRAI_MOE_NO_BATCH`
   exist for A/B diagnosis, not as normal user options.

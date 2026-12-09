@@ -139,6 +139,32 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[3] = (uint32_t)M;
         dispatch(p_moe_sort_b_, 1, pc, "pre moe sort_b");
     };
+    // O2g order-preserving grouped expert GEMM (default ON). Only layers that
+    // currently run the per-token batched GEMV take it (mixed expert formats
+    // cannot use the fmt-equality grouped arm), so the production kernels of
+    // the all-Q4_K layers, and therefore the ids, stay untouched. The kernel is
+    // bit-identical to gemv_*_moe_b; AULTRAI_NO_MOE_GROUPED restores the old
+    // per-token path and AULTRAI_MOE_GROUPED still forces it on.
+    const bool grouped = M >= 2 &&
+                         (getenv("AULTRAI_MOE_GROUPED") != nullptr ||
+                          getenv("AULTRAI_NO_MOE_GROUPED") == nullptr);
+    const bool g16_gu = grouped && getenv("AULTRAI_MOE_GROUPED_NO_GU") == nullptr;
+    const bool g16_dn = grouped && getenv("AULTRAI_MOE_GROUPED_NO_DN") == nullptr;
+    auto g16_pipe = [&](uint8_t fmt, uint32_t cols, bool gu) -> VkPipeline {
+        if ((cols % 256u) != 0u) return VK_NULL_HANDLE;
+        switch (fmt) {
+            case 1: return cols <= 2048u ? p_moe_q4k_mg16_ : VK_NULL_HANDLE;
+            case 2: return cols <= 2048u ? p_moe_q5k_mg16_ : VK_NULL_HANDLE;
+            // Q6_K gate/up is 1-4 ULP off the reference, and Q6_K down shifts
+            // the prefill logits by the same reassociation (O2f finding), so
+            // both stay opt-in; ids were unchanged but the default must stay
+            // bit-identical.
+            case 4: return (!gu && getenv("AULTRAI_MOE_GROUPED_Q6DN"))
+                            ? p_moe_q6k_mg16_ : VK_NULL_HANDLE;
+            case 0: return p_moe_q8_mg16_;
+            default: return VK_NULL_HANDLE;
+        }
+    };
             if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
             else {
             const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
@@ -306,6 +332,26 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 }
                 } // AULTRAI_SKIP_MOE_GU
             } else if (!no_gu) {
+                // O2g: group the per-token GEMV layers with the LDS-staged
+                // exact kernel (gate and up may have different formats).
+                VkPipeline g6 = g16_gu ? g16_pipe(L.fmt_ge, (uint32_t)E, true) : VK_NULL_HANDLE;
+                VkPipeline u6 = g16_gu ? g16_pipe(L.fmt_ue, (uint32_t)E, true) : VK_NULL_HANDLE;
+                if (g16_gu && (g6 != VK_NULL_HANDLE || u6 != VK_NULL_HANDLE)) {
+                    mg_sort();
+                    map_ready = true;
+                    if (g6 != VK_NULL_HANDLE)
+                        mg_dispatch(g6, L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU,
+                                    L.ge_stride, 4u, "pre moe g16 gate");
+                    else
+                        moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge,
+                                   L.ge_stride, 4u, "pre moe gate");
+                    if (u6 != VK_NULL_HANDLE)
+                        mg_dispatch(u6, L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP,
+                                    L.ue_stride, 4u, "pre moe g16 up");
+                    else
+                        moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue,
+                                   L.ue_stride, 4u, "pre moe up");
+                } else {
                 // GEMM2: group each expert format on its own (MiniCPM5's mixed
                 // gate Q4_K / up Q6_K layers cannot use the fmt-equality grouped
                 // arm). Bit-identical to the per-token gemv path it replaces.
@@ -333,6 +379,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue, L.ue_stride,
                            4u, "pre moe up");
                 }
+                } // grouped g16
             }
             if (!no_sw) {
             {
@@ -537,6 +584,25 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
                          "pre moe dn sum");
             } else {
+                // O2g: grouped-exact down through the LDS-staged kernel; it
+                // writes the same per-entry partial the GEMV accumulated and
+                // moe_reduce_b folds the slots in slot order.
+                VkPipeline d6 = g16_dn ? g16_pipe(L.fmt_de, nfe, false) : VK_NULL_HANDLE;
+                if (g16_dn && d6 != VK_NULL_HANDLE) {
+                    if (!map_ready) {
+                        mg_sort();
+                        map_ready = true;
+                    }
+                    mg_dispatch(d6, L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.MOE_DNP,
+                                L.de_stride, 2u | 8u, "pre moe g16 down");
+                    PC pc{};
+                    pc.u[0] = act_off_.MOE_DNP;
+                    pc.u[1] = act_off_.X;
+                    pc.u[2] = (uint32_t)E;
+                    pc.u[3] = (uint32_t)cfg.n_expert_used;
+                    dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), pc,
+                             "pre moe dn sum");
+                } else {
                 // GEMM2: grouped-exact down (same partial per entry the GEMV
                 // wrote, then moe_reduce_b adds the slots into X in slot order).
                 VkPipeline pd = g2dn ? mg_pipe(L.fmt_de) : VK_NULL_HANDLE;
@@ -557,6 +623,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 } else
                 moe_gemv_b(L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.X, L.fmt_de, L.de_stride, 11u,
                            "pre moe down");
+                } // grouped g16
             }
             } // AULTRAI_SKIP_MOE_DN
             if (cfg.n_expert_shared && !no_sh) {
