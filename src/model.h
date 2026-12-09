@@ -397,6 +397,9 @@ private:
                p_rope_ = VK_NULL_HANDLE, p_kvstore_ = VK_NULL_HANDLE, p_attn_ = VK_NULL_HANDLE,
                p_swiglu_ = VK_NULL_HANDLE, p_add_ = VK_NULL_HANDLE, p_argmax_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q8_n16_ = VK_NULL_HANDLE; // narrow-cols Q8 GEMV (multi-row/warp)
+    // O3.1: one Q8 GEMV, up to 7 activation rows, weight streamed once per
+    // dispatch (DSpark markov W2 batch). Optional: missing shader -> sequential.
+    VkPipeline p_gemv_q8_x7_ = VK_NULL_HANDLE;
     // prefill (batched) pipelines
     VkPipeline p_gemv_q4k_ = VK_NULL_HANDLE, p_gemm_q4k_ = VK_NULL_HANDLE;
 VkPipeline p_gemv_q4k_m_ = VK_NULL_HANDLE; // Q4_K GEMV for a 1..5-row verify batch
@@ -475,6 +478,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_dspark_cap_ = VK_NULL_HANDLE;
     // DSpark P4.3 draft graph (created only when a draft is loaded).
     VkPipeline p_dspark_attn_ = VK_NULL_HANDLE, p_dspark_kv_ = VK_NULL_HANDLE;
+    // O3.2: 7-row F16 projection for the draft block (true M=7 instead of the
+    // 64-token coopmat tile). Optional: missing shader keeps the old GEMM path.
+    VkPipeline p_dspark_f16x7_ = VK_NULL_HANDLE;
     VkPipeline p_copyf_ = VK_NULL_HANDLE, p_dbgraw_ = VK_NULL_HANDLE, p_shexp_ = VK_NULL_HANDLE,
                p_shexp_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_moe_ = VK_NULL_HANDLE;
@@ -612,13 +618,16 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // destroying it is the unload path (host-side only for now).
     std::unique_ptr<dspark::DSparkCtx> dspark_;
     // DSpark P4.3: draft-owned F16 weights (bound in place of wscratch_ when a
-    // draft is loaded) + the resolved layout and the two captured draft graphs.
+    // draft is loaded) + the resolved layout and the captured draft block graph.
     GpuBuffer dspark_w_;
     dspark::Layout dspark_l_;
-    VkCommandBuffer cmd_dspark_ctx_ = VK_NULL_HANDLE; // ctx K/V projection
-    VkCommandBuffer cmd_dspark_blk_ = VK_NULL_HANDLE; // 8-row draft block
+    VkCommandBuffer cmd_dspark_blk_ = VK_NULL_HANDLE; // 7-row draft block
     void dspark_load_weights();
     void build_dspark_graph();
+    // O3.3: project H_ctx rows [base, base+nrows) into the cached context K/V.
+    // Recorded per range (one submit), so a decode round only projects the new
+    // position(s); AULTRAI_DSPARK_NO_CTX_CACHE re-projects the whole context.
+    void dspark_ctx_project(int base, int nrows);
     // Compute H_ctx for `nrows` capture-staging rows starting at `src_row`,
     // writing to HCTX[dst_row*E ..]. `nrows` <= 256 (aq_ holds 256*10240 floats).
     void dspark_ctx_features(int dst_row, int src_row, int nrows);
@@ -630,6 +639,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     int dspark_sample_block(const float* base_logits, int32_t anchor, int32_t out[7],
                             float temp);
     int32_t dspark_pos_anchor_ = 0, dspark_n_ctx_ = 0;
+    int dspark_ctx_done_ = 0; // context rows already projected into CTXK/CTXV
     double dspark_markov_ms_ = 0; // last markov pass duration (P4.4 timing)
     // AULTRAI_DSPARK_AGREE=1 measurement harness (fixed prompt, greedy).
     void dspark_agree();

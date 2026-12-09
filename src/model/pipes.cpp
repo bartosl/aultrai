@@ -106,9 +106,11 @@ VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
 void Engine::create_pipelines() {
     p_gemv_ = vk.make_pipeline("gemv_q8_0", 32);
     p_gemv_q8_n16_ = vk.make_pipeline_optional("gemv_q8_0_n16", 32);
+    p_gemv_q8_x7_ = vk.make_pipeline_optional("gemv_q8_0_x7", 48);
     if (dspark_) { // P4.3 draft kernels (only when --draft loaded)
         p_dspark_attn_ = vk.make_pipeline("dspark_attn", 32);
         p_dspark_kv_ = vk.make_pipeline("dspark_kv", 32);
+        p_dspark_f16x7_ = vk.make_pipeline_optional("gemv_f16_x7", 32);
     }
     p_quant_ = vk.make_pipeline("quantize_q8_0", 32);
     p_rms_q8_ = vk.make_pipeline("rms_q8", 32);

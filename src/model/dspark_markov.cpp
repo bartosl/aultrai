@@ -1,10 +1,19 @@
-// DSpark markov head (MCP5-P4.4).
+// DSpark markov head (MCP5-P4.4, batched in O3.1).
 //
 // Vanilla low-rank transition head from the reference (rank r = 256):
 //   bias_k   = W2 @ W1[prev],  logits_k += bias_k,  sample,  prev = sampled
 // with prev starting at the anchor token. W1 is a token -> state table gathered
-// on the host (one F16 row per block position) and W2 is a 256 -> vocab Q8_0
-// matvec run on the existing narrow-cols GEMV.
+// on the host and W2 is a 256 -> vocab Q8_0 matvec.
+//
+// O3.1 batching: a single gemv_q8_0_x7 dispatch computes all 7 bias rows, so it
+// streams W2 once (33 MB) instead of seven times (231 MB). All 7 state rows are
+// gathered from the base (pre-bias) argmax of each block row before the
+// dispatch, which is the O3 design's approximation: row k's bias uses
+// argmax_{k-1} instead of the token sampled at k-1. The draft is only a
+// proposal (the target verifies every row), so this changes draft quality, not
+// output correctness; AULTRAI_DSPARK_AGREE measures the acceptance effect.
+// AULTRAI_DSPARK_MARKOV_SEQ=1 selects the exact P4.4 left-to-right sequential
+// loop (7 W2 reads) for A/B and as the semantic reference.
 //
 // W2 is repacked into the draft's own dspark_w_ buffer at load (see
 // dspark_weights.cpp). The GEMV kernel reads weights from the target weight
@@ -18,18 +27,20 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace aul {
 
 int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_t out[7],
                                 float temp) {
     constexpr int R = dspark::kMarkovRank;
+    constexpr int NROW = dspark::kBlockRows;
     if (!dspark_ || !act_.ptr || !dspark_w_.ptr || !base_logits) return 0;
     const dspark::Layout& l = dspark_l_;
     const int V = cfg.n_vocab;
     const float* act_base = (const float*)act_.ptr;
     const size_t lg_off = (size_t)(base_logits - act_base);
-    if (base_logits < act_base || lg_off + (size_t)7 * (size_t)V > (size_t)act_.size / 4 ||
+    if (base_logits < act_base || lg_off + (size_t)NROW * (size_t)V > (size_t)act_.size / 4 ||
         V <= 0 || anchor < 0 || anchor >= V)
         return 0;
 
@@ -40,7 +51,7 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
     uint16_t s[R / 32];
 
     // Point the GEMV's weight/scale bindings at the draft's Q8_0 W2 regions.
-    // (Same direct descriptor update pattern as Engine::bench_*).
+    // (Same direct descriptor update pattern as Engine::bench_*.)
     const VkDeviceSize qoff = (VkDeviceSize)l.w_mw2q * 2;
     const VkDeviceSize soff = (VkDeviceSize)l.w_mw2s * 2;
     VkDescriptorBufferInfo bi[2] = {
@@ -59,20 +70,21 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
     vkUpdateDescriptorSets(vk.dev, 2, wd, 0, nullptr);
 
     const bool n16 = p_gemv_q8_n16_ != VK_NULL_HANDLE;
-    VkPipeline p = n16 ? p_gemv_q8_n16_ : p_gemv_;
-    uint32_t gx;
+    VkPipeline pseq = n16 ? p_gemv_q8_n16_ : p_gemv_;
+    uint32_t gx_seq;
     if (n16) {
         const uint32_t rpw = 8u / (uint32_t)(R / 256);
-        gx = (uint32_t)(((uint64_t)V + 4u * rpw - 1u) / (4u * rpw));
+        gx_seq = (uint32_t)(((uint64_t)V + 4u * rpw - 1u) / (4u * rpw));
     } else {
-        gx = (uint32_t)(((uint64_t)V + 3u) / 4u);
+        gx_seq = (uint32_t)(((uint64_t)V + 3u) / 4u);
     }
 
     const double t0 = now_ms();
     uint64_t rng = 0x9E3779B97F4A7C15ull ^ (uint64_t)(anchor + 1) * 0xD1B54A32D192ED03ull;
-    int32_t prev = anchor;
-    for (int k = 0; k < 7; k++) {
-        // W1[prev] -> f32 row, then the same Q8_0 quantizer the GPU kernel uses.
+
+    // One sequential W2 row: gather W1[prev], quantize, GEMV-add into logits k,
+    // then sample. This is the P4.4 path and the exact fallback.
+    auto seq_row = [&](int k, int32_t prev, int32_t* tok) {
         for (int c = 0; c < R; c++) x[c] = half_to_float(w1[(size_t)prev * R + (size_t)c]);
         vk.flush_range(act_, (uint64_t)l.MARKX * 4, (uint64_t)R * 4);
         quantize_row_q8(x, R, q, s);
@@ -91,11 +103,11 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
         pc.u[5] = (uint32_t)(lg_off + (size_t)k * (size_t)V);
         pc.u[6] = (uint32_t)V;
         pc.u[7] = 1; // accumulate: logits_k += W2 @ W1[prev]
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pseq);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0,
                                 nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
-        vkCmdDispatch(cb, gx, 1, 1);
+        vkCmdDispatch(cb, gx_seq, 1, 1);
         vk.end(cb);
         vk.submit(cb);
         vk.wait();
@@ -103,8 +115,104 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
 
         const size_t row_off = lg_off + (size_t)k * (size_t)V;
         vk.invalidate_range(act_, (uint64_t)row_off * 4, (uint64_t)V * 4);
-        out[k] = sample_row(base_logits + (size_t)k * (size_t)V, temp, 0, 1.0f, rng);
-        prev = out[k];
+        *tok = sample_row(base_logits + (size_t)k * (size_t)V, temp, 0, 1.0f, rng);
+    };
+
+    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_SEQ") != nullptr;
+    bool done = false;
+    if (!want_seq && p_gemv_q8_x7_ != VK_NULL_HANDLE && R == 256) {
+        // Base logits are already resident (dspark_draft_block invalidated the
+        // block output). Pre-bias argmax per row = the state token of the next.
+        const float* base = act_base + lg_off;
+        int32_t arg[NROW], state[NROW];
+        state[0] = anchor;
+        bool valid = true;
+        for (int k = 0; k < NROW; k++) {
+            int best = 0;
+            const float* row = base + (size_t)k * (size_t)V;
+            for (int v = 1; v < V; v++)
+                if (row[v] > row[best]) best = v;
+            arg[k] = best;
+            if (k > 0) state[k] = arg[k - 1];
+        }
+        for (int k = 0; k < NROW; k++)
+            if (state[k] < 0 || state[k] >= V) valid = false;
+
+        if (valid) {
+            // Gather + quantize the 7 W1 states into one contiguous aq/asc set.
+            std::vector<int8_t> allq((size_t)NROW * R);
+            std::vector<uint16_t> alls((size_t)NROW * (R / 32));
+            for (int k = 0; k < NROW; k++) {
+                for (int c = 0; c < R; c++)
+                    x[c] = half_to_float(w1[(size_t)state[k] * R + (size_t)c]);
+                quantize_row_q8(x, R, &allq[(size_t)k * R], &alls[(size_t)k * (R / 32)]);
+            }
+            memcpy(aq_.ptr, allq.data(), allq.size());
+            memcpy(asc_.ptr, alls.data(), alls.size() * 2);
+            vk.flush_range(aq_, 0, (uint64_t)allq.size());
+            vk.flush_range(asc_, 0, (uint64_t)alls.size() * 2);
+
+            VkCommandBuffer cb = vk.begin(true);
+            PC pc{};
+            pc.u[0] = 0; // wq_off
+            pc.u[1] = 0; // ws_off
+            pc.u[2] = 0; // aq_off (row 0)
+            pc.u[3] = 0; // asc_off (row 0)
+            pc.u[4] = (uint32_t)R;
+            pc.u[5] = l.DMBIAS; // out row 0
+            pc.u[6] = (uint32_t)V;
+            pc.u[7] = (uint32_t)V; // out stride between activation rows
+            pc.u[8] = (uint32_t)NROW;
+            pc.u[9] = 0; // accumulate = 0: pure bias rows
+            const uint32_t gx = (uint32_t)(((uint64_t)V + 31u) / 32u);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_gemv_q8_x7_);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0,
+                                    nullptr);
+            vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC),
+                               pc.u);
+            vkCmdDispatch(cb, gx, 1, 1);
+            vk.end(cb);
+            vk.submit(cb);
+            vk.wait();
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
+
+            vk.invalidate_range(act_, (uint64_t)l.DMBIAS * 4, (uint64_t)NROW * V * 4);
+            const float* bias = act_base + l.DMBIAS;
+            if (temp <= 0.0f) {
+                // Greedy only needs argmax(base + bias): no per-row copy.
+                for (int k = 0; k < NROW; k++) {
+                    const float* b = bias + (size_t)k * (size_t)V;
+                    const float* g = base + (size_t)k * (size_t)V;
+                    int best = 0;
+                    float bv = g[0] + b[0];
+                    for (int v = 1; v < V; v++) {
+                        const float x = g[v] + b[v];
+                        if (x > bv) {
+                            bv = x;
+                            best = v;
+                        }
+                    }
+                    out[k] = best;
+                }
+            } else {
+                std::vector<float> row((size_t)V);
+                for (int k = 0; k < NROW; k++) {
+                    const float* b = bias + (size_t)k * (size_t)V;
+                    const float* g = base + (size_t)k * (size_t)V;
+                    for (int v = 0; v < V; v++) row[(size_t)v] = g[v] + b[v];
+                    out[k] = sample_row(row.data(), temp, 0, 1.0f, rng);
+                }
+            }
+            done = true;
+        }
+    }
+
+    if (!done) {
+        int32_t prev = anchor;
+        for (int k = 0; k < NROW; k++) {
+            seq_row(k, prev, &out[k]);
+            prev = out[k];
+        }
     }
     dspark_markov_ms_ = now_ms() - t0;
 
@@ -119,8 +227,9 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
     vkUpdateDescriptorSets(vk.dev, 2, wd, 0, nullptr);
 
     if (getenv("AULTRAI_DSPARK_TIME"))
-        logi("[dspark] markov: %.2f ms for 7 rows (W2 %.1f MB/row, %s)", dspark_markov_ms_,
-             (double)V * R / 1048576.0, n16 ? "n16" : "gemv_q8_0");
+        logi("[dspark] markov: %.2f ms for 7 rows (W2 %.1f MB, %s)",
+             dspark_markov_ms_, (double)V * R / 1048576.0,
+             (want_seq || p_gemv_q8_x7_ == VK_NULL_HANDLE) ? "seq" : "batched");
     return 7;
 }
 

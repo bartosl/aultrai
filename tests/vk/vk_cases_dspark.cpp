@@ -311,4 +311,178 @@ static bool c_dspark_markov(H& h) {
 
 VK_REGISTER_CASE("dspark_markov", c_dspark_markov);
 
+// O3.1: batched markov head. One gemv_q8_0_x7 dispatch computes up to 7 bias
+// rows against the same Q8_0 W2, so the weight stream is read once. The CPU
+// reference is the same Q8_0 dot as dspark_markov, per activation row; the
+// accumulate arm starts from the base logits, the store arm proves the n_act
+// bound and the row stride.
+static bool c_dspark_markov_x7(H& h) {
+    const int rows = 64, cols = 256, steps = 7;
+    std::vector<float> refw;
+    h.put_q8(rows, cols, refw); // W2 int8 -> wq, scales -> ws (offset 0)
+    std::vector<float> w1((size_t)steps * cols), base((size_t)steps * rows);
+    for (auto& v : w1) v = h.rndf();
+    for (auto& v : base) v = h.rndf();
+
+    // Seven contiguous activation rows, quantized with the CPU Q8_0 math.
+    std::vector<int8_t> allq((size_t)steps * cols);
+    std::vector<uint16_t> alls((size_t)steps * (cols / 32));
+    std::vector<std::vector<double>> xq((size_t)steps, std::vector<double>(cols));
+    for (int k = 0; k < steps; k++) {
+        uint16_t* ds = alls.data() + (size_t)k * (cols / 32);
+        int8_t* dq = allq.data() + (size_t)k * cols;
+        quantize_row_q8(w1.data() + (size_t)k * cols, cols, dq, ds);
+        for (int i = 0; i < cols; i++)
+            xq[(size_t)k][(size_t)i] = (double)half_to_float(ds[i / 32]) * dq[i];
+    }
+    h.wr(h.aq, 0, allq.data(), allq.size());
+    h.wr(h.asc, 0, alls.data(), alls.size() * 2);
+
+    VkPipeline p = h.vk.make_pipeline_optional("gemv_q8_0_x7", 48);
+    if (p == VK_NULL_HANDLE) {
+        std::fprintf(stderr, "dspark_markov_x7: pipeline not embedded\n");
+        h.report("dspark_markov_x7", false, 0.0, 0.0);
+        return false;
+    }
+    const uint32_t gx = (uint32_t)((rows + 31) / 32); // 8 weight rows/warp, 4 warps
+
+    PC pc{};
+    pc.u[4] = (uint32_t)cols;
+    pc.u[5] = A_TMP; // out row 0
+    pc.u[6] = (uint32_t)rows;
+    pc.u[7] = (uint32_t)rows; // stride between activation rows
+    pc.u[8] = (uint32_t)steps;
+    pc.u[9] = 1; // accumulate into the base logits
+
+    h.set_act(A_TMP, base.data(), base.size());
+    h.dispatch(p, gx, 1, 1, pc);
+    auto got = h.get_act(A_TMP, base.size());
+
+    std::vector<double> ref((size_t)steps * rows);
+    for (int k = 0; k < steps; k++)
+        for (int r = 0; r < rows; r++) {
+            double acc = 0;
+            const float* w = refw.data() + (size_t)r * cols;
+            for (int c = 0; c < cols; c++) acc += (double)w[c] * xq[(size_t)k][(size_t)c];
+            ref[(size_t)k * rows + r] = (double)base[(size_t)k * rows + r] + acc;
+        }
+    bool ok = h.cmp("dspark_markov_x7", got.data(), ref.data(), ref.size(), 3e-3, 2e-3);
+
+    // Store arm with n_act=3: only the first 3 rows may be written, at the
+    // configured stride.
+    pc.u[5] = A_LOGITS;
+    pc.u[8] = 3;
+    pc.u[9] = 0;
+    std::vector<float> out((size_t)steps * rows, -5.0f);
+    h.set_act(A_LOGITS, out.data(), out.size());
+    h.dispatch(p, gx, 1, 1, pc);
+    auto got3 = h.get_act(A_LOGITS, out.size());
+    for (int k = 0; k < 3; k++)
+        for (int r = 0; r < rows; r++) {
+            double acc = 0;
+            const float* w = refw.data() + (size_t)r * cols;
+            for (int c = 0; c < cols; c++) acc += (double)w[c] * xq[(size_t)k][(size_t)c];
+            ref[(size_t)k * rows + r] = acc;
+        }
+    ok = h.cmp("dspark_markov_x7_3rows", got3.data(), ref.data(), (size_t)3 * rows, 3e-3, 2e-3) &&
+         ok;
+    for (int i = 3 * rows; i < steps * rows; i++)
+        if (got3[(size_t)i] != -5.0f) {
+            std::fprintf(stderr, "dspark_markov_x7: wrote past n_act=3 at %d\n", i);
+            ok = false;
+            break;
+        }
+
+    pc.u[5] = A_TMP;
+    pc.u[8] = (uint32_t)steps;
+    pc.u[9] = 1;
+    double ns = h.bench(p, gx, 1, 1, pc, h.iters);
+    const double bytes = (double)rows * cols + (double)steps * cols +
+                         (double)steps * rows * 4 * 2;
+    h.report("dspark_markov_x7", ok, ns, bytes);
+    return ok;
+}
+
+VK_REGISTER_CASE("dspark_markov_x7", c_dspark_markov_x7);
+
+// O3.2: true M=7 F16 projection for the draft block. One warp per weight row,
+// 64 lanes x 2 f16 per K step, all 7 activation rows accumulated from the same
+// weight load. CPU reference is the f32 dot of the f16 weights; the store arm
+// checks n_act and the row stride.
+static bool c_dspark_f16_x7(H& h) {
+    const int rows = 64, cols = 256, steps = 7;
+    std::vector<uint16_t> w((size_t)rows * cols);
+    std::vector<float> wf((size_t)rows * cols);
+    for (int r = 0; r < rows; r++)
+        for (int c = 0; c < cols; c++) {
+            const float v = h.rndf() * 0.05f;
+            wf[(size_t)r * cols + c] = v;
+            w[(size_t)r * cols + c] = float_to_half(v);
+        }
+    std::vector<float> x((size_t)steps * cols);
+    std::vector<uint16_t> xh((size_t)steps * cols);
+    for (auto& v : x) v = h.rndf();
+    for (size_t i = 0; i < x.size(); i++) xh[i] = float_to_half(x[i]);
+    h.wr(h.wscr, 0, w.data(), w.size() * 2);
+    h.wr(h.af16, 0, xh.data(), xh.size() * 2);
+
+    VkPipeline p = h.vk.make_pipeline_optional("gemv_f16_x7", 32);
+    if (p == VK_NULL_HANDLE) {
+        std::fprintf(stderr, "dspark_f16_x7: pipeline not embedded\n");
+        h.report("dspark_f16_x7", false, 0.0, 0.0);
+        return false;
+    }
+    const uint32_t gx = (uint32_t)((rows + 15) / 16); // one warp per weight row
+
+    PC pc{};
+    pc.u[0] = 0; // af16 activation row 0
+    pc.u[1] = 0; // w_off f16
+    pc.u[2] = A_LOGITS;
+    pc.u[3] = (uint32_t)cols;
+    pc.u[4] = (uint32_t)rows;
+    pc.u[5] = (uint32_t)rows; // out stride
+    pc.u[6] = (uint32_t)steps;
+
+    std::vector<float> out((size_t)steps * rows, -7.0f);
+    h.set_act(A_LOGITS, out.data(), out.size());
+    h.dispatch(p, gx, 1, 1, pc);
+    auto got = h.get_act(A_LOGITS, out.size());
+
+    std::vector<double> ref((size_t)steps * rows);
+    for (int k = 0; k < steps; k++)
+        for (int r = 0; r < rows; r++) {
+            double acc = 0;
+            const float* wr = wf.data() + (size_t)r * cols;
+            for (int c = 0; c < cols; c++)
+                acc += (double)wr[c] * (double)half_to_float(xh[(size_t)k * cols + c]);
+            ref[(size_t)k * rows + r] = acc;
+        }
+    bool ok = h.cmp("dspark_f16_x7", got.data(), ref.data(), ref.size(), 3e-3, 2e-3);
+
+    // n_act=3: only the first three output rows may be written.
+    pc.u[2] = A_TMP;
+    pc.u[6] = 3;
+    std::vector<float> out3((size_t)steps * rows, -7.0f);
+    h.set_act(A_TMP, out3.data(), out3.size());
+    h.dispatch(p, gx, 1, 1, pc);
+    auto got3 = h.get_act(A_TMP, out3.size());
+    ok = h.cmp("dspark_f16_x7_3rows", got3.data(), ref.data(), (size_t)3 * rows, 3e-3, 2e-3) && ok;
+    for (int i = 3 * rows; i < steps * rows; i++)
+        if (got3[(size_t)i] != -7.0f) {
+            std::fprintf(stderr, "dspark_f16_x7: wrote past n_act=3 at %d\n", i);
+            ok = false;
+            break;
+        }
+
+    pc.u[2] = A_LOGITS;
+    pc.u[6] = (uint32_t)steps;
+    double ns = h.bench(p, gx, 1, 1, pc, h.iters);
+    const double bytes = (double)rows * cols * 2 + (double)steps * cols * 4 +
+                         (double)steps * rows * 4;
+    h.report("dspark_f16_x7", ok, ns, bytes);
+    return ok;
+}
+
+VK_REGISTER_CASE("dspark_f16_x7", c_dspark_f16_x7);
+
 } // namespace aul
