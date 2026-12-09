@@ -416,6 +416,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemm_f16_cm_q8w_ = VK_NULL_HANDLE;
     // O2d wide fused tile (BM64 x BN128), AULTRAI_PREFILL_TILES.
     VkPipeline p_gemm_f16_cm_q8w_bn128_ = VK_NULL_HANDLE;
+    // PREFILL-INT8-1 Step 2: BM128 x BN128 fused Q8 tile (AULTRAI_PREFILL_BM128).
+    VkPipeline p_gemm_f16_cm_q8w_bm128_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q6k_cm_ = VK_NULL_HANDLE;
     // skew experiment variants (one 16-token block per workgroup via grid.z),
     // created only with AULTRAI_MOE_SPLITZ for paired A/B against the grouped form
