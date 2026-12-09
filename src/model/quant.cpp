@@ -626,8 +626,9 @@ void quantize_row_q4k(const float* x, int n, uint8_t* out) {
                 lo = std::min(lo, xs[j * 32 + i]);
                 hi = std::max(hi, xs[j * 32 + i]);
             }
-            sc[j] = std::max(1e-8f, (hi - lo) / 15.0f);
-            mn[j] = -lo;
+            float minv = std::min(0.0f, lo); // offset subtracted by Q4_K
+            sc[j] = std::max(1e-8f, (hi - minv) / 15.0f);
+            mn[j] = -minv;
         }
         float max_sc = 0, max_mn = 0;
         for (int j = 0; j < 8; j++) {
@@ -635,10 +636,12 @@ void quantize_row_q4k(const float* x, int n, uint8_t* out) {
             max_mn = std::max(max_mn, mn[j]);
         }
         float d = max_sc / 63.0f;
-        float dmin = std::max(1e-8f, max_mn / 63.0f);
+        float dmin = max_mn / 63.0f;
         for (int j = 0; j < 8; j++) {
             sc6[j] = (uint8_t)std::min(63.0f, std::max(0.0f, roundf(sc[j] / d)));
-            m6[j] = (uint8_t)std::min(63.0f, std::max(0.0f, roundf(mn[j] / dmin)));
+            m6[j] = dmin > 0
+                        ? (uint8_t)std::min(63.0f, std::max(0.0f, roundf(mn[j] / dmin)))
+                        : 0;
             if (sc6[j] == 0) sc6[j] = 1;
         }
         *(uint16_t*)p = float_to_half(d);
@@ -647,6 +650,7 @@ void quantize_row_q4k(const float* x, int n, uint8_t* out) {
         for (int j = 0; j < 4; j++) {
             scales[j] = (uint8_t)((sc6[j] & 63) | ((sc6[j + 4] >> 4) << 6));
             scales[j + 4] = (uint8_t)((m6[j] & 63) | ((m6[j + 4] >> 4) << 6));
+            scales[8 + j] = (uint8_t)((sc6[j + 4] & 0xF) | ((m6[j + 4] & 0xF) << 4));
         }
         uint8_t* qs = p + 16;
         for (int c = 0; c < 4; c++) {
