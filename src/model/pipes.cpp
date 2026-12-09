@@ -337,6 +337,15 @@ void Engine::create_pipelines() {
             // 1.41x, pp2048 +8.3 %); AULTRAI_MOE_NO_DN_FLAT restores m8wd.
             if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr)
                 p_moe_q4k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wdf", 32);
+            // Flat down for the mixed-format layers: Q6_K/Q5_K/Q8_0 arms of the
+            // same worklist so the down matrices stop paying the grouped/cm
+            // activation re-stage. Optional: a stale blob keeps cm/g16, and
+            // AULTRAI_NO_MOE_MIXED_FLAT keeps the graph off them.
+            if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr) {
+                p_moe_q6k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q6k_m8wdf", 36);
+                p_moe_q5k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q5k_m8wdf", 36);
+                p_moe_q8_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q8_m8wdf", 36);
+            }
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }
@@ -374,6 +383,9 @@ void Engine::create_pipelines() {
         p_moe_sort_b_ = vk.make_pipeline("moe_sort_b", 32);
         p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
         p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);
+        // DEC-ROUTER-TOPK: fused M=1 router+top-k+sort. Optional so a build
+        // without the shader keeps the old three dispatches.
+        p_route_chain_ = vk.make_pipeline_optional("route_chain", 32);
     }
     if (caps_.hybrid || caps_.gated_attn) p_attn_gate_ = vk.make_pipeline("attn_gate", 32);
     if (caps_.hybrid) {
@@ -434,6 +446,8 @@ void Engine::create_pipelines() {
     p_softcap_ = vk.make_pipeline_optional("softcap", 32);
     p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
     p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);
+    // Blocked-token router matmul (prefill only); falls back to gemm_f32.
+    p_gemm_f32_tiled_ = vk.make_pipeline_optional("gemm_f32_tiled", 32);
     p_gemv_iq1s_moe_ = vk.make_pipeline_optional("gemv_iq1s_moe", 32);
     p_gemv_iq1m_moe_ = vk.make_pipeline_optional("gemv_iq1m_moe", 32);
     p_gemv_iq1s_moe_b_ = vk.make_pipeline_optional("gemv_iq1s_moe_b", 32);

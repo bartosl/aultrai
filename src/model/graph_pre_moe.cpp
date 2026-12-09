@@ -200,6 +200,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
     };
             if (getenv("AULTRAI_SKIP_MOE")) { /* debug bisect: skip the FFN entirely */ }
             else {
+            bool route_chain_done = false; // fused router+top-k+sort ran this layer
             const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
             const uint32_t nact = (uint32_t)cfg.n_expert_used * nfe;
             // force_i8: router MUST match the decode gv bit-for-bit. The f16-coopmat
@@ -227,8 +228,59 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 g.u[4] = (uint32_t)E;
                 g.u[5] = (uint32_t)M;
                 g.u[6] = (uint32_t)cfg.n_expert;
-                dispatch2(p_gemm_f32_, (uint32_t)cfg.n_expert, (uint32_t)M, g,
-                          "pre moe router f32");
+                // Tiled prefill path (gemm_f32_tiled.comp): one workgroup =
+                // 4 expert rows x 32 tokens, weight staged once in LDS. The
+                // per-output lane reduction is unchanged, so the logits are
+                // bit-identical. Decode (M < 8) and cols > 2048 keep the old
+                // GEMV-shaped kernel; AULTRAI_MOE_ROUTER_OLD forces it too.
+                constexpr uint32_t kTileRows = 4u, kTileToks = 32u;
+                const bool router_old = getenv("AULTRAI_MOE_ROUTER_OLD") != nullptr;
+                const bool tile_ok = !router_old && M >= 8 && E <= 2048 &&
+                                     p_gemm_f32_tiled_ != VK_NULL_HANDLE;
+                // DEC-ROUTER-TOPK: at M=1 the f32 router matmul and the
+                // top-k/sort chain are one dispatch (route_chain mode 2: the
+                // last matmul workgroup runs the chain). n_exp > 512 keeps the
+                // old path (the map's 512-slot limit).
+                // AULTRAI_ROUTE_CHAIN_OLD=1 restores all three old dispatches.
+                const bool route_chain_ok = M == 1 && !router_old &&
+                                            getenv("AULTRAI_ROUTE_CHAIN_OLD") == nullptr &&
+                                            (uint32_t)cfg.n_expert <= 512u &&
+                                            p_route_chain_ != VK_NULL_HANDLE;
+                g.u[7] = kTileToks;
+                if (route_chain_ok) {
+                    PC r{};
+                    r.u[0] = 2u;                                // mode 2: fused
+                    r.u[1] = L.rt_f32;                          // wf_off
+                    r.u[2] = act_off_.XB;                       // x_off
+                    r.u[3] = act_off_.MOE_LOG;                  // logits_off
+                    r.u[4] = (uint32_t)cfg.n_expert;            // rows
+                    r.u[5] = (uint32_t)E;                       // cols
+                    r.u[6] = (uint32_t)M;                       // ntok
+                    r.u[7] = (uint32_t)cfg.n_expert_used;       // k == nslot
+                    r.u[8] = (caps_.sigmoid_route ? 1u : 0u) | (L.exp_b ? 2u : 0u);
+                    r.u[9] = L.exp_b;                           // bias_off
+                    const float rs0 = cfg.expert_weights_scale;
+                    memcpy(&r.u[10], &rs0, 4);                  // scale_bits
+                    r.u[11] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
+                    dispatch2(p_route_chain_, ((uint32_t)cfg.n_expert + 7u) / 8u,
+                              (uint32_t)M, r, "pre moe route_chain");
+                    route_chain_done = true;
+                } else if (tile_ok) {
+                    dispatch2(p_gemm_f32_tiled_,
+                              ((uint32_t)cfg.n_expert + kTileRows - 1u) / kTileRows,
+                              ((uint32_t)M + kTileToks - 1u) / kTileToks, g,
+                              "pre moe router f32");
+                } else {
+                    if (!router_old && M >= 8 && E > 2048) {
+                        static bool warned = false;
+                        if (!warned) {
+                            logi("[moe] router tile: cols %d > 2048, using gemm_f32", E);
+                            warned = true;
+                        }
+                    }
+                    dispatch2(p_gemm_f32_, (uint32_t)cfg.n_expert, (uint32_t)M, g,
+                              "pre moe router f32");
+                }
             } else {
             gemm(L.rt_q, L.rt_s, (uint32_t)cfg.n_expert, (uint32_t)E, act_off_.MOE_LOG,
                  (uint32_t)cfg.n_expert, "pre moe router", L.fmt_rt, true);
@@ -240,7 +292,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 pc.u[2] = (uint32_t)cfg.n_expert;
                 dispatch(p_trace_x_, ((uint32_t)cfg.n_expert + 255) / 256, pc, "pre trace router");
             }
-            {
+            if (!route_chain_done) {
                 PC pc{};
                 pc.u[0] = act_off_.MOE_LOG;
                 pc.u[1] = (uint32_t)cfg.n_expert;
@@ -304,7 +356,8 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 m.u[8] = stride;
                 dispatch2(p_gemm_iq3sc_moe_gwd_, egrid, (rows + 255u) / 256u, m, label);
             };
-            bool map_ready = false; // sorted (expert -> entries) map written this layer
+            // The fused M=1 route chain already wrote the sort map.
+            bool map_ready = route_chain_done; // sorted (expert -> entries) map written this layer
             // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default
             // OFF). Same guards as the grouped path plus BN=64 and the
             // moe_sort_b 512-expert limit; AULTRAI_NO_MOE_GROUPED wins. A shape
@@ -436,8 +489,11 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // keeps its g16 / GEMV arm. Default ON after the 2026-12-09
                 // A/B (pp512 1320 -> 1124 ms, pp2048 7244 -> 6475 ms);
                 // AULTRAI_NO_MOE_MIXED_FLAT restores the grouped/GEMV arm and
-                // AULTRAI_NO_MOE_GROUPED wins over it.
-                const bool mixed_flat = getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
+                // AULTRAI_NO_MOE_GROUPED wins over it. Gated to M >= 32 like the
+                // other wide-row arms: a 16-entry stage underfills below it, so
+                // decode/verify rows (M=1,2,7) keep the grouped/GEMV arm.
+                const bool mixed_flat = M >= 32 &&
+                                        getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
                                         getenv("AULTRAI_NO_MOE_CM") == nullptr &&
                                         getenv("AULTRAI_NO_MOE_MIXED_FLAT") == nullptr;
                 auto flat_pipe = [&](uint8_t fmt) -> VkPipeline {
@@ -593,12 +649,60 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                  getenv("AULTRAI_MOE_NO_DN_M8WD") == nullptr;
             const bool q8_dn = p_moe_q8_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 0 &&
                                getenv("AULTRAI_DN_Q8") != nullptr && (nfe % 16u) == 0u;
+            // Mixed-format down through the flat (expert,16-entry tile)
+            // worklist: Q6_K/Q5_K/Q8_0 each have their own wide-row arm over
+            // the same sorted map and per-entry partial contract as m8wd/g16.
+            // Same gate as the mixed gate/up flat arm; AULTRAI_NO_MOE_MIXED_FLAT
+            // restores the old cm/g16 path. Shape: a 512-value pass, the
+            // production ffn_down K. A missing pipe keeps the old arm. Gated to
+            // M >= 32 like the mixed gate/up arm above (same 16-entry stage).
+            const bool mixed_flat_dn = M >= 32 &&
+                                       getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
+                                       getenv("AULTRAI_NO_MOE_CM") == nullptr &&
+                                       getenv("AULTRAI_NO_MOE_MIXED_FLAT") == nullptr;
+            auto flat_dn_pipe = [&](uint8_t fmt) -> VkPipeline {
+                if (fmt == 4) return p_moe_q6k_m8wdf_;
+                if (fmt == 2) return p_moe_q5k_m8wdf_;
+                if (fmt == 0) return p_moe_q8_m8wdf_;
+                return VK_NULL_HANDLE;
+            };
+            VkPipeline fd = (mixed_flat_dn && (nfe % 512u) == 0u)
+                                ? flat_dn_pipe(L.fmt_de) : VK_NULL_HANDLE;
             // AULTRAI_MOE_ALLG: all-Q4_K down takes the grouped-exact kernel
             // before the m8wd wide arm it currently uses. g16_pipe's cols
             // guard applies; otherwise the m8wd/cm arm runs and we log once.
             VkPipeline ad16 = allg_layer ? g16_pipe(L.fmt_de, nfe, false) : VK_NULL_HANDLE;
             if (allg_layer && ad16 == VK_NULL_HANDLE) allg_fallback("down");
-            if (q8_dn) {
+            if (fd != VK_NULL_HANDLE) {
+                if (!map_ready) {
+                    mg_sort();
+                    map_ready = true;
+                }
+                PC m{};
+                m.u[0] = (uint32_t)(L.de_q / 16);
+                m.u[1] = (L.fmt_de == 2) ? 0u : (uint32_t)(L.de_s / 2);
+                m.u[2] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                m.u[3] = nfe;
+                m.u[4] = act_off_.MOE_DNP;
+                m.u[5] = (uint32_t)E;
+                m.u[6] = 2u | 8u;
+                m.u[7] = (uint32_t)cfg.n_expert_used;
+                m.u[8] = (uint32_t)L.de_stride;
+                const uint32_t tc = (uint32_t)std::min<size_t>(
+                    1024, (size_t)cfg.n_expert +
+                              ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                const char* lab = L.fmt_de == 4 ? "pre moe q6k wdf down"
+                                : L.fmt_de == 2 ? "pre moe q5k wdf down"
+                                                : "pre moe q8 wdf down";
+                dispatch2(fd, tc, ((uint32_t)E + 255u) / 256u, m, lab);
+                PC rp{};
+                rp.u[0] = act_off_.MOE_DNP;
+                rp.u[1] = act_off_.X;
+                rp.u[2] = (uint32_t)E;
+                rp.u[3] = (uint32_t)cfg.n_expert_used;
+                dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), rp,
+                         "pre moe dn sum");
+            } else if (q8_dn) {
                 // Q8_0-expanded down (AULTRAI_DN_Q8): one coalesced 16-lane row
                 // read + 1 dp4a stream, replaces the 13-chunk q6k unpack
                 PC m{};

@@ -1,0 +1,253 @@
+#version 450
+// route_chain - M=1 MoE routing chain. One pipeline, three push-constant modes:
+//
+//   mode 0: router matmul only  logits[t][row] = sum_c W[row][c] * X[t][c].
+//           Two expert rows per 64-lane subgroup, four subgroups per
+//           workgroup (8 rows/wg). The column loop is unrolled by four in
+//           increasing c (c, c+64, c+128, c+192), so each output row keeps the
+//           exact f32 accumulation order of gemm_f32 / gemm_f32_tiled.
+//
+//   mode 1: probabilities + bias + top-k + renormalise/scale + the moe_sort_b
+//           expert -> (token,slot) map, in one workgroup.
+//
+//   mode 2 (production M=1): mode 0, then the last workgroup to finish the
+//           matmul runs mode 1 in the same dispatch (device-scope arrival
+//           counter at dyn[15], reset by that workgroup). 27 dispatches per
+//           token for the whole routing chain.
+//
+// The top-k tree is the same 128-lane scan + tid/tid+s reduction as
+// moe_route_b (the s>=32 half is a subgroup-XOR reduction, which is exactly
+// lane/lane+s for lanes < s), so dyn[] ids and weight bits are identical.
+// The map layout in DYN (u32) starting at map_off matches moe_sort_b:
+//   [0] n_exp, [1..n] start, [1+n] total, [2+n..1+2n] cursor, then the list.
+// The compact/flat worklists live at dyn[5] (set by the host).
+// n_exp > 512 keeps the old path (the map has 512 slots).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 256) in;  // 4 x 64-lane subgroups
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) coherent buffer ACT { float act[]; };
+layout(std430, binding = 6) buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint mode;
+    // mode 0: wf_off, x_off, out_off, rows, cols, ntok, ostride.
+    // mode 1: logits_off, n_exp, k, nslot, flags, bias_off, scale_bits, map_off.
+    // mode 2: wf_off, x_off, logits_off, rows, cols, ntok, k, flags, bias_off,
+    //         scale_bits, map_off        (ostride == rows, nslot == k)
+    uint u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11;
+} pc;
+
+shared float sp[512];     // routing probabilities (moe_route_b sp)
+shared float ssel[512];   // selection scores (probabilities + bias)
+shared float sred[128];
+shared uint sidx[128];
+shared float stopk[16];
+shared uint scnt[512];    // moe_sort_b per-expert counts
+shared uint spre[512];    // inclusive scan
+shared uint stmp[512];    // scan snapshot
+shared uint slast;        // mode 2: this workgroup is the last arrival
+
+void router(uint wf_off, uint x_off, uint out_off, uint rows, uint cols, uint ntok,
+            uint ostride) {
+    const uint sg = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint t = gl_WorkGroupID.y;
+    if (t < ntok) {
+        const uint base = gl_WorkGroupID.x * 8u + sg * 2u;
+        const uint xrow = x_off + t * cols;
+        for (uint rr = 0u; rr < 2u; rr++) {
+            const uint row = base + rr;
+            if (row >= rows) continue;
+            const uint wrow = wf_off + row * cols;
+            float acc = 0.0;
+            uint c = lane;
+            for (; c + 192u < cols; c += 256u) {
+                acc += wf[wrow + c] * act[xrow + c];
+                acc += wf[wrow + c + 64u] * act[xrow + c + 64u];
+                acc += wf[wrow + c + 128u] * act[xrow + c + 128u];
+                acc += wf[wrow + c + 192u] * act[xrow + c + 192u];
+            }
+            for (; c < cols; c += 64u) acc += wf[wrow + c] * act[xrow + c];
+            acc = subgroupAdd(acc);
+            if (lane == 0u) act[out_off + t * ostride + row] = acc;
+        }
+    }
+}
+
+void chain_body(uint logits, uint nexp, uint k, uint nslot, uint flags, uint bias,
+                uint scale_bits, uint map_off) {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint n = min(nexp, 512u);
+    const uint ntok = min(dyn[4], 512u);
+    const float scale = uintBitsToFloat(scale_bits);
+
+    for (uint tok = 0u; tok < ntok; tok++) {
+        const uint lo = logits + tok * nexp;
+
+        if ((flags & 1u) != 0u) {
+            if (tid < 128u)
+                for (uint i = tid; i < n; i += 128u)
+                    sp[i] = 1.0 / (1.0 + exp(-act[lo + i]));
+        } else {
+            float mx = -1e30;
+            if (tid < 128u) {
+                for (uint i = tid; i < n; i += 128u) mx = max(mx, act[lo + i]);
+                sred[tid] = mx;
+            }
+            barrier();
+            for (uint s = 64u; s > 0u; s >>= 1u) {
+                if (tid < s && sred[tid + s] > sred[tid]) sred[tid] = sred[tid + s];
+                barrier();
+            }
+            mx = sred[0];
+            if (tid < 128u)
+                for (uint i = tid; i < n; i += 128u)
+                    sp[i] = exp(act[lo + i] - mx);
+        }
+        barrier();
+        if ((flags & 2u) != 0u) {
+            if (tid < 128u)
+                for (uint i = tid; i < n; i += 128u) ssel[i] = sp[i] + wf[bias + i];
+        } else {
+            if (tid < 128u)
+                for (uint i = tid; i < n; i += 128u) ssel[i] = sp[i];
+        }
+        barrier();
+
+        for (uint j = 0u; j < k; j++) {
+            float bv = -1e30;
+            uint bid = 0u;
+            if (tid < 128u) {
+                for (uint i = tid; i < n; i += 128u)
+                    if (ssel[i] > bv) { bv = ssel[i]; bid = i; }
+                sred[tid] = bv;
+                sidx[tid] = bid;
+            }
+            barrier();
+            if (tid < 128u) { bv = sred[tid]; bid = sidx[tid]; }
+            if (tid < 64u && sred[tid + 64u] > bv) {
+                bv = sred[tid + 64u];
+                bid = sidx[tid + 64u];
+            }
+            if (gl_SubgroupID == 0u) {
+                for (uint s = 32u; s > 0u; s >>= 1u) {
+                    float ov = subgroupShuffleXor(bv, s);
+                    uint oi = subgroupShuffleXor(bid, s);
+                    if (lane < s && ov > bv) { bv = ov; bid = oi; }
+                }
+            }
+            if (tid == 0u) {
+                stopk[j] = sp[bid];
+                ssel[bid] = -1e30;
+                dyn[16u + 2u * (tok * k + j)] = bid;
+            }
+            barrier();
+        }
+        if (tid == 0u) {
+            float ws = 0.0;
+            for (uint j = 0u; j < k; j++) ws += stopk[j];
+            ws = max(ws, 6.103515625e-5);
+            for (uint j = 0u; j < k; j++)
+                dyn[16u + 2u * (tok * k + j) + 1u] =
+                    floatBitsToUint(stopk[j] / ws * scale);
+        }
+        barrier();
+    }
+
+    // ---- sort map: the moe_sort_b body with 256 threads (same integer logic) ----
+    const uint mb = map_off;
+    const uint total = ntok * nslot;
+    if (tid == 0u) dyn[mb] = n;
+    for (uint i = tid; i < n; i += 256u) scnt[i] = 0u;
+    barrier();
+    for (uint i = tid; i < total; i += 256u) {
+        const uint e = dyn[16u + 2u * i];
+        if (e < n) atomicAdd(scnt[e], 1u);
+    }
+    barrier();
+    memoryBarrierBuffer();
+
+    for (uint i = tid; i < n; i += 256u) spre[i] = scnt[i];
+    barrier();
+    for (uint s = 1u; s < n; s <<= 1u) {
+        for (uint i = tid; i < n; i += 256u) stmp[i] = (i >= s) ? spre[i - s] : 0u;
+        barrier();
+        for (uint i = tid; i < n; i += 256u) if (i >= s) spre[i] += stmp[i];
+        barrier();
+    }
+    for (uint i = tid; i < n; i += 256u) {
+        const uint st = spre[i] - scnt[i];
+        dyn[mb + 1u + i] = st;              // start[e]
+        dyn[mb + 2u + n + i] = st;          // cursor[e]
+    }
+    if (tid == 0u) dyn[mb + 1u + n] = (n > 0u) ? spre[n - 1u] : 0u;
+    barrier();
+    memoryBarrierBuffer();
+
+    const uint co = dyn[5u];
+    for (uint i = tid; i < n; i += 256u) spre[i] = (scnt[i] > 0u) ? 1u : 0u;
+    barrier();
+    for (uint s = 1u; s < n; s <<= 1u) {
+        for (uint i = tid; i < n; i += 256u) stmp[i] = (i >= s) ? spre[i - s] : 0u;
+        barrier();
+        for (uint i = tid; i < n; i += 256u) if (i >= s) spre[i] += stmp[i];
+        barrier();
+    }
+    for (uint i = tid; i < n; i += 256u)
+        if (scnt[i] > 0u) dyn[co + 1u + (spre[i] - 1u)] = i;
+    if (tid == 0u) dyn[co] = (n > 0u) ? spre[n - 1u] : 0u;
+    barrier();
+    memoryBarrierBuffer();
+
+    for (uint i = tid; i < n; i += 256u) spre[i] = (scnt[i] + 15u) / 16u;
+    barrier();
+    for (uint s = 1u; s < n; s <<= 1u) {
+        for (uint i = tid; i < n; i += 256u) stmp[i] = (i >= s) ? spre[i - s] : 0u;
+        barrier();
+        for (uint i = tid; i < n; i += 256u) if (i >= s) spre[i] += stmp[i];
+        barrier();
+    }
+    if (tid == 0u) dyn[co + 512u] = (n > 0u) ? spre[n - 1u] : 0u;
+    for (uint i = tid; i < n; i += 256u) {
+        const uint tiles = (scnt[i] + 15u) / 16u;
+        const uint t0 = spre[i] - tiles;
+        for (uint j = 0u; j < tiles; j++) dyn[co + 513u + t0 + j] = i | (j << 16u);
+    }
+
+    const uint listb = mb + 2u + 2u * n;
+    for (uint i = tid; i < n; i += 256u) dyn[mb + 2u + n + i] = dyn[mb + 1u + i];
+    barrier();
+    memoryBarrierBuffer();
+    for (uint i = tid; i < total; i += 256u) {
+        const uint e = dyn[16u + 2u * i];
+        if (e >= n) continue;
+        const uint pos = atomicAdd(dyn[mb + 2u + n + e], 1u);
+        dyn[listb + pos] = i;
+    }
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    if (pc.mode == 0u) {
+        router(pc.u1, pc.u2, pc.u3, pc.u4, pc.u5, pc.u6, pc.u7);
+        return;
+    }
+    if (pc.mode == 1u) {
+        chain_body(pc.u1, pc.u2, pc.u3, pc.u4, pc.u5, pc.u6, pc.u7, pc.u8);
+        return;
+    }
+    // mode 2: fused router + (last workgroup) chain in one dispatch.
+    router(pc.u1, pc.u2, pc.u3, pc.u4, pc.u5, pc.u6, pc.u4);
+    memoryBarrierBuffer();
+    const uint ngroups = ((pc.u4 + 7u) / 8u) * pc.u6;
+    if (tid == 0u)
+        slast = (atomicAdd(dyn[15], 1u) == ngroups - 1u) ? 1u : 0u;
+    barrier();
+    if (slast == 0u) return;
+    chain_body(pc.u3, pc.u4, pc.u7, pc.u7, pc.u8, pc.u9, pc.u10, pc.u11);
+    if (tid == 0u) dyn[15] = 0u;  // reset the arrival counter for the next dispatch
+}

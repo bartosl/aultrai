@@ -5,10 +5,20 @@
 // merging the (add, rmsnorm, quantize) triple that ends every block removes 2
 // dispatches per layer (~123 per decode step on 41 layers).
 //
-// Bit-exactness rule: all arithmetic mirrors rmsnorm.comp + quantize_q8_0.comp
-// op-for-op (same accumulation strides, same 32-lane block layout, same shared
-// sb/words staging). X is written back first (like add_batch did), then the
-// quant path recomputes act* rstd * w exactly as rmsnorm would write XB.
+// Shape (2026-12-10): 256 threads = four 64-lane subgroups per row, 8 values per
+// lane (stride 256). The first version ran one 64-lane workgroup per row (32
+// values per lane) and measured 0.7 ms/token SLOWER than the split trio at M=1
+// (2026-10-31): the serialised per-lane loop cost more than the two dispatches it
+// saved. Four waves now hide the load latency and each row is quantised in
+// 256-float groups instead of 64. Re-measured 2026-12-10 on MiniCPM5: the 56
+// norm sites go 1.28 -> 0.41 ms/token (decode 38.33 -> 37.74 ms/token).
+//
+// Exactness: the reduction order changes (four subgroup partials summed through
+// shared) so XB can differ from rmsnorm.comp by <= 1 ulp (allowed by AGENTS §3);
+// for the same XB the q8 payload is byte-identical to quantize_q8_0.comp (same
+// 32-lane block layout, same asc/asum staging, same shared sb/words packing).
+// X is written back first (like add_batch did), then the quant path recomputes
+// act* rstd * w exactly as rmsnorm would write XB.
 // PC: in_off, out_off, w_off, n, rows, eps_bits, res_off, flags(bit0 = add res)
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -16,7 +26,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
-layout(local_size_x = 64) in;
+layout(local_size_x = 256) in;
 layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
@@ -28,15 +38,16 @@ layout(push_constant) uniform PC {
     uint in_off;
     uint out_off;
     uint w_off;
-    uint n;         // row length (multiple of 64)
+    uint n;         // row length (multiple of 32; q8 block)
     uint rows;      // M
     uint eps_bits;
     uint res_off;   // only used when flags bit0 set
     uint flags;
 } pc;
 
-shared int sb[64];
-shared uint words[16];
+shared int sb[256];
+shared uint words[64];
+shared float sred[4];
 
 float max32(float v) {
     v = max(v, subgroupShuffleXor(v, 1u));
@@ -50,7 +61,7 @@ float max32(float v) {
 void main() {
     const uint row = gl_WorkGroupID.x;
     if (row >= pc.rows) return;
-    const uint lane = gl_LocalInvocationID.x;
+    const uint lane = gl_LocalInvocationID.x;  // 0..255, four 64-lane subgroups
     // add_batch only touched rows < dyn[4] (partial chunk tail rows keep their
     // old X); mirror that gate byte-for-byte.
     const bool has_res = (pc.flags & 1u) != 0u && row < dyn[4];
@@ -58,26 +69,38 @@ void main() {
     uint base = pc.in_off + row * pc.n;
     uint rbase = pc.res_off + row * pc.n;
 
+    // Residual add folded into the prologue. The barrier below also orders these
+    // writes before the quant pass re-reads the row from another subgroup.
     float ss = 0.0;
-    for (uint i = lane; i < pc.n; i += 64u) {
+    for (uint i = lane; i < pc.n; i += 256u) {
         float v = act[base + i];
         if (has_res) {
             v = v + act[rbase + i];      // add_batch: act[d] += act[src...]
             act[base + i] = v;
         }
-        ss += v * v;                     // rmsnorm.comp stride-64 accumulation
+        ss += v * v;
     }
+    // Two-step reduction: subgroupAdd inside each 64-lane subgroup, then the four
+    // partials through shared + barrier (RADV subgroup = 64, same assumption as
+    // rmsnorm.comp's single subgroupAdd over its 64-lane workgroup).
     ss = subgroupAdd(ss);
-    float rstd = inversesqrt(ss / float(pc.n) + eps);
+    if (gl_SubgroupInvocationID == 0u) sred[gl_SubgroupID] = ss;
+    barrier();
+    float total = sred[0] + sred[1] + sred[2] + sred[3];
+    float rstd = inversesqrt(total / float(pc.n) + eps);
 
-    const uint half_ = lane >> 5u;
+    const uint half_ = lane >> 5u;       // which 32-block inside a 256-float group
     const uint li = lane & 31u;
-    const uint nbp = pc.n / 64u;         // 64-float block-pairs per row
+    const uint nbp = (pc.n + 255u) / 256u;  // 256-float groups per row
     for (uint bp = 0u; bp < nbp; bp++) {
-        uint idx_lin = row * pc.n + bp * 64u + half_ * 32u + li;
-        float xr = act[base + bp * 64u + half_ * 32u + li];
-        float x = xr * rstd * wf[pc.w_off + bp * 64u + half_ * 32u + li];
-        act[pc.out_off + idx_lin] = x;
+        uint bb = bp * 256u + half_ * 32u;  // 32-block base inside the row
+        uint idx_lin = row * pc.n + bb + li;
+        bool live = bb < pc.n;
+        float x = 0.0;
+        if (live) {
+            x = act[base + bb + li] * rstd * wf[pc.w_off + bb + li];
+            act[pc.out_off + idx_lin] = x;
+        }
 
         float amax = max32(abs(x));
         float d = amax / 127.0;
@@ -85,14 +108,14 @@ void main() {
         int q = int(round(clamp(x * id, -127.0, 127.0)));
         sb[lane] = q;
         uint blk_lin = idx_lin >> 5u;
-        if (li == 0u) asc[blk_lin] = float16_t(d);
+        if (li == 0u && live) asc[blk_lin] = float16_t(d);
 
         int s16 = q;
         s16 += int(subgroupShuffleXor(s16, 1u));
         s16 += int(subgroupShuffleXor(s16, 2u));
         s16 += int(subgroupShuffleXor(s16, 4u));
         s16 += int(subgroupShuffleXor(s16, 8u));
-        if ((li & 15u) == 0u) asum[idx_lin >> 4u] = s16;
+        if ((li & 15u) == 0u && live) asum[idx_lin >> 4u] = s16;
         barrier();
 
         if (li < 8u) {
@@ -103,7 +126,7 @@ void main() {
         }
         barrier();
 
-        if (li < 2u) {
+        if (li < 2u && live) {
             uint wbase = half_ * 8u + li * 4u;
             aq[blk_lin * 2u + li] =
                 uvec4(words[wbase], words[wbase + 1u], words[wbase + 2u], words[wbase + 3u]);
