@@ -125,6 +125,7 @@ if(AULTRAI_ENABLE_VULKAN)
         ${AULTRAI_VK_CASES}
         "${CMAKE_SOURCE_DIR}/src/vk/vk_ctx.cpp"
         "${CMAKE_SOURCE_DIR}/src/model/quant.cpp"
+        "${CMAKE_SOURCE_DIR}/src/model/autotune.cpp"
         "${CMAKE_SOURCE_DIR}/src/gguf.cpp")
     target_link_libraries(aultrai_vk_tests PRIVATE Vulkan::Vulkan)
     if(NOT WIN32)
