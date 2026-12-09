@@ -295,6 +295,19 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 g.u[5] = ostride;
                 g.u[6] = (uint32_t)(ws_off / 2);   // Q8_0 block scales (f16)
                 g.u[7] = 0;                        // GEMM mode
+                // PERF-AUTOTUNE: the measured fused tile (BN64 or BN128). Only
+                // dispatch it when the tile divides the shape; otherwise fall
+                // through to today's rule, which is also the fallback when there
+                // is no cache/sweep or the sweep failed.
+                if (at_dense_pipe_ != VK_NULL_HANDLE && at_dense_bm_ > 0 && at_dense_bn_ > 0 &&
+                    (M % at_dense_bm_) == 0 && (n_rows % (uint32_t)at_dense_bn_) == 0 &&
+                    (cols % 32u) == 0u) {
+                    dispatch2(at_dense_pipe_,
+                              (uint32_t)((M + at_dense_bm_ - 1) / at_dense_bm_),
+                              (uint32_t)((n_rows + at_dense_bn_ - 1) / at_dense_bn_), g,
+                              "pre gemm f16 cm");
+                    return;
+                }
                 // O2d (AULTRAI_PREFILL_TILES, default off): the wide BM64xBN128
                 // fused tile halves the row tiles for the large prefill shapes
                 // (N>=2048 and K>=1024), writing the same per-output arithmetic.

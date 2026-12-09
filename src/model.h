@@ -290,6 +290,7 @@ private:
     void alloc_buffers();
     void repack_weights();
     void create_pipelines();
+    void autotune_load(); // PERF-AUTOTUNE: per-device dense tile selection
     void build_graph(bool with_head);
     void build_prefill_graph(bool with_head, int mrows = 0, VkCommandBuffer* dst = nullptr);
     // Inkling-2 loop graph (model/graph_inkling.cpp): mrows -1 = decode, -2 = prefill.
@@ -499,6 +500,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // D3' dense tile arms (AULTRAI_DENSE_TILE=bn128|bk64|auto).
     VkPipeline p_gemm_f16_cm_bn128_ = VK_NULL_HANDLE, p_gemm_f16_cm_bk64_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_f16_cm_v16_ = VK_NULL_HANDLE, p_gemm_f16_cm_bn128v16_ = VK_NULL_HANDLE;
+    // PERF-AUTOTUNE: the selected fused-Q8 tile aliases one of the pipelines
+    // above; null = today's per-shape rule stays in charge.
+    VkPipeline at_dense_pipe_ = VK_NULL_HANDLE;
+    int at_dense_bm_ = 0, at_dense_bn_ = 0;
     // Decode GEMV arm: 2 rows per subgroup (AULTRAI_GEMV_R8=1).
     VkPipeline p_gemv_q4k_r8_ = VK_NULL_HANDLE;
     VkPipeline p_shortconv_ = VK_NULL_HANDLE;
