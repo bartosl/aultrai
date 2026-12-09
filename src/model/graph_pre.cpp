@@ -1109,8 +1109,32 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 const int gqa = cfg.n_heads / std::max(1, cfg.n_kv_heads);
                 const bool fa2 = !getenv("AULTRAI_ATTN_OLD") && gqa <= 8 &&
                                  (cfg.head_dim == 128 || cfg.head_dim == 256);
-                dispatch(fa2 ? p_attn_pre2_ : p_attn_pre_,
-                         (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc, "pre attn");
+                // attn_prefill3 (AULTRAI_ATTN16, default off): GQA-16 tiled arm that
+                // shares one K/V tile across the 16 heads of a group + 2 rows. Only
+                // for gqa==16 / hd==128 with the pipeline embedded; otherwise the old
+                // path runs (one log line, never a silent wrong result).
+                const bool want16 = getenv("AULTRAI_ATTN16") != nullptr;
+                // Prefill only: this builder also emits the M=1 decode graph
+                // (mrows=-1); decode must keep its existing attention kernel.
+                const bool fa16 = want16 && M > 1 && gqa == 16 && cfg.head_dim == 128 &&
+                                  p_attn_pre3_ != VK_NULL_HANDLE;
+                if (want16 && M > 1 && !fa16) {
+                    static bool attn16_warned = false;
+                    if (!attn16_warned) {
+                        attn16_warned = true;
+                        logi("[pre attn] AULTRAI_ATTN16 ignored: need gqa==16, "
+                             "head_dim==128, embedded attn_prefill3 (gqa=%d hd=%d pipe=%d)",
+                             gqa, cfg.head_dim, (int)(p_attn_pre3_ != VK_NULL_HANDLE));
+                    }
+                }
+                if (fa16)
+                    dispatch(p_attn_pre3_,
+                             (((uint32_t)M + 1u) / 2u) * (uint32_t)cfg.n_kv_heads, pc,
+                             "pre attn");
+                else
+                    dispatch(fa2 ? p_attn_pre2_ : p_attn_pre_,
+                             (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc,
+                             "pre attn");
             }
             if (q35 || caps_.gated_attn)
                 apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows);
