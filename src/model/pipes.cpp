@@ -325,6 +325,10 @@ void Engine::create_pipelines() {
             // AULTRAI_MOE_NO_DN_M8WD=1 restores the coopmat down path.
             if (!getenv("AULTRAI_MOE_NO_DN_M8WD"))
                 p_moe_q4k_m8wd_ = vk.make_pipeline("moe_gemm_q4k_m8wd", 32);
+            // Flat (expert,16-entry tile) down: same math as m8wd, one
+            // workgroup per descriptor. Optional; off until the A/B.
+            if (getenv("AULTRAI_MOE_DN_FLAT"))
+                p_moe_q4k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wdf", 32);
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }

@@ -244,9 +244,33 @@ bool m8w_sweep(H& h) {
             char tag[16];
             snprintf(tag, sizeof tag, "dn_r%d", r);
             sweep_one(h, "moe_gemm_q4k_m8wd", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag);
+            sweep_one(h, "moe_gemm_q4k_m8wdf", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag, true, false);
             sweep_one(h, "moe_gemm_q4k_m8w16", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag);
             sweep_one(h, "moe_gemm_q4k_m8b", 2048, 512, M, K, E, A_X, 2u | 8u, 128, tag);
             sweep_one(h, "moe_gemm_q4k_mg16", 2048, 512, M, K, E, A_X, 2u | 8u, 128, tag);
+        }
+        // Flat down must reproduce m8wd byte-for-byte.
+        AgChain cd = ag_chain(h, E, K, M, false);
+        PC d1{};
+        d1.u[0] = 0; d1.u[1] = cd.mb; d1.u[2] = 512; d1.u[3] = A_X;
+        d1.u[4] = 2048; d1.u[5] = 2u | 8u; d1.u[6] = (uint32_t)K;
+        d1.u[7] = (uint32_t)((size_t)2048 * (512 / 256) * 9);
+        h.dispatch(h.pipe("moe_gemm_q4k_m8wd"), cd.nco, 8, 1, d1);
+        PC d2 = d1;
+        d2.u[3] = A_DNOUT;
+        h.dispatch(h.pipe("moe_gemm_q4k_m8wdf"), cd.d[cd.co + 512u], 8, 1, d2);
+        const size_t ndn = (size_t)M * K * 2048;
+        std::vector<float> da(ndn), db(ndn);
+        h.rd(h.act, (size_t)A_X * 4, da.data(), ndn * 4);
+        h.rd(h.act, (size_t)A_DNOUT * 4, db.data(), ndn * 4);
+        ok = h.cmp_exact("m8wdf_vs_m8wd", da.data(), db.data(), ndn * 4) && ok;
+
+        // Skewed down: 4 hot experts on every token.
+        for (int r = 0; r < 3; r++) {
+            char tag[16];
+            snprintf(tag, sizeof tag, "dn_sk_r%d", r);
+            sweep_one(h, "moe_gemm_q4k_m8wd", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag, false, true);
+            sweep_one(h, "moe_gemm_q4k_m8wdf", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag, true, true);
         }
     }
     h.report("m8w_sweep", ok, 0, 0);

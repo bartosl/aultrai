@@ -558,8 +558,15 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 m.u[5] = 2u | 8u;
                 m.u[6] = (uint32_t)cfg.n_expert_used;
                 m.u[7] = (uint32_t)L.de_stride;
-                dispatch2(p_moe_q4k_m8wd_, egrid, ((uint32_t)E + 255u) / 256u, m,
-                          "pre moe m8wd down");
+                if (p_moe_q4k_m8wdf_ != VK_NULL_HANDLE) {
+                    const uint32_t tc = (uint32_t)std::min<size_t>(
+                        1024, (size_t)cfg.n_expert +
+                                  ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                    dispatch2(p_moe_q4k_m8wdf_, tc, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe m8wdf down");
+                } else
+                    dispatch2(p_moe_q4k_m8wd_, egrid, ((uint32_t)E + 255u) / 256u, m,
+                              "pre moe m8wd down");
                 PC rp{};
                 rp.u[0] = act_off_.MOE_DNP;
                 rp.u[1] = act_off_.X;
