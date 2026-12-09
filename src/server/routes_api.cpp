@@ -62,6 +62,9 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 rq.repetition_set = true;
             }
             if (auto* v = j.get("no_think")) rq.no_think = v->flag(false);
+            // OpenAI-style toggle: only an explicit false turns thinking off.
+            if (auto* k = j.get("chat_template_kwargs"))
+                if (auto* e2 = k->get("enable_thinking")) rq.no_think = !e2->flag(true);
             if (auto* v = j.get("raw")) rq.raw = v->flag(false);
         }
         res.set_header("Cache-Control", "no-cache");
@@ -256,11 +259,10 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 float repetition = sd.repetition_penalty;
                 if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repetition = (float)atof(rp);
                 if (req_ptr->repetition_set) repetition = req_ptr->repetition;
-                if (getenv("AULTRAI_DBG_SAMPLING") || e.arch() == "minicpm5_moe")
-                    logi("[sampling] arch=%s thinking=%d temp=%.2f top_p=%.2f top_k=%d presence=%.2f "
-                         "frequency=%.2f repetition=%.3f",
-                         e.arch().c_str(), req_ptr->no_think ? 0 : 1, (double)temp, (double)top_p,
-                         top_k, (double)presence, (double)frequency, (double)repetition);
+                logi("[sampling] arch=%s thinking=%d temp=%.2f top_p=%.2f top_k=%d presence=%.2f "
+                     "frequency=%.2f repetition=%.3f",
+                     e.arch().c_str(), req_ptr->no_think ? 0 : 1, (double)temp, (double)top_p,
+                     top_k, (double)presence, (double)frequency, (double)repetition);
                 e.generate(ids, req_ptr->n_predict, temp, top_k, top_p, 1234, on_token, stop, presence,
                            frequency, repetition);
                 if (!aborted) flush_pend(true);

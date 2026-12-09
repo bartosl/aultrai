@@ -19,6 +19,8 @@ struct ServeOptions {
     bool auto_memory = false;    // let the engine decide: RAM if it fits, else stream
     int weights_ram_pct = 100;   // % of the weights kept in RAM; rest streams from disk
     std::string ple_path;        // external n-gram/PLE shard for split models (--ple)
+    std::string draft;           // explicit DSpark draft (--draft); empty = auto-discover
+    bool no_think = false;       // --no-think server-wide default (requests can override)
     bool open_browser = false;   // open the web UI after the server starts
     bool defer_load = false;     // start with no model; the UI picker loads one
 };

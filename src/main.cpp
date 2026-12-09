@@ -247,8 +247,6 @@ int real_main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "serve") {
-            if (!opt_draft.empty())
-                logi("[dspark] --draft is wired into one-shot commands only in P4.2; --serve ignores it");
             if (opt_auto_fit && model_set) {
                 AutoFitResult ar;
                 if (!cli_autofit_plan(model_path, ctx, validation, ar)) return 1;
@@ -266,6 +264,8 @@ int real_main(int argc, char** argv) {
             ServeOptions so;
             if (model_set) so.model = model_path;
             so.ple_path = ple_path;
+            so.draft = opt_draft; // --draft now reaches the server's engine load
+            so.no_think = no_think; // --no-think remains an explicit override
             so.host = host;
             so.port = port;
             so.models_dir = models_dir;

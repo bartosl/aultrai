@@ -15,7 +15,7 @@
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: true, raw: false, lang: 'en', anim: true, theme: 'light',
+    nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
     tools: { fetch: true, search: true, time: true }
   };
@@ -24,6 +24,7 @@
     en: {
       new: 'New conversation', ph: 'Type a message…   Enter = send, Shift+Enter = new line',
       send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning',
+      samplingAuto: 'Use model sampling defaults',
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
@@ -79,6 +80,7 @@
       send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
+      samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
@@ -163,14 +165,14 @@
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
   // budget (512 cut long answers mid-sentence; 8k wasted KV on typical chats).
-  // v7 defaults to direct answers: on a local iGPU a thinking pass can take
-  // minutes before the first visible word; reasoning stays opt-in in settings.
-  // v8: 16k default context, adjustable with the slider in the Models modal.
-  // v9: weights-in-RAM slider (10–100%); the rest streams from disk.
-  const SET_VER = 11;
+  // v7 defaulted to direct answers; v12 turns reasoning back ON by default
+  // (vendor recommendation) and adds "use model sampling defaults". Per-model
+  // reasoning choices are stored separately and override this default.
+  // v8: 16k default context; v9: weights-in-RAM slider.
+  const SET_VER = 12;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
 
   // URL overrides for quick starts and screenshots:
@@ -212,6 +214,36 @@
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+
+  // Per-model reasoning preference (true = thinking on). The wire field stays
+  // `nothink`; this map only remembers what the user chose for each model.
+  const LS_REASON = 'aultrai_reason_v1';
+  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
+  let currentArch = '';
+  const THINKING_ARCHS = ['minicpm5_moe', 'qwen4exp', 'qwen3next', 'qwen3', 'qwen3moe',
+                          'qwen35', 'lfm2moe', 'inkling2_loop'];
+  function thinkingSupported(arch) { return THINKING_ARCHS.includes(arch); }
+  function applyReasoningForModel() {
+    const key = modelPath || modelId;
+    if (!key) return;
+    let arch = currentArch;
+    if (!arch) {
+      const m = models.find(x => x.path === modelPath) || models.find(x => x.name === modelId);
+      arch = (m && m.arch) || '';
+    }
+    if (Object.prototype.hasOwnProperty.call(reasonPrefs, key))
+      settings.nothink = !reasonPrefs[key];
+    else
+      settings.nothink = !thinkingSupported(arch);
+    saveSettings();
+  }
+  function syncSamplingInputs() {
+    const auto = $('#samplingAuto').checked;
+    for (const id of ['temp', 'topk', 'topp']) {
+      const el = $('#' + id);
+      if (el) el.disabled = auto;
+    }
+  }
   function savePaths() {
     try {
       localStorage.setItem(LS_PATHS, JSON.stringify({
@@ -465,6 +497,7 @@
     if (!j) return;
     modelId = j.model || modelId;
     modelPath = j.model_path || modelPath;
+    currentArch = j.arch || currentArch;
     if (j.ctx) ctxLimit = j.ctx;
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
@@ -499,6 +532,7 @@
     }
     updateLoadBanner(j.load);
     renderApiChip();
+    if (!$('#modal').classList.contains('open')) applyReasoningForModel();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
   }
 
@@ -1210,14 +1244,22 @@
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
+      // With samplingAuto on, omit the sampling fields so the server applies
+      // the vendor defaults for the model and thinking mode. Any explicit
+      // temperature/top_p/top_k (or API field) still wins.
+      const reqBody = {
+        model: 'x', messages: msgs, tools, tool_choice: 'auto',
+        max_tokens: settings.maxtok, stream: true,
+        no_think: !!settings.nothink
+      };
+      if (settings.samplingAuto === false) {
+        reqBody.temperature = settings.temp;
+        reqBody.top_p = settings.topp;
+        reqBody.top_k = settings.topk;
+      }
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'x', messages: msgs, tools, tool_choice: 'auto',
-          max_tokens: settings.maxtok, temperature: settings.temp,
-          top_p: settings.topp, top_k: settings.topk, stream: true,
-          no_think: !!settings.nothink
-        }),
+        body: JSON.stringify(reqBody),
         signal: ctrl ? ctrl.signal : undefined
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1307,14 +1349,20 @@
   async function streamOnce(c, assistant, el) {
     const t0 = performance.now();
     let ntok = 0;
+    const body = {
+      messages: history(c, assistant),
+      n_predict: settings.maxtok,
+      no_think: settings.nothink, raw: settings.raw
+    };
+    // Auto/vendor sampling: omit the fields so the server uses the model row.
+    if (settings.samplingAuto === false) {
+      body.temp = settings.temp;
+      body.top_k = settings.topk;
+      body.top_p = settings.topp;
+    }
     const res = await fetch(settings.api + '/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messages: history(c, assistant),
-        n_predict: settings.maxtok, temp: settings.temp,
-        top_k: settings.topk, top_p: settings.topp,
-        no_think: settings.nothink, raw: settings.raw
-      }),
+      body: JSON.stringify(body),
       signal: ctrl.signal
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1445,7 +1493,10 @@
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
     $('#maxtok').value = settings.maxtok;
-    $('#nothink').checked = !!settings.nothink;
+    // The switch is labelled "Reasoning": checked = thinking ON.
+    $('#nothink').checked = !settings.nothink;
+    $('#samplingAuto').checked = settings.samplingAuto !== false;
+    syncSamplingInputs();
     $('#raw').checked = !!settings.raw;
     const tl = settings.tools || {};
     $('#toolFetch').checked = !!tl.fetch;
@@ -1465,7 +1516,8 @@
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
       topp: +$('#topp').value, maxtok: +$('#maxtok').value,
-      nothink: $('#nothink').checked, raw: $('#raw').checked,
+      nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
+      raw: $('#raw').checked,
       lang: settings.lang,
       anim: $('#anim').checked,
       theme: $('#dark').checked ? 'dark' : 'light',
@@ -1476,10 +1528,16 @@
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
+    const rkey = modelPath || modelId;
+    if (rkey) {
+      reasonPrefs[rkey] = !settings.nothink;
+      try { localStorage.setItem(LS_REASON, JSON.stringify(reasonPrefs)); } catch {}
+    }
     saveSettings();
     $('#modal').classList.remove('open');
     applyI18n(); loadModels(); pollMetrics();
   };
+  $('#samplingAuto').onchange = syncSamplingInputs;
   $('#resetSettings').onclick = () => {
     settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); openSettings(); loadModels();
   };
