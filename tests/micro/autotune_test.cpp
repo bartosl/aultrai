@@ -1,6 +1,7 @@
-// PERF-AUTOTUNE CPU unit test: candidate validity, hierarchical selection
-// (coarse -> refine -> optional third pass, flat landscape, >= 2% rule) and the
-// cache format. No Vulkan: at_sweep takes measured times from a fake callback.
+// PERF-AUTOTUNE CPU unit test: env policy (default off), candidate validity,
+// hierarchical selection (coarse -> refine -> optional third pass, flat
+// landscape, >= 2% rule) and the cache format. No Vulkan: at_sweep takes
+// measured times from a fake callback.
 #include "model/autotune.h"
 
 #include <cstdio>
@@ -135,10 +136,24 @@ static void test_cache() {
     remove(path.c_str());
 }
 
+static void test_env_policy() {
+    // Default OFF (owner decision): only "1" and "force" opt in.
+    CHECK(!at_env_opt_in(nullptr), "unset -> off");
+    CHECK(!at_env_opt_in(""), "empty -> off");
+    CHECK(!at_env_opt_in("0"), "=0 -> off");
+    CHECK(!at_env_opt_in("2"), "unknown -> off");
+    CHECK(at_env_opt_in("1"), "=1 -> on");
+    CHECK(at_env_opt_in("force"), "force -> on");
+    CHECK(at_env_force("force"), "force recognized");
+    CHECK(!at_env_force("1"), "=1 is not force");
+    CHECK(!at_env_force(nullptr), "unset is not force");
+}
+
 int main() {
     test_validity();
     test_select();
     test_cache();
+    test_env_policy();
     printf("autotune unit: %s (%d failures)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }
