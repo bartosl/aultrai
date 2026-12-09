@@ -1,6 +1,7 @@
 #include "model/fit_plan.h"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace aul {
 namespace {
