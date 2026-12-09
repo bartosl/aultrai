@@ -5,15 +5,15 @@
 // with prev starting at the anchor token. W1 is a token -> state table gathered
 // on the host and W2 is a 256 -> vocab Q8_0 matvec.
 //
-// O3.1 batching: a single gemv_q8_0_x7 dispatch computes all 7 bias rows, so it
-// streams W2 once (33 MB) instead of seven times (231 MB). All 7 state rows are
-// gathered from the base (pre-bias) argmax of each block row before the
-// dispatch, which is the O3 design's approximation: row k's bias uses
-// argmax_{k-1} instead of the token sampled at k-1. The draft is only a
-// proposal (the target verifies every row), so this changes draft quality, not
-// output correctness; AULTRAI_DSPARK_AGREE measures the acceptance effect.
-// AULTRAI_DSPARK_MARKOV_SEQ=1 selects the exact P4.4 left-to-right sequential
-// loop (7 W2 reads) for A/B and as the semantic reference.
+// O3.1 batching (kept as an A/B escape hatch): a single gemv_q8_0_x7 dispatch
+// computes all 7 bias rows, streaming W2 once (33 MB) instead of seven times
+// (231 MB). Its state rows are the base (pre-bias) argmax of each block row,
+// i.e. row k's bias uses argmax_{k-1} instead of the token actually sampled at
+// k-1. Measured 2026-12-09 on 8 fixed prompts: that approximation drops leading
+// prefix acceptance to 1.64/7; the exact sequential loop is 2.80/7 with the
+// same block cost (~+1 ms). Default is therefore the exact P4.4 left-to-right
+// loop; AULTRAI_DSPARK_MARKOV_BATCH=1 restores the O3.1 batched variant for A/B.
+// AULTRAI_DSPARK_MARKOV_SEQ=1 is accepted as an explicit alias for the default.
 //
 // W2 is repacked into the draft's own dspark_w_ buffer at load (see
 // dspark_weights.cpp). The GEMV kernel reads weights from the target weight
@@ -118,7 +118,9 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
         *tok = sample_row(base_logits + (size_t)k * (size_t)V, temp, 0, 1.0f, rng);
     };
 
-    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_SEQ") != nullptr;
+    // Exact left-to-right state is the default (acceptance lever, see header);
+    // AULTRAI_DSPARK_MARKOV_BATCH=1 selects the O3.1 approximation for A/B.
+    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_BATCH") == nullptr;
     bool done = false;
     if (!want_seq && p_gemv_q8_x7_ != VK_NULL_HANDLE && R == 256) {
         // Base logits are already resident (dspark_draft_block invalidated the

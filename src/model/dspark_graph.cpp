@@ -520,73 +520,133 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
 }
 
 // ---------------------------------------------------------------------------
-// AULTRAI_DSPARK_AGREE: fixed prompt, greedy, compare the draft's 7 predictions
-// with the token the target actually produced. Measurement only - generation
-// stays the plain decode path (no speculation wired in P4.3).
+// AULTRAI_DSPARK_AGREE: fixed prompt set, greedy, compare the draft's 7
+// predictions with the token the target actually produced.
+//
+// Two metrics are printed:
+//  - the per-position marginal agreement (the old table), which only measures
+//    how often one row is right in isolation;
+//  - the leading-prefix acceptance, which is what the verify loop sees: at each
+//    anchor count how many of the 7 drafts match the target continuation before
+//    the first mismatch. emitted/step = prefix_accepted + 1 (the bonus token).
+// Only anchors with the full 7-token continuation are counted, so the tail of
+// each run does not bias the number down. Measurement only - generation stays
+// on the requested path.
 // ---------------------------------------------------------------------------
 void Engine::dspark_agree() {
     if (!dspark_) {
         logi("[dspark] agree: no draft loaded");
         return;
     }
-    const std::string text = "The quick brown fox jumps over the lazy dog.";
-    std::vector<int32_t> prompt = tok.encode(text);
-    if (prompt.empty()) {
-        logi("[dspark] agree: tokenizer produced no prompt");
-        return;
+    static const char* kPrompts[] = {
+        "The quick brown fox jumps over the lazy dog.",
+        "Write a Python function that returns the factorial of n.",
+        "Explain why the sky is blue in one short paragraph.",
+        "List the first ten prime numbers.",
+        "def add(a, b):\n    return a + b\n",
+        "The capital of France is Paris. The capital of Germany is Berlin.",
+        "JSON: {\"name\": \"Alice\", \"age\": 30, \"city\": \"Paris\"}",
+        "Once upon a time, in a small village by the sea,",
+    };
+    const int NP = (int)(sizeof(kPrompts) / sizeof(kPrompts[0]));
+    int N = 64;
+    if (const char* ne = getenv("AULTRAI_DSPARK_AGREE_N")) {
+        N = atoi(ne);
+        if (N < 8) N = 8;
     }
-    if ((int)prompt.size() > prefill_chunk_) prompt.resize((size_t)prefill_chunk_);
-    const int P = (int)prompt.size();
-    const int N = 32;
-    reset();
-    dspark_ctx_done_ = 0;
-    prefill(prompt, true);
-    for (int r = 0; r < P; r += 256)
-        dspark_ctx_features(r, r, std::min(256, P - r));
 
     // Neutral penalties for a clean greedy measurement (restored below).
     const float saved_rep = repeat_penalty_, saved_pre = presence_penalty_,
                 saved_frq = frequency_penalty_;
     repeat_penalty_ = 1.0f;
     presence_penalty_ = frequency_penalty_ = 0.0f;
-    uint64_t rng = 0x9E3779B97F4A7C15ull;
-    std::vector<std::vector<int32_t>> pred_at((size_t)N + 1, std::vector<int32_t>(7, -1));
     double blk_ms = 0, markov_ms = 0;
     int blk_n = 0;
-    auto run_block = [&](int32_t a, int32_t* o) {
-        const double t0 = now_ms();
-        dspark_draft_block(a, o);
-        blk_ms += now_ms() - t0;
-        markov_ms += dspark_markov_ms_;
-        blk_n++;
-    };
+    int agree[8] = {0}, tot[8] = {0}; // pooled marginal table
+    long pref_acc = 0, pref_steps = 0; // pooled leading-prefix acceptance
+    long gen_tokens = 0;
 
-    dspark_pos_anchor_ = P - 1;
-    dspark_n_ctx_ = P - (dspark_l_.ctx_excl ? 1 : 0);
-    run_block(prompt.back(), pred_at[0].data());
+    for (int pi = 0; pi < NP; pi++) {
+        std::vector<int32_t> prompt = tok.encode(kPrompts[pi]);
+        if (prompt.empty()) continue;
+        if ((int)prompt.size() > prefill_chunk_) prompt.resize((size_t)prefill_chunk_);
+        const int P = (int)prompt.size();
+        reset();
+        dspark_ctx_done_ = 0;
+        // Chunked prefill so the capture staging (one chunk) is converted to
+        // H_ctx before the next chunk overwrites it.
+        for (int r = 0; r < P; r += 256) {
+            const int n = std::min(256, P - r);
+            std::vector<int32_t> chunk(prompt.begin() + r, prompt.begin() + r + n);
+            prefill(chunk, r + n == P);
+            dspark_ctx_features(r, 0, n);
+        }
+        uint64_t rng = 0x9E3779B97F4A7C15ull ^ (uint64_t)(pi + 1) * 0x9E3779B97F4A7C15ull;
+        std::vector<int32_t> gen;
+        gen.reserve((size_t)N);
+        std::vector<std::vector<int32_t>> pred_at;
+        pred_at.reserve((size_t)N);
+        auto run_block = [&](int32_t a) {
+            pred_at.emplace_back(7, -1);
+            const double t0 = now_ms();
+            dspark_draft_block(a, pred_at.back().data());
+            blk_ms += now_ms() - t0;
+            markov_ms += dspark_markov_ms_;
+            blk_n++;
+        };
 
-    int agree[8] = {0}, tot[8] = {0};
-    // ROW_BASE (diagnostic): row 0 then predicts anchor_pos + 2, so the step ->
-    // anchor index shifts by one; the reference mapping is base 0.
-    const int base = dspark_l_.row_base1 ? 1 : 0;
-    for (int step = 0; step < N; step++) {
-        const int32_t g = sample(0.0f, 0, 1.0f, rng);
-        if (getenv("AULTRAI_DSPARK_DBG") && step < 4)
-            logi("[dspark] dbg step %d target %d '%s' | pred1 %d '%s'", step, g,
-                 tok.token_str(g).c_str(), pred_at[(size_t)step][0],
-                 tok.token_str(pred_at[(size_t)step][0]).c_str());
-        for (int k = 1; k <= 7 && k + base <= step + 1; k++) {
-            const int idx = step + 1 - base - k; // anchor at (P+step-base-k) -> pred_at[idx]
-            tot[k]++;
-            if (pred_at[(size_t)idx][(size_t)(k - 1)] == g) agree[k]++;
+        dspark_pos_anchor_ = P - 1;
+        dspark_n_ctx_ = P - (dspark_l_.ctx_excl ? 1 : 0);
+        run_block(prompt.back());
+
+        int32_t g = sample(0.0f, 0, 1.0f, rng);
+        for (int step = 0; step < N; step++) {
+            gen.push_back(g);
+            if (step + 1 < N) {
+                ingest(g, true);
+                dspark_ctx_features(P + step, 0, 1); // dst row, decode capture row 0
+                dspark_pos_anchor_ = P + step;
+                dspark_n_ctx_ = P + step + 1 - (dspark_l_.ctx_excl ? 1 : 0);
+                run_block(g);
+                g = sample(0.0f, 0, 1.0f, rng);
+            }
         }
-        if (step + 1 < N) {
-            ingest(g, true);
-            dspark_ctx_features(P + step, 0, 1); // dst row, decode M=1 capture row 0
-            dspark_pos_anchor_ = P + step;
-            dspark_n_ctx_ = P + step + 1 - (dspark_l_.ctx_excl ? 1 : 0);
-            run_block(g, pred_at[(size_t)step + 1].data());
+        gen_tokens += (long)gen.size();
+
+        // ROW_BASE (diagnostic): row 0 then predicts anchor_pos + 2, so the
+        // anchor -> prediction mapping shifts by one; the reference is base 0.
+        // pred_at[a][k] is the draft for gen[a + base + k].
+        const int base = dspark_l_.row_base1 ? 1 : 0;
+        for (size_t a = 0; a < pred_at.size(); a++) {
+            for (int k = 0; k < 7; k++) {
+                const size_t t = a + (size_t)(base + k);
+                if (t >= gen.size()) break;
+                tot[k + 1]++;
+                if (pred_at[a][(size_t)k] == gen[t]) agree[k + 1]++;
+            }
+            if (a + (size_t)(base + 6) < gen.size()) {
+                int acc = 0;
+                for (int k = 0; k < 7; k++)
+                    if (pred_at[a][(size_t)k] == gen[a + (size_t)(base + k)]) acc++;
+                    else break;
+                pref_acc += acc;
+                pref_steps++;
+            }
         }
+        int pa = 0, pst = 0;
+        for (size_t a = 0; a < pred_at.size(); a++) {
+            if (a + (size_t)(base + 6) < gen.size()) {
+                int acc = 0;
+                for (int k = 0; k < 7; k++)
+                    if (pred_at[a][(size_t)k] == gen[a + (size_t)(base + k)]) acc++;
+                    else break;
+                pa += acc;
+                pst++;
+            }
+        }
+        logi("[dspark] agree prompt %d/%d P=%d: prefix %.2f accepted, %.2f emitted/step (%d anchors)",
+             pi + 1, NP, P, pst ? (double)pa / pst : 1.0,
+             pst ? 1.0 + (double)pa / pst : 1.0, pst);
     }
     repeat_penalty_ = saved_rep;
     presence_penalty_ = saved_pre;
@@ -599,9 +659,14 @@ void Engine::dspark_agree() {
         logi("[dspark] agree position %d: %.3f (%d/%d)", k,
              tot[k] ? (double)agree[k] / tot[k] : 0.0, agree[k], tot[k]);
     }
-    logi("[dspark] agree mean: %.3f (%d/%d) on %d tokens, ctx %d, layers [%s]",
-         atot ? (double)aok / atot : 0.0, aok, atot, N, cfg.ctx,
+    logi("[dspark] agree mean: %.3f (%d/%d) on %d tokens x %d prompts, ctx %d, layers [%s]",
+         atot ? (double)aok / atot : 0.0, aok, atot, (int)gen_tokens, NP, cfg.ctx,
          dspark_->layers_overridden() ? "override" : "metadata");
+    logi("[dspark] prefix accept: %.2f/7 (%.3f), emitted/step %.2f (%.3f) on %ld anchors",
+         pref_steps ? (double)pref_acc / pref_steps : 0.0,
+         pref_steps ? (double)pref_acc / pref_steps / 7.0 : 0.0,
+         pref_steps ? 1.0 + (double)pref_acc / pref_steps : 1.0,
+         pref_steps ? (1.0 + (double)pref_acc / pref_steps) / 7.0 : 0.0, pref_steps);
     if (blk_n)
         logi("[dspark] block: %.2f ms/round (markov %.2f ms), markov=%d, %d rounds",
              blk_ms / blk_n, markov_ms / blk_n, (int)dspark_l_.markov, blk_n);
