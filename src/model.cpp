@@ -67,22 +67,58 @@ void Engine::init(const Options& opt) {
     add_qwen4_aliases(gguf);
     tok.load(gguf);
     load_config();
-    if (!opt.draft.empty()) {
-        // P4.2: the draft is opt-in and only for this target arch. Both checks
-        // run before vk.init/alloc_buffers, so a bad file or a wrong target
-        // fails with nothing allocated on the GPU.
-        if (arch_ != "minicpm5_moe")
-            fail("--draft: target arch is '%s'; the DSpark draft requires a minicpm5_moe target",
-                 arch_.c_str());
+    // DSpark draft: --draft wins; otherwise auto-discover a compatible file
+    // next to the model (AULTRAI_NO_AUTO_DRAFT disables the search). Discovery
+    // is a host-only lookup; the fit guard runs later in alloc_buffers so a
+    // draft that does not fit is skipped instead of failing the load.
+    std::string draft_path = opt.draft;
+    bool auto_draft = false;
+    if (draft_path.empty() && !getenv("AULTRAI_NO_AUTO_DRAFT")) {
+        dspark::DiscoverTarget dt;
+        dt.arch = arch_;
+        dt.layers = cfg.n_layers;
+        dt.hidden = cfg.n_embd;
+        dt.heads = cfg.n_heads;
+        dt.kv_heads = cfg.n_kv_heads;
+        dt.head_dim = cfg.head_dim;
+        dt.ffn = cfg.n_ff;
+        dt.vocab = cfg.n_vocab;
+        draft_path = dspark::discover(model_path_, dt);
+        auto_draft = !draft_path.empty();
+    }
+    if (!draft_path.empty()) {
+        // P4.2: only for this target arch. Both checks run before
+        // vk.init/alloc_buffers, so a bad file or a wrong target fails with
+        // nothing allocated on the GPU.
+        if (arch_ != "minicpm5_moe") {
+            if (auto_draft) {
+                logi("[dspark] auto-attach skipped: target arch is '%s'", arch_.c_str());
+                draft_path.clear();
+            } else {
+                fail("--draft: target arch is '%s'; the DSpark draft requires a minicpm5_moe target",
+                     arch_.c_str());
+            }
+        }
+    }
+    if (!draft_path.empty()) {
         std::string derr;
-        dspark_ = dspark::DSparkCtx::load(opt.draft, cfg.n_layers, derr);
-        if (!dspark_) fail("--draft %s: %s", opt.draft.c_str(), derr.c_str());
-        std::string ids;
-        for (size_t k = 0; k < dspark_->layers().size(); k++)
-            ids += (k ? "," : "") + std::to_string(dspark_->layers()[k]);
-        logi("[dspark] draft %s: %d planes, capture layers [%s] (0-based)%s", opt.draft.c_str(),
-             dspark_->planes(), ids.c_str(),
-             dspark_->layers_overridden() ? " from AULTRAI_DSPARK_LAYERS" : "");
+        dspark_ = dspark::DSparkCtx::load(draft_path, cfg.n_layers, derr);
+        if (!dspark_) {
+            if (auto_draft) {
+                logi("[dspark] auto-attach skipped: %s", derr.c_str());
+                draft_path.clear();
+            } else {
+                fail("--draft %s: %s", draft_path.c_str(), derr.c_str());
+            }
+        } else {
+            dspark_auto_ = auto_draft;
+            std::string ids;
+            for (size_t k = 0; k < dspark_->layers().size(); k++)
+                ids += (k ? "," : "") + std::to_string(dspark_->layers()[k]);
+            logi("[dspark] draft %s: %d planes, capture layers [%s] (0-based)%s",
+                 draft_path.c_str(), dspark_->planes(), ids.c_str(),
+                 dspark_->layers_overridden() ? " from AULTRAI_DSPARK_LAYERS" : "");
+        }
     }
     if (opt.verbose) {
         logi("[model] %s: %d layers, embd %d, ff %d, heads %d/%d, hd %d, vocab %d",
@@ -138,6 +174,8 @@ void Engine::init(const Options& opt) {
     alloc_buffers();
     repack_weights();
     if (dspark_) dspark_load_weights(); // P4.3: BF16 draft -> F16 weights + F32 norms
+    if (dspark_ && dspark_auto_)
+        logi("[dspark] auto-attached %s", dspark_->info().path.c_str());
     bool gguf_released = false;
     if (wq_file_mode_) {
         // Only a freshly repacked cache needs the ready flag + 20 GB flush;

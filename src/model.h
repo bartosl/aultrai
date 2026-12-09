@@ -627,6 +627,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // DSpark draft context (P4.2). Null unless --draft loaded successfully;
     // destroying it is the unload path (host-side only for now).
     std::unique_ptr<dspark::DSparkCtx> dspark_;
+    bool dspark_auto_ = false; // attached by discovery, not by --draft
     // DSpark P4.3: draft-owned F16 weights (bound in place of wscratch_ when a
     // draft is loaded) + the resolved layout and the captured draft block graph.
     GpuBuffer dspark_w_;
