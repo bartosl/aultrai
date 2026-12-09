@@ -1,0 +1,82 @@
+#version 450
+// F16 mat-vec with up to 7 activation rows (DSpark O3.2 draft block).
+//
+// The draft block is a 7-row forward. The generic cooperative-matrix GEMM pads
+// it to a 64-token tile and pays 9x the MACs, which kept the block at ~32 ms
+// even though only 680 MB of draft weights are streamed. This kernel is the
+// true M=7 shape: one warp per weight row, 64 lanes x 2 f16 values per K step,
+// and every weight is multiplied by all 7 activation rows while it is in
+// registers. A workgroup is 16 warps = 16 weight rows, so the 7-row activation
+// slice staged in LDS is amortized 16x instead of being re-read per four rows.
+//
+// Weights: binding 31, f16, row-major [rows][cols]. Activations: binding 30,
+// f16 (the same Q8->F16 staging the coopmat path uses; f16 halves the activation
+// stream that the 16-row tile re-reads). Output: act row r at
+// out_off + r*out_stride + row. Rank/cols is a multiple of 128 in the draft
+// (2048, 4096, 8192); the tail guards keep a caller honest anyway.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 1024) in;
+layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
+layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;    // f16 units, activation row 0
+    uint w_off;     // f16 units, weight row 0
+    uint out_off;   // float units, output row 0
+    uint cols;      // K
+    uint rows;      // N
+    uint out_stride;// floats between activation rows
+    uint n_act;     // 1..7
+    uint _a;
+} pc;
+
+const uint STEP = 128u;
+const uint MAX_ACT = 7u;
+shared float sA[MAX_ACT * STEP];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint wave = gl_SubgroupID; // 16 warps
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row = gl_WorkGroupID.x * 16u + wave;
+    const uint nact = min(pc.n_act, MAX_ACT);
+    const bool valid = row < pc.rows;
+    const uint wrow = pc.w_off + row * pc.cols;
+
+    float acc[MAX_ACT];
+    for (uint r = 0u; r < MAX_ACT; r++) acc[r] = 0.0;
+
+    for (uint base = 0u; base < pc.cols; base += STEP) {
+        // All warps cooperate on the 7-row activation tile; an invalid row
+        // still participates in the barriers below.
+        for (uint i = tid; i < nact * STEP; i += 1024u) {
+            const uint r = i / STEP;
+            const uint k = i - r * STEP;
+            const uint idx = base + k;
+            sA[r * STEP + k] =
+                (idx < pc.cols) ? float(af[pc.in_off + r * pc.cols + idx]) : 0.0;
+        }
+        barrier();
+        const uint k0 = base + lane * 2u;
+        float w0 = 0.0, w1 = 0.0;
+        if (valid && k0 < pc.cols) {
+            w0 = float(wf[wrow + k0]);
+            if (k0 + 1u < pc.cols) w1 = float(wf[wrow + k0 + 1u]);
+        }
+        for (uint r = 0u; r < nact; r++)
+            acc[r] += w0 * sA[r * STEP + lane * 2u] + w1 * sA[r * STEP + lane * 2u + 1u];
+        barrier();
+    }
+
+    if (!valid) return;
+    for (uint r = 0u; r < nact; r++) acc[r] = subgroupAdd(acc[r]);
+    if (lane == 0u) {
+        for (uint r = 0u; r < nact; r++)
+            act[pc.out_off + r * pc.out_stride + row] = acc[r];
+    }
+}

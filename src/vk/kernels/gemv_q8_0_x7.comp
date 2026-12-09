@@ -1,0 +1,129 @@
+#version 450
+// Q8_0 mat-vec with up to 7 activation rows (DSpark O3.1 markov batching).
+//
+// One dispatch computes `n_act` independent vocab rows against the same Q8_0
+// weight matrix: the weight row is read once per lane and reused for every
+// activation, so a 7-row W2 pass streams 33 MB instead of 231 MB. Row layout is
+// the narrow-cols variant (cols 256 -> 8 weight rows / warp, 8 lanes per row),
+// same math as gemv_q8_0_n16; each activation row has its own q8 bytes and
+// per-32 scale row. Output is `act[out_off + r*out_stride + weight_row]`, added
+// to the existing value when `accumulate` is set.
+//
+// The rank (cols) is fixed at 256 by the DSpark markov head (kMarkovRank); the
+// tail checks keep a different cols from reading past its own row.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq15[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;     // uvec4 units
+    uint ws_off;     // f16 units
+    uint aq_off;     // uvec4 units, activation row 0
+    uint asc_off;    // f16 units, activation row 0
+    uint cols;       // K
+    uint out_off;    // float units, activation row 0
+    uint rows;       // weight rows (vocab)
+    uint out_stride; // floats between activation rows
+    uint n_act;      // 1..7
+    uint accumulate; // 0 = store, 1 = add
+    uint _a, _b;
+} pc;
+
+const uint MAX_ACT = 7u;
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint nblk = pc.cols / 256u; // 1 or 2 for the draft's rank 256
+    if (nblk == 0u) nblk = 1u;
+    uint rpw = 8u / nblk; // weight rows per warp: 8 or 4
+    uint lpr = 8u * nblk; // lanes per row: 8 or 16
+    uint rowg = lane / lpr;
+    uint lin = lane - rowg * lpr;
+    uint row = (gl_WorkGroupID.x * 4u + wave) * rpw + rowg;
+    if (row >= pc.rows) return;
+
+    uint nact = min(pc.n_act, MAX_ACT);
+    uint wrow = pc.wq_off + row * (pc.cols / 16u);
+    uint srow = pc.ws_off + row * (pc.cols / 32u);
+    float acc[MAX_ACT];
+    for (uint r = 0u; r < MAX_ACT; r++) acc[r] = 0.0;
+
+    for (uint base = 0u; base < pc.cols; base += lpr * 16u) {
+        // A cols that is not a multiple of lpr*16 skips no valid columns: this
+        // draft only calls with cols 256 (two steps of 128).
+        uint i = wrow + base / 16u + lin;
+        uvec4 w = wq_load(i);
+        ivec4 wi = ivec4(w);
+        uint blk = base / 32u + lin / 2u;
+        float dw = float(ws[srow + blk]);
+        for (uint r = 0u; r < nact; r++) {
+            uvec4 a = aq[pc.aq_off + r * (pc.cols / 16u) + base / 16u + lin];
+            ivec4 ai = ivec4(a);
+            int s = dotPacked4x8EXT(wi.x, ai.x) + dotPacked4x8EXT(wi.y, ai.y) +
+                    dotPacked4x8EXT(wi.z, ai.z) + dotPacked4x8EXT(wi.w, ai.w);
+            float da = float(asc[pc.asc_off + r * (pc.cols / 32u) + blk]);
+            acc[r] += float(s) * dw * da;
+        }
+    }
+
+    if (lpr >= 16u) {
+        for (uint r = 0u; r < nact; r++) acc[r] += subgroupShuffleXor(acc[r], 8u);
+    }
+    for (uint off = 4u; off >= 1u; off >>= 1u) {
+        for (uint r = 0u; r < nact; r++) acc[r] += subgroupShuffleXor(acc[r], off);
+    }
+    if (lin == 0u) {
+        for (uint r = 0u; r < nact; r++) {
+            uint o = pc.out_off + r * pc.out_stride + row;
+            if (pc.accumulate != 0u) act[o] += acc[r];
+            else act[o] = acc[r];
+        }
+    }
+}

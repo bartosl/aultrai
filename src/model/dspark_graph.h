@@ -72,7 +72,8 @@ struct Layout {
     uint32_t BLKV = 0;   // [64][kv_rows] block V
     uint32_t DX = 0, DXB = 0, DRES = 0, DATTN = 0, DGU = 0, DUP = 0;
     uint32_t DLOGITS = 0; // [kBlockRows(+1)][n_vocab] f32
-    uint32_t MARKX = 0;   // [kMarkovRank] f32 markov input row (P4.4)
+    uint32_t DMBIAS = 0;  // [kBlockRows][n_vocab] f32 batched markov bias (O3.1)
+    uint32_t MARKX = 0;   // [kMarkovRank] f32 markov input row (P4.4 sequential)
     uint64_t w_f16 = 0;   // F16 element count of the projection weights
 };
 
