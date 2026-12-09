@@ -365,11 +365,15 @@ benchmark shaders and debug helpers; the production dispatch is selected in
 | GEMV | `gemv_q8_0`, `gemv_q4k`, `gemv_q6k`, `gemv_iq2*`, `gemv_iq3*` | M=1 decode |
 | GEMM | `gemm_q4k`, `gemm_q6k`, `gemm_iq2*`, `gemm_*_n2` | batched prefill |
 | MoE | `gemv_*_moe`, `moe_gemm_*`, `moe_route`, `moe_sort_b`, `moe_reduce` | routed experts |
-| Attention | `attn_decode`, `attn_prefill`, `attn_prefill2`, `attn_gate` | KV attention |
+| Attention | `attn_decode`, `attn_prefill`, `attn_prefill2`, `attn_prefill3`, `attn_gate` | KV attention |
 | GDN / SSM | `ssm_scan*`, `ssm_conv`, `ssm_norm`, `ssm_prep` | hybrid state-space layers |
 | Elementwise | `rmsnorm`, `rope`, `swiglu`, `add`, `mix`, `copy*` | layer plumbing |
 | Quant/control | `quantize_q8_0`, `kv_store*`, `argmax` | activation quant, cache, sampling |
 | Cooperative matrix | `gemm_f16_cm*`, `gemm_q6k_cm`, `moe_gemm_q4k_cm*` | optional F16 HGEMM path |
+
+On GQA-16 / `head_dim` 128 prefill, attention defaults to `attn_prefill3`
+(the tiled K/V pass shared by all 16 heads of a KV group); set
+`AULTRAI_NO_ATTN16` to restore the older `attn_prefill`/`attn_prefill2` path.
 
 The dispatcher maps GGUF type ids to pipelines in `Engine::gemv_pipe`,
 `Engine::gemm_pipe`, `Engine::moe_pipe_decode`, `Engine::moe_pipe_batch` and

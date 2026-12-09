@@ -119,6 +119,12 @@ aul_add_test_target(aultrai_loader_check
 if(AULTRAI_ENABLE_VULKAN)
     file(GLOB AULTRAI_VK_CASES CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_*.cpp")
+    # PREFILL-ATTN-16: name the new case explicitly so a stale glob/configure in
+    # an existing build tree cannot silently leave it out of the target.
+    if(NOT "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_attn16.cpp" IN_LIST AULTRAI_VK_CASES)
+        list(APPEND AULTRAI_VK_CASES
+            "${CMAKE_SOURCE_DIR}/tests/vk/vk_cases_attn16.cpp")
+    endif()
     aul_add_test_target(aultrai_vk_tests
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_main.cpp"
         "${CMAKE_SOURCE_DIR}/tests/vk/vk_harness.cpp"
