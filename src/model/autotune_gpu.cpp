@@ -5,7 +5,13 @@
 #include "model.h"
 #include "model/autotune.h"
 #include "platform.h"
+
+#if __has_include("build_id.h")
 #include "build_id.h"
+#endif
+#ifndef AULTRAI_BUILD_NO
+#define AULTRAI_BUILD_NO 0
+#endif
 
 #include <algorithm>
 #include <cstdio>

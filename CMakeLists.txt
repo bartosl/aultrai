@@ -20,6 +20,37 @@ endif()
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
+# build_id.h: version/build/commit stamp. build.bat generates it for the MSVC
+# manual build; CMake generates an identical header here for every platform so
+# Linux and the CMake presets share the same source of truth. No network.
+# ---------------------------------------------------------------------------
+execute_process(COMMAND git rev-list --count HEAD
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE _aultrai_build_no
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _aultrai_git_no_rc
+    ERROR_QUIET)
+if(NOT _aultrai_git_no_rc EQUAL 0 OR NOT _aultrai_build_no MATCHES "^[0-9]+$")
+    set(_aultrai_build_no 0)
+endif()
+execute_process(COMMAND git describe --tags --match "v*" --always --dirty
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE _aultrai_version
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _aultrai_git_ver_rc
+    ERROR_QUIET)
+if(NOT _aultrai_git_ver_rc EQUAL 0 OR _aultrai_version STREQUAL "")
+    set(_aultrai_version "dev")
+endif()
+string(TIMESTAMP _aultrai_build_stamp "%Y-%m-%d %H:%M:%S")
+set(AULTRAI_BUILD_NO "${_aultrai_build_no}")
+set(AULTRAI_BUILD_STAMP "${_aultrai_build_stamp}")
+set(AULTRAI_VERSION "${_aultrai_version}")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildId.h.in"
+    "${CMAKE_BINARY_DIR}/build_id.h" @ONLY)
+message(STATUS "aultrai: build ${AULTRAI_BUILD_NO} - ${AULTRAI_BUILD_STAMP} - ${AULTRAI_VERSION}")
+
+# ---------------------------------------------------------------------------
 # Compiler/link flags (design 3.2). No -march=native: the hot path is the GPU.
 # ---------------------------------------------------------------------------
 if(MSVC)
