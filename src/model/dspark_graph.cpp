@@ -11,6 +11,7 @@
 #include "model.h"
 #include "model/internal.h"
 #include "model/dspark_graph.h"
+#include "model/dspark_lookup.h"
 #include "gguf.h"
 
 #include <algorithm>
@@ -564,6 +565,8 @@ void Engine::dspark_agree() {
     int blk_n = 0;
     int agree[8] = {0}, tot[8] = {0}; // pooled marginal table
     long pref_acc = 0, pref_steps = 0; // pooled leading-prefix acceptance
+    long lk_acc = 0, lk_steps = 0, lk_trig = 0; // lookup-only
+    long cb_acc = 0, cb_steps = 0;              // lookup-if-available else dspark
     long gen_tokens = 0;
 
     for (int pi = 0; pi < NP; pi++) {
@@ -633,7 +636,7 @@ void Engine::dspark_agree() {
                 pref_steps++;
             }
         }
-        int pa = 0, pst = 0;
+        int pa = 0, pst = 0, lpa = 0, lpst = 0, ltrig = 0, cpa = 0, cpst = 0;
         for (size_t a = 0; a < pred_at.size(); a++) {
             if (a + (size_t)(base + 6) < gen.size()) {
                 int acc = 0;
@@ -642,11 +645,40 @@ void Engine::dspark_agree() {
                     else break;
                 pa += acc;
                 pst++;
+                // Lookup proposal from prompt + generated tokens up to the anchor.
+                std::vector<int32_t> hist(prompt);
+                hist.insert(hist.end(), gen.begin(), gen.begin() + (long)a);
+                int32_t lk[7];
+                dspark::LookupResult lr;
+                const int lc = dspark::lookup_propose(hist, 7, dspark::kLookupMin, lk, &lr);
+                int lacc = 0;
+                for (int k = 0; k < lc; k++)
+                    if (lk[k] == gen[a + (size_t)(base + k)]) lacc++;
+                    else break;
+                lpa += lacc;
+                lpst++;
+                if (lc > 0) ltrig++;
+                // Combined policy: a lookup of >=2 tokens replaces the prefix,
+                // the rest of the block stays DSpark. A single-token lookup only
+                // overrides when it agrees with the DSpark first token (it adds
+                // nothing then, but keeps the rule safe on prose).
+                const bool use_lk = lc >= 2 || (lc >= 1 && lk[0] == pred_at[a][0]);
+                int cacc = 0;
+                for (int k = 0; k < 7; k++) {
+                    const int32_t p = (use_lk && k < lc) ? lk[k] : pred_at[a][(size_t)k];
+                    if (p == gen[a + (size_t)(base + k)]) cacc++;
+                    else break;
+                }
+                cpa += cacc;
+                cpst++;
             }
         }
-        logi("[dspark] agree prompt %d/%d P=%d: prefix %.2f accepted, %.2f emitted/step (%d anchors)",
-             pi + 1, NP, P, pst ? (double)pa / pst : 1.0,
-             pst ? 1.0 + (double)pa / pst : 1.0, pst);
+        lk_acc += lpa; lk_steps += lpst; lk_trig += ltrig;
+        cb_acc += cpa; cb_steps += cpst;
+        logi("[dspark] agree prompt %d/%d P=%d: dspark %.2f | lookup %.2f (trig %d/%d) | combined %.2f accepted/step",
+             pi + 1, NP, P, pst ? (double)pa / pst : 0.0,
+             lpst ? (double)lpa / lpst : 0.0, ltrig, lpst,
+             cpst ? (double)cpa / cpst : 0.0);
     }
     repeat_penalty_ = saved_rep;
     presence_penalty_ = saved_pre;
@@ -667,6 +699,10 @@ void Engine::dspark_agree() {
          pref_steps ? (double)pref_acc / pref_steps / 7.0 : 0.0,
          pref_steps ? 1.0 + (double)pref_acc / pref_steps : 1.0,
          pref_steps ? (1.0 + (double)pref_acc / pref_steps) / 7.0 : 0.0, pref_steps);
+    logi("[dspark] lookup: trig %ld/%ld, prefix %.2f/7; combined %.2f/7 -> emitted/step %.2f",
+         lk_trig, lk_steps, lk_steps ? (double)lk_acc / lk_steps : 0.0,
+         cb_steps ? (double)cb_acc / cb_steps : 0.0,
+         cb_steps ? 1.0 + (double)cb_acc / cb_steps : 1.0);
     if (blk_n)
         logi("[dspark] block: %.2f ms/round (markov %.2f ms), markov=%d, %d rounds",
              blk_ms / blk_n, markov_ms / blk_n, (int)dspark_l_.markov, blk_n);
