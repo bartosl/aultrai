@@ -24,16 +24,19 @@ struct AgChain {
 };
 
 // route_b -> sort_b exactly as the prefill graph builds it.
-AgChain ag_chain(H& h, int E, int K, int M) {
+AgChain ag_chain(H& h, int E, int K, int M, bool skew = false) {
     AgChain c;
     const int nent = M * K;
     c.mb = 16u + 2u * (uint32_t)nent;
     std::vector<float> lo((size_t)M * E, -50.0f);
-    for (int t = 0; t < M; t++)
+    for (int t = 0; t < M; t++) {
         for (int j = 0; j < K; j++) {
             int e = (int)(((uint64_t)t * K + j) % (uint32_t)E);
             lo[(size_t)t * E + e] = 5.0f + 0.11f * (float)j + 0.0013f * (float)t;
         }
+        if (skew) // 4 hot experts on every token: the production 60-128 tail
+            for (int j = 0; j < 4 && j < K; j++) lo[(size_t)t * E + j] = 20.0f + (float)j;
+    }
     h.set_act(A_LOGITS, lo.data(), lo.size());
     c.d.assign(16384, 0);
     c.d[4] = (uint32_t)M;
@@ -149,6 +152,109 @@ bool allg_all(H& h) {
     return ok;
 }
 
+// Timing sweep over the existing wide-row integer arms on the production
+// gate/up (512x2048, K=2048) and down (2048x512, K=512) shapes. E=80 with
+// 512x8 entries gives 51 entries/expert, the pp512 pass count; GMAC/s is
+// area-normalised so the 80-expert fixture compares with the 160-expert graph.
+void sweep_one(H& h, const char* pipe, int rows, int cols, int M, int K, int E,
+               uint32_t out, uint32_t flags, int gy, const char* tag,
+               bool flat = false, bool skew = false) {
+    AgChain c = ag_chain(h, E, K, M, skew);
+    if (c.nco == 0 || c.nco > (uint32_t)E) return;
+    const uint32_t gx = flat ? c.d[c.co + 512u] : c.nco;
+    PC p{};
+    const bool nine = strcmp(pipe, "moe_gemm_q4k_mg16") == 0;
+    if (nine) {
+        // mg16: wq_off, ws_off, map_off, cols, out_off, rows, flags, nslot, stride
+        p.u[0] = 0; p.u[1] = 0; p.u[2] = c.mb; p.u[3] = (uint32_t)cols;
+        p.u[4] = out; p.u[5] = (uint32_t)rows; p.u[6] = flags;
+        p.u[7] = (uint32_t)K;
+        p.u[8] = (uint32_t)((size_t)rows * (cols / 256) * 9);
+    } else {
+        // m8/m8b/m8w/m8wd: wq_off, map_off, cols, out_off, rows, flags, nslot, stride
+        p.u[0] = 0; p.u[1] = c.mb; p.u[2] = (uint32_t)cols;
+        p.u[3] = out; p.u[4] = (uint32_t)rows; p.u[5] = flags;
+        p.u[6] = (uint32_t)K;
+        p.u[7] = (uint32_t)((size_t)rows * (cols / 256) * 9);
+    }
+    double ns = h.bench(h.pipe(pipe), gx, (uint32_t)gy, 1, p, 5);
+    double gmac = (double)M * K * rows * (double)cols / 1e9;
+    printf("{\"m\":\"vk.m8w_sweep_%s_%s\",\"ns\":%.0f,\"ms\":%.3f,\"gmac_s\":%.1f,"
+           "\"nco\":%u}\n", tag, pipe, ns, ns / 1e6, ns > 0 ? gmac / (ns / 1e9) : 0.0, c.nco);
+    fflush(stdout);
+}
+
+bool m8w_sweep(H& h) {
+    bool ok = true;
+    const int E = 80, M = 512, K = 8;
+    // gate/up: rows=n_ff_exp 512, cols=n_embd 2048, flags 4 (per-token A)
+    {
+        AgFixture f = make_q4k_fixture(512, 2048, E);
+        h.wr(h.wq, 0, f.wq.data(), f.wq.size());
+        std::vector<float> x((size_t)M * 2048);
+        for (auto& v : x) v = h.rndf();
+        std::vector<double> xq;
+        h.feed_act_q8(x, xq);
+        for (int r = 0; r < 3; r++) {
+            char tag[16];
+            snprintf(tag, sizeof tag, "gu_r%d", r);
+            sweep_one(h, "moe_gemm_q4k_m8w1", 512, 2048, M, K, E, A_TMP, 4u, 2, tag);
+            sweep_one(h, "moe_gemm_q4k_m8w2", 512, 2048, M, K, E, A_TMP, 4u, 4, tag);
+            sweep_one(h, "moe_gemm_q4k_m8w4", 512, 2048, M, K, E, A_TMP, 4u, 8, tag);
+            sweep_one(h, "moe_gemm_q4k_m8w16", 512, 2048, M, K, E, A_TMP, 4u, 2, tag);
+            sweep_one(h, "moe_gemm_q4k_m8b", 512, 2048, M, K, E, A_TMP, 4u, 32, tag);
+            sweep_one(h, "moe_gemm_q4k_m8", 512, 2048, M, K, E, A_TMP, 4u, 32, tag);
+            sweep_one(h, "moe_gemm_q4k_m8wd", 512, 2048, M, K, E, A_TMP, 4u, 2, tag);
+            sweep_one(h, "moe_gemm_q4k_mg16", 512, 2048, M, K, E, A_TMP, 4u, 32, tag);
+        }
+        // Flat-worklist kernel must reproduce m8w1 byte-for-byte (same lane
+        // math and K order, only the workgroup scheduling changes).
+        AgChain cc = ag_chain(h, E, K, M, false);
+        PC p1{};
+        p1.u[0] = 0; p1.u[1] = cc.mb; p1.u[2] = 2048; p1.u[3] = A_TMP;
+        p1.u[4] = 512; p1.u[5] = 4u; p1.u[6] = (uint32_t)K;
+        p1.u[7] = (uint32_t)((size_t)512 * (2048 / 256) * 9);
+        h.dispatch(h.pipe("moe_gemm_q4k_m8w1"), cc.nco, 2, 1, p1);
+        PC p2 = p1;
+        p2.u[3] = A_DNOUT;
+        h.dispatch(h.pipe("moe_gemm_q4k_m8wf"), cc.d[cc.co + 512u], 2, 1, p2);
+        const size_t nout = (size_t)M * K * 512;
+        std::vector<float> a(nout), b(nout);
+        h.rd(h.act, (size_t)A_TMP * 4, a.data(), nout * 4);
+        h.rd(h.act, (size_t)A_DNOUT * 4, b.data(), nout * 4);
+        ok = h.cmp_exact("m8wf_vs_m8w1", a.data(), b.data(), nout * 4) && ok;
+
+        // Skewed routing: 4 experts receive every token (production tail).
+        for (int r = 0; r < 3; r++) {
+            char tag[16];
+            snprintf(tag, sizeof tag, "gu_sk_r%d", r);
+            sweep_one(h, "moe_gemm_q4k_m8w1", 512, 2048, M, K, E, A_TMP, 4u, 2, tag, false, true);
+            sweep_one(h, "moe_gemm_q4k_m8wf", 512, 2048, M, K, E, A_TMP, 4u, 2, tag, true, true);
+        }
+    }
+    // down: rows=n_embd 2048, cols=n_ff_exp 512, flags 2|8 (per-entry + rw)
+    {
+        AgFixture f = make_q4k_fixture(2048, 512, E);
+        h.wr(h.wq, 0, f.wq.data(), f.wq.size());
+        std::vector<float> x((size_t)M * K * 512);
+        for (auto& v : x) v = h.rndf();
+        std::vector<double> xq;
+        h.feed_act_q8(x, xq);
+        for (int r = 0; r < 3; r++) {
+            char tag[16];
+            snprintf(tag, sizeof tag, "dn_r%d", r);
+            sweep_one(h, "moe_gemm_q4k_m8wd", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag);
+            sweep_one(h, "moe_gemm_q4k_m8w16", 2048, 512, M, K, E, A_X, 2u | 8u, 8, tag);
+            sweep_one(h, "moe_gemm_q4k_m8b", 2048, 512, M, K, E, A_X, 2u | 8u, 128, tag);
+            sweep_one(h, "moe_gemm_q4k_mg16", 2048, 512, M, K, E, A_X, 2u | 8u, 128, tag);
+        }
+    }
+    h.report("m8w_sweep", ok, 0, 0);
+    return ok;
+}
+
 }  // namespace
 VK_REGISTER_CASE("moe_allg_vs_m8w", allg_all);
+VK_REGISTER_CASE("m8w_sweep", m8w_sweep);
 }  // namespace aul
+

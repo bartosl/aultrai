@@ -313,6 +313,12 @@ void Engine::create_pipelines() {
             // (4 rounds, paired): +2.1..+6.6 %. DEFAULT ON, escape below.
             if (!getenv("AULTRAI_MOE_NO_M8W"))
                 p_moe_q4k_m8w_ = vk.make_pipeline("moe_gemm_q4k_m8w1", 32);
+            // Flat (expert, 16-entry tile) worklist for gate/up: same integer
+            // lane math as m8w1, but one workgroup per 16-entry chunk so a hot
+            // expert cannot serialize 4-8 weight passes on the critical path.
+            // Optional: a stale blob keeps the m8w1 arm. Off until the A/B.
+            if (getenv("AULTRAI_MOE_GU_FLAT"))
+                p_moe_q4k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wf", 32);
             // Wide-row DOWN arm (same trick at K=512, per-entry rows + rw).
             // Micro: 6.39 vs 18.41 ms (-65 %); model A/B: +12.1 % (unanimous).
             // The q4k-down bucket was 610 ms of the 2420 ms prefill profile.

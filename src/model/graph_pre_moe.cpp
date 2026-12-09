@@ -385,7 +385,16 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         m.u[5] = 4u;
                         m.u[6] = (uint32_t)cfg.n_expert_used;
                         m.u[7] = stride;
-                        if (p_moe_q4k_m8w_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
+                        if (p_moe_q4k_m8wf_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
+                            (E % 1024u) == 0u) {
+                            // flat (expert,16-entry tile) worklist from sort_b;
+                            // E + total/16 is a safe upper bound on the count.
+                            const uint32_t tc = (uint32_t)std::min<size_t>(
+                                1024, (size_t)cfg.n_expert +
+                                          ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                            dispatch2(p_moe_q4k_m8wf_, tc, (nfe + 255u) / 256u, m,
+                                      "pre moe cmf gate");
+                        } else if (p_moe_q4k_m8w_ != VK_NULL_HANDLE && (nfe % 256u) == 0u &&
                             (E % 1024u) == 0u)
                             dispatch2(p_moe_q4k_m8w_, egrid, (nfe + 255u) / 256u, m,
                                       "pre moe cm gate");
