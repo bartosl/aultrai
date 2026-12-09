@@ -460,8 +460,11 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // keeps its g16 / GEMV arm. Default ON after the 2026-12-09
                 // A/B (pp512 1320 -> 1124 ms, pp2048 7244 -> 6475 ms);
                 // AULTRAI_NO_MOE_MIXED_FLAT restores the grouped/GEMV arm and
-                // AULTRAI_NO_MOE_GROUPED wins over it.
-                const bool mixed_flat = getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
+                // AULTRAI_NO_MOE_GROUPED wins over it. Gated to M >= 32 like the
+                // other wide-row arms: a 16-entry stage underfills below it, so
+                // decode/verify rows (M=1,2,7) keep the grouped/GEMV arm.
+                const bool mixed_flat = M >= 32 &&
+                                        getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
                                         getenv("AULTRAI_NO_MOE_CM") == nullptr &&
                                         getenv("AULTRAI_NO_MOE_MIXED_FLAT") == nullptr;
                 auto flat_pipe = [&](uint8_t fmt) -> VkPipeline {
@@ -622,8 +625,10 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // the same sorted map and per-entry partial contract as m8wd/g16.
             // Same gate as the mixed gate/up flat arm; AULTRAI_NO_MOE_MIXED_FLAT
             // restores the old cm/g16 path. Shape: a 512-value pass, the
-            // production ffn_down K. A missing pipe keeps the old arm.
-            const bool mixed_flat_dn = getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
+            // production ffn_down K. A missing pipe keeps the old arm. Gated to
+            // M >= 32 like the mixed gate/up arm above (same 16-entry stage).
+            const bool mixed_flat_dn = M >= 32 &&
+                                       getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
                                        getenv("AULTRAI_NO_MOE_CM") == nullptr &&
                                        getenv("AULTRAI_NO_MOE_MIXED_FLAT") == nullptr;
             auto flat_dn_pipe = [&](uint8_t fmt) -> VkPipeline {
