@@ -195,6 +195,7 @@ void Engine::init(const Options& opt) {
         vk.bind_all(bl);
     }
     create_pipelines();
+    autotune_load(); // PERF-AUTOTUNE: measure/cache the dense tile per device
     if (caps_.inkling) {
         // M1: one M=1 emitter; prefill() falls back to token-by-token ingest().
         build_inkling_graph(true, -1);  // cmd_dec_
