@@ -136,9 +136,15 @@ void Engine::create_pipelines() {
         p_q4k_to_f16_ = vk.make_pipeline("q4k_to_f16_rows", 32);
         p_q8w_to_f16_ = vk.make_pipeline("q8w_to_f16_rows", 32);
         p_gemm_f16_cm_ = vk.make_pipeline("gemm_f16_cm", 32);
-        // O2b: fused Q8_0->f16 prefill GEMM (default off; A/B via env).
-        if (getenv("AULTRAI_PREFILL_FUSE"))
+        // O2b: fused Q8_0->f16 prefill GEMM (default ON; AULTRAI_PREFILL_FUSE=0
+        // restores the two-step path). Must match the graph_pre default, or the
+        // fused branch is never reachable.
+        static const char* fuse_env = getenv("AULTRAI_PREFILL_FUSE");
+        if (!(fuse_env && fuse_env[0] == '0'))
             p_gemm_f16_cm_q8w_ = vk.make_pipeline("gemm_f16_cm_q8w", 32);
+        // O2d wide fused tile (BM64 x BN128), behind AULTRAI_PREFILL_TILES.
+        if (getenv("AULTRAI_PREFILL_TILES"))
+            p_gemm_f16_cm_q8w_bn128_ = vk.make_pipeline("gemm_f16_cm_q8w_bn128", 32);
         // BM=128 tile arm (halves dense weight re-passes; bit-identical order).
         // A/B default OFF until the model bench confirms the micro win.
         if (getenv("AULTRAI_F16_BM128"))

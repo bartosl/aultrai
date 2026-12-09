@@ -295,8 +295,19 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 g.u[5] = ostride;
                 g.u[6] = (uint32_t)(ws_off / 2);   // Q8_0 block scales (f16)
                 g.u[7] = 0;                        // GEMM mode
-                dispatch2(p_gemm_f16_cm_q8w_, (uint32_t)((M + 63) / 64), (n_rows + 63) / 64, g,
-                          "pre gemm f16 cm");
+                // O2d (AULTRAI_PREFILL_TILES, default off): the wide BM64xBN128
+                // fused tile halves the row tiles for the large prefill shapes
+                // (N>=2048 and K>=1024), writing the same per-output arithmetic.
+                // Small shapes keep BN=64 (the extra accumulators lose occupancy).
+                const bool use_q8w_bn128 = p_gemm_f16_cm_q8w_bn128_ != VK_NULL_HANDLE &&
+                                           (n_rows % 128u) == 0u && (cols % 32u) == 0u &&
+                                           n_rows >= 2048u && cols >= 1024u;
+                if (use_q8w_bn128)
+                    dispatch2(p_gemm_f16_cm_q8w_bn128_, (uint32_t)((M + 63) / 64),
+                              (n_rows + 127) / 128, g, "pre gemm f16 cm");
+                else
+                    dispatch2(p_gemm_f16_cm_q8w_, (uint32_t)((M + 63) / 64), (n_rows + 63) / 64, g,
+                              "pre gemm f16 cm");
                 return;
             }
             PC d{};

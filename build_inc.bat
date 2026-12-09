@@ -28,11 +28,8 @@ if not exist "%BIN%" mkdir "%BIN%"
 >> "%BIN%\build_id.h" echo #define AULTRAI_BUILD_STAMP "%BUILD_STAMP%"
 >> "%BIN%\build_id.h" echo #define AULTRAI_VERSION "%BUILD_VER%"
 
-rem ---- configure once, then incremental build ------------------------------
-if not exist "%BIN%\CMakeCache.txt" (
-  echo [inc] configuring windows-msvc
-  cmake --preset windows-msvc || ( echo [inc] configure failed & exit /b 1 )
-)
+rem ---- configure (cheap, and required when shader files are added/removed) --
+cmake --preset windows-msvc >nul || ( echo [inc] configure failed & exit /b 1 )
 cmake --build "%BIN%" --config Release --parallel
 if errorlevel 1 ( echo [inc] BUILD FAILED & exit /b 1 )
 
