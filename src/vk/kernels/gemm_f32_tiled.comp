@@ -1,0 +1,92 @@
+#version 450
+// gemm_f32_tiled - batched F32 router matmul for prefill:
+//   out[t][row] = sum_c W[row][c] * X[t][c]
+// One workgroup owns ROWS expert rows (one 64-lane subgroup each) and TOKS
+// token rows. The expert rows are staged once in LDS and reused for every
+// token of the block; the TOKS accumulators per lane give the FMA chains
+// independent work and the same X row is read by all ROWS subgroups of the
+// workgroup (L1 hit). The c loop is unrolled by four so four c values' loads
+// are in flight. Per-output reduction is unchanged: lane strided c += 64 in
+// increasing c, then subgroupAdd, so logits are bit-identical.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;  // 4 x 64-lane subgroups
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint wf_off;   // float offset of W[0]
+    uint x_off;    // float offset of X[0][0]
+    uint out_off;  // float offset of out[0][0]
+    uint rows;     // output rows
+    uint cols;     // K (must be <= KMAX; the graph gates the shape)
+    uint m;        // token rows
+    uint ostride;  // floats between out token rows (>= rows)
+    uint _toks;    // token tile (must equal TOKS; graph/test pass it)
+} pc;
+
+const uint ROWS = 4u;     // expert rows per workgroup (match graph)
+const uint TOKS = 32u;    // token rows per workgroup (match graph)
+const uint KMAX = 2048u;  // LDS row capacity (MiniCPM5 K = 2048)
+
+shared float sw[ROWS * KMAX];
+
+void main() {
+    const uint sg = gl_SubgroupID;              // expert row inside the tile
+    const uint lane = gl_SubgroupInvocationID;  // 0..63
+    const uint lid = gl_LocalInvocationID.x;
+    const uint base = gl_WorkGroupID.x * ROWS;
+    const uint t0 = gl_WorkGroupID.y * TOKS;
+    const uint nrow = min(ROWS, pc.rows - min(pc.rows, base));
+
+    // Stage the tile's expert rows once, cooperatively. Rows past pc.rows are
+    // left unwritten; their subgroup never writes results.
+    for (uint i = lid; i < nrow * pc.cols; i += 64u * ROWS)
+        sw[i] = wf[pc.wf_off + base * pc.cols + i];
+    barrier();
+
+    const uint row = base + sg;
+    if (row >= pc.rows) return;  // no barrier below: safe per-subgroup exit
+    const uint wrow = sg * pc.cols;
+    const uint ntok = min(TOKS, pc.m - min(pc.m, t0));
+    const uint xrow = pc.x_off + t0 * pc.cols;
+
+    float acc[TOKS];
+    for (uint j = 0u; j < TOKS; j++) acc[j] = 0.0;
+    uint c = lane;
+    // Four c values per pass: still increasing c per lane, 4x the loads.
+    for (; c + 192u < pc.cols; c += 256u) {
+        const float w0 = sw[wrow + c];
+        const float w1 = sw[wrow + c + 64u];
+        const float w2 = sw[wrow + c + 128u];
+        const float w3 = sw[wrow + c + 192u];
+        float x0[TOKS], x1[TOKS], x2[TOKS], x3[TOKS];
+        for (uint j = 0u; j < TOKS; j++) {
+            const uint jj = min(j, ntok - 1u);
+            const uint x = xrow + jj * pc.cols + c;
+            x0[j] = act[x];
+            x1[j] = act[x + 64u];
+            x2[j] = act[x + 128u];
+            x3[j] = act[x + 192u];
+        }
+        for (uint j = 0u; j < TOKS; j++) {
+            acc[j] += w0 * x0[j];
+            acc[j] += w1 * x1[j];
+            acc[j] += w2 * x2[j];
+            acc[j] += w3 * x3[j];
+        }
+    }
+    for (; c < pc.cols; c += 64u) {
+        const float w = sw[wrow + c];
+        for (uint j = 0u; j < TOKS; j++) {
+            const uint jj = min(j, ntok - 1u);
+            acc[j] += w * act[xrow + jj * pc.cols + c];
+        }
+    }
+    for (uint j = 0u; j < TOKS; j++) acc[j] = subgroupAdd(acc[j]);
+    if (lane == 0u) {
+        const uint o = pc.out_off + t0 * pc.ostride + row;
+        for (uint j = 0u; j < ntok; j++) act[o + j * pc.ostride] = acc[j];
+    }
+}

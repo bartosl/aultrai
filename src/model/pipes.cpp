@@ -434,6 +434,8 @@ void Engine::create_pipelines() {
     p_softcap_ = vk.make_pipeline_optional("softcap", 32);
     p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
     p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);
+    // Blocked-token router matmul (prefill only); falls back to gemm_f32.
+    p_gemm_f32_tiled_ = vk.make_pipeline_optional("gemm_f32_tiled", 32);
     p_gemv_iq1s_moe_ = vk.make_pipeline_optional("gemv_iq1s_moe", 32);
     p_gemv_iq1m_moe_ = vk.make_pipeline_optional("gemv_iq1m_moe", 32);
     p_gemv_iq1s_moe_b_ = vk.make_pipeline_optional("gemv_iq1s_moe_b", 32);

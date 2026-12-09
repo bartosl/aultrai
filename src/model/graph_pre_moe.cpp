@@ -227,8 +227,32 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 g.u[4] = (uint32_t)E;
                 g.u[5] = (uint32_t)M;
                 g.u[6] = (uint32_t)cfg.n_expert;
-                dispatch2(p_gemm_f32_, (uint32_t)cfg.n_expert, (uint32_t)M, g,
-                          "pre moe router f32");
+                // Tiled prefill path (gemm_f32_tiled.comp): one workgroup =
+                // 4 expert rows x 32 tokens, weight staged once in LDS. The
+                // per-output lane reduction is unchanged, so the logits are
+                // bit-identical. Decode (M < 8) and cols > 2048 keep the old
+                // GEMV-shaped kernel; AULTRAI_MOE_ROUTER_OLD forces it too.
+                constexpr uint32_t kTileRows = 4u, kTileToks = 32u;
+                const bool router_old = getenv("AULTRAI_MOE_ROUTER_OLD") != nullptr;
+                const bool tile_ok = !router_old && M >= 8 && E <= 2048 &&
+                                     p_gemm_f32_tiled_ != VK_NULL_HANDLE;
+                g.u[7] = kTileToks;
+                if (tile_ok) {
+                    dispatch2(p_gemm_f32_tiled_,
+                              ((uint32_t)cfg.n_expert + kTileRows - 1u) / kTileRows,
+                              ((uint32_t)M + kTileToks - 1u) / kTileToks, g,
+                              "pre moe router f32");
+                } else {
+                    if (!router_old && M >= 8 && E > 2048) {
+                        static bool warned = false;
+                        if (!warned) {
+                            logi("[moe] router tile: cols %d > 2048, using gemm_f32", E);
+                            warned = true;
+                        }
+                    }
+                    dispatch2(p_gemm_f32_, (uint32_t)cfg.n_expert, (uint32_t)M, g,
+                              "pre moe router f32");
+                }
             } else {
             gemm(L.rt_q, L.rt_s, (uint32_t)cfg.n_expert, (uint32_t)E, act_off_.MOE_LOG,
                  (uint32_t)cfg.n_expert, "pre moe router", L.fmt_rt, true);

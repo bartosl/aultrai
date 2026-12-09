@@ -534,7 +534,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_loop_norm_ = VK_NULL_HANDLE, p_loop_down_ = VK_NULL_HANDLE,
                p_loop_apply_ = VK_NULL_HANDLE,
                p_softcap_ = VK_NULL_HANDLE, p_gemv_f32_ = VK_NULL_HANDLE,
-               p_gemm_f32_ = VK_NULL_HANDLE;
+               p_gemm_f32_ = VK_NULL_HANDLE, p_gemm_f32_tiled_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq1s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_ = VK_NULL_HANDLE,
                p_gemv_iq2s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xxs_moe_ = VK_NULL_HANDLE,
                p_gemv_iq1m_moe_ = VK_NULL_HANDLE;
