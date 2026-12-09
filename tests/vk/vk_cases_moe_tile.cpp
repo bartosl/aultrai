@@ -1,17 +1,19 @@
 // Wave 2b step 1: moe_gemm_q4k_ema (expert-major Q4_K gate/up tile) vs the
 // current grouped-exact moe_gemm_q4k_mg16 kernel on the production shapes.
 //
-// The two arms decode the same Q4_K superblock and the same Q8 activation but
-// split differently: mg16 is an exact integer dot over 64 lanes then f32
-// combine; ema dequantizes the weight/activation tiles to f16 in LDS and runs
-// 16x16x16 fp16 cooperative-matrix MMAs into f32. Exactness is not a gate
-// (avoids the intermittent f16-noise merge gate), but the deviation must stay
-// at the f16-rounding level - an O(1) max abs/rel is a wrong-row or wrong-K bug.
+// Both arms now keep the Q4_K integer dot and the Q8 integer activation; ema
+// walks 32 entries per weight pass (two lanes per row, 16 entries each) while
+// mg16 splits one output row over 64 lanes and reads 8 entries per pass. The
+// case also times the production m8w1 wide-row arm so the expert-major result
+// is compared against the path the 20 all-Q4K layers actually run. Exactness
+// is not a gate (the arms split K differently), but the deviation must stay at
+// the f32-combine level - an O(1) max abs/rel is a wrong-row or wrong-K bug.
 //
 // Shapes: gate/up rows=n_ff_exp(512) x cols=n_embd(2048); batch 64 (nslot 16)
-// and 512 (nslot 8, the harness dyn is 16K u32); 16 and 160 experts. The
-// boundary case uses 160 experts so per-expert entry counts are not a multiple
-// of ENT=32 (and several experts stay empty).
+// and 512 (nslot 8, the harness dyn is 16K u32); 16, 80 and 160 experts. The
+// pp512 case uses 80 experts x 4096 entries = 51 entries/expert, the production
+// pass count; the boundary case uses 160 experts so per-expert counts are not a
+// multiple of NTOK=32 (and several experts stay empty).
 #include "vk_harness.h"
 
 namespace aul {
@@ -67,6 +69,12 @@ bool tile_case(H& h, int rows, int cols, int M, int K, int E, const char* tag) {
     h.feed_act_q8(x, xq);
     TileChain c = tile_chain(h, E, K, M);
     bool ok = c.nco > 0 && c.n_exp == (uint32_t)E && c.nco <= (uint32_t)E;
+    if (!ok) {
+        printf("{\"m\":\"vk.%s.chain\",\"nco\":%u,\"nexp\":%u,\"E\":%d,\"M\":%d,\"K\":%d}\n",
+               tag, c.nco, c.n_exp, E, M, K);
+        fflush(stdout);
+        return false;   // never dispatch a bad compact list (device lost)
+    }
 
     const uint32_t ref_out = A_DNOUT;
     const uint32_t got_out = A_TMP;
@@ -86,7 +94,7 @@ bool tile_case(H& h, int rows, int cols, int M, int K, int E, const char* tag) {
     pe.u[3] = got_out; pe.u[4] = (uint32_t)rows; pe.u[5] = 4u;
     pe.u[6] = (uint32_t)K; pe.u[7] = stride;
     h.dispatch(h.pipe("moe_gemm_q4k_ema"), (uint32_t)E,
-               ((uint32_t)rows + 63u) / 64u, 1, pe);
+               ((uint32_t)rows + 127u) / 128u, 1, pe);
 
     std::vector<float> ref((size_t)n_entries * rows), got((size_t)n_entries * rows);
     h.rd(h.act, (size_t)ref_out * 4, ref.data(), ref.size() * 4);
@@ -110,8 +118,23 @@ bool tile_case(H& h, int rows, int cols, int M, int K, int E, const char* tag) {
     fflush(stdout);
     ok = h.cmp_f(name, got.data(), ref.data(), ref.size(), 1e-2, 5e-2) && ok;
     double ns = h.bench(h.pipe("moe_gemm_q4k_ema"), (uint32_t)E,
-                        ((uint32_t)rows + 63u) / 64u, 1, pe, 5);
+                        ((uint32_t)rows + 127u) / 128u, 1, pe, 5);
     h.report(name, ok, ns, (double)E * stride * 16.0);
+
+    // Coalesced-row integer reference: mg16 (64 lanes per row, 8 entries/pass).
+    char mname[96];
+    snprintf(mname, sizeof mname, "moe_q4k_mg16_%s_b%d_e%d", tag, M, E);
+    double nsm = h.bench(h.pipe("moe_gemm_q4k_mg16"), c.nco,
+                         ((uint32_t)rows + 15u) / 16u, 1, pm, 5);
+    h.report(mname, true, nsm, (double)E * stride * 16.0);
+
+    // Production baseline on the same shape: the wide-row integer arm that the
+    // 20 all-Q4K layers actually run today.
+    char wname[96];
+    snprintf(wname, sizeof wname, "moe_q4k_m8w1_%s_b%d_e%d", tag, M, E);
+    double nsw = h.bench(h.pipe("moe_gemm_q4k_m8w1"), (uint32_t)E,
+                         ((uint32_t)rows + 255u) / 256u, 1, pe, 5);
+    h.report(wname, true, nsw, (double)E * stride * 16.0);
     return ok;
 }
 
@@ -131,6 +154,11 @@ bool tile_all(H& h) {
     ok = tile_case(h, 512, 2048, 512, 8, 16, "gu") && ok;
     ok = tile_case(h, 512, 2048, 64, 16, 160, "gu") && ok;
     ok = tile_case(h, 512, 2048, 512, 8, 160, "gu") && ok;
+    // pp512-like: 512x8 = 4096 routed entries over 80 experts = 51 entries/
+    // expert, the production MiniCPM5 pass count (512 x 16 / 160). K is 8
+    // because the harness dyn mirror (64 KB) reserves the compact-list region
+    // at u32 13568; the weight pass count is what this case isolates.
+    ok = tile_case(h, 512, 2048, 512, 8, 80, "pp512") && ok;
     ok = tile_boundary(h) && ok;
     return ok;
 }

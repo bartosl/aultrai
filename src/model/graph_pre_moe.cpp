@@ -343,7 +343,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                 4u, "pre moe g22 up");
                 } else if (tile_layer) {
                     // Expert-major Q4_K gate/up tile: one workgroup per (expert,
-                    // 64-row tile) over the sorted entry list, 32-entry chunks.
+                    // 128-row tile) over the sorted entry list, 32-entry chunks.
                     auto tile_gu = [&](uint64_t q, uint32_t out, uint32_t stride,
                                        const char* label) {
                         PC m{};
@@ -356,7 +356,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         m.u[6] = (uint32_t)cfg.n_expert_used;
                         m.u[7] = stride;
                         dispatch2(p_moe_q4k_ema_, (uint32_t)cfg.n_expert,
-                                  (nfe + 63u) / 64u, m, label);
+                                  (nfe + 127u) / 128u, m, label);
                     };
                     tile_gu(L.ge_q, act_off_.MOE_GU, L.ge_stride, "pre moe tile gate");
                     tile_gu(L.ue_q, act_off_.MOE_UP, L.ue_stride, "pre moe tile up");
