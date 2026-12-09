@@ -80,7 +80,9 @@ struct DiscoverTarget {
 };
 
 // Looks next to `model_path` for a compatible draft in this order:
-//   <model_stem>-draft.gguf, *dspark*draft*.gguf, *.draft.gguf
+//   <model_stem>-draft.gguf, *dspark*draft*.gguf, *dspark*.gguf,
+//   *.draft.gguf (all globs case-insensitive; the official
+//   MiniCPM5-15B-A2.5B-DSpark.gguf matches the third).
 // Returns the first path that passes load_draft() and matches `target`, or an
 // empty string. Never fails the load. AULTRAI_NO_AUTO_DRAFT is checked by the
 // caller so this stays a pure lookup.
