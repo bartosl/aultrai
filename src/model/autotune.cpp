@@ -24,6 +24,11 @@ const std::vector<AtCandidate> kDense = {
      false, false, true, true},
     {"BM64/BN128/BK32", "gemm_f16_cm_q8w_bn128", AtFamily::Dense, 64, 128, 32, 256, false,
      true, false, false, true, true},
+    // PREFILL-INT8-1 Step 2: 512 invocations = 8 subgroups of 16 tokens. Exact
+    // vs BM64 (tests/vk prefill_q8w_bm128_exact); validity filter checks LDS
+    // and the 512-invocation workgroup.
+    {"BM128/BN128/BK32", "gemm_f16_cm_q8w_bm128", AtFamily::Dense, 128, 128, 32, 512,
+     false, true, false, false, true, true},
 };
 
 // MoE expert GEMM family. Production routes the order-preserving grouped form

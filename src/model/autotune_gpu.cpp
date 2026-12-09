@@ -90,6 +90,11 @@ void Engine::autotune_load() {
                 p_gemm_f16_cm_q8w_bn128_ = vk.make_pipeline_optional("gemm_f16_cm_q8w_bn128", 32);
             return p_gemm_f16_cm_q8w_bn128_;
         }
+        if (!strcmp(spv, "gemm_f16_cm_q8w_bm128")) {
+            if (!p_gemm_f16_cm_q8w_bm128_)
+                p_gemm_f16_cm_q8w_bm128_ = vk.make_pipeline_optional("gemm_f16_cm_q8w_bm128", 32);
+            return p_gemm_f16_cm_q8w_bm128_;
+        }
         return VK_NULL_HANDLE;
     };
 

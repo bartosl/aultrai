@@ -295,6 +295,15 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 g.u[5] = ostride;
                 g.u[6] = (uint32_t)(ws_off / 2);   // Q8_0 block scales (f16)
                 g.u[7] = 0;                        // GEMM mode
+                // PREFILL-INT8-1 Step 2 A/B switch: force the BM128 x BN128
+                // fused tile. Autotune still owns the default decision.
+                static const char* bm128_env = getenv("AULTRAI_PREFILL_BM128");
+                if (bm128_env && bm128_env[0] == '1' && bm128_env[1] == 0 &&
+                    p_gemm_f16_cm_q8w_bm128_ != VK_NULL_HANDLE) {
+                    dispatch2(p_gemm_f16_cm_q8w_bm128_, (uint32_t)((M + 127) / 128),
+                              (uint32_t)((n_rows + 127) / 128), g, "pre gemm f16 cm");
+                    return;
+                }
                 // PERF-AUTOTUNE: the measured fused tile (BN64 or BN128). Only
                 // dispatch it when the tile divides the shape; otherwise fall
                 // through to today's rule, which is also the fallback when there

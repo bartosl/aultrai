@@ -145,6 +145,20 @@ void Engine::create_pipelines() {
         // O2d wide fused tile (BM64 x BN128), behind AULTRAI_PREFILL_TILES.
         if (getenv("AULTRAI_PREFILL_TILES"))
             p_gemm_f16_cm_q8w_bn128_ = vk.make_pipeline("gemm_f16_cm_q8w_bn128", 32);
+        // PREFILL-INT8-1 Step 2: BM128 x BN128 fused Q8 tile. The env override
+        // is the A/B switch (=1, matching the graph_pre branch); autotune also
+        // measures it as a candidate. Reject it here when the padded LDS or the
+        // 512-invocation workgroup does not fit this device (no silent fallback:
+        // the legacy rule then dispatches).
+        static const char* bm128 = getenv("AULTRAI_PREFILL_BM128");
+        if (bm128 && bm128[0] == '1' && bm128[1] == 0) {
+            const uint32_t lds = (128u + 128u) * 40u * 2u;  // KP=40 padded = 20480 B
+            if (lds <= vk.max_shared && 512u <= vk.props.limits.maxComputeWorkGroupInvocations)
+                p_gemm_f16_cm_q8w_bm128_ = vk.make_pipeline("gemm_f16_cm_q8w_bm128", 32);
+            else
+                logi("[cm] BM128 fused tile rejected: lds=%u shared=%u invocations=%u", lds,
+                     vk.max_shared, vk.props.limits.maxComputeWorkGroupInvocations);
+        }
         // BM=128 tile arm (halves dense weight re-passes; bit-identical order).
         // A/B default OFF until the model bench confirms the micro win.
         if (getenv("AULTRAI_F16_BM128"))
