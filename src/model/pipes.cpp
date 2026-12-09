@@ -316,8 +316,10 @@ void Engine::create_pipelines() {
             // Flat (expert, 16-entry tile) worklist for gate/up: same integer
             // lane math as m8w1, but one workgroup per 16-entry chunk so a hot
             // expert cannot serialize 4-8 weight passes on the critical path.
-            // Optional: a stale blob keeps the m8w1 arm. Off until the A/B.
-            if (getenv("AULTRAI_MOE_GU_FLAT"))
+            // Default ON after the 2026-12-09 A/B (pp512 +9.3 %, pp2048
+            // +8.3 %, byte-identical to m8w1). AULTRAI_MOE_NO_GU_FLAT restores
+            // the per-expert loop. Optional: a stale blob keeps m8w1.
+            if (getenv("AULTRAI_MOE_NO_GU_FLAT") == nullptr)
                 p_moe_q4k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wf", 32);
             // Wide-row DOWN arm (same trick at K=512, per-entry rows + rw).
             // Micro: 6.39 vs 18.41 ms (-65 %); model A/B: +12.1 % (unanimous).
@@ -326,8 +328,9 @@ void Engine::create_pipelines() {
             if (!getenv("AULTRAI_MOE_NO_DN_M8WD"))
                 p_moe_q4k_m8wd_ = vk.make_pipeline("moe_gemm_q4k_m8wd", 32);
             // Flat (expert,16-entry tile) down: same math as m8wd, one
-            // workgroup per descriptor. Optional; off until the A/B.
-            if (getenv("AULTRAI_MOE_DN_FLAT"))
+            // workgroup per descriptor. Default ON after the A/B (m8wdf down
+            // 1.41x, pp2048 +8.3 %); AULTRAI_MOE_NO_DN_FLAT restores m8wd.
+            if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr)
                 p_moe_q4k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wdf", 32);
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
