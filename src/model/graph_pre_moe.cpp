@@ -75,7 +75,17 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         pc.u[5] = flags | (wide ? 16u : 0u);
         pc.u[6] = (uint32_t)cfg.n_expert_used;
         pc.u[7] = stride;
-        VkPipeline pl = (fmt == 1)    ? p_gemv_q4k_moe_b_
+        // AULTRAI_MOE_GEMV2: two-experts-per-warp kernels, bit-identical per
+        // (row, slot). q4k arm = gate/up (bit2 per-slot output); q6k arm = the
+        // K=512 down shape. Both keep one row per warp, so the grid is
+        // unchanged; only the pipeline differs.
+        const bool b2q4 = getenv("AULTRAI_MOE_GEMV2") != nullptr && !wide && fmt == 1 &&
+                          (flags & 4u) != 0u && p_gemv_q4k_moe_b2_ != VK_NULL_HANDLE;
+        const bool b2q6 = getenv("AULTRAI_MOE_GEMV2") != nullptr && !wide && fmt == 4 &&
+                          cols == 512u && p_gemv_q6k_moe_b2_ != VK_NULL_HANDLE;
+        const bool b2 = b2q4 || b2q6;
+        VkPipeline pl = b2 ? (b2q4 ? p_gemv_q4k_moe_b2_ : p_gemv_q6k_moe_b2_)
+                        : (fmt == 1)  ? p_gemv_q4k_moe_b_
                         : (fmt == 4)  ? p_gemv_q6k_moe_b_
                         : (fmt == 2)  ? p_gemv_q5k_moe_b_
                         : (fmt == 13) ? p_gemv_q3k_moe_b_
