@@ -437,6 +437,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_moe_q4k_m8b_ = VK_NULL_HANDLE; // m8 + LDS activation staging (GU A/B)
     VkPipeline p_moe_q4k_m8w_ = VK_NULL_HANDLE; // m8b + wide row tiles (AULTRAI_MOE_M8W)
     VkPipeline p_moe_q4k_m8wf_ = VK_NULL_HANDLE; // m8w + flat (expert,16-entry) worklist (AULTRAI_MOE_GU_FLAT)
+    VkPipeline p_moe_q6k_m8wf_ = VK_NULL_HANDLE; // Q6_K gate/up flat worklist (mixed gate/up layers)
     VkPipeline p_moe_q4k_m8wd_ = VK_NULL_HANDLE; // wide-row MoE DOWN (AULTRAI_MOE_DN_M8WD)
     VkPipeline p_moe_q4k_m8wdf_ = VK_NULL_HANDLE; // wide-row DOWN + flat worklist (AULTRAI_MOE_DN_FLAT)
     VkPipeline p_moe_q6k_m8wd_ = VK_NULL_HANDLE; // wide-row Q6_K DOWN (AULTRAI_MOE_DN_Q6WD)

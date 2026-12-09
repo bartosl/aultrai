@@ -427,7 +427,89 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // exact kernel (gate and up may have different formats).
                 VkPipeline g6 = g16_gu ? g16_pipe(L.fmt_ge, (uint32_t)E, true) : VK_NULL_HANDLE;
                 VkPipeline u6 = g16_gu ? g16_pipe(L.fmt_ue, (uint32_t)E, true) : VK_NULL_HANDLE;
-                if (g16_gu && (g6 != VK_NULL_HANDLE || u6 != VK_NULL_HANDLE)) {
+                // Mixed gate/up formats (MiniCPM5 L1-L6: Q4_K gate, Q6_K up;
+                // L27: Q6_K gate, Q8_0 up) could not use the fmt-equality flat
+                // arm, so the Q6_K up ran the per-token batched GEMV. Run each
+                // matrix through the flat (expert,16-entry tile) worklist with
+                // its own format over the same sorted list: Q4_K through
+                // m8wf, Q6_K through q6kwf. A matrix without a flat kernel
+                // keeps its g16 / GEMV arm. Default ON after the 2026-12-09
+                // A/B (pp512 1320 -> 1124 ms, pp2048 7244 -> 6475 ms);
+                // AULTRAI_NO_MOE_MIXED_FLAT restores the grouped/GEMV arm and
+                // AULTRAI_NO_MOE_GROUPED wins over it.
+                const bool mixed_flat = getenv("AULTRAI_NO_MOE_GROUPED") == nullptr &&
+                                        getenv("AULTRAI_NO_MOE_CM") == nullptr &&
+                                        getenv("AULTRAI_NO_MOE_MIXED_FLAT") == nullptr;
+                auto flat_pipe = [&](uint8_t fmt) -> VkPipeline {
+                    if (fmt == 1) return p_moe_q4k_m8wf_;
+                    if (fmt == 4) return p_moe_q6k_m8wf_;
+                    return VK_NULL_HANDLE;
+                };
+                const bool flat_shape = (nfe % 256u) == 0u && (E % 1024u) == 0u;
+                VkPipeline fg = (mixed_flat && flat_shape) ? flat_pipe(L.fmt_ge) : VK_NULL_HANDLE;
+                VkPipeline fu = (mixed_flat && flat_shape) ? flat_pipe(L.fmt_ue) : VK_NULL_HANDLE;
+                if (mixed_flat && (fg == VK_NULL_HANDLE && fu == VK_NULL_HANDLE)) {
+                    static bool flat_warned = false;
+                    if (!flat_warned && (p_moe_q4k_m8wf_ == VK_NULL_HANDLE ||
+                                         p_moe_q6k_m8wf_ == VK_NULL_HANDLE)) {
+                        logi("[moe] AULTRAI_MOE_MIXED_FLAT set but the flat Q4_K/Q6_K "
+                             "gate/up kernels or the shape guard are missing; using the old arm");
+                        flat_warned = true;
+                    }
+                }
+                if (fg != VK_NULL_HANDLE || fu != VK_NULL_HANDLE) {
+                    mg_sort();
+                    map_ready = true;
+                    const uint32_t map_off = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+                    const uint32_t tc = (uint32_t)std::min<size_t>(
+                        1024, (size_t)cfg.n_expert +
+                                  ((size_t)M * cfg.n_expert_used + 15u) / 16u);
+                    auto emit_flat = [&](uint8_t fmt, VkPipeline pl, uint64_t q, uint64_t so,
+                                         uint32_t out, uint32_t stride, const char* lab) {
+                        PC m{};
+                        if (fmt == 1) {  // moe_gemm_q4k_m8wf PC
+                            m.u[0] = (uint32_t)(q / 16);
+                            m.u[1] = map_off;
+                            m.u[2] = (uint32_t)E;
+                            m.u[3] = out;
+                            m.u[4] = nfe;
+                            m.u[5] = 4u;
+                            m.u[6] = (uint32_t)cfg.n_expert_used;
+                            m.u[7] = stride;
+                        } else {         // moe_gemm_q6k_m8wf PC
+                            m.u[0] = (uint32_t)(q / 16);
+                            m.u[1] = (uint32_t)(so / 2);
+                            m.u[2] = map_off;
+                            m.u[3] = (uint32_t)E;
+                            m.u[4] = out;
+                            m.u[5] = nfe;
+                            m.u[6] = 4u;
+                            m.u[7] = (uint32_t)cfg.n_expert_used;
+                            m.u[8] = stride;
+                        }
+                        char lb[40];
+                        snprintf(lb, sizeof lb, "pre moe flat %s", lab);
+                        dispatch2(pl, tc, (nfe + 255u) / 256u, m, lb);
+                    };
+                    if (fg != VK_NULL_HANDLE)
+                        emit_flat(L.fmt_ge, fg, L.ge_q, L.ge_s, act_off_.MOE_GU, L.ge_stride,
+                                  "gate");
+                    else if (g6 != VK_NULL_HANDLE)
+                        mg_dispatch(g6, L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU,
+                                    L.ge_stride, 4u, "pre moe g16 gate");
+                    else
+                        moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge,
+                                   L.ge_stride, 4u, "pre moe gate");
+                    if (fu != VK_NULL_HANDLE)
+                        emit_flat(L.fmt_ue, fu, L.ue_q, L.ue_s, act_off_.MOE_UP, L.ue_stride,
+                                  "up");
+                    else if (u6 != VK_NULL_HANDLE)
+                        mg_dispatch(u6, L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP,
+                                    L.ue_stride, 4u, "pre moe g16 up");
+                    else
+                        moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue,
+                                   L.ue_stride, 4u, "pre moe up");
+                } else if (g16_gu && (g6 != VK_NULL_HANDLE || u6 != VK_NULL_HANDLE)) {
                     mg_sort();
                     map_ready = true;
                     if (g6 != VK_NULL_HANDLE)
