@@ -539,6 +539,10 @@ int real_main(int argc, char** argv) {
                     printf("shortconv   : l_cache %d\n", sc);
                 printf("rope theta  : %.1f\n", gd("rope.freq_base", 10000.0));
                 printf("rms eps     : %.3g\n", gd("attention.layer_norm_rms_epsilon", 1e-6));
+                if (arch == "granite")
+                    printf("scales      : attn %.7g emb %.4g res %.4g logit %.4g\n",
+                           gd("attention.scale", 0.0), gd("embedding_scale", 1.0),
+                           gd("residual_scale", 1.0), gd("logit_scale", 1.0));
                 if (inkling) {
                     int padded = tok.n_vocab;
                     for (const char* nm : {"token_embd.weight", "output.weight"}) {

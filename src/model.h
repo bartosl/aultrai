@@ -239,6 +239,10 @@ public:
         std::vector<uint32_t> ple_off, ple_vocab;
         int n_layers_all = 0; // block_count including MTP blocks
         float rms_eps = 1e-6f, rope_theta = 1e6f;
+        // Granite 4.x scalars. attn_scale 0 = use the 1/sqrt(head_dim) default,
+        // so every other architecture keeps its current QK scale.
+        float attn_scale = 0.0f;
+        float emb_scale = 1.0f, res_scale = 1.0f, logit_scale = 1.0f;
         // Inkling-2 loop extras (design §6.2). `ones_off`/`emb_norm_off` are wf
         // offsets filled by the loader (INK-002); UINT32_MAX = not loaded yet.
         struct Inkling {

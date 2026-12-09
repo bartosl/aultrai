@@ -80,6 +80,11 @@ static const ArchDesc kArchs[] = {
     // full attention with a separate sigmoid gate on the attention output.
     {"minicpm5_moe", false, true, true, false, false, false, true, true, true,
      false, false, false, false, false, false, false, true, true, true},
+    // IBM Granite 4.x dense (`granite`): standard RoPE transformer with no q/k
+    // RMSNorm. Its per-arch attention scale (1/128) and the embedding/residual/
+    // logit multipliers are read from the GGUF in load_config().
+    {"granite", false, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -194,6 +199,18 @@ void Engine::load_config() {
     cfg.rms_eps = (float)gd("attention.layer_norm_rms_epsilon", 1e-6);
     cfg.rope_theta = (float)gd("rope.freq_base", 1000000.0);
     cfg.sliding_window = gi("attention.sliding_window", 0);
+    // Granite 4.x: its QK scale is 1/128 (not 1/sqrt(128)); the three
+    // multipliers are 1.0 for the 8B size but must be honoured generically.
+    if (arch_ == "granite") {
+        cfg.attn_scale = (float)gd("attention.scale", 0.0);
+        cfg.emb_scale = (float)gd("embedding_scale", 1.0);
+        cfg.res_scale = (float)gd("residual_scale", 1.0);
+        cfg.logit_scale = (float)gd("logit_scale", 1.0);
+        if (cfg.attn_scale < 0.0f)
+            fail("granite: bad attention.scale=%g", (double)cfg.attn_scale);
+        if (cfg.emb_scale <= 0.0f || cfg.res_scale <= 0.0f || cfg.logit_scale <= 0.0f)
+            fail("granite: non-positive embedding/residual/logit scale");
+    }
     cfg.n_vocab = tok.n_vocab;
     n_vocab_ = tok.n_vocab;
     if (caps_.moe) {
@@ -467,6 +484,10 @@ void Engine::load_config() {
          arch_.c_str(), cfg.n_layers, n_attn, n_ssm, n_conv, n_moe_eff,
          cfg.n_layers_all != cfg.n_layers ? " + MTP" : "", cfg.n_embd, cfg.n_ff, cfg.n_heads,
          cfg.n_kv_heads, cfg.head_dim, cfg.n_rot);
+    if (arch_ == "granite")
+        logi("[model] granite: attn_scale %.7g | emb %.4g res %.4g logit %.4g",
+             (double)cfg.attn_scale, (double)cfg.emb_scale, (double)cfg.res_scale,
+             (double)cfg.logit_scale);
     if (caps_.inkling)
         logi("[model] inkling: loop %d..%d x%d rank %d%s | %d SWA / %d full | vocab %d "
              "(padded %d) softcap %.1f | %d visits, %d cache slots",
