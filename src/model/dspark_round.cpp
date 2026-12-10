@@ -26,14 +26,14 @@ namespace aul {
 
 void Engine::build_dspark_verify() {
     if (!dspark_ || has_mtp_) return;
-    if (head_fmt_ != 0) {
+    if (head_fmt_ != 0 && head_fmt_ != 4) {
         if (dspark_auto_) {
-            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0",
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
                  (unsigned)head_fmt_);
             dspark_.reset();
             return;
         }
-        fail("dspark verify: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
+        fail("dspark verify: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
     }
     // A 7-wide block reads the expert union of up to 8 rows; on this MoE target
     // that can cost more than the extra accepted tokens. AULTRAI_DSPARK_K picks
@@ -89,14 +89,33 @@ void Engine::build_dspark_verify() {
         {
             PC h{};
             h.u[0] = (uint32_t)(head_q_ / 16);
-            h.u[1] = (uint32_t)(head_s_ / 2);
-            h.u[2] = dspark_l_.DLOGITS;
-            h.u[3] = 0;
-            h.u[4] = 0;
-            h.u[5] = (uint32_t)E;
-            h.u[6] = (uint32_t)V;
-            h.u[7] = (uint32_t)V;
-            disp(p_gemm_, ((uint32_t)V + 7u) / 8u, h);
+            if (head_fmt_ == 4 && p_gemv_q6k_m_ != VK_NULL_HANDLE && nb <= 5) {
+                // Q6_K batched GEMV (the MTP verify-head mechanism): the lm_head
+                // block is read once for every row, block scales in u[5].
+                h.u[1] = dspark_l_.DLOGITS;
+                h.u[2] = (uint32_t)E;
+                h.u[3] = (uint32_t)V;
+                h.u[4] = 0;
+                h.u[5] = (uint32_t)(head_s_ / 2);
+                h.u[6] = (uint32_t)V;
+                disp(p_gemv_q6k_m_, ((uint32_t)V + 3u) / 4u, h);
+            } else if (head_fmt_ == 4) { // Q6_K: {wq, block scales, out, cols, rows, ostride}
+                h.u[1] = (uint32_t)(head_s_ / 2);
+                h.u[2] = dspark_l_.DLOGITS;
+                h.u[3] = (uint32_t)E;
+                h.u[4] = (uint32_t)V;
+                h.u[5] = (uint32_t)V;
+                disp(p_gemm_q6k_, ((uint32_t)V + 3u) / 4u, h);
+            } else {
+                h.u[1] = (uint32_t)(head_s_ / 2);
+                h.u[2] = dspark_l_.DLOGITS;
+                h.u[3] = 0;
+                h.u[4] = 0;
+                h.u[5] = (uint32_t)E;
+                h.u[6] = (uint32_t)V;
+                h.u[7] = (uint32_t)V;
+                disp(p_gemm_, ((uint32_t)V + 7u) / 8u, h);
+            }
         }
         vk.end(cb);
     };

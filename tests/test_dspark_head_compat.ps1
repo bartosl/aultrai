@@ -1,6 +1,7 @@
-# DSPARK-HEAD-COMPAT: a target whose lm_head is not Q8_0 must not abort the
-# process when the DSpark draft is only auto-discovered. An explicit --draft is
-# still a user instruction and must fail loudly.
+# DSPARK-HEAD-COMPAT: the DSpark draft reads the target lm_head through a batched
+# GEMV that supports Q8_0 (fmt 0) and Q6_K (fmt 4). An auto-discovered draft on a
+# target with any other head must skip with a log line and keep serving; an
+# explicit --draft is a user instruction and must fail loudly.
 #
 # Usage:
 #   pwsh tests\test_dspark_head_compat.ps1
@@ -29,7 +30,7 @@ foreach ($p in @($Official, $Model, $Draft)) {
 }
 
 $failed = 0
-function Run-Case([string]$name, [string[]]$argv, [hashtable]$env, [scriptblock]$check) {
+function Exec([string[]]$argv, [hashtable]$env) {
   $saved = @{}
   if ($env) { foreach ($k in $env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $env[$k]) } }
   try {
@@ -38,45 +39,72 @@ function Run-Case([string]$name, [string[]]$argv, [hashtable]$env, [scriptblock]
   } finally {
     if ($env) { foreach ($k in $env.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
   }
-  $ok = & $check $code $out
+  return @{ code = $code; out = $out }
+}
+function Check([string]$name, $r, [scriptblock]$test) {
+  $ok = & $test $r.code $r.out
   if ($ok) { Write-Host "[dspark-compat] PASS $name" }
   else {
-    Write-Host "[dspark-compat] FAIL $name (exit $code)" -ForegroundColor Red
-    Write-Host $out
+    Write-Host "[dspark-compat] FAIL $name (exit $($r.code))" -ForegroundColor Red
+    Write-Host $r.out
     $script:failed++
   }
 }
-
-# 1. auto + Q6_K head: the draft is discoverable next to the file but cannot run
-#    with this head, so auto-attach declines and the engine keeps serving.
-Run-Case "auto+Q6_K" @("--model", $Official, "--bench", "-n", "8", "--runs", "1", "--ctx", "512") $null {
-  param($code, $out)
-  $code -eq 0 -and
-    $out -match '\[dspark\] auto-attach skipped: target lm_head is fmt 4, the draft needs Q8_0' -and
-    $out -notmatch 'FATAL' -and
-    $out -notmatch 'must be Q8_0 \(head_fmt_' -and
-    $out -notmatch '\[dspark\] graph:'
+function Ids([string]$s) {
+  $m = [regex]::Match($s, 'genids:\s*([0-9 ]+)')
+  if ($m.Success) { return @($m.Groups[1].Value.Trim() -split ' ' | Where-Object { $_ -ne '' }) }
+  return @()
 }
 
-# 2. explicit --draft + Q6_K head: loud, actionable failure before allocation.
-Run-Case "explicit+Q6_K" @("--model", $Official, "--draft", $Draft, "--bench", "-n", "8", "--runs", "1", "--ctx", "512") $null {
+$bench = @("--bench", "-n", "8", "--runs", "1", "--ctx", "512")
+
+# 1. auto + Q6_K head: supported now. The draft must attach and verify.
+Check "auto+Q6_K" (Exec (@("--model", $Official) + $bench) $null) {
   param($code, $out)
-  $code -ne 0 -and
-    $out -match 'target lm_head is Q6_K' -and
-    $out -match 'needs a Q8_0 lm_head'
+  $code -eq 0 -and
+    $out -match '\[dspark\] auto-attached' -and
+    $out -match '\[dspark\] verify graphs built' -and
+    $out -notmatch 'FATAL' -and $out -notmatch 'auto-attach skipped'
+}
+
+# 2. explicit --draft + Q6_K head: also supported, and it stays explicit.
+Check "explicit+Q6_K" (Exec (@("--model", $Official, "--draft", $Draft) + $bench) $null) {
+  param($code, $out)
+  $code -eq 0 -and
+    $out -match '\[dspark\] draft .*draft' -and
+    $out -match '\[dspark\] verify graphs built' -and
+    $out -notmatch 'FATAL'
 }
 
 # 3. auto + Q8_0 head (our file): regression - the gate must not skip a head the
-#    draft supports.
-Run-Case "auto+Q8_0" @("--model", $Model, "--bench", "-n", "8", "--runs", "1", "--ctx", "512") $null {
+#    draft already supported.
+Check "auto+Q8_0" (Exec (@("--model", $Model) + $bench) $null) {
   param($code, $out)
-  $code -eq 0 -and $out -match '\[dspark\] auto-attached'
+  $code -eq 0 -and $out -match '\[dspark\] auto-attached' -and $out -notmatch 'FATAL'
 }
 
 # 4. discovery off: no draft lookup at all, plain decode.
-Run-Case "discovery-off" @("--model", $Official, "--bench", "-n", "8", "--runs", "1", "--ctx", "512") @{ AULTRAI_NO_AUTO_DRAFT = "1" } {
+Check "discovery-off" (Exec (@("--model", $Official) + $bench) @{ AULTRAI_NO_AUTO_DRAFT = "1" }) {
   param($code, $out)
   $code -eq 0 -and $out -notmatch '\[dspark\] auto-attach'
+}
+
+# 5. Exactness: the Q6_K batched verify head (gemm_q6k) must sample the same
+#    greedy ids as the plain decode head on a fixed prompt. Force the long block
+#    so the long head is the only verify path in play. Acceptance must be > 0.
+$gen = @("--gen", "ahoj ako sa mas ?", "-n", "16", "--ctx", "4096")
+$plain = Exec (@("--model", $Official) + $gen) @{ AULTRAI_DSPARK = "0"; AU_GEN_IDS = "1" }
+$long = Exec (@("--model", $Official, "--draft", $Draft) + $gen) @{ AULTRAI_DSPARK = "1"; AU_GEN_IDS = "1" }
+$script:pi = Ids $plain.out
+$script:li = Ids $long.out
+Check "exact-id-parity" @{ code = $long.code; out = $long.out } {
+  param($code, $out)
+  $pairs = $script:pi.Count -ge 8 -and $script:pi.Count -eq $script:li.Count
+  $same = $false
+  if ($pairs) { $same = ($script:pi -join ',') -eq ($script:li -join ',') }
+  $acc = [regex]::Match($out, 'drafts accepted ([\d.]+)%')
+  $acc_ok = $acc.Success -and [double]$acc.Groups[1].Value -gt 0.0
+  $code -eq 0 -and $pairs -and $same -and $acc_ok
 }
 
 if ($failed -ne 0) { Write-Host "[dspark-compat] $failed case(s) failed" -ForegroundColor Red; exit 1 }

@@ -152,14 +152,14 @@ void Engine::build_dspark_graph() {
     // Reference row count (P4.3b): block_size rows (anchor + 6 mask rows). The
     // ROW_BASE escape hatch restores the old 8-row diagnostic layout.
     const int nb = l.row_base1 ? 8 : dspark::kBlockRows;
-    if (head_fmt_ != 0) {
+    if (head_fmt_ != 0 && head_fmt_ != 4) {
         if (dspark_auto_) {
-            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0",
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
                  (unsigned)head_fmt_);
             dspark_.reset();
             return;
         }
-        fail("dspark: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
+        fail("dspark: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
     }
     const int ctx_alloc = std::max(cfg.ctx, 512);
     float epsf = cfg.rms_eps;
@@ -346,14 +346,25 @@ void Engine::build_dspark_graph() {
     {
         PC h{};
         h.u[0] = (uint32_t)(head_q_ / 16);
-        h.u[1] = (uint32_t)(head_s_ / 2);
-        h.u[2] = l.DLOGITS;
-        h.u[3] = 0;
-        h.u[4] = 0;
-        h.u[5] = (uint32_t)E;
-        h.u[6] = (uint32_t)V;
-        h.u[7] = (uint32_t)V;
-        disp(cb, p_gemm_, ((uint32_t)V + 7) / 8, 1, h);
+        // The block is 7 rows (8 with ROW_BASE), so the 1..5-row GEMV does not
+        // apply here; use the MTP verify head's Q6_K batched GEMM instead.
+        if (head_fmt_ == 4) { // Q6_K: {wq, block scales, out, cols, rows, ostride}
+            h.u[1] = (uint32_t)(head_s_ / 2);
+            h.u[2] = l.DLOGITS;
+            h.u[3] = (uint32_t)E;
+            h.u[4] = (uint32_t)V;
+            h.u[5] = (uint32_t)V;
+            disp(cb, p_gemm_q6k_, ((uint32_t)V + 3) / 4, 1, h);
+        } else {
+            h.u[1] = (uint32_t)(head_s_ / 2);
+            h.u[2] = l.DLOGITS;
+            h.u[3] = 0;
+            h.u[4] = 0;
+            h.u[5] = (uint32_t)E;
+            h.u[6] = (uint32_t)V;
+            h.u[7] = (uint32_t)V;
+            disp(cb, p_gemm_, ((uint32_t)V + 7) / 8, 1, h);
+        }
     }
     vk.end(cb);
     nobarrier_ = saved_nobarrier;
