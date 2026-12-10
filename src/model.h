@@ -678,6 +678,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                             float temp);
     int32_t dspark_pos_anchor_ = 0, dspark_n_ctx_ = 0;
     int dspark_ctx_done_ = 0; // context rows already projected into CTXK/CTXV
+    bool dspark_window_logged_ = false; // the bounded ctx-window fallback was announced
     double dspark_markov_ms_ = 0; // last markov pass duration (P4.4 timing)
     // Mean top1-top2 logit margin over the draft's tail rows (positions 3..7),
     // computed while the markov head already reads those rows. The adaptive

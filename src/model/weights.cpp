@@ -1255,11 +1255,13 @@ void Engine::alloc_buffers() {
                 }
             }
             if (dspark_) {
-                logi("[mem] draft: weights F16 %.1f MB + norms %.1f KB | ctx cache %.1f MB | "
-                     "draft act %.1f MB | ctx %d",
+                logi("[mem] draft: weights F16 %.1f MB + norms %.1f KB | ctx cache %.1f MB "
+                     "(%d rows, window %d of ctx %d) | draft act %.1f MB",
                      dspark_plan.w_f16 * 2.0 / 1048576.0, dspark_plan.wf_floats * 4.0 / 1024.0,
-                     (double)cfg.ctx * E * 4.0 / 1048576.0,
-                     (dspark_plan.act_floats - (uint64_t)cfg.ctx * E) * 4.0 / 1048576.0, cfg.ctx);
+                     (double)dspark_plan.ctx_cache_floats * 4.0 / 1048576.0, dspark_l_.ctx_rows,
+                     dspark_l_.ctx_window, cfg.ctx,
+                     (double)(dspark_plan.act_floats - dspark_plan.ctx_cache_floats) * 4.0 /
+                         1048576.0);
             }
         }
     }

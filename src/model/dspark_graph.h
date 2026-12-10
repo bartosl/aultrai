@@ -10,6 +10,7 @@
 #include "model/dspark.h"
 
 #include <cstdint>
+#include <cstdlib>
 
 namespace aul {
 namespace dspark {
@@ -24,6 +25,24 @@ constexpr uint32_t kDsparkWOff = 96u << 20;
 // Reference block size (P4.3b): row 0 = the anchor token, rows 1..6 = the mask
 // token; row r predicts anchor_pos + 1 + r. Positions are anchor_pos + 0..6.
 constexpr int kBlockRows = 7;
+
+// Default live-context window for the draft's HCTX/CTXK/CTXV cache. Sizing it
+// to the full ctx costs 18.6 KB/token (1.2 GB at 64K, 2.4 GB at 128K) for a
+// drafter whose proposals the target verifies anyway. AULTRAI_DSPARK_CTX_WINDOW
+// overrides it; past the window the draft is skipped (plain decode).
+constexpr int kDefaultCtxWindow = 8192;
+
+// Pure window resolver so the bound can be unit-tested without a GPU.
+inline int ctx_window_for(int ctx) {
+    int window = kDefaultCtxWindow;
+    if (const char* cw = getenv("AULTRAI_DSPARK_CTX_WINDOW")) {
+        const int v = atoi(cw);
+        if (v > 0) window = v;
+    }
+    if (ctx > 0 && window > ctx) window = ctx;
+    if (window < kBlockRows + 1) window = kBlockRows + 1;
+    return window;
+}
 
 // Markov head rank r=256 (P4.4): W1 is a token -> state table, W2 a state ->
 // vocabulary bias. Both draft tensors have ne=[256, 130560].
@@ -62,11 +81,17 @@ struct Layout {
     uint32_t w_mw2s = 0;  // [vocab][8] f16
 
     // Draft activations (act_ float offsets).
-    uint32_t HCTX = 0;   // [ctx][E] f32 cached context features
-    uint32_t HCTXN = 0;  // [ctx][E] f32 ctx_norm scratch (only when ctx_norm)
-    uint32_t CTXK = 0;   // 5 x [ctx][kv_rows] projected context K
-    uint32_t CTXV = 0;   // 5 x [ctx][kv_rows] projected context V
+    uint32_t HCTX = 0;   // [ctx_rows][E] f32 cached context features
+    uint32_t HCTXN = 0;  // [ctx_rows][E] f32 ctx_norm scratch (only when ctx_norm)
+    uint32_t CTXK = 0;   // 5 x [ctx_rows][kv_rows] projected context K
+    uint32_t CTXV = 0;   // 5 x [ctx_rows][kv_rows] projected context V
     uint32_t ctx_layer = 0; // float stride between CTXK/CTXV layers
+    // The draft context cache is sized by a bounded window, not the full ctx:
+    // `ctx_window` is the largest live context the draft may attend to, and
+    // `ctx_rows` = ctx_window(+min 512) + 64 is what HCTX/CTXK/CTXV own. Once a
+    // request's context passes the window the draft is skipped (plain decode).
+    int ctx_rows = 0;
+    int ctx_window = 0;
     uint32_t BLKQKV = 0; // [64][q_rows + 2*kv_rows] packed block q/k/v
     uint32_t BLKK = 0;   // [64][kv_rows] RoPE'd block K
     uint32_t BLKV = 0;   // [64][kv_rows] block V
@@ -82,6 +107,7 @@ struct Plan {
     uint64_t wf_floats = 0; // norm floats appended to wf_
     uint64_t w_f16 = 0;     // F16 elements of draft weights
     uint64_t act_floats = 0; // floats appended to act_
+    uint64_t ctx_cache_floats = 0; // HCTX(+HCTXN)+CTXK+CTXV floats (windowed)
 };
 
 // `ctx` is the resolved context capacity. Offsets in the returned layout are

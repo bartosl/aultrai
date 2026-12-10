@@ -59,7 +59,13 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     const int q_rows = info.heads * info.head_dim;
     const int qkv_rows = q_rows + 2 * kv_rows;
     const int F = info.ffn, V = info.vocab;
-    const int ctx_alloc = std::max(ctx, 512);
+    // The draft context cache only needs the last W rows, not the full ctx: a
+    // draft proposal is verified by the target anyway, and a window at least a
+    // block wide is quality-neutral for an n-gram drafter. min(ctx, W) is the
+    // live bound; when the request's context passes it the draft is skipped
+    // and decode goes plain (dspark_draft_block / sampling.cpp enforce it).
+    const int window = ctx_window_for(ctx);
+    const int ctx_alloc = std::max(window, 512);
 
     uint64_t wf = 0;
     auto wf_take = [&](uint64_t n) {
@@ -109,11 +115,15 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
         return o;
     };
     const uint64_t rows_ctx = (uint64_t)ctx_alloc + 64;
+    l.ctx_rows = (int)rows_ctx;
+    l.ctx_window = window;
     l.HCTX = a_take(rows_ctx * (uint64_t)E);
     if (l.ctx_norm) l.HCTXN = a_take(rows_ctx * (uint64_t)E);
     l.ctx_layer = (uint32_t)(rows_ctx * (uint64_t)kv_rows);
     l.CTXK = a_take(5ull * rows_ctx * (uint64_t)kv_rows);
     l.CTXV = a_take(5ull * rows_ctx * (uint64_t)kv_rows);
+    p.ctx_cache_floats = rows_ctx * (uint64_t)E + (l.ctx_norm ? rows_ctx * (uint64_t)E : 0) +
+                         10ull * rows_ctx * (uint64_t)kv_rows;
     l.BLKQKV = a_take(64ull * (uint64_t)qkv_rows);
     l.BLKK = a_take(64ull * (uint64_t)kv_rows);
     l.BLKV = a_take(64ull * (uint64_t)kv_rows);
@@ -161,7 +171,6 @@ void Engine::build_dspark_graph() {
         }
         fail("dspark: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
     }
-    const int ctx_alloc = std::max(cfg.ctx, 512);
     float epsf = cfg.rms_eps;
 
     auto disp = [&](VkCommandBuffer cb, VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
@@ -368,9 +377,10 @@ void Engine::build_dspark_graph() {
     }
     vk.end(cb);
     nobarrier_ = saved_nobarrier;
-    logi("[dspark] graph: ctx [%d] + %d block layers, %d block rows, proj=%s, ctx_norm=%d "
-         "ctx_knorm=%d ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
-         ctx_alloc, L, nb, x7 ? "f16_x7" : "gemm64", (int)l.ctx_norm, (int)l.ctx_knorm,
+    logi("[dspark] graph: ctx window [%d/%d rows] + %d block layers, %d block rows, proj=%s, "
+         "ctx_norm=%d ctx_knorm=%d ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
+         l.ctx_window, l.ctx_rows, L, nb, x7 ? "f16_x7" : "gemm64", (int)l.ctx_norm,
+         (int)l.ctx_knorm,
          (int)l.ctx_rope, (int)l.ctx_excl, (int)l.causal, (int)l.row_base1, (int)l.markov);
 }
 
@@ -383,12 +393,16 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     const int E = cfg.n_embd, planes = dspark_->planes();
     const int cols = planes * E;
     // src_row/nrows index the [kPrefillMax][planes][E] staging; dst_row indexes
-    // HCTX (allocated for max(ctx,512)+64 rows). Both are internal invariants,
-    // but a bad value would dispatch a read/write past the arena, so hard-stop.
+    // HCTX (allocated for ctx_rows rows). Both are internal invariants, but a
+    // bad value would dispatch a read/write past the arena, so hard-stop.
     if (nrows <= 0 || nrows > 256 || src_row < 0 || src_row + nrows > kPrefillMax ||
-        dst_row < 0 || dst_row + nrows > std::max(cfg.ctx, 512) + 64)
-        fail("dspark_ctx_features: bad range dst=%d src=%d n=%d ctx=%d", dst_row, src_row, nrows,
-             cfg.ctx);
+        dst_row < 0)
+        fail("dspark_ctx_features: bad range dst=%d src=%d n=%d ctx_rows=%d", dst_row, src_row,
+             nrows, dspark_l_.ctx_rows);
+    // A request whose context has passed the draft window keeps its full target
+    // KV but the draft cache stops growing: clamp the tail (plain decode then).
+    if (dst_row >= dspark_l_.ctx_rows) return;
+    if (dst_row + nrows > dspark_l_.ctx_rows) nrows = dspark_l_.ctx_rows - dst_row;
     const uint32_t src = act_off_.DSPARK_CAP + (uint32_t)src_row * (uint32_t)cols;
     const uint32_t dst = dspark_l_.HCTX + (uint32_t)dst_row * (uint32_t)E;
     const int n = nrows * cols;
@@ -457,11 +471,20 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     if (!dspark_ || cmd_dspark_blk_ == VK_NULL_HANDLE || !out) return 0;
     // The captured block reads dyn[0] (anchor position) and dyn[1] (live ctx
     // keys). A negative or out-of-range value would make the attention loop
-    // read past the cached K/V, so refuse to submit.
+    // read past the cached K/V, so refuse to submit. The cached context is
+    // bounded by the ctx window, not the full target ctx.
     if (dspark_pos_anchor_ < 0 || dspark_pos_anchor_ >= cfg.ctx || dspark_n_ctx_ < 0 ||
         dspark_n_ctx_ > cfg.ctx) {
         logi("[dspark] draft block: bad geometry pos=%d ctx=%d (limit %d)", dspark_pos_anchor_,
              dspark_n_ctx_, cfg.ctx);
+        return 0;
+    }
+    if (dspark_n_ctx_ > dspark_l_.ctx_window || dspark_pos_anchor_ >= dspark_l_.ctx_window) {
+        if (!dspark_window_logged_) {
+            logi("[dspark] ctx window %d rows passed at pos %d: plain decode",
+                 dspark_l_.ctx_window, (int)dspark_pos_anchor_);
+            dspark_window_logged_ = true;
+        }
         return 0;
     }
     if (anchor < 0 || anchor >= cfg.n_vocab) return 0;
