@@ -201,6 +201,25 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // band as the batch-graph dense path. AULTRAI_NO_DEC_GEMV=1 restores
         // the old batch-graph dense GEMVs.
         static const bool dec_gemv = !getenv("AULTRAI_NO_DEC_GEMV");
+        // AULTRAI_M1_ROWGEMV (A/B, default off). At M == 1 there is exactly one
+        // output token row, so a per-token stride wider than n_rows (the fused
+        // qkv slice, ostride = qkv_rows != q_rows) is irrelevant: every row-GEMV
+        // body writes act[out_off .. out_off + n_rows), a contiguous row region
+        // (gemm_q8_0.comp OUT uses ostride only as the between-token stride;
+        // gemv_q4k_r8.comp writes act[out_off + row]). The old gate
+        // `ostride == n_rows` therefore only rejected a correct arm and bound the
+        // 32-token prefill tile to the q slice. When set, the M=1 row GEMV is
+        // taken regardless of ostride for fmt 0 and fmt >= 1, and the fmt 0
+        // arm no longer requires caps_.qwen4. Unset (default): the dispatch is
+        // byte-identical to before. The flag is logged once so the arm is visible.
+        static const char* m1_rowgemv_env = getenv("AULTRAI_M1_ROWGEMV");
+        static const bool m1_rowgemv =
+            m1_rowgemv_env && m1_rowgemv_env[0] == '1' && m1_rowgemv_env[1] == 0;
+        static bool m1_rowgemv_logged = false;
+        if (m1_rowgemv && M == 1 && !m1_rowgemv_logged) {
+            logi("[m1_rowgemv] dense M=1 row GEMV enabled (stride-agnostic, qwen4 gate off)");
+            m1_rowgemv_logged = true;
+        }
         // Small-M verify (2..5 rows): one weight read serves every token row and
         // we skip the 8-token LDS staging of gemm_q4k (which costs 2x the ideal
         // bandwidth even at M=1). Q4_K only; the decode M=1 path keeps gemv_q4k.
@@ -230,8 +249,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 return;
             }
         }
-        if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && ostride == n_rows && cols >= 256 &&
-            caps_.qwen4 && !getenv("AULTRAI_NO_Q8_GEMV")) {
+        if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && (ostride == n_rows || m1_rowgemv) &&
+            cols >= 256 && (caps_.qwen4 || m1_rowgemv) && !getenv("AULTRAI_NO_Q8_GEMV")) {
             // Q8_0 GEMV instead of the 8-row int8 GEMM tile. The HC/PLE/head
             // mixers are narrow (cols 256..8192) and the GEMM tile is
             // overhead-bound at M=1.
@@ -253,7 +272,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             }
             return;
         }
-        if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && ostride == n_rows) {
+        if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && (ostride == n_rows || m1_rowgemv)) {
             PC gv{};
             gv.u[0] = (uint32_t)(wq_off / 16);
             gv.u[1] = out_off;
