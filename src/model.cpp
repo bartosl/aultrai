@@ -101,6 +101,25 @@ void Engine::init(const Options& opt) {
         }
     }
     if (!draft_path.empty()) {
+        // The draft's batched target-head read supports Q8_0 (fmt 0) and Q6_K
+        // (fmt 4); any other natively stored output.weight repacks head_fmt_ to a
+        // format the draft kernels cannot read. Decline here, before vk.init and
+        // any GPU allocation, so an auto-discovered draft never reaches the fatal
+        // in build_dspark_graph/build_dspark_verify. An explicit --draft stays fatal.
+        const GGUFTensor* oh = gguf.find("output.weight");
+        const uint8_t head_fmt = oh ? native_fmt_of(oh->type) : 0;
+        if (head_fmt != 0 && head_fmt != 4) {
+            if (auto_draft) {
+                logi("[dspark] auto-attach skipped: target lm_head is fmt %d, the draft needs Q8_0 or Q6_K; run with a Q8_0/Q6_K-head model or --no-dspark", (int)head_fmt);
+                draft_path.clear();
+            } else {
+                fail("--draft %s: the target lm_head is %s; the DSpark draft needs a Q8_0 or Q6_K lm_head "
+                     "(load a Q8_0/Q6_K-head model, or run without --draft)",
+                     draft_path.c_str(), gguf_type_name(oh->type));
+            }
+        }
+    }
+    if (!draft_path.empty()) {
         std::string derr;
         dspark_ = dspark::DSparkCtx::load(draft_path, cfg.n_layers, derr);
         if (!dspark_) {
