@@ -5,6 +5,7 @@
 #include <cstring>
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 
 namespace aul {
 
@@ -403,6 +404,8 @@ void VkCtx::init(bool enable_validation) {
 }
 
 void VkCtx::shutdown() {
+    if (spv_swaps > 0)
+        logi("[spv] hot-swap: %d pipelines from %s", spv_swaps, spv_dir.c_str());
     if (dev) {
         vkDeviceWaitIdle(dev);
         if (pcache) vkDestroyPipelineCache(dev, pcache, nullptr);
@@ -661,6 +664,29 @@ void VkCtx::bind_all(const std::vector<GpuBuffer*>& buffers) {
 }
 
 VkShaderModule VkCtx::make_module(const char* spv_name) {
+    // AULTRAI_SPV_DIR: experimental hot-swap. When set, <dir>/<name>.spv wins
+    // over the embedded blob; missing files fall back to the embedded module
+    // (so a one-kernel edit needs one glslc run, not a full build). Off by
+    // default: the getenv branch is never taken in the shipping path.
+    if (const char* d = getenv("AULTRAI_SPV_DIR"); d && *d) {
+        std::string path = std::string(d) + "/" + spv_name + ".spv";
+        std::ifstream f(path, std::ios::binary);
+        if (f) {
+            std::vector<char> code((std::istreambuf_iterator<char>(f)),
+                                   std::istreambuf_iterator<char>());
+            if (code.size() >= 4 && (code.size() % 4) == 0) {
+                VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                smci.codeSize = code.size();
+                smci.pCode = (const uint32_t*)code.data();
+                VkShaderModule m = VK_NULL_HANDLE;
+                VKCHK(vkCreateShaderModule(dev, &smci, nullptr, &m));
+                if (spv_dir.empty()) spv_dir = d;
+                spv_swaps++;
+                logi("[spv] %s <- %s", spv_name, path.c_str());
+                return m;
+            }
+        }
+    }
     for (int i = 0; i < kSpvBlobCount; i++) {
         if (strcmp(kSpvBlobs[i].name, spv_name) != 0) continue;
         VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -686,13 +712,23 @@ VkPipeline VkCtx::make_pipeline(const char* spv_name, uint32_t push_bytes) {
     vkDestroyShaderModule(dev, mod, nullptr);
     if (r != VK_SUCCESS) fail("vkCreateComputePipelines(%s): %s", spv_name, vk_result_str(r));
     (void)push_bytes;
+    pipeline_names[pipe] = spv_name;
     return pipe;
+}
+
+const char* VkCtx::pipeline_name(VkPipeline p) const {
+    auto it = pipeline_names.find(p);
+    return it == pipeline_names.end() ? "" : it->second.c_str();
 }
 
 VkPipeline VkCtx::make_pipeline_optional(const char* spv_name, uint32_t push_bytes) {
     for (int i = 0; i < kSpvBlobCount; i++)
         if (strcmp(kSpvBlobs[i].name, spv_name) == 0)
             return make_pipeline(spv_name, push_bytes);
+    if (const char* d = getenv("AULTRAI_SPV_DIR"); d && *d) {
+        std::ifstream f(std::string(d) + "/" + spv_name + ".spv", std::ios::binary);
+        if (f) return make_pipeline(spv_name, push_bytes);
+    }
     logi("[vk] optional pipeline '%s' not embedded yet (kernel item pending)", spv_name);
     return VK_NULL_HANDLE;
 }
