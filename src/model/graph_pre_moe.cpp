@@ -61,7 +61,8 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         dispatch2(pl, egrid, (rows + 3) / 4, pc, lab);
     };
     auto moe_gemv_b = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols, uint32_t out,
-                          uint8_t fmt, uint32_t stride, uint32_t flags, const char* label) {
+                          uint8_t fmt, uint32_t stride, uint32_t flags, const char* label,
+                          bool up = false) {
         PC pc{};
         pc.u[0] = (uint32_t)(q / 16);
         pc.u[1] = (uint32_t)((fmt == 20 || fmt == 22) ? so / 4 : so / 2);
@@ -90,7 +91,20 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         const bool b2q4 = !no_b2 && shape_b2q4;
         const bool b2q6 = !no_b2 && shape_b2q6;
         const bool b2 = b2q4 || b2q6;
-        VkPipeline pl = b2 ? (b2q4 ? p_gemv_q4k_moe_b2_ : p_gemv_q6k_moe_b2_)
+        // AULTRAI_MOE_GU_STREAM (default OFF): M=1 gate/up streaming body with
+        // the token activation staged in LDS once per workgroup. Q4_K serves
+        // both gate and up; Q6_K is up-only (the lone gate Q6_K layer keeps its
+        // old arm). The old _b/_b2 arms stay untouched when the flag is unset.
+        const bool gu_stream = getenv("AULTRAI_MOE_GU_STREAM") != nullptr;
+        const bool stream_shape = gu_stream && M == 1 && !wide && (flags & 4u) != 0u &&
+                                  cols == 2048u && cfg.n_expert_used <= 16;
+        const bool s4 = stream_shape && fmt == 1 &&
+                        p_gemv_q4k_moe_stream_ != VK_NULL_HANDLE;
+        const bool s6 = stream_shape && fmt == 4 && up &&
+                        p_gemv_q6k_moe_stream_ != VK_NULL_HANDLE;
+        VkPipeline pl = s4 ? p_gemv_q4k_moe_stream_
+                        : s6 ? p_gemv_q6k_moe_stream_
+                        : b2 ? (b2q4 ? p_gemv_q4k_moe_b2_ : p_gemv_q6k_moe_b2_)
                         : (fmt == 1)  ? p_gemv_q4k_moe_b_
                         : (fmt == 4)  ? p_gemv_q6k_moe_b_
                         : (fmt == 2)  ? p_gemv_q5k_moe_b_
@@ -564,7 +578,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                     L.ue_stride, 4u, "pre moe g16 up");
                     else
                         moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue,
-                                   L.ue_stride, 4u, "pre moe up");
+                                   L.ue_stride, 4u, "pre moe up", true);
                 } else if (g16_gu && (g6 != VK_NULL_HANDLE || u6 != VK_NULL_HANDLE)) {
                     mg_sort();
                     map_ready = true;
@@ -579,7 +593,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                     L.ue_stride, 4u, "pre moe g16 up");
                     else
                         moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue,
-                                   L.ue_stride, 4u, "pre moe up");
+                                   L.ue_stride, 4u, "pre moe up", true);
                 } else {
                 // GEMM2: group each expert format on its own (MiniCPM5's mixed
                 // gate Q4_K / up Q6_K layers cannot use the fmt-equality grouped
@@ -601,12 +615,12 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                     L.ue_stride, 4u, "pre moe mg up");
                     else
                         moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue,
-                                   L.ue_stride, 4u, "pre moe up");
+                                   L.ue_stride, 4u, "pre moe up", true);
                 } else {
                 moe_gemv_b(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge, L.ge_stride,
                            4u, "pre moe gate");
                 moe_gemv_b(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue, L.ue_stride,
-                           4u, "pre moe up");
+                           4u, "pre moe up", true);
                 }
                 } // grouped g16
             }
