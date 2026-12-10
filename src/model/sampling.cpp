@@ -132,6 +132,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     if (seed == 0) seed = 0x9E3779B97F4A7C15ull;
     uint64_t rng = seed;
     stats = {};
+    dspark_window_logged_ = false;
     double t0 = now_ms();
     if (!prompt.empty()) {
         if (use_dspark) {
@@ -250,10 +251,21 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         double spec_ms = 0;
         while (produced < n_predict && (ignore_eog || !tok.is_eog(t))) {
             if (should_stop && should_stop()) break;
-            // Never dispatch past the resolved context, and stay on plain decode
-            // when auto has decided this request is not draft-friendly.
+            // Never dispatch past the resolved context, stay on plain decode
+            // when auto has decided this request is not draft-friendly, and fall
+            // back to plain decode once the context passes the draft's bounded
+            // ctx window (the draft cache does not hold older positions).
+            const int dspark_ctx_window = dspark_l_.ctx_window;
             if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx ||
+                (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window ||
                 (auto_mode && plain_mode)) {
+                if (!dspark_window_logged_ &&
+                    (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window &&
+                    (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) <= cfg.ctx) {
+                    logi("[dspark] ctx window %d rows passed at pos %u: plain decode for the rest",
+                         dspark_ctx_window, pos_);
+                    dspark_window_logged_ = true;
+                }
                 out.push_back(t);
                 push_recent(t);
                 if (on_token) on_token(t, first);

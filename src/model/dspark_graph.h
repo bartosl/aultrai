@@ -62,11 +62,17 @@ struct Layout {
     uint32_t w_mw2s = 0;  // [vocab][8] f16
 
     // Draft activations (act_ float offsets).
-    uint32_t HCTX = 0;   // [ctx][E] f32 cached context features
-    uint32_t HCTXN = 0;  // [ctx][E] f32 ctx_norm scratch (only when ctx_norm)
-    uint32_t CTXK = 0;   // 5 x [ctx][kv_rows] projected context K
-    uint32_t CTXV = 0;   // 5 x [ctx][kv_rows] projected context V
+    uint32_t HCTX = 0;   // [ctx_rows][E] f32 cached context features
+    uint32_t HCTXN = 0;  // [ctx_rows][E] f32 ctx_norm scratch (only when ctx_norm)
+    uint32_t CTXK = 0;   // 5 x [ctx_rows][kv_rows] projected context K
+    uint32_t CTXV = 0;   // 5 x [ctx_rows][kv_rows] projected context V
     uint32_t ctx_layer = 0; // float stride between CTXK/CTXV layers
+    // The draft context cache is sized by a bounded window, not the full ctx:
+    // `ctx_window` is the largest live context the draft may attend to, and
+    // `ctx_rows` = ctx_window(+min 512) + 64 is what HCTX/CTXK/CTXV own. Once a
+    // request's context passes the window the draft is skipped (plain decode).
+    int ctx_rows = 0;
+    int ctx_window = 0;
     uint32_t BLKQKV = 0; // [64][q_rows + 2*kv_rows] packed block q/k/v
     uint32_t BLKK = 0;   // [64][kv_rows] RoPE'd block K
     uint32_t BLKV = 0;   // [64][kv_rows] block V
@@ -82,6 +88,7 @@ struct Plan {
     uint64_t wf_floats = 0; // norm floats appended to wf_
     uint64_t w_f16 = 0;     // F16 elements of draft weights
     uint64_t act_floats = 0; // floats appended to act_
+    uint64_t ctx_cache_floats = 0; // HCTX(+HCTXN)+CTXK+CTXV floats (windowed)
 };
 
 // `ctx` is the resolved context capacity. Offsets in the returned layout are

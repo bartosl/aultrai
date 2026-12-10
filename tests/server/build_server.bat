@@ -17,7 +17,7 @@ cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /EHsc /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_W
   /I"%ROOT%\src" /I"%ROOT%\third_party" ^
   /Fo"%BUILD%\server\\" ^
   "%ROOT%\tests\server\server_chat_test.cpp" "%ROOT%\tests\server\sampling_defaults_test.cpp" ^
-  "%ROOT%\tests\server\prefix_reuse_test.cpp" ^
+  "%ROOT%\tests\server\prefix_reuse_test.cpp" "%ROOT%\tests\server\ctx_budget_test.cpp" ^
   "%ROOT%\src\tokenizer.cpp" ^
   "%ROOT%\src\gguf.cpp" "%ROOT%\src\platform_win.cpp" "%ROOT%\src\server\json.cpp" "%ROOT%\src\server\tools.cpp" ^
   "%ROOT%\src\server\chat_msg.cpp" "%ROOT%\src\server\oai_chunk.cpp" ^
