@@ -1199,7 +1199,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[6] = (uint32_t)cfg.ctx;
                 pc.u[7] = q35 ? (uint32_t)q_rows : 0;
                 pc.u[8] = L.attn_sinks; // flint learned attention sinks (wf offset)
-                pc.u[9] = L.sliding ? (uint32_t)cfg.sliding_window : 0u;
+                pc.u[9] = attn_window(L.sliding, cfg.sliding_window);
                 // attn_prefill2: GQA-fused online softmax (one warp per row x kv-head).
                 // Falls back to attn_prefill for group>8 / hd not 128 or 256 (the kernel
                 // owns dims 2*lane{,+1} and +128) or AULTRAI_ATTN_OLD.
@@ -1233,11 +1233,25 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                              gqa, cfg.head_dim, (int)(p_attn_pre3_ != VK_NULL_HANDLE));
                     }
                 }
+                // M=1 RDNA Split-K + GQA decode arm: 2D grid (n_kv_heads x 48),
+                // shares each 16 KB K/V tile across all Q heads in the GQA group and
+                // uses rows [1..49] of act_off_.ATTN as partial scratch.
+                // AULTRAI_NO_ATTN_SPLIT=1 / AULTRAI_ATTN_OLD=1 restore the old path.
+                const bool split_m1 =
+                    M == 1 && kPrefillMax >= 50 && !getenv("AULTRAI_ATTN_OLD") &&
+                    !getenv("AULTRAI_NO_ATTN_SPLIT") && !m1_16 &&
+                    p_attn_combine_ != VK_NULL_HANDLE &&
+                    (!fa2 || getenv("AULTRAI_ATTN_SPLIT_ALL") != nullptr) &&
+                    gqa >= 1 && gqa <= 16 && (cfg.head_dim == 128 || cfg.head_dim == 256);
+
                 if (fa16)
                     dispatch(p_attn_pre3_,
                              (((uint32_t)M + 1u) / 2u) * (uint32_t)cfg.n_kv_heads, pc,
                              "pre attn");
-                else
+                else if (split_m1) {
+                    dispatch2(p_attn_pre_, (uint32_t)cfg.n_kv_heads, 48u, pc, "pre attn");
+                    dispatch(p_attn_combine_, (uint32_t)cfg.n_heads, pc, "pre attn combine");
+                } else
                     dispatch(fa2 ? p_attn_pre2_ : p_attn_pre_,
                              (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc,
                              "pre attn");

@@ -1,0 +1,101 @@
+#version 450
+// Log-sum-exp combine pass for Split-K M=1 attention (1 workgroup per Q head).
+// Reads partials from spare rows [1 .. ATTN_S_MAX+1] of act[pc.out_off ...]
+// and writes the final attention output to row 0: act[pc.out_off + h * head_dim].
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer ACT          { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint out_off;
+    uint layer;
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;
+    uint ctx;
+    uint _d;
+    uint sink_off;
+    uint window;
+} pc;
+
+#define ATTN_S_MAX 48u
+
+shared float s_m[ATTN_S_MAX];
+shared float s_l[ATTN_S_MAX];
+shared float s_w[ATTN_S_MAX];
+
+void main() {
+    if (0u >= dyn[4]) return;
+
+    const uint h = gl_WorkGroupID.x;
+    if (h >= pc.n_heads) return;
+    const uint lane = gl_LocalInvocationID.x;
+
+    const uint pos = dyn[0];
+    const uint n_kv = pos + 1u;
+    const uint p0 = (pc.window != 0u && n_kv > pc.window) ? (n_kv - pc.window) : 0u;
+    const uint total_keys = n_kv - p0;
+
+    const uint tile_k = (pc.head_dim == 256u) ? 32u : 64u;
+    const uint raw_kpc = (total_keys + ATTN_S_MAX - 1u) / ATTN_S_MAX;
+    const uint keys_per_chunk = max(tile_k, ((raw_kpc + tile_k - 1u) / tile_k) * tile_k);
+    const uint S = (total_keys + keys_per_chunk - 1u) / keys_per_chunk;
+
+    const uint ostride = pc.n_heads * pc.head_dim;
+    const uint ml_head_off = pc.out_off + (1u + ATTN_S_MAX) * ostride + h * ATTN_S_MAX * 2u;
+
+    if (lane < S) {
+        s_m[lane] = act[ml_head_off + lane * 2u];
+        s_l[lane] = act[ml_head_off + lane * 2u + 1u];
+    }
+    barrier();
+
+    const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
+    float m = has_sink ? wf[pc.sink_off + h] : -3.0e38;
+    for (uint s = 0u; s < S; s++) {
+        m = max(m, s_m[s]);
+    }
+
+    if (lane < S) {
+        s_w[lane] = exp(s_m[lane] - m);
+    }
+    barrier();
+
+    float l = has_sink ? exp(wf[pc.sink_off + h] - m) : 0.0;
+    for (uint s = 0u; s < S; s++) {
+        l += s_l[s] * s_w[s];
+    }
+    const float inv_l = 1.0 / l;
+
+    // Combine fp32 accumulators (2 floats/lane for HD=128, 4 floats/lane for HD=256)
+    const uint d0 = lane * 2u;
+    if (d0 < pc.head_dim) {
+        float ac0 = 0.0, ac1 = 0.0;
+        for (uint s = 0u; s < S; s++) {
+            const float w = s_w[s];
+            const uint ab = pc.out_off + (1u + s) * ostride + h * pc.head_dim + d0;
+            ac0 += act[ab + 0u] * w;
+            ac1 += act[ab + 1u] * w;
+        }
+        const uint ob = pc.out_off + h * pc.head_dim + d0;
+        act[ob + 0u] = ac0 * inv_l;
+        act[ob + 1u] = ac1 * inv_l;
+    }
+
+    const uint d1 = d0 + 128u;
+    if (d1 < pc.head_dim) {
+        float ac2 = 0.0, ac3 = 0.0;
+        for (uint s = 0u; s < S; s++) {
+            const float w = s_w[s];
+            const uint ab = pc.out_off + (1u + s) * ostride + h * pc.head_dim + d1;
+            ac2 += act[ab + 0u] * w;
+            ac3 += act[ab + 1u] * w;
+        }
+        const uint ob = pc.out_off + h * pc.head_dim + d1;
+        act[ob + 0u] = ac2 * inv_l;
+        act[ob + 1u] = ac3 * inv_l;
+    }
+}

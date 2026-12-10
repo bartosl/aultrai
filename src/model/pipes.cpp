@@ -229,6 +229,8 @@ void Engine::create_pipelines() {
     p_kvstore_b_ = vk.make_pipeline("kv_store_batch", 32);
     p_attn_pre_ = vk.make_pipeline("attn_prefill", 32);
     p_attn_pre2_ = vk.make_pipeline("attn_prefill2", 32);
+    // M=1 Split-K combine pass (reads the partials the 2D-grid attn_prefill wrote).
+    p_attn_combine_ = vk.make_pipeline_optional("attn_combine", 32);
     // GQA-16 tiled prefill (PREFILL-ATTN-16): default ON. Optional so a blob
     // built without it still starts and falls back; AULTRAI_NO_ATTN16 skips it.
     if (!getenv("AULTRAI_NO_ATTN16"))

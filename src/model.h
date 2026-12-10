@@ -537,6 +537,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     bool narrow_gemm_ = false;
     VkPipeline p_gemm_ = VK_NULL_HANDLE, p_rms_heads_ = VK_NULL_HANDLE, p_rms_last_ = VK_NULL_HANDLE,
                p_rope_b_ = VK_NULL_HANDLE, p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
+    p_attn_combine_ = VK_NULL_HANDLE,
                p_attn_pre2_ = VK_NULL_HANDLE, p_attn_pre3_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
                p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE;
     // qwen35: gated attention split, linear-attention (gated delta net) kernels
