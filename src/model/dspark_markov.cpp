@@ -25,6 +25,7 @@
 #include "model/internal.h"
 #include "model/dspark_graph.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -53,7 +54,8 @@ static float argmax_margin(const float* row, int n, int32_t* tok) {
 int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_t out[7],
                                 float temp) {
     constexpr int R = dspark::kMarkovRank;
-    constexpr int NROW = dspark::kBlockRows;
+    constexpr int MAXROW = dspark::kBlockRows;
+    const int NROW = std::min(std::max(dspark_ndraft_, 1), MAXROW);
     if (!dspark_ || !act_.ptr || !dspark_w_.ptr || !base_logits) return 0;
     const dspark::Layout& l = dspark_l_;
     const int V = cfg.n_vocab;
@@ -147,13 +149,14 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
 
     // Exact left-to-right state is the default (acceptance lever, see header);
     // AULTRAI_DSPARK_MARKOV_BATCH=1 selects the O3.1 approximation for A/B.
-    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_BATCH") == nullptr;
+    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_BATCH") == nullptr ||
+                          NROW != MAXROW;
     bool done = false;
     if (!want_seq && p_gemv_q8_x7_ != VK_NULL_HANDLE && R == 256) {
         // Base logits are already resident (dspark_draft_block invalidated the
         // block output). Pre-bias argmax per row = the state token of the next.
         const float* base = act_base + lg_off;
-        int32_t arg[NROW], state[NROW];
+        int32_t arg[MAXROW], state[MAXROW];
         state[0] = anchor;
         bool valid = true;
         for (int k = 0; k < NROW; k++) {
@@ -247,11 +250,12 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
             prev = out[k];
         }
     }
-    // Tail confidence = mean margin over positions 3..7 (rows 2..6); the first
-    // two positions are predictable on prose too, so they are not the signal.
+    // Tail confidence = mean margin over the later block positions (rows 2..k-1);
+    // the first two positions are predictable on prose too, so they are not the
+    // signal. With k < 3 fall back to the last available row.
     float csum = 0;
     for (int k = 2; k < NROW; k++) csum += margins[k];
-    dspark_conf_ = csum / (float)(NROW - 2);
+    dspark_conf_ = (NROW > 2) ? csum / (float)(NROW - 2) : margins[NROW - 1];
     dspark_markov_ms_ = now_ms() - t0;
 
     // Restore the target weight bindings exactly as model.cpp bound them.
@@ -265,8 +269,8 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
     vkUpdateDescriptorSets(vk.dev, 2, wd, 0, nullptr);
 
     if (getenv("AULTRAI_DSPARK_TIME"))
-        logi("[dspark] markov: %.2f ms for 7 rows (W2 %.1f MB, %s)",
-             dspark_markov_ms_, (double)V * R / 1048576.0,
+        logi("[dspark] markov: %.2f ms for %d rows (W2 %.1f MB, %s)",
+             dspark_markov_ms_, NROW, (double)V * R / 1048576.0,
              (want_seq || p_gemv_q8_x7_ == VK_NULL_HANDLE) ? "seq" : "batched");
     return 7;
 }

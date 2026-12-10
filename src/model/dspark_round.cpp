@@ -39,7 +39,9 @@ void Engine::build_dspark_verify() {
     // that can cost more than the extra accepted tokens. AULTRAI_DSPARK_K picks
     // how many of the 7 drafts are verified (the acceptance harness reports the
     // per-k prefix so the choice is measured, not guessed).
-    dspark_ndraft_ = dspark::kBlockRows;
+    // Default k=4 (M=5): hits the M<=5 multi-row GEMV arm on dense + lm_head and
+    // avoids loading ~20 extra MoE experts/layer for the low-survival slots 5..7.
+    dspark_ndraft_ = std::min(4, dspark::kBlockRows);
     if (const char* k = getenv("AULTRAI_DSPARK_K")) {
         const int kv = atoi(k);
         dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
@@ -200,15 +202,11 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
 
     const double t_verify = now_ms();
     vk.submit(vcb);
-    {
-        // Separate submission: make the verify writes visible to the head pass.
-        VkCommandBuffer bar = vk.begin(true);
-        vk.barrier(bar);
-        vk.end(bar);
-        vk.submit(bar);
-        vk.wait();
-        vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &bar);
-    }
+    // VkCtx::submit() resets the one shared fence on every call, so two queued
+    // submits without a wait would reset a fence that is still pending. Keep the
+    // wait; the separate barrier-only command buffer is redundant because
+    // build_prefill_graph already ends vcb with a compute->compute barrier.
+    vk.wait();
     const double trunk_ms = now_ms() - t_verify;
     const double t_head = now_ms();
     vk.submit(hcb);

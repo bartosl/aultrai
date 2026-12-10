@@ -235,7 +235,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // Small-M verify (2..5 rows): one weight read serves every token row and
         // we skip the 8-token LDS staging of gemm_q4k (which costs 2x the ideal
         // bandwidth even at M=1). Q4_K only; the decode M=1 path keeps gemv_q4k.
-        if (dec_gemv && M > 1 && M <= 5 && !force_i8 && ostride == n_rows &&
+        // Strided outputs (the fused QKV slices) are fine here: both small-M
+        // kernels write row r at out_off + r*ostride, so the old
+        // `ostride == n_rows` gate only rejected a correct arm.
+        if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
             !getenv("AULTRAI_NO_GEMV_M")) {
             if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE) {
                 PC gv{};

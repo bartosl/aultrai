@@ -161,7 +161,15 @@ void Engine::build_dspark_graph() {
     const int L = dspark_->info().layers, F = cfg.n_ff, V = cfg.n_vocab;
     // Reference row count (P4.3b): block_size rows (anchor + 6 mask rows). The
     // ROW_BASE escape hatch restores the old 8-row diagnostic layout.
-    const int nb = l.row_base1 ? 8 : dspark::kBlockRows;
+    // The draft block only needs as many rows as we will verify; 7 rows cost
+    // ~40% more than the k=4 default with zero benefit (slots 5..7 are thrown
+    // away). Keep this env parsing in sync with build_dspark_verify().
+    dspark_ndraft_ = std::min(4, dspark::kBlockRows);
+    if (const char* ke = getenv("AULTRAI_DSPARK_K")) {
+        const int kv = atoi(ke);
+        dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
+    }
+    const int nb = l.row_base1 ? 8 : dspark_ndraft_;
     if (head_fmt_ != 0 && head_fmt_ != 4) {
         if (dspark_auto_) {
             logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
@@ -431,6 +439,11 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)n + 63) / 64), 1, c);
     }
     {
+        // A draft round commits only accepted+1 rows (1..5). The 64-row coopmat
+        // tile pads those to 64 and pays ~9x the MACs, so use the true M<=7
+        // kernel when the shape fits (AULTRAI_DSPARK_GEMM64 restores the tile).
+        const bool x7 = p_dspark_f16x7_ != VK_NULL_HANDLE && nrows <= 7 &&
+                        getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
         PC g{};
         g.u[0] = 0;
         g.u[1] = dspark_l_.w_fc;
@@ -438,7 +451,12 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         g.u[3] = (uint32_t)cols;
         g.u[4] = (uint32_t)E;
         g.u[5] = (uint32_t)E;
-        disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
+        if (x7) {
+            g.u[6] = (uint32_t)nrows;
+            disp(p_dspark_f16x7_, ((uint32_t)E + 15u) / 16u, 1, g);
+        } else {
+            disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
+        }
     }
     {
         PC r{};
@@ -493,7 +511,7 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     const int mask = dspark_->info().mask_token_id;
     // Reference (P4.3b): block_size rows = embedding(anchor) + 6 x embedding(mask),
     // positions anchor_pos + 0..nb-1; row r predicts anchor_pos + 1 + r.
-    const int nb = dspark_l_.row_base1 ? 8 : dspark::kBlockRows;
+    const int nb = dspark_l_.row_base1 ? 8 : std::max(1, dspark_ndraft_);
     if (dspark_l_.row0_hctx) {
         const uint64_t off = (uint64_t)(dspark_l_.HCTX + dspark_pos_anchor_ * E) * 4;
         vk.invalidate_range(act_, off, (uint64_t)E * 4);

@@ -234,6 +234,11 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         int32_t acc[dspark::kBlockRows + 1];
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
         int short_rounds = 0, long_rounds = 0, low = 0;
+        // Measured acceptance (accepted/k) drives the block-width choice. The
+        // draft's own confidence/margin is only the fast entry hint; it says
+        // nothing about whether the target actually agrees.
+        float acc_ema = 0.65f;
+        int consec_full_short = 0;
         // Tail-margin gate: the draft's top1-top2 margin over positions 3..7 is
         // already host-resident from the markov pass. High margin -> the long
         // verify is worth it; low -> the break-even short probe. No extra sync.
@@ -299,7 +304,10 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                     } else {
                         low = 0;
                     }
-                } else if (dspark_conf_ >= conf_enter) {
+                } else if (dspark_conf_ >= conf_enter && (s_rounds < 2 || acc_ema >= 0.45f)) {
+                    // Margin is only the entry hint: once we have measured
+                    // acceptance, a high margin cannot override a low hit rate
+                    // (that is what kept the wide block on the wrong prompts).
                     long_mode = true;
                     low = 0;
                 } else if (dspark_conf_ < conf_exit) {
@@ -328,11 +336,27 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             s_drafts += k;
             s_hits += accepted;
             if (short_block) short_rounds++; else long_rounds++;
-            // One bad long step disables the long block immediately; the next
-            // high-margin step may re-enable it.
-            if (auto_mode && want_long && accepted < 2) {
-                long_mode = false;
-                low = 0;
+            acc_ema = 0.70f * acc_ema + 0.30f * ((float)accepted / (float)std::max(1, k));
+            // Block width: a long round pays for k rows and only wins when the
+            // prefix keeps at least 2 drafts and the running rate stays above
+            // break-even; promote back on measured acceptance, not on margin.
+            if (auto_mode) {
+                if (want_long) {
+                    if (accepted < 2 || (s_rounds >= 3 && acc_ema < 0.35f)) {
+                        long_mode = false;
+                        low = 0;
+                        consec_full_short = 0;
+                    }
+                } else {
+                    consec_full_short = (accepted == k) ? consec_full_short + 1 : 0;
+                    if (consec_full_short >= 2 && acc_ema >= 0.45f) long_mode = true;
+                }
+                // A draft round costs ~90 ms; if the first two probes cannot
+                // recover even a third of the drafts, plain decode wins for the
+                // rest of the request (sticky, as before).
+                if ((s_rounds >= 2 && s_hits * 3 < s_drafts) ||
+                    (s_rounds >= 4 && acc_ema < 0.25f))
+                    plain_mode = true;
             }
             t = nxt;
         }
