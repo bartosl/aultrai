@@ -4,6 +4,7 @@
 #include "model.h"
 #include "model/internal.h"
 #include "model/load_error.h"
+#include "model/ctx_budget.h"
 #include "model/inkling_layout.h"
 #include "model/wq_cache_layout.h"
 #include "vk/iq3s_grid.h"
@@ -1164,6 +1165,18 @@ void Engine::alloc_buffers() {
         if (vk.memprops.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
             heap = std::max(heap, (uint64_t)vk.memprops.memoryHeaps[h].size);
     if (!heap) heap = total_phys_bytes();
+    // The engine allocates every buffer HOST_VISIBLE, so the ceiling that
+    // actually matters is the largest heap reachable through such a memory type
+    // (on this UMA box: the 16226 MB heap, type 3). Kept separate from `heap`
+    // above so auto-context sizing is untouched.
+    const bool ctx_explicit = cfg.ctx > 0;
+    const int ctx_requested = ctx_explicit ? cfg.ctx : 0;
+    uint64_t budget_heap = 0;
+    for (uint32_t i = 0; i < vk.memprops.memoryTypeCount; i++)
+        if (vk.memprops.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+            budget_heap = std::max(
+                budget_heap,
+                (uint64_t)vk.memprops.memoryHeaps[vk.memprops.memoryTypes[i].heapIndex].size);
     if (cfg.ctx <= 0) {
         const uint64_t kv_per_tok = kv_slots * cfg.n_kv_heads * HD * 2 * 2;
         const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
@@ -1263,6 +1276,36 @@ void Engine::alloc_buffers() {
                      (double)(dspark_plan.act_floats - dspark_plan.ctx_cache_floats) * 4.0 /
                          1048576.0);
             }
+        }
+    }
+    // MEM-DIET: an explicit --ctx / /api/load ctx is never accepted on faith.
+    // The requested ctx (not the max-allocation-clamped one) is checked against
+    // the host-visible heap; a ctx that cannot fit fails here with the numbers,
+    // instead of a bare vkAllocateMemory -2 after a long load. Nothing has been
+    // allocated yet at this point.
+    if (ctx_explicit && budget_heap) {
+        const uint64_t kv_per_tok = (uint64_t)kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+        const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
+        CtxBudget b;
+        b.weights = q8_bytes + s_bytes + (uint64_t)wf_floats * 4 +
+                    (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 * hist +
+                    (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1) * 4 * hist;
+        b.kv = kv_per_tok * (uint64_t)ctx_requested;
+        b.act = (uint64_t)act_off_.total * 4;
+        b.draft = dspark_ ? ((uint64_t)dspark::kDsparkWOff + dspark_plan.w_f16 * 2) : 0;
+        b.heap = budget_heap;
+        const uint64_t alloc_cap =
+            vk.max_alloc ? ((uint64_t)vk.max_alloc / (kv_per_tok / 2)) & ~1023ull : 0;
+        const CtxBudgetVerdict v = ctx_budget_check(b, ctx_requested, kv_per_tok, alloc_cap);
+        if (!v.ok) {
+            logi("[mem] %s", v.message.c_str());
+            LoadError e;
+            e.code = "budget_too_small";
+            e.stage = "alloc:ctx";
+            e.needed_bytes = b.needed();
+            e.budget_bytes = b.available();
+            e.message = v.message;
+            throw LoadFailure(std::move(e));
         }
     }
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
