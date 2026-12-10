@@ -227,6 +227,9 @@ static bool c_attn_prefill3(H& h) {
     ok &= run_attn_prefill3(h, "attn_prefill3_long_sink", 2000, 8, 2048, 0u, true);
     ok &= run_attn_prefill3_prod(h, "attn_prefill3_prod512", 0, 512, 512);
     ok &= run_attn_prefill3_prod(h, "attn_prefill3_prod2k", 1024, 512, 2048);
+    // M=1 decode shape: the AULTRAI_ATTN_M1_SHAPE16 arm dispatches Br=2 with a
+    // single active row (grid = 2) and must match attn_prefill exactly enough.
+    ok &= run_attn_prefill3_prod(h, "attn_prefill3_prod_m1", 2000, 1, 2048);
     return ok;
 }
 
