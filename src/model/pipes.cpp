@@ -187,13 +187,16 @@ void Engine::create_pipelines() {
         }
     }
     p_gemv_q5k_ = vk.make_pipeline("gemv_q5k", 32);
-    // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg (AULTRAI_GEMV_R8=1).
-    // NODE-qkv also needs it for the q|k merged slice (AULTRAI_Q8_GEMV_S3=1).
-    if (getenv("AULTRAI_GEMV_R8") || getenv("AULTRAI_Q8_GEMV_S3"))
-        p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
-    // NODE-shexp (AULTRAI_SHEXP_FUSE=1, default off): fused gate2+up+swiglu.
-    // Optional so a blob without the shader keeps the old path.
-    if (getenv("AULTRAI_SHEXP_FUSE"))
+    // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg. Default ON since the
+    // 2026-12-11 clean run (NODE-qkv needs it for the q|k merged slice);
+    // AULTRAI_NO_Q8_GEMV_S3 restores the old 1-row arm. AULTRAI_GEMV_R8 stays
+    // accepted as the old explicit switch.
+    if (getenv("AULTRAI_GEMV_R8") || getenv("AULTRAI_NO_Q8_GEMV_S3") == nullptr)
+        p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);
+    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
+    // NODE-shexp: fused gate2+up+swiglu. Default ON (2026-12-11); optional so a
+    // blob without the shader keeps the old path. AULTRAI_NO_SHEXP_FUSE reverts.
+    if (getenv("AULTRAI_NO_SHEXP_FUSE") == nullptr)
         p_shexp_gu_swiglu_ = vk.make_pipeline_optional("shexp_gu_swiglu", 32);
     p_gemv_iq3_ = vk.make_pipeline("gemv_iq3_s", 32);
     p_gemm_iq3_ = vk.make_pipeline("gemm_iq3_s", 32);
@@ -261,10 +264,10 @@ void Engine::create_pipelines() {
             p_gemv_q4k_moe_b2_ = vk.make_pipeline("gemv_q4k_moe_b2", 32);
             p_gemv_q6k_moe_b2_ = vk.make_pipeline("gemv_q6k_moe_b2", 32);
         }
-        // M=1 gate/up streaming arm, opt-in (AULTRAI_MOE_GU_STREAM). Created
-        // only when the flag is set, so the default blob stays byte-identical;
-        // independent of AULTRAI_NO_MOE_GEMV2 (both old arms remain reachable).
-        if (getenv("AULTRAI_MOE_GU_STREAM")) {
+        // M=1 gate/up streaming arm. Default ON since the 2026-12-11 clean run;
+        // AULTRAI_NO_MOE_GU_STREAM keeps it off and the old _b/_b2 arms stay
+        // reachable. Independent of AULTRAI_NO_MOE_GEMV2.
+        if (getenv("AULTRAI_NO_MOE_GU_STREAM") == nullptr) {
             p_gemv_q4k_moe_stream_ = vk.make_pipeline("gemv_q4k_moe_stream", 32);
             p_gemv_q6k_moe_stream_ = vk.make_pipeline("gemv_q6k_moe_stream", 32);
         }

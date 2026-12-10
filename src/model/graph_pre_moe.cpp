@@ -91,11 +91,9 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         const bool b2q4 = !no_b2 && shape_b2q4;
         const bool b2q6 = !no_b2 && shape_b2q6;
         const bool b2 = b2q4 || b2q6;
-        // AULTRAI_MOE_GU_STREAM (default OFF): M=1 gate/up streaming body with
-        // the token activation staged in LDS once per workgroup. Q4_K serves
-        // both gate and up; Q6_K is up-only (the lone gate Q6_K layer keeps its
-        // old arm). The old _b/_b2 arms stay untouched when the flag is unset.
-        const bool gu_stream = getenv("AULTRAI_MOE_GU_STREAM") != nullptr;
+        // M=1 gate/up streaming arm. Default ON since the 2026-12-11 clean run;
+        // AULTRAI_NO_MOE_GU_STREAM reverts to the _b/_b2 arms.
+        const bool gu_stream = getenv("AULTRAI_NO_MOE_GU_STREAM") == nullptr;
         const bool stream_shape = gu_stream && M == 1 && !wide && (flags & 4u) != 0u &&
                                   cols == 2048u && cfg.n_expert_used <= 16;
         const bool s4 = stream_shape && fmt == 1 &&
@@ -260,12 +258,11 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                             getenv("AULTRAI_ROUTE_CHAIN_OLD") == nullptr &&
                                             (uint32_t)cfg.n_expert <= 512u &&
                                             p_route_chain_ != VK_NULL_HANDLE;
-                // NODE-router (AULTRAI_ROUTE_FAST=1, default off): mode 3, the
-                // R1 retile (40 WGs) + R2 rank top-k + R3 shuffle scans. Byte-
-                // identical map; mode 2 stays the default path. The rank scan is
-                // one expert per thread, so the fast path needs n_expert <= 256.
+                // NODE-router (default ON since the 2026-12-11 clean run): mode
+                // 3, the R1 retile (40 WGs) + R2 rank top-k + R3 shuffle scans.
+                // Byte-identical map; AULTRAI_NO_ROUTE_FAST restores mode 2.
                 const bool route_fast = route_chain_ok &&
-                                        getenv("AULTRAI_ROUTE_FAST") != nullptr &&
+                                        getenv("AULTRAI_NO_ROUTE_FAST") == nullptr &&
                                         (uint32_t)cfg.n_expert <= 256u;
                 g.u[7] = kTileToks;
                 if (route_chain_ok) {
@@ -974,15 +971,16 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // first (decode path does the same via quantize(XB, E) after down).
                 quantize(act_off_.XB, (uint32_t)M * E);
                 const bool force_i8 = !caps_.shexp_add; // qwen3next needs int8 parity
-                // NODE-shexp (AULTRAI_SHEXP_FUSE=1, default off): 4 dispatches
-                // instead of 7. The ungated shared FFN (shexp_add) only: gate2 +
-                // up + swiglu become one r8 kernel (2 rows/subgroup), the down
-                // is an accumulating Q8_0 GEMV straight into X. The input
-                // quantize is kept (folding it is +45 % on the gate/up stream).
+                // NODE-shexp (default ON since the 2026-12-11 clean run): 4
+                // dispatches instead of 7. The ungated shared FFN (shexp_add)
+                // only: gate2 + up + swiglu become one r8 kernel (2
+                // rows/subgroup), the down is an accumulating Q8_0 GEMV straight
+                // into X. The input quantize is kept (folding it is +45 % on the
+                // gate/up stream). AULTRAI_NO_SHEXP_FUSE reverts.
                 const bool shexp_fuse = M == 1 && caps_.shexp_add && !force_i8 &&
                                         L.fmt_she == 0 && L.fmt_shu == 0 && L.fmt_shd == 0 &&
                                         p_shexp_gu_swiglu_ != VK_NULL_HANDLE &&
-                                        getenv("AULTRAI_SHEXP_FUSE") != nullptr;
+                                        getenv("AULTRAI_NO_SHEXP_FUSE") == nullptr;
                 if (shexp_fuse) {
                     PC gu{};
                     gu.u[0] = (uint32_t)(L.she_q / 16u);   // gate2 weight (uvec4)

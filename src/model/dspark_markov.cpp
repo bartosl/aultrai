@@ -147,10 +147,12 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
         }
     };
 
-    // Exact left-to-right state is the default (acceptance lever, see header);
-    // AULTRAI_DSPARK_MARKOV_BATCH=1 selects the O3.1 approximation for A/B.
-    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_BATCH") == nullptr ||
-                          NROW != MAXROW;
+    // Exact left-to-right state is the reference. The batched W2 pass (one
+    // 33 MB stream instead of 4 x 33 MB) uses pre-bias argmax states; we then
+    // recompute sequentially from the first row where that state diverged, so
+    // the result stays identical to the sequential loop.
+    // AULTRAI_DSPARK_MARKOV_SEQ=1 forces the plain sequential path.
+    const bool want_seq = getenv("AULTRAI_DSPARK_MARKOV_SEQ") != nullptr || temp > 0.0f;
     bool done = false;
     if (!want_seq && p_gemv_q8_x7_ != VK_NULL_HANDLE && R == 256) {
         // Base logits are already resident (dspark_draft_block invalidated the
@@ -238,6 +240,15 @@ int Engine::dspark_sample_block(const float* base_logits, int32_t anchor, int32_
                     for (int v = 0; v < V; v++) row[(size_t)v] = g[v] + b[v];
                     out[k] = sample_row(row.data(), temp, 0, 1.0f, rng);
                 }
+            }
+            // The batched pass used arg[k-1] (pre-bias) as the next state; if
+            // the sampled token differs, recompute that row and the rest exactly.
+            if (temp <= 0.0f) {
+                int fix_from = NROW;
+                for (int k = 1; k < NROW; k++) {
+                    if (out[k - 1] != state[k]) { fix_from = k; break; }
+                }
+                for (int k = fix_from; k < NROW; k++) seq_row(k, out[k - 1], &out[k]);
             }
             done = true;
         }

@@ -222,10 +222,10 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         }
     } else if (use_dspark && !prompt.empty()) {
         // DSpark proposal + target verify. Auto starts with a short k=2 probe;
-        // after N=2 consecutive full short acceptances it enables the long k=7
-        // block, and one long round with <2 accepted drops straight back to
-        // short. Force-on (=1) stays long. The signal is the previous round's
-        // own accepted count, so no extra device sync is added per step.
+        // two consecutive full short acceptances enable the wide block
+        // (dspark_ndraft_), a wide round with <2 accepted drops back to short.
+        // A failing draft is put on cooldown instead of being killed for the
+        // whole request, so a bad <think> stretch does not disable it forever.
         double ts0 = now_ms();
         int32_t t = sample(temp, top_k, top_p, rng);
         dbg_sample += now_ms() - ts0;
@@ -249,10 +249,14 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         }
         const float conf_stay = conf_enter > 0.4f ? conf_enter - 0.4f : 0.0f;
         // Below conf_exit the draft's tail is so uncertain that even the short
-        // verify loses; switch to plain decode for the rest of the request.
+        // verify loses; put drafting on cooldown.
         const float conf_exit = conf_enter > 0.6f ? conf_enter - 0.6f : 0.0f;
         bool long_mode = force_on;
-        bool plain_mode = false; // auto: sticky low-confidence fallback
+        // Low measured acceptance puts drafting to sleep for a bounded number
+        // of tokens instead of disabling it for the rest of the request. When
+        // it wakes, it starts again with the cheap short probe.
+        const int kCooldown = 48;
+        int plain_cooldown = 0;
         double spec_ms = 0;
         while (produced < n_predict && (ignore_eog || !tok.is_eog(t)) && !kv_full()) {
             if (should_stop && should_stop()) break;
@@ -261,9 +265,10 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             // back to plain decode once the context passes the draft's bounded
             // ctx window (the draft cache does not hold older positions).
             const int dspark_ctx_window = dspark_l_.ctx_window;
+            const bool cooling = auto_mode && plain_cooldown > 0;
             if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx ||
                 (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window ||
-                (auto_mode && plain_mode)) {
+                cooling) {
                 if (!dspark_window_logged_ &&
                     (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window &&
                     (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) <= cfg.ctx) {
@@ -271,6 +276,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                          dspark_ctx_window, pos_);
                     dspark_window_logged_ = true;
                 }
+                if (cooling) plain_cooldown--;
                 out.push_back(t);
                 push_recent(t);
                 if (on_token) on_token(t, first);
@@ -278,11 +284,24 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 produced++;
                 if (produced >= n_predict) break;
                 double tp = now_ms();
+                const uint32_t ppos = pos_;
                 ingest(t, true);
                 gpu_sum += gpu_ms_last_;
+                if (cooling) {
+                    // Keep the draft history and H_ctx aligned while asleep so
+                    // it can resume with the same context it would have had.
+                    dspark_hist_.push_back(t);
+                    dspark_ctx_features((int)ppos, 0, 1);
+                }
                 t = sample(temp, top_k, top_p, rng);
                 dbg_sample += now_ms() - tp;
                 if (!ignore_eog && tok.is_eog(t)) break;
+                if (cooling && plain_cooldown == 0) {
+                    long_mode = false; // wake with the cheap short probe
+                    acc_ema = 0.5f;
+                    consec_full_short = 0;
+                    low = 0;
+                }
                 continue;
             }
             const int a0 = stats.spec_accepted;
@@ -300,7 +319,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                         // One low step drops to short; two consecutive below
                         // conf_exit mean this request is not worth drafting.
                         long_mode = false;
-                        if (dspark_conf_ < conf_exit && ++low >= 4) plain_mode = true;
+                        if (dspark_conf_ < conf_exit && ++low >= 4) plain_cooldown = kCooldown;
                     } else {
                         low = 0;
                     }
@@ -311,7 +330,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                     long_mode = true;
                     low = 0;
                 } else if (dspark_conf_ < conf_exit) {
-                    if (++low >= 4) plain_mode = true;
+                    if (++low >= 4) plain_cooldown = kCooldown;
                 } else {
                     low = 0;
                 }
@@ -352,11 +371,11 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                     if (consec_full_short >= 2 && acc_ema >= 0.45f) long_mode = true;
                 }
                 // A draft round costs ~90 ms; if the first two probes cannot
-                // recover even a third of the drafts, plain decode wins for the
-                // rest of the request (sticky, as before).
+                // recover even a third of the drafts, plain decode wins for a
+                // while. Cooldown, not a permanent kill: it wakes later.
                 if ((s_rounds >= 2 && s_hits * 3 < s_drafts) ||
                     (s_rounds >= 4 && acc_ema < 0.25f))
-                    plain_mode = true;
+                    plain_cooldown = kCooldown;
             }
             t = nxt;
         }

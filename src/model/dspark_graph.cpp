@@ -264,7 +264,7 @@ void Engine::build_dspark_graph() {
             g.u[4] = rows;
             g.u[5] = ostride;
             g.u[6] = (uint32_t)nb;
-            disp(cb, p_dspark_f16x7_, (rows + 15u) / 16u, 1, g);
+            disp(cb, p_dspark_f16x7_, ((uint32_t)rows + 3u) / 4u, 1, g);
         } else {
             gemm16(cb, woff, rows, cols, out, ostride, (uint32_t)nb);
         }
@@ -453,7 +453,7 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         g.u[5] = (uint32_t)E;
         if (x7) {
             g.u[6] = (uint32_t)nrows;
-            disp(p_dspark_f16x7_, ((uint32_t)E + 15u) / 16u, 1, g);
+            disp(p_dspark_f16x7_, ((uint32_t)E + 3u) / 4u, 1, g);
         } else {
             disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
         }

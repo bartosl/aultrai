@@ -59,6 +59,21 @@ void Engine::dspark_ctx_project(int base, int nrows) {
     };
     auto gemm16 = [&](VkCommandBuffer cb, uint32_t woff, uint32_t rows, uint32_t cols,
                       uint32_t out, uint32_t ostride, uint32_t mrows) {
+        // A few context rows: the true M<=7 kernel streams the weight once
+        // instead of padding to a 64-row coopmat tile.
+        if (p_dspark_f16x7_ != VK_NULL_HANDLE && mrows <= 7u &&
+            getenv("AULTRAI_DSPARK_GEMM64") == nullptr) {
+            PC g{};
+            g.u[0] = 0; // af16 starts at element 0 for the staged chunk
+            g.u[1] = woff;
+            g.u[2] = out;
+            g.u[3] = cols;
+            g.u[4] = rows;
+            g.u[5] = ostride;
+            g.u[6] = mrows;
+            disp(cb, p_dspark_f16x7_, (rows + 3u) / 4u, 1, g);
+            return;
+        }
         PC g{};
         g.u[0] = 0; // af16 starts at element 0 for the staged chunk
         g.u[1] = woff;

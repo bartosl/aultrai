@@ -41,8 +41,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     const bool skip_ssm_aux = getenv("AULTRAI_SKIP_SSM_AUX") != nullptr;
     const bool skip_ssm_gemm = getenv("AULTRAI_SKIP_SSM_GEMM") != nullptr;
     // NODE-qkv/wo/attn_gate: M=1 row-GEMV arms + q|k select + gate epilogue.
-    // Default off; unset leaves every existing line and push constant as-is.
-    const bool s3 = getenv("AULTRAI_Q8_GEMV_S3") != nullptr;
+    // Default ON since the 2026-12-11 clean run; AULTRAI_NO_Q8_GEMV_S3 reverts.
+    const bool s3 = getenv("AULTRAI_NO_Q8_GEMV_S3") == nullptr;
 
     if (getenv("AULTRAI_CHECK_GRAPH")) graph_used_.clear();
     VkCommandBuffer cb = vk.begin(false);
@@ -240,6 +240,30 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // `ostride == n_rows` gate only rejected a correct arm.
         if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
             !getenv("AULTRAI_NO_GEMV_M")) {
+            // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
+            // weight row once for every token row. Its activation rows are
+            // strided by E, so only the full-width shape (cols == n_embd) maps
+            // onto the quantized staging; anything narrower keeps the old arm.
+            if (fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
+                cols == (uint32_t)cfg.n_embd && cols <= 2048u) {
+                PC gv{};
+                gv.u[0] = (uint32_t)(wq_off / 16);
+                gv.u[1] = (uint32_t)(ws_off / 2);
+                gv.u[2] = 0; // aq_off
+                gv.u[3] = 0; // asc_off
+                gv.u[4] = cols;
+                gv.u[5] = out_off;
+                gv.u[6] = n_rows;
+                gv.u[7] = ostride;
+                gv.u[8] = (uint32_t)M;
+                gv.u[9] = 0; // no accumulate
+                // The kernel packs 8/nblk weight rows per warp, 4 warps per WG.
+                const uint32_t nblk = cols / 256u ? cols / 256u : 1u;
+                const uint32_t rpw = nblk < 8u ? 8u / nblk : 1u;
+                const uint32_t per_wg = 4u * rpw;
+                dispatch(p_gemv_q8_x7_, (n_rows + per_wg - 1u) / per_wg, gv, label);
+                return;
+            }
             if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
