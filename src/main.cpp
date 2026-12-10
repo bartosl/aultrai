@@ -707,9 +707,17 @@ int real_main(int argc, char** argv) {
             }
             finish();
         } else if (cmd == "bench") {
-            std::vector<ChatMsg> msgs{{"user", "ahoj ako sa mas ?"}};
+            // Match the reference benchmark's context window: pad the prompt to --pp
+            // (default 512) so decode is measured over the same attention length, and
+            // keep generating past EOG so -n N really measures N tokens (a short answer
+            // used to end the run after ~100 tokens and make the number meaningless).
+            std::string user = "ahoj ako sa mas ?";
+            while ((int)engine.tok.encode(engine.tok.chat_prompt({{"user", user}}, true, true)).size() < pp_tokens)
+                user += " The quick brown fox jumps over the lazy dog.";
+            std::vector<ChatMsg> msgs{{"user", user}};
             auto ids = engine.tok.encode(engine.tok.chat_prompt(msgs, true, true));
             printf("bench: prompt=%zu tokens, gen=%d, runs=%d, temp=%.1f\n", ids.size(), n_predict, runs, temp);
+            engine.ignore_eog = true;
             for (int r = 0; r < runs; r++) {
                 auto out = engine.generate(ids, n_predict, temp, top_k, top_p, 1234, nullptr);
                 double pre = engine.stats.prefill_ms;
@@ -720,6 +728,7 @@ int real_main(int argc, char** argv) {
                        out.size() > 1 ? dec / (out.size() - 1) : 0, out.size());
                 fflush(stdout);
             }
+            engine.ignore_eog = false;
             engine.dspark_dump(); // AULTRAI_DSPARK_DUMP (no-op without a draft)
             finish();
         } else if (cmd == "selftest") {

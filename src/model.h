@@ -79,6 +79,11 @@ public:
     static constexpr int kPrefillMax = 512;
     static constexpr int kMaxDraft = 4; // rows in the verify graph are kMaxDraft + 1
 
+    // Benchmark mode: keep generating past EOG so `--bench -n N` really measures
+    // N tokens. The reference benchmark ignores EOS too; without this a short
+    // answer ends the run after ~100 tokens and the number is meaningless.
+    bool ignore_eog = false;
+
     void init(const Options& opt);
     void shutdown();
     // Big-model mode: keep the process working set under the RAM budget by

@@ -179,7 +179,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         // token, exactly the non-MTP path) when it stays below break-even.
         bool spec_on = true;
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
-        while (produced < n_predict && !tok.is_eog(t)) {
+        while (produced < n_predict && (ignore_eog || !tok.is_eog(t))) {
             if (should_stop && should_stop()) break;
             // the verify batch writes vm rows of KV/state - refuse to run off the end
             if ((int)(pos_ + (uint32_t)spec_vm_) > cfg.ctx) spec_on = false;
@@ -197,7 +197,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 gpu_sum += gpu_ms_last_;
                 t = sample(temp, top_k, top_p, rng);
                 dbg_sample += now_ms() - tp;
-                if (tok.is_eog(t)) break;
+                if (!ignore_eog && tok.is_eog(t)) break;
                 continue;
             }
             const int a0 = stats.spec_accepted;
@@ -207,7 +207,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             gpu_sum += now_ms() - tr0;
             if (n <= 0) break;
             for (int k = 0; k < n && produced < n_predict; k++) {
-                if (tok.is_eog(acc[k])) { produced = n_predict; break; }
+                if (!ignore_eog && tok.is_eog(acc[k])) { produced = n_predict; break; }
                 out.push_back(acc[k]);
                 if (on_token) on_token(acc[k], first);
                 first = false;
@@ -248,7 +248,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         bool long_mode = force_on;
         bool plain_mode = false; // auto: sticky low-confidence fallback
         double spec_ms = 0;
-        while (produced < n_predict && !tok.is_eog(t)) {
+        while (produced < n_predict && (ignore_eog || !tok.is_eog(t))) {
             if (should_stop && should_stop()) break;
             // Never dispatch past the resolved context, and stay on plain decode
             // when auto has decided this request is not draft-friendly.
@@ -265,7 +265,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 gpu_sum += gpu_ms_last_;
                 t = sample(temp, top_k, top_p, rng);
                 dbg_sample += now_ms() - tp;
-                if (tok.is_eog(t)) break;
+                if (!ignore_eog && tok.is_eog(t)) break;
                 continue;
             }
             const int a0 = stats.spec_accepted;
@@ -305,7 +305,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             gpu_sum += now_ms() - tr0;
             if (n <= 0) break;
             for (int j = 0; j < n && produced < n_predict; j++) {
-                if (tok.is_eog(acc[j])) { produced = n_predict; break; }
+                if (!ignore_eog && tok.is_eog(acc[j])) { produced = n_predict; break; }
                 out.push_back(acc[j]);
                 if (on_token) on_token(acc[j], first);
                 first = false;
@@ -355,7 +355,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         double ts0 = now_ms();
         int32_t t = sample(temp, top_k, top_p, rng);
         dbg_sample += now_ms() - ts0;
-        if (tok.is_eog(t)) break;
+        if (!ignore_eog && tok.is_eog(t)) break;
         out.push_back(t);
         push_recent(t);
         if (on_token) on_token(t, i == 0);
