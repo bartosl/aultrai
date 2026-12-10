@@ -1221,7 +1221,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // Prefill only by default: this builder also emits the M=1 decode
                 // graph (mrows=-1); decode must keep its existing attention kernel
                 // unless AULTRAI_ATTN_M1_SHAPE16 opts in.
-                const bool shape16 = (M > 1 || m1_16) && gqa == 16 && cfg.head_dim == 128 &&
+                const bool shape16 = (M > 1 || m1_16) && coopmat_ && !getenv("AULTRAI_NO_ATTN_CM") && gqa == 16 && cfg.head_dim == 128 &&
                                      p_attn_pre3_ != VK_NULL_HANDLE;
                 const bool fa16 = !no16 && !getenv("AULTRAI_ATTN_OLD") && shape16;
                 if (want16 && !no16 && M > 1 && !shape16) {
@@ -1246,7 +1246,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
 
                 if (fa16)
                     dispatch(p_attn_pre3_,
-                             (((uint32_t)M + 1u) / 2u) * (uint32_t)cfg.n_kv_heads, pc,
+                             (((uint32_t)M + 3u) / 4u) * (uint32_t)cfg.n_kv_heads, pc,
                              "pre attn");
                 else if (split_m1) {
                     dispatch2(p_attn_pre_, (uint32_t)cfg.n_kv_heads, 48u, pc, "pre attn");

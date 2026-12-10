@@ -2,6 +2,19 @@
 // Nothing here is public API: engine users go through model.h.
 #pragma once
 #include <cstdint>
+#include <cstdlib>
+
+// Measurement-only sliding-window override. AULTRAI_ATTN_WINDOW=N forces a
+// window for every attention layer (0 / unset = keep the model's own per-layer
+// choice, i.e. no behaviour change by default). Both graphs read it so one env
+// var window-tests the whole run.
+inline uint32_t attn_window(bool sliding_layer, int cfg_window) {
+    if (const char* e = getenv("AULTRAI_ATTN_WINDOW")) {
+        int w = atoi(e);
+        if (w > 0) return (uint32_t)w;
+    }
+    return sliding_layer ? (uint32_t)cfg_window : 0u;
+}
 #include <functional>
 #include <vulkan/vulkan.h>
 

@@ -75,3 +75,5 @@ serve_agent.bat
 
 # stray stderr captures
 *.err
+
+.openidea/
