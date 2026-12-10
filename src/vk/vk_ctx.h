@@ -4,6 +4,7 @@
 #include <vulkan/vulkan.h>
 #include <vector>
 #include <string>
+#include <map>
 
 namespace aul {
 
@@ -77,6 +78,8 @@ struct VkCtx {
     // Same, but a missing embedded SPIR-V blob is a warning + VK_NULL_HANDLE
     // instead of a fatal error (used for kernels that merge before their shader).
     VkPipeline make_pipeline_optional(const char* spv_name, uint32_t push_bytes);
+    // Debug/replay aid: the SPIR-V name a pipeline was created from ("" if unknown).
+    const char* pipeline_name(VkPipeline p) const;
     VkShaderModule make_module(const char* spv_name);
 
     VkCommandBuffer begin(bool one_time = true);
@@ -93,6 +96,9 @@ struct VkCtx {
     void save_pipeline_cache(const char* path);
 
     double mem_used_mb = 0;
+    std::map<VkPipeline, std::string> pipeline_names; // debug/replay name lookup
+    std::string spv_dir;     // AULTRAI_SPV_DIR hot-swap (empty = embedded blobs)
+    int spv_swaps = 0;       // pipelines loaded from spv_dir
 };
 
 } // namespace aul

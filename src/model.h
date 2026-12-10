@@ -34,6 +34,8 @@ struct GenStats {
 bool engine_supports_arch(const std::string& name);
 std::string engine_arch_list(); // "qwen3, qwen35, qwen3moe, qwen3next, qwen35moe"
 
+class NodeSampler; // NODE-SAMPLES capture (model/node_samples.cpp)
+
 class Engine {
 public:
     struct Options {
@@ -292,6 +294,8 @@ public:
     int layers_loaded_ = 0;
 
 private:
+    friend class NodeSampler;
+    NodeSampler* ns_ = nullptr; // AULTRAI_DUMP_NODE capture (null when unset)
     void load_config();
     void alloc_buffers();
     void repack_weights();

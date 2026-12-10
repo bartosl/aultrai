@@ -1,6 +1,7 @@
 // Inference drivers: embed lookup, decode step, chunked prefill, reset.
 #include "model.h"
 #include "model/internal.h"
+#include "model/node_samples.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -146,6 +147,9 @@ void Engine::run_token(int32_t token, bool need_logits) {
     vk.wait();
     double t3 = now_ms();
     vk.invalidate(act_);
+    // NODE-SAMPLES: the first M=1 token that ran the with-head decode graph is
+    // the capture. finish() is a no-op on later tokens / when capture is off.
+    if (ns_ && dec_batch && need_logits) ns_->finish();
     if (const char* ld = getenv("AULTRAI_INK_LOOP_DUMP")) dump_loop(ld);
     double t4 = now_ms();
     gpu_ms_last_ = t3 - t2;

@@ -1,6 +1,7 @@
 // Batched prefill graph (M = kPrefillMax rows, dyn[4] runtime rows).
 #include "model.h"
 #include "model/internal.h"
+#include "model/node_samples.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -52,7 +53,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
 
     bool prof_l0 = profile_;
     int ndisp = 0;                                // capture-time dispatch counter
+    const bool cap_on = ns_ && mrows == -1 && with_head; // NODE-SAMPLES (decode+head only)
+    int cap_layer = -1;
     auto dispatch_l = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
+        if (cap_on) ns_->pre(cb, p, gx, 1, 1, pc, label, cap_layer);
         ndisp++;
         bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
         if (rec)
@@ -67,12 +71,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_idx_ += 2;
         }
         if (!nobarrier_) vk.barrier(cb);
+        if (cap_on) ns_->post(cb, p, gx, 1, 1, pc, label, cap_layer);
     };
     auto dispatch = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
         dispatch_l(p, gx, pc, label);
     };
     // 2-D grid variant (MoE kernels dispatch one workgroup per expert/token)
     auto dispatch2 = [&](VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc, const char* label) {
+        if (cap_on) ns_->pre(cb, p, gx, gy, 1, pc, label, cap_layer);
         ndisp++;
         bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
         if (rec)
@@ -87,12 +93,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_idx_ += 2;
         }
         if (!nobarrier_) vk.barrier(cb);
+        if (cap_on) ns_->post(cb, p, gx, gy, 1, pc, label, cap_layer);
     };
     // 3-D grid variant: MoE coopmat kernels split an expert's token list over z
     // (one 16-token block per workgroup) so hot experts run in parallel - see
     // moe_gemm_q4k_cm / moe_gemm_q6k_cm header comments.
     auto dispatch3 = [&](VkPipeline p, uint32_t gx, uint32_t gy, uint32_t gz, const PC& pc,
                          const char* label) {
+        if (cap_on) ns_->pre(cb, p, gx, gy, gz, pc, label, cap_layer);
         ndisp++;
         bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
         if (rec)
@@ -107,6 +115,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_idx_ += 2;
         }
         if (!nobarrier_) vk.barrier(cb);
+        if (cap_on) ns_->post(cb, p, gx, gy, gz, pc, label, cap_layer);
     };
     auto rmsnorm = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n) {
         PC pc{};
@@ -941,6 +950,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         dispatch(p_hc_init_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc init");
     }
     for (int i = 0; i < n_layers; i++) {
+        cap_layer = i;
         // record layer 0 AND the first attention layer: layer 0 of qwen35moe is SSM,
         // and the MoE cost of attn layers (skewed token counts) was invisible to the
         // old 1.8 s vs 1.06 s accounting gap
