@@ -10,6 +10,7 @@
 #include "model/dspark.h"
 
 #include <cstdint>
+#include <cstdlib>
 
 namespace aul {
 namespace dspark {
@@ -24,6 +25,24 @@ constexpr uint32_t kDsparkWOff = 96u << 20;
 // Reference block size (P4.3b): row 0 = the anchor token, rows 1..6 = the mask
 // token; row r predicts anchor_pos + 1 + r. Positions are anchor_pos + 0..6.
 constexpr int kBlockRows = 7;
+
+// Default live-context window for the draft's HCTX/CTXK/CTXV cache. Sizing it
+// to the full ctx costs 18.6 KB/token (1.2 GB at 64K, 2.4 GB at 128K) for a
+// drafter whose proposals the target verifies anyway. AULTRAI_DSPARK_CTX_WINDOW
+// overrides it; past the window the draft is skipped (plain decode).
+constexpr int kDefaultCtxWindow = 8192;
+
+// Pure window resolver so the bound can be unit-tested without a GPU.
+inline int ctx_window_for(int ctx) {
+    int window = kDefaultCtxWindow;
+    if (const char* cw = getenv("AULTRAI_DSPARK_CTX_WINDOW")) {
+        const int v = atoi(cw);
+        if (v > 0) window = v;
+    }
+    if (ctx > 0 && window > ctx) window = ctx;
+    if (window < kBlockRows + 1) window = kBlockRows + 1;
+    return window;
+}
 
 // Markov head rank r=256 (P4.4): W1 is a token -> state table, W2 a state ->
 // vocabulary bias. Both draft tensors have ne=[256, 130560].

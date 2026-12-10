@@ -61,16 +61,10 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     const int F = info.ffn, V = info.vocab;
     // The draft context cache only needs the last W rows, not the full ctx: a
     // draft proposal is verified by the target anyway, and a window at least a
-    // block wide is quality-neutral for an n-gram drafter. AULTRAI_DSPARK_CTX_
-    // WINDOW sets W (default 8192); min(ctx, W) is the live bound. When the
-    // request's context passes it the draft is skipped and decode goes plain.
-    int window = 8192;
-    if (const char* cw = getenv("AULTRAI_DSPARK_CTX_WINDOW")) {
-        const int v = atoi(cw);
-        if (v > 0) window = v;
-    }
-    if (window > ctx) window = ctx;
-    if (window < kBlockRows + 1) window = kBlockRows + 1;
+    // block wide is quality-neutral for an n-gram drafter. min(ctx, W) is the
+    // live bound; when the request's context passes it the draft is skipped
+    // and decode goes plain (dspark_draft_block / sampling.cpp enforce it).
+    const int window = ctx_window_for(ctx);
     const int ctx_alloc = std::max(window, 512);
 
     uint64_t wf = 0;

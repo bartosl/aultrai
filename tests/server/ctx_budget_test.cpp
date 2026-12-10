@@ -1,8 +1,10 @@
 // Unit tests for the explicit-ctx memory budget (MEM-DIET).
 // No engine, no GPU: included by server_chat_test.cpp --unit-only.
 #include "model/ctx_budget.h"
+#include "model/dspark_graph.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 using namespace aul;
@@ -116,5 +118,21 @@ void run_ctx_budget_tests(int& g_pass, int& g_fail) {
         check(!v.ok, "ctx budget: heavy weights still refuses 128K");
         check(v.suggest_ctx > 0 && v.suggest_ctx % 1024 == 0 && v.suggest_ctx < 131072,
               "ctx budget: suggestion rounds down to 1K and is smaller");
+    }
+
+    // Draft ctx window: default is bounded, never above the target ctx, and the
+    // AULTRAI_DSPARK_CTX_WINDOW override wins.
+    {
+        const char* saved = std::getenv("AULTRAI_DSPARK_CTX_WINDOW");
+        const std::string saved_s = saved ? saved : "";
+        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", ""); // remove
+        check(dspark::ctx_window_for(131072) == 8192, "dspark window: default 8192");
+        check(dspark::ctx_window_for(4096) == 4096, "dspark window: never above target ctx");
+        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", "2048");
+        check(dspark::ctx_window_for(131072) == 2048, "dspark window: env override");
+        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", "1");
+        check(dspark::ctx_window_for(131072) >= dspark::kBlockRows + 1,
+              "dspark window: floor is one block");
+        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", saved_s.c_str()); // restore
     }
 }
