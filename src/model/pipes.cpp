@@ -105,6 +105,9 @@ VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
 
 void Engine::create_pipelines() {
     p_gemv_ = vk.make_pipeline("gemv_q8_0", 32);
+    // NODE-qkv/wo/attn_gate: 3-slice Q8_0 row GEMV. Optional so an older
+    // embedded shader set keeps the old path; the graph checks the handle.
+    p_gemv_q8_s3_ = vk.make_pipeline_optional("gemv_q8_0_s3", 48);
     p_gemv_q8_n16_ = vk.make_pipeline_optional("gemv_q8_0_n16", 32);
     p_gemv_q8_x7_ = vk.make_pipeline_optional("gemv_q8_0_x7", 48);
     if (dspark_) { // P4.3 draft kernels (only when --draft loaded)
@@ -185,7 +188,8 @@ void Engine::create_pipelines() {
     }
     p_gemv_q5k_ = vk.make_pipeline("gemv_q5k", 32);
     // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg (AULTRAI_GEMV_R8=1).
-    if (getenv("AULTRAI_GEMV_R8"))
+    // NODE-qkv also needs it for the q|k merged slice (AULTRAI_Q8_GEMV_S3=1).
+    if (getenv("AULTRAI_GEMV_R8") || getenv("AULTRAI_Q8_GEMV_S3"))
         p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
     // NODE-shexp (AULTRAI_SHEXP_FUSE=1, default off): fused gate2+up+swiglu.
     // Optional so a blob without the shader keeps the old path.

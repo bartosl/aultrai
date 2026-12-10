@@ -1,0 +1,122 @@
+#version 450
+// Q8_0 mat-vec (M=1) with three slice bases in one dispatch
+// (NODE-qkv / NODE-wo / NODE-attn_gate). Same per-row body as gemv_q8_0:
+// one wave (64 lanes) per output row, 16 B of weights per lane per K-step,
+// one f16 block scale per lane pair, then one 64-lane subgroupAdd.
+//
+// The three weight matrices of the fused qkv slice share K (= cols) and the
+// M=1 output region is contiguous, so a single dispatch writes Q[0..qr),
+// K[qr..qr+kr) and V[qr+kr..rows) exactly where the three old GEMMs wrote.
+// A single matrix sets qr = rows, kr = 0: the two slice selects are then
+// never taken (wo / attn gate).
+//
+// aq/asc are read at offset 0 by construction: quantize always writes
+// aq[0..]/asc[0..]. No caller may rebase them; a new field is a new item.
+//
+// epi = 0xFFFFFFFF stores the raw dot product. Any other value is an ACT
+// offset used for the attn-gate fusion: act[epi + r] *= sigmoid(acc).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+// The weight blob may be split over up to 16 x 2 GiB buffers: a single Vulkan
+// allocation is capped by maxMemoryAllocationSize (2 GiB on AMD/Windows).
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+// off is in uvec4 units, 2 GiB chunk = 2^27 uvec4
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_q;   // uvec4 units
+    uint ws_q;   // f16 units
+    uint wq_k;   // uvec4 units
+    uint ws_k;   // f16 units
+    uint cols;   // K
+    uint out_off; // float units
+    uint rows;   // q + k + v rows
+    uint wq_v;   // uvec4 units
+    uint ws_v;   // f16 units
+    uint qr;     // q rows; qr == rows => single matrix
+    uint kr;     // k rows
+    uint epi;    // 0xFFFFFFFF = store raw, else ATTN base for the gate epilogue
+} pc;
+
+void main() {
+    uint wave = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint r = gl_WorkGroupID.x * 4u + wave;
+    if (r >= pc.rows) return;
+
+    uint lr = r;
+    uint wb = pc.wq_q;
+    uint sb = pc.ws_q;
+    if (r >= pc.qr) { lr = r - pc.qr; wb = pc.wq_k; sb = pc.ws_k; }
+    if (r >= pc.qr + pc.kr) { lr = r - pc.qr - pc.kr; wb = pc.wq_v; sb = pc.ws_v; }
+
+    uint qs = pc.cols / 16u;
+    uint ss = pc.cols / 32u;
+    uint wrow = wb + lr * qs;
+    uint srow = sb + lr * ss;
+
+    float acc = 0.0;
+    for (uint base = 0u; base < pc.cols; base += 1024u) {
+        // 64 lanes x 16 values = 1024 per step; the guard is dead for
+        // 2048/4096-column rows and keeps a 512-column row in bounds.
+        if (base + lane * 16u >= pc.cols) break;
+        uvec4 w = wq_load(wrow + base / 16u + lane);
+        uvec4 a = aq[base / 16u + lane];
+        ivec4 wi = ivec4(w);
+        ivec4 ai = ivec4(a);
+        int s = dotPacked4x8EXT(wi.x, ai.x) + dotPacked4x8EXT(wi.y, ai.y) +
+                dotPacked4x8EXT(wi.z, ai.z) + dotPacked4x8EXT(wi.w, ai.w);
+        uint blk = base / 32u + lane / 2u;
+        acc += float(s) * float(ws[srow + blk]) * float(asc[blk]);
+    }
+    acc = subgroupAdd(acc);
+    if (lane == 0u) {
+        if (pc.epi == 0xFFFFFFFFu) act[pc.out_off + r] = acc;
+        else act[pc.epi + r] *= 1.0 / (1.0 + exp(-acc));
+    }
+}

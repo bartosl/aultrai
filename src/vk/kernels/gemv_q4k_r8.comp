@@ -39,7 +39,10 @@ layout(push_constant) uniform PC {
     uint cols;
     uint rows;
     uint accumulate;
-    uint _a, _b, _c;
+    uint _a;      // body selector owned by EFF-DENSE-GEMV (0 = this body)
+    uint wq_k;    // NODE-qkv: second Q4_K base for the merged q|k slice
+    uint qr;      // NODE-qkv: first-slice rows; 0 = single matrix
+    uint epi;     // NODE-attn_gate: 0 = raw store, else ATTN base for the gate
 } pc;
 
 uvec4 wq_load(uint u) {
@@ -80,7 +83,10 @@ void kmins(uvec4 hw, uint j, out uint d, out uint m) {
 // one row, identical arithmetic to gemv_q4k
 float row_dot(uint row, uint lane) {
     uint sb_row = pc.cols / 256u;
-    uint row_off = pc.wq_off + row * sb_row * 9u;
+    bool sel = pc.qr != 0u && row >= pc.qr;
+    uint lr = sel ? row - pc.qr : row;
+    uint base = sel ? pc.wq_k : pc.wq_off;
+    uint row_off = base + lr * sb_row * 9u;
     uint sb = lane / 8u;
     uint u = lane % 8u;
     float acc = 0.0;
@@ -128,7 +134,12 @@ void main() {
     float s0 = subgroupAdd(a0);
     float s1 = subgroupAdd(a1);
     if (lane == 0u) {
-        if (pc.accumulate != 0u) {
+        if (pc.epi != 0u) {
+            // NODE-attn_gate fusion: ATTN was written by the attention
+            // dispatch just before this one; GATE is never materialised.
+            if (row0 < pc.rows) act[pc.epi + row0] *= 1.0 / (1.0 + exp(-s0));
+            if (row0 + 1u < pc.rows) act[pc.epi + row0 + 1u] *= 1.0 / (1.0 + exp(-s1));
+        } else if (pc.accumulate != 0u) {
             if (row0 < pc.rows) act[pc.out_off + row0] += s0;
             if (row0 + 1u < pc.rows) act[pc.out_off + row0 + 1u] += s1;
         } else {
