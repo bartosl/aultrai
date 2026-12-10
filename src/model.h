@@ -47,6 +47,12 @@ public:
         bool nobarrier = false;
         int layers = 0; // 0 = all (debug)
         int prefill_chunk = 512; // tokens per batched GEMM pass (<= kPrefillMax; 512 measured +6% pp512, cap bug fixed 2026-10-30)
+        // Per-submission prefill work budget: a full kPrefillMax-row chunk is
+        // allowed while its KV span is <= this; past it the chunk shrinks so
+        // rows*span stays under kPrefillMax*span. Keeps one submission bounded
+        // (the O(position) attention in attn_prefill3). 2048 leaves pp<=2048
+        // chunking untouched.
+        int prefill_kv_span = 2048;
         bool native_q4k = true; // keep Q4_K weights 4-bit (dp4a); --no-native-q4k dequantizes to Q8_0
         bool keep_gguf = false; // keep the mmap (needed by --selftest's CPU reference)
         // Optional external n-gram/PLE GGUF: split models ship the table as the
@@ -343,6 +349,9 @@ private:
     void embed_row(int32_t token, int row = 0);
     void ple_row(int32_t token, uint32_t out_off); // qwen4exp n-gram PLE gather
     void run_token(int32_t token, bool need_logits);
+    // True once pos_ has reached cfg.ctx: logs the one-line refusal and tells
+    // every decode/prefill loop to stop before a KV write would leave the cache.
+    bool kv_full();
 
     VkCtx vk;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
@@ -770,7 +779,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint32_t test_wf_off_ = 0;
 
     uint32_t pos_ = 0;
+    bool kv_warned_ = false; // one [kv] refusal line per process
     int prefill_chunk_ = 256;
+    int prefill_kv_span_ = 2048;
     int32_t n_vocab_ = 0;
     double gpu_ms_last_ = 0;
     bool profile_ = false;

@@ -2,6 +2,7 @@
 #include "model.h"
 #include "model/internal.h"
 #include "model/node_samples.h"
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -116,7 +117,17 @@ void Engine::ple_row(int32_t token, uint32_t out_off) {
     }
 }
 
+bool Engine::kv_full() {
+    if ((int)pos_ < cfg.ctx) return false;
+    if (!kv_warned_) {
+        logi("[kv] pos %u >= ctx %d - refusing to write", pos_, cfg.ctx);
+        kv_warned_ = true;
+    }
+    return true;
+}
+
 void Engine::run_token(int32_t token, bool need_logits) {
+    if (kv_full()) return; // never submit a KV write past the cache
     double t0 = now_ms();
     embed_row(token);
     if (caps_.qwen4) ple_row(token, act_off_.PLE_EMB);
@@ -250,10 +261,30 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
                            getenv("AULTRAI_MTP_PREFILL_OLD") == nullptr &&
                            getenv("AULTRAI_MTP_NO_PREFILL") == nullptr;
     size_t off = 0;
+    int chunk_no = 0;
     bool prefill_head_ran = false; // which graph the chunks actually submitted
     VkCommandBuffer ran_cb = VK_NULL_HANDLE;
     while (off < use.size()) {
-        const int m = std::min<int>(prefill_chunk_, (int)(use.size() - off));
+        if (kv_full()) break;
+        int m = std::min<int>(prefill_chunk_, (int)(use.size() - off));
+        // Never cross the KV end; the final chunk is clamped to the remaining room.
+        const int room = cfg.ctx - (int)pos_;
+        if (m > room) m = room;
+        // Bound one submission's work: attn_prefill3 streams the whole KV range
+        // per query row, so rows*span grows with position. Keep
+        // m*(pos+m) <= kPrefillMax*prefill_kv_span_ by shrinking the chunk.
+        if (pos_ > 0) {
+            const uint64_t budget = (uint64_t)kPrefillMax * (uint64_t)prefill_kv_span_;
+            const uint64_t p = pos_;
+            if ((uint64_t)m * (p + (uint64_t)m) > budget) {
+                const double root = (-(double)p + std::sqrt((double)p * (double)p +
+                                                            4.0 * (double)budget)) * 0.5;
+                int capped = (int)root;
+                if (capped < 1) capped = 1;
+                if (capped < m) m = capped;
+            }
+        }
+        logi("[prefill] chunk %d pos %u..%u", chunk_no, pos_, pos_ + (uint32_t)m - 1u);
         const bool last = (off + (size_t)m == use.size());
         double tA = ph ? now_ms() : 0.0;
         for (int r = 0; r < m; r++) embed_row(use[off + (size_t)r], r);
@@ -325,6 +356,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         }
         pos_ += (uint32_t)m;
         off += (size_t)m;
+        chunk_no++;
         if (head) {
             vk.invalidate(act_);
             vk.invalidate(dyn_);

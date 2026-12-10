@@ -1405,8 +1405,19 @@ void Engine::alloc_buffers() {
                            2u * (size_t)cfg.n_expert + 2u +
                            (size_t)kPrefillMax * (size_t)std::max(1, cfg.n_expert_used) + 64u;
     const size_t moe_co = dyn_u32;  // compact touched-expert list region
-    // + flat tile worklist at co+512 (count) / co+513..+1024 (descriptors)
-    dyn_u32 += (size_t)cfg.n_expert + 1032u;
+    // + flat tile worklist at co+512 (count) / co+513.. (descriptors). One
+    // descriptor per active (expert,16-row tile); sum ceil(cnt/16) is at most
+    // n_expert + M*top_k/16, so reserve that + 1 instead of the old fixed 512
+    // (top-k > 16 / n_expert > 160 at M=512 wrote past dyn_).
+    const size_t moe_flat_cap = (size_t)cfg.n_expert +
+                                ((size_t)kPrefillMax * (size_t)std::max(1, cfg.n_expert_used) + 15u) / 16u + 1u;
+    static bool moe_flat_logged = false;
+    if (!moe_flat_logged && moe_flat_cap > 512u) {
+        logi("[moe] flat worklist capacity %zu descriptors (n_exp=%d top_k=%d) - dyn enlarged",
+             moe_flat_cap, cfg.n_expert, cfg.n_expert_used);
+        moe_flat_logged = true;
+    }
+    dyn_u32 += 513u + moe_flat_cap;
     dyn_ = vk.alloc((uint64_t)dyn_u32 * 4u, "dyn", true);
     memset(dyn_.ptr, 0, dyn_u32 * 4);
     ((uint32_t*)dyn_.ptr)[5] = (uint32_t)moe_co;  // grouped kernels read this

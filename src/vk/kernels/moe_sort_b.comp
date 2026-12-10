@@ -87,7 +87,9 @@ void main() {
     // and 245k empty wgs just early-exit (measured DN cost +19.6%, micro
     // moe_dn_cmz_scale Z_COST 2026-11-01). One descriptor per active
     // (expert, 16-entry tile): count at dyn[co+512], desc = e | (tile<<16)
-    // at dyn[co+513 .. +1024]; sum ceil(cnt/16) <= n_expert + total/16 = 512.
+    // at dyn[co+513 ..]. sum ceil(cnt/16) <= n + total/16, so the host reserves
+    // n + total_worst/16 + 1 descriptors; clamp here as a second line of defence.
+    const uint cap = n + total / 16u + 1u;
     if (tid < n) spre[tid] = (scnt[tid] + 15u) / 16u;
     barrier();
     for (uint s3 = 1u; s3 < n; s3 <<= 1u) {
@@ -97,11 +99,17 @@ void main() {
         if (tid < n && tid >= s3) spre[tid] += v;
         barrier();
     }
-    if (tid == 0u) dyn[co + 512u] = (n > 0u) ? spre[n - 1u] : 0u;
+    if (tid == 0u) {
+        uint cnt = (n > 0u) ? spre[n - 1u] : 0u;
+        dyn[co + 512u] = min(cnt, cap);
+    }
     if (tid < n) {
         uint tiles = (scnt[tid] + 15u) / 16u;
         uint t0 = spre[tid] - tiles;
-        for (uint j = 0u; j < tiles; j++) dyn[co + 513u + t0 + j] = tid | (j << 16u);
+        for (uint j = 0u; j < tiles; j++) {
+            uint d = t0 + j;
+            if (d < cap) dyn[co + 513u + d] = tid | (j << 16u);
+        }
     }
 
     uint listb = mb + 2u + 2u * n;

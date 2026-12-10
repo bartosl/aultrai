@@ -29,6 +29,7 @@ void main() {
     if (row >= dyn[4] || idx >= total) return;
 
     uint pos = dyn[0] + row;
+    if (pos >= pc.ctx) return; // second line of defence: never write past the cache
     uint h = idx / pc.head_dim;
     uint d = idx - h * pc.head_dim;
     uint off = ((pc.layer * pc.n_kv_heads + h) * pc.ctx + pos) * pc.head_dim + d;

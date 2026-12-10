@@ -62,6 +62,7 @@ void usage() {
   "  --ple PATH        external n-gram/PLE shard for split GGUFs (the -00002 part)\n"
         "  --no-native-q4k dequantize Q4_K to Q8_0 (default keeps 4-bit weights, 40% faster decode)\n"
         "  --prefill-chunk N  tokens per batched prefill pass (default 512)\n"
+        "  --prefill-kv-span N  KV span where a full chunk still fits one submission (default 2048; longer prefills shrink the chunk)\n"
         "  --pp N          number of prompt tokens for --bench-prefill (default 512)\n"
         "  --port N        port for --serve (default 8080)\n"
         "  --host ADDR     bind address for --serve (default 127.0.0.1)\n"
