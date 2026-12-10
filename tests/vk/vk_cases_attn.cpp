@@ -173,6 +173,70 @@ static bool c_attn_prefill(H& h)  { return prefill_attn_case(h, "attn_prefill", 
 static bool c_attn_prefill2(H& h) { return prefill_attn_case(h, "attn_prefill2", "attn_prefill2", 4, 2, 128, 3); }
 static bool c_attn_prefill2_wide(H& h) { return prefill_attn_case(h, "attn_prefill2", "attn_prefill2_hd256", 2, 1, 256, 3); }
 
+// attn_prefill past the old 4096-key score cap: the key range streams through
+// bounded tiles with an online softmax, so n_kv > 4096 must not write past
+// scores[] and must still match the CPU reference (these runs used to be UB).
+static bool prefill_attn_long(H& h, const char* name, int nh, int nkv, int hd,
+                              int seq) {
+    const int ctx = seq, layer = 0, pos0 = seq - 1, M = 1;
+    const int group = nh / nkv;
+    uint32_t d[16] = {0};
+    d[0] = (uint32_t)pos0; d[4] = (uint32_t)M;
+    h.wr(h.dyn, 0, d, sizeof(d));
+    std::vector<float> kvf;
+    fill_cache_rows(h, layer, nkv, ctx, hd, seq, kvf);
+    const int qstride = (nh + 2 * nkv) * hd;
+    std::vector<float> q((size_t)M * qstride);
+    for (auto& v : q) v = h.rndf();
+    h.set_act(A_Q, q.data(), q.size());
+    PC pc{};
+    pc.u[0] = A_Q; pc.u[1] = A_ATT; pc.u[2] = layer; pc.u[3] = nh; pc.u[4] = nkv;
+    pc.u[5] = hd; pc.u[6] = ctx; pc.u[7] = 0; pc.u[8] = 0xFFFFFFFFu;
+    VkPipeline p = h.pipe("attn_prefill");
+    h.dispatch(p, (uint32_t)M * nh, 1, 1, pc);
+    auto got = h.get_act(A_ATT, (size_t)M * nh * hd);
+    std::vector<double> ref((size_t)M * nh * hd);
+    const double scale = 1.0 / std::sqrt((double)hd);
+    for (int hh = 0; hh < nh; hh++) {
+        const int kvh = hh / group;
+        const float* k0 = kvf.data() + (size_t)kvh * ctx * hd;
+        const float* v0 = k0;  // fill_cache_rows writes the same values to kc/vc
+        std::vector<double> sc((size_t)seq);
+        double mx = -3.0e38;
+        for (int pp = 0; pp < seq; pp++) {
+            double s = 0;
+            for (int dd = 0; dd < hd; dd++)
+                s += (double)q[(size_t)hh * hd + dd] * (double)k0[(size_t)pp * hd + dd];
+            sc[(size_t)pp] = s * scale;
+            mx = std::max(mx, sc[(size_t)pp]);
+        }
+        double sum = 0;
+        for (int pp = 0; pp < seq; pp++) {
+            sc[(size_t)pp] = std::exp(sc[(size_t)pp] - mx);
+            sum += sc[(size_t)pp];
+        }
+        for (int dd = 0; dd < hd; dd++) {
+            double acc = 0;
+            for (int pp = 0; pp < seq; pp++)
+                acc += sc[(size_t)pp] * (double)v0[(size_t)pp * hd + dd];
+            ref[(size_t)hh * hd + dd] = acc / sum;
+        }
+    }
+    const bool ok = h.cmp(name, got.data(), ref.data(), ref.size(), 2e-2, 5e-3);
+    const double ns = h.bench(p, (uint32_t)M * nh, 1, 1, pc, h.iters);
+    h.report(name, ok, ns, (double)seq * hd * 2 * 2 * nkv);
+    return ok;
+}
+
+static bool c_attn_prefill_long(H& h) {
+    // production MiniCPM5 shape (32 Q / 2 KV heads, hd 128), M=1 row; one full
+    // tile pair and one partial last tile.
+    bool ok = true;
+    ok &= prefill_attn_long(h, "attn_prefill_long4353", 32, 2, 128, 4353);
+    ok &= prefill_attn_long(h, "attn_prefill_long8192", 32, 2, 128, 8192);
+    return ok;
+}
+
 // ---- the dense prefill matmul chain (production "pre q4k f16 + gemm f16 cm")
 // q4k_to_f16_rows: repacked rows -> f16 scratch (binding 31), exact f16 of
 // the CPU-dequantized values; then gemm_f16_cm (coopmat) over staged
@@ -472,6 +536,7 @@ const std::vector<Case>& cases_attn() {
         {"attn_decode_win16k", c_attn_decode_win16k},
         {"attn_decode_hd256_16k", c_attn_decode_hd256_16k},
         {"attn_prefill", c_attn_prefill},
+        {"attn_prefill_long", c_attn_prefill_long},
         {"attn_prefill2", c_attn_prefill2},
         {"attn_prefill2_hd256", c_attn_prefill2_wide},
         {"dense_f16_chain", c_dense_f16_chain},
