@@ -180,6 +180,7 @@ void Engine::init(const Options& opt) {
     vk.init(opt.validation);
     vk.load_pipeline_cache(pcache_path().c_str());
     prefill_chunk_ = std::max(1, std::min(opt.prefill_chunk, kPrefillMax));
+    prefill_kv_span_ = std::max(1, opt.prefill_kv_span);
     if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repeat_penalty_ = (float)atof(rp);
     if (const char* e = getenv("AU_MTP_H_RAW")) mtp_h_raw_ = atoi(e) != 0;
     // 2026-10-29: batched prefill is now numerically correct for hybrid (SSM)

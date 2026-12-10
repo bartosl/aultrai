@@ -70,6 +70,7 @@ int real_main(int argc, char** argv) {
     std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path, opt_draft;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
+    int prefill_kv_span = 2048;
     int pp_tokens = 512;
     int port = 8080;
     std::string host = "127.0.0.1";
@@ -182,6 +183,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--ctx" && i + 1 < argc) { ctx = atoi(argv[++i]); ctx_set = true; }
         else if (a == "--runs" && i + 1 < argc) runs = atoi(argv[++i]);
         else if (a == "--prefill-chunk" && i + 1 < argc) prefill_chunk = atoi(argv[++i]);
+        else if (a == "--prefill-kv-span" && i + 1 < argc) prefill_kv_span = atoi(argv[++i]);
         else if (a == "--no-think") no_think = true;
         else if (a == "--validation") validation = true;
         else if (a == "--profile") profile = true;
@@ -636,6 +638,7 @@ int real_main(int argc, char** argv) {
     opt.draft = opt_draft;
         opt.layers = n_layers;
         opt.prefill_chunk = prefill_chunk;
+        opt.prefill_kv_span = prefill_kv_span;
         opt.native_q4k = native_q4k;
         // The GGUF mmap is only needed while repacking and by the CPU-reference
         // selftests. Keeping it at runtime costs the full file size in RAM, which

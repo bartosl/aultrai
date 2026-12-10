@@ -179,7 +179,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         // token, exactly the non-MTP path) when it stays below break-even.
         bool spec_on = true;
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
-        while (produced < n_predict && (ignore_eog || !tok.is_eog(t))) {
+        while (produced < n_predict && (ignore_eog || !tok.is_eog(t)) && !kv_full()) {
             if (should_stop && should_stop()) break;
             // the verify batch writes vm rows of KV/state - refuse to run off the end
             if ((int)(pos_ + (uint32_t)spec_vm_) > cfg.ctx) spec_on = false;
@@ -248,7 +248,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         bool long_mode = force_on;
         bool plain_mode = false; // auto: sticky low-confidence fallback
         double spec_ms = 0;
-        while (produced < n_predict && (ignore_eog || !tok.is_eog(t))) {
+        while (produced < n_predict && (ignore_eog || !tok.is_eog(t)) && !kv_full()) {
             if (should_stop && should_stop()) break;
             // Never dispatch past the resolved context, and stay on plain decode
             // when auto has decided this request is not draft-friendly.
@@ -334,6 +334,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     } else
     for (int i = 0; i < n_predict; i++) {
         if (should_stop && should_stop()) break;
+        if (kv_full()) break;
         if (const char* tk = getenv("AU_GEN_TOPK")) {
             int K = atoi(tk);
             if (K <= 0) K = 10;
