@@ -403,6 +403,8 @@ private:
                p_rope_ = VK_NULL_HANDLE, p_kvstore_ = VK_NULL_HANDLE, p_attn_ = VK_NULL_HANDLE,
                p_swiglu_ = VK_NULL_HANDLE, p_add_ = VK_NULL_HANDLE, p_argmax_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q8_n16_ = VK_NULL_HANDLE; // narrow-cols Q8 GEMV (multi-row/warp)
+    // NODE-qkv/wo/attn_gate: 3-slice Q8_0 row GEMV (AULTRAI_Q8_GEMV_S3).
+    VkPipeline p_gemv_q8_s3_ = VK_NULL_HANDLE;
     // O3.1: one Q8 GEMV, up to 7 activation rows, weight streamed once per
     // dispatch (DSpark markov W2 batch). Optional: missing shader -> sequential.
     VkPipeline p_gemv_q8_x7_ = VK_NULL_HANDLE;
