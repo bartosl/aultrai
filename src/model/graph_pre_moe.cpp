@@ -91,14 +91,14 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
         const bool b2q4 = !no_b2 && shape_b2q4;
         const bool b2q6 = !no_b2 && shape_b2q6;
         const bool b2 = b2q4 || b2q6;
-        // AULTRAI_MOE_GU_STREAM (default OFF): M=1 up streaming body with the
-        // token activation staged in LDS once per workgroup. Q4_K and Q6_K
-        // both serve up here; the lone gate Q6_K layer keeps its old arm. The
-        // old _b/_b2 arms stay untouched when the flag is unset.
+        // AULTRAI_MOE_GU_STREAM (default OFF): M=1 gate/up streaming body with
+        // the token activation staged in LDS once per workgroup. Q4_K serves
+        // both gate and up; Q6_K is up-only (the lone gate Q6_K layer keeps its
+        // old arm). The old _b/_b2 arms stay untouched when the flag is unset.
         const bool gu_stream = getenv("AULTRAI_MOE_GU_STREAM") != nullptr;
         const bool stream_shape = gu_stream && M == 1 && !wide && (flags & 4u) != 0u &&
                                   cols == 2048u && cfg.n_expert_used <= 16;
-        const bool s4 = stream_shape && fmt == 1 && up &&
+        const bool s4 = stream_shape && fmt == 1 &&
                         p_gemv_q4k_moe_stream_ != VK_NULL_HANDLE;
         const bool s6 = stream_shape && fmt == 4 && up &&
                         p_gemv_q6k_moe_stream_ != VK_NULL_HANDLE;

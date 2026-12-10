@@ -109,6 +109,21 @@ static void bench_one(H& h, const Shape& s, uint32_t nslot, const char* name,
     printf("{\"m\":\"moe_gu_stream_gbs.%s\",\"gbs\":%.2f}\n", tag, bytes / ns);
 }
 
+static bool c_gate_stream(H& h) {
+    bool ok = true;
+    ok &= exact_cmp(h, Shape{512u, 2048u, true}, 16u, "gemv_q4k_moe_b",
+                    "gemv_q4k_moe_stream");
+    ok &= exact_cmp(h, Shape{515u, 2048u, true}, 15u, "gemv_q4k_moe_b",
+                    "gemv_q4k_moe_stream");
+    ok &= exact_cmp(h, Shape{515u, 2048u, true}, 16u, "gemv_q4k_moe_b",
+                    "gemv_q4k_moe_stream");
+    h.report("moe_gate_stream_exact", ok, 1.0, 0.0);
+    bench_one(h, Shape{512u, 2048u, true}, 16u, "gemv_q4k_moe_b", "gate_q4k_old");
+    bench_one(h, Shape{512u, 2048u, true}, 16u, "gemv_q4k_moe_stream",
+              "gate_q4k_stream");
+    return ok;
+}
+
 static bool c_up_stream(H& h) {
     bool ok = true;
     ok &= exact_cmp(h, Shape{512u, 2048u, true}, 16u, "gemv_q4k_moe_b",
@@ -131,6 +146,7 @@ static bool c_up_stream(H& h) {
 
 }  // namespace
 
+VK_REGISTER_CASE("moe_gate_stream", c_gate_stream);
 VK_REGISTER_CASE("moe_up_stream", c_up_stream);
 
 }  // namespace aul
