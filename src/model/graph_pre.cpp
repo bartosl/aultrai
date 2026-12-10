@@ -201,20 +201,20 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // band as the batch-graph dense path. AULTRAI_NO_DEC_GEMV=1 restores
         // the old batch-graph dense GEMVs.
         static const bool dec_gemv = !getenv("AULTRAI_NO_DEC_GEMV");
-        // AULTRAI_M1_ROWGEMV (A/B, default off). At M == 1 there is exactly one
-        // output token row, so a per-token stride wider than n_rows (the fused
-        // qkv slice, ostride = qkv_rows != q_rows) is irrelevant: every row-GEMV
-        // body writes act[out_off .. out_off + n_rows), a contiguous row region
-        // (gemm_q8_0.comp OUT uses ostride only as the between-token stride;
-        // gemv_q4k_r8.comp writes act[out_off + row]). The old gate
-        // `ostride == n_rows` therefore only rejected a correct arm and bound the
-        // 32-token prefill tile to the q slice. When set, the M=1 row GEMV is
-        // taken regardless of ostride for fmt 0 and fmt >= 1, and the fmt 0
-        // arm no longer requires caps_.qwen4. Unset (default): the dispatch is
-        // byte-identical to before. The flag is logged once so the arm is visible.
+        // AULTRAI_M1_ROWGEMV (default ON since 2026-12-10). At M == 1 there is
+        // exactly one output token row, so a per-token stride wider than n_rows
+        // (the fused qkv slice, ostride = qkv_rows != q_rows) is irrelevant:
+        // every row-GEMV body writes act[out_off .. out_off + n_rows), a
+        // contiguous row region (gemm_q8_0.comp OUT uses ostride only as the
+        // between-token stride; gemv_q4k_r8.comp writes act[out_off + row]). The
+        // old gate `ostride == n_rows` therefore only rejected a correct arm and
+        // bound the 32-token prefill tile to the q slice. Taken regardless of
+        // ostride for fmt 0 and fmt >= 1, and the fmt 0 arm no longer requires
+        // caps_.qwen4. Measured 2026-12-10: decode -4.0 % (our file), -3.6 %
+        // (official file), prefill unchanged. AULTRAI_M1_ROWGEMV=0 restores the
+        // old dispatch (byte-identical). The flag is logged once.
         static const char* m1_rowgemv_env = getenv("AULTRAI_M1_ROWGEMV");
-        static const bool m1_rowgemv =
-            m1_rowgemv_env && m1_rowgemv_env[0] == '1' && m1_rowgemv_env[1] == 0;
+        static const bool m1_rowgemv = !(m1_rowgemv_env && m1_rowgemv_env[0] == '0' && m1_rowgemv_env[1] == 0);
         static bool m1_rowgemv_logged = false;
         if (m1_rowgemv && M == 1 && !m1_rowgemv_logged) {
             logi("[m1_rowgemv] dense M=1 row GEMV enabled (stride-agnostic, qwen4 gate off)");
