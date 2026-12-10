@@ -235,9 +235,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // Small-M verify (2..5 rows): one weight read serves every token row and
         // we skip the 8-token LDS staging of gemm_q4k (which costs 2x the ideal
         // bandwidth even at M=1). Q4_K only; the decode M=1 path keeps gemv_q4k.
-        // Strided outputs (the fused QKV slices) are fine here: both small-M
-        // kernels write row r at out_off + r*ostride, so the old
-        // `ostride == n_rows` gate only rejected a correct arm.
+        // The Q4_K arm keeps the contiguous-output requirement for now: a
+        // strided write here corrupted the M=2..5 verify rows (repeated CJK
+        // text), so only the non-strided shape uses it until the q8_x7 review
+        // lands. The q6k and q8_x7 arms are unaffected.
         if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
             !getenv("AULTRAI_NO_GEMV_M")) {
             // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
@@ -264,7 +265,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dispatch(p_gemv_q8_x7_, (n_rows + per_wg - 1u) / per_wg, gv, label);
                 return;
             }
-            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE) {
+            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE && ostride == n_rows) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
                 gv.u[1] = out_off;
