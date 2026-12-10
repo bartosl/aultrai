@@ -251,6 +251,13 @@ void Engine::create_pipelines() {
             p_gemv_q4k_moe_b2_ = vk.make_pipeline("gemv_q4k_moe_b2", 32);
             p_gemv_q6k_moe_b2_ = vk.make_pipeline("gemv_q6k_moe_b2", 32);
         }
+        // M=1 gate/up streaming arm, opt-in (AULTRAI_MOE_GU_STREAM). Created
+        // only when the flag is set, so the default blob stays byte-identical;
+        // independent of AULTRAI_NO_MOE_GEMV2 (both old arms remain reachable).
+        if (getenv("AULTRAI_MOE_GU_STREAM")) {
+            p_gemv_q4k_moe_stream_ = vk.make_pipeline("gemv_q4k_moe_stream", 32);
+            p_gemv_q6k_moe_stream_ = vk.make_pipeline("gemv_q6k_moe_stream", 32);
+        }
         p_gemv_q3k_moe_ = vk.make_pipeline("gemv_q3k_moe", 32);
         p_gemv_q3k_moe_b_ = vk.make_pipeline("gemv_q3k_moe_b", 32);
         p_gemv_q2k_moe_ = vk.make_pipeline("gemv_q2k_moe", 32);

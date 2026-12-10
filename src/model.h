@@ -467,6 +467,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // path). Bit-identical per (row, slot): two experts per slot step, one row
     // per warp; q4k = gate/up, q6k = the K=512 down shape.
     VkPipeline p_gemv_q4k_moe_b2_ = VK_NULL_HANDLE, p_gemv_q6k_moe_b2_ = VK_NULL_HANDLE;
+    // AULTRAI_MOE_GU_STREAM (default OFF): M=1 gate/up streaming body.
+    VkPipeline p_gemv_q4k_moe_stream_ = VK_NULL_HANDLE,
+               p_gemv_q6k_moe_stream_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_c_moe_b_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,

@@ -1,0 +1,178 @@
+#version 450
+// Q6_K MoE up GEMV (M=1), AULTRAI_MOE_GU_STREAM arm.
+// Same warp-per-row skeleton as gemv_q4k_moe_stream: the token's quantised
+// activation is staged in LDS once per workgroup, and the per-slot block scale
+// stays a direct read (an LDS asc copy did not survive this kernel's shared
+// layout). The per-slot body keeps gemv_q6k_moe_b's single-slot accumulation
+// order (memcmp-exact); a two-slot interleave changed the per-lane f32
+// contraction and missed the exact gate.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+// off is in uvec4 units, 2 GiB chunk = 2^27 uvec4
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint ws_off;   // f16 units (block scales)
+    uint cols;     // K (multiple of 256)
+    uint out_off;  // float units
+    uint rows;     // N
+    uint accumulate; // bit0 accumulate, bit1 per-slot activation,
+                     // bit2 per-slot output, bit3 apply routing weight
+    uint nslot;      // experts active for this token
+    uint stride;     // uvec4 per expert (13 uvec4 == one superblock)
+} pc;
+
+// One workgroup shares one token and one activation vector (bit1 clear).
+shared uvec4 s_aq[128];
+
+// One 256-value superblock contribution for the (sb,gi) lane mapping. The
+// loads and the sign-fixed 6-bit unpack are gemv_q6k_moe_b's body; the
+// multiplication order is copied, so the result is memcmp-exact.
+float dot_stream(uint sboff, uint ws_row, uint asco, uint qi, uint hi_, uint sh, uint sbi,
+                 bool high, uint vb) {
+    uint c = sboff >> 27u;
+    uint o = sboff & 0x7FFFFFFu;
+    uvec4 a, h, scw;
+    if (c == 0u) { a = wq0[o + qi]; h = wq0[o + hi_]; scw = wq0[o + 12u]; }
+    else if (c == 1u) { a = wq1[o + qi]; h = wq1[o + hi_]; scw = wq1[o + 12u]; }
+    else if (c == 2u) { a = wq2[o + qi]; h = wq2[o + hi_]; scw = wq2[o + 12u]; }
+    else if (c == 3u) { a = wq3[o + qi]; h = wq3[o + hi_]; scw = wq3[o + 12u]; }
+    else if (c == 4u) { a = wq4[o + qi]; h = wq4[o + hi_]; scw = wq4[o + 12u]; }
+    else if (c == 5u) { a = wq5[o + qi]; h = wq5[o + hi_]; scw = wq5[o + 12u]; }
+    else if (c == 6u) { a = wq6[o + qi]; h = wq6[o + hi_]; scw = wq6[o + 12u]; }
+    else if (c == 7u) { a = wq7[o + qi]; h = wq7[o + hi_]; scw = wq7[o + 12u]; }
+    else if (c == 8u) { a = wq8[o + qi]; h = wq8[o + hi_]; scw = wq8[o + 12u]; }
+    else if (c == 9u) { a = wq9[o + qi]; h = wq9[o + hi_]; scw = wq9[o + 12u]; }
+    else if (c == 10u) { a = wq10[o + qi]; h = wq10[o + hi_]; scw = wq10[o + 12u]; }
+    else if (c == 11u) { a = wq11[o + qi]; h = wq11[o + hi_]; scw = wq11[o + 12u]; }
+    else if (c == 12u) { a = wq12[o + qi]; h = wq12[o + hi_]; scw = wq12[o + 12u]; }
+    else if (c == 13u) { a = wq13[o + qi]; h = wq13[o + hi_]; scw = wq13[o + 12u]; }
+    else if (c == 14u) { a = wq14[o + qi]; h = wq14[o + hi_]; scw = wq14[o + 12u]; }
+    else { a = wq0[o + qi]; h = wq0[o + hi_]; scw = wq0[o + 12u]; }
+
+    uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))
+                    : (a & uvec4(0x0F0F0F0Fu));
+    uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+    uvec4 q = lo | (hb << uvec4(4u));
+    // 0..63 -> signed q-32 without cross-byte borrows
+    q = ((q | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^ uvec4(0x80808080u);
+
+    ivec4 av = ivec4(s_aq[vb / 16u]);
+    int p = dotPacked4x8EXT(int(q.x), av.x) + dotPacked4x8EXT(int(q.y), av.y) +
+            dotPacked4x8EXT(int(q.z), av.z) + dotPacked4x8EXT(int(q.w), av.w);
+
+    uint w = (sbi < 4u) ? scw.x : ((sbi < 8u) ? scw.y : ((sbi < 12u) ? scw.z : scw.w));
+    int sc = int((w >> ((sbi & 3u) * 8u)) & 0xFFu);
+    sc = (sc << 24) >> 24;
+
+    float dw = float(ws[ws_row]);
+    float da = float(asc[asco + vb / 32u]);
+    return dw * da * float(sc) * float(p);
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint tok = gl_WorkGroupID.x;
+    if (tok >= dyn[4]) return;                       // workgroup-uniform
+
+    const uint ibase = 16u + 2u * tok * pc.nslot;
+    const uint aqo = tok * (pc.cols / 16u);          // bit1 clear: one vector
+    const uint asco = tok * (pc.cols / 32u);
+    const uint naq = pc.cols / 16u;
+    for (uint i = tid; i < naq; i += 256u) s_aq[i] = aq[aqo + i];
+    barrier();
+
+    uint lane = gl_SubgroupInvocationID;
+    uint row = gl_WorkGroupID.y * 4u + gl_SubgroupID;
+    if (row >= pc.rows) return;
+
+    const uint nblk = pc.cols / 256u;
+    uint sb = lane >> 4u;
+    uint gi = lane & 15u;
+    uint hf = gi / 8u;
+    uint g = (gi % 8u) / 2u;
+    uint l16 = gi % 2u;
+    uint qi = hf * 4u + (g & 1u) * 2u + l16;
+    uint hi_ = 8u + hf * 2u + l16;
+    bool high = (g >= 2u);
+    uint sh = g * 2u;
+    uint sbi = hf * 8u + g * 2u + l16;
+
+    const uint obase = (pc.accumulate & 4u) != 0u ? tok * pc.nslot * pc.rows
+                                                   : tok * pc.rows;
+    float tot = 0.0;
+    for (uint slot = 0u; slot < pc.nslot; slot++) {
+        const uint e = dyn[ibase + 2u * slot];
+        const uint ro = pc.wq_off + e * pc.stride + row * nblk * 13u;
+        const uint srow = pc.ws_off + e * (pc.stride / 13u) + row * nblk;
+        float acc = 0.0;
+        for (uint base = 0u; base < pc.cols; base += 1024u) {
+            uint vb = base + sb * 256u + gi * 16u;
+            if (vb < pc.cols) {
+                uint blk = base / 256u + sb;
+                acc += dot_stream(ro + blk * 13u, srow + blk, asco, qi, hi_, sh, sbi, high,
+                                  vb);
+            }
+        }
+        float rw = ((pc.accumulate & 8u) != 0u)
+                       ? uintBitsToFloat(dyn[ibase + 2u * slot + 1u]) : 1.0;
+        float contrib = subgroupAdd(acc) * rw;
+        if ((pc.accumulate & 4u) != 0u) {
+            if (lane == 0u) act[pc.out_off + obase + slot * pc.rows + row] = contrib;
+        } else {
+            tot += contrib;
+        }
+    }
+    if ((pc.accumulate & 4u) == 0u && lane == 0u) {
+        if ((pc.accumulate & 1u) != 0u) act[pc.out_off + obase + row] += tot;
+        else act[pc.out_off + obase + row] = tot;
+    }
+}
