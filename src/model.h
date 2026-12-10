@@ -534,6 +534,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     int at_dense_bm_ = 0, at_dense_bn_ = 0;
     // Decode GEMV arm: 2 rows per subgroup (AULTRAI_GEMV_R8=1).
     VkPipeline p_gemv_q4k_r8_ = VK_NULL_HANDLE;
+    // NODE-shexp: fused shared-expert gate2+up+swiglu (AULTRAI_SHEXP_FUSE=1;
+    // default off, old path unchanged). The down reuses gemv_q8_0.
+    VkPipeline p_shexp_gu_swiglu_ = VK_NULL_HANDLE;
     VkPipeline p_shortconv_ = VK_NULL_HANDLE;
     // Inkling-2 kernels (created by INK-019 through make_pipeline_optional).
     VkPipeline p_situ_ = VK_NULL_HANDLE, p_clip_l2_ = VK_NULL_HANDLE,

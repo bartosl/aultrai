@@ -1,0 +1,114 @@
+#version 450
+// Shared-expert gated FFN (M=1): fuses gate2 + up + swiglu into one dispatch.
+// 2 output rows per 64-lane subgroup (8 rows per 256-thread workgroup), the
+// same r8 reshape as gemv_q4k_r8 applied to the Q8_0 shared-expert shapes.
+// Per-row math and order are identical to gemv_q8_0 / gemm_q8_0 at ntok=1:
+// lane l covers uvec4 (base/16 + l), blk = base/32 + l/2,
+// acc += float(s) * dw * da, subgroupAdd over the same 64 lane values. The
+// gate and up dots share one activation load per K-step and y stays in a
+// register until the lane-0 store (no MOE_SHU write, no separate swiglu).
+// AULTRAI_SHEXP_FUSE (default off) is the only caller; the old path is kept.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+// off is in uvec4 units, 2 GiB chunk = 2^27 uvec4
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq15[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+
+layout(push_constant) uniform PC {
+    uint wqg_off; // gate weight, uvec4 units
+    uint wsg_off; // gate block scales, f16 units
+    uint wqu_off; // up weight, uvec4 units
+    uint wsu_off; // up block scales, f16 units
+    uint out_off; // float units (MOE_SHG)
+    uint cols;    // K (n_embd)
+    uint rows;    // N (n_ff_shexp)
+    uint _a;
+} pc;
+
+void main() {
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row0 = gl_WorkGroupID.x * 8u + sg * 2u;
+
+    for (uint rr = 0u; rr < 2u; rr++) {
+        uint row = row0 + rr;
+        if (row >= pc.rows) continue;
+        uint wgrow = pc.wqg_off + row * (pc.cols / 16u);
+        uint wurow = pc.wqu_off + row * (pc.cols / 16u);
+        uint sgrow = pc.wsg_off + row * (pc.cols / 32u);
+        uint surow = pc.wsu_off + row * (pc.cols / 32u);
+        float accg = 0.0;
+        float accu = 0.0;
+        for (uint base = 0u; base < pc.cols; base += 1024u) {
+            if (base + lane * 16u >= pc.cols) break;
+            uint i = base / 16u + lane;
+            uvec4 wg = wq_load(wgrow + i);
+            uvec4 wu = wq_load(wurow + i);
+            uvec4 a = aq[i];
+            ivec4 ai = ivec4(a);
+            ivec4 gi = ivec4(wg);
+            ivec4 ui = ivec4(wu);
+            int sg_ = dotPacked4x8EXT(gi.x, ai.x) + dotPacked4x8EXT(gi.y, ai.y) +
+                      dotPacked4x8EXT(gi.z, ai.z) + dotPacked4x8EXT(gi.w, ai.w);
+            int su_ = dotPacked4x8EXT(ui.x, ai.x) + dotPacked4x8EXT(ui.y, ai.y) +
+                      dotPacked4x8EXT(ui.z, ai.z) + dotPacked4x8EXT(ui.w, ai.w);
+            uint blk = base / 32u + lane / 2u;
+            float dwg = float(ws[sgrow + blk]);
+            float dwu = float(ws[surow + blk]);
+            float da = float(asc[blk]);
+            accg += float(sg_) * dwg * da;
+            accu += float(su_) * dwu * da;
+        }
+        float g = subgroupAdd(accg);
+        float u = subgroupAdd(accu);
+        if (lane == 0u) {
+            float y = (g / (1.0 + exp(-g))) * u;
+            act[pc.out_off + row] = y;
+        }
+    }
+}

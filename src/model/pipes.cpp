@@ -187,6 +187,10 @@ void Engine::create_pipelines() {
     // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg (AULTRAI_GEMV_R8=1).
     if (getenv("AULTRAI_GEMV_R8"))
         p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
+    // NODE-shexp (AULTRAI_SHEXP_FUSE=1, default off): fused gate2+up+swiglu.
+    // Optional so a blob without the shader keeps the old path.
+    if (getenv("AULTRAI_SHEXP_FUSE"))
+        p_shexp_gu_swiglu_ = vk.make_pipeline_optional("shexp_gu_swiglu", 32);
     p_gemv_iq3_ = vk.make_pipeline("gemv_iq3_s", 32);
     p_gemm_iq3_ = vk.make_pipeline("gemm_iq3_s", 32);
     p_gemv_iq4xs_ = vk.make_pipeline("gemv_iq4xs", 32);
