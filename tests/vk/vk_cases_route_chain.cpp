@@ -92,9 +92,11 @@ void run_old(H& h, const Fixture& f, uint32_t logits) {
 }
 
 // Production path: one dispatch (mode 2), router + last-workgroup top-k/map.
-void run_new(H& h, const Fixture& f, uint32_t logits) {
+// mode 3 is the AULTRAI_ROUTE_FAST path: 40-WG retile + rank top-k + shuffle
+// scans, same PC layout, must write the same dyn bytes.
+void run_new_mode(H& h, const Fixture& f, uint32_t logits, uint32_t mode) {
     PC r{};
-    r.u[0] = 2;                                  // mode 2: fused
+    r.u[0] = mode;
     r.u[1] = 0;                                  // wf_off
     r.u[2] = A_Q;                                // x_off
     r.u[3] = logits;                             // logits_off
@@ -106,8 +108,11 @@ void run_new(H& h, const Fixture& f, uint32_t logits) {
     r.u[9] = bias_off(f);
     memcpy(&r.u[10], &f.scale, 4);
     r.u[11] = map_off(f);
-    h.dispatch(h.pipe("route_chain"), ((uint32_t)f.n_exp + 7u) / 8u, (uint32_t)f.m, 1, r);
+    const uint32_t rpw = (mode == 3u) ? 4u : 8u;
+    h.dispatch(h.pipe("route_chain"), ((uint32_t)f.n_exp + rpw - 1u) / rpw,
+               (uint32_t)f.m, 1, r);
 }
+void run_new(H& h, const Fixture& f, uint32_t logits) { run_new_mode(h, f, logits, 2u); }
 
 // Same chain split into the two non-fused modes (matmul, then chain).
 void run_new_split(H& h, const Fixture& f, uint32_t logits) {
@@ -206,7 +211,7 @@ bool cpu_topk(const Fixture& f, const std::vector<float>& logits,
     return bad == 0;
 }
 
-bool chain_case(H& h, const char* name, const Fixture& in) {
+bool chain_case(H& h, const char* name, const Fixture& in, uint32_t mode = 2u) {
     Fixture f = in;
     fill(h, f);
     run_old(h, f, A_LOGITS);
@@ -214,7 +219,7 @@ bool chain_case(H& h, const char* name, const Fixture& in) {
     h.rd(h.act, (size_t)A_LOGITS * 4, old_logits.data(), old_logits.size() * 4);
     std::vector<uint32_t> old_dyn = read_dyn(h, f);
 
-    run_new(h, f, A_LOGITS);
+    run_new_mode(h, f, A_LOGITS, mode);
     std::vector<float> new_logits((size_t)f.m * f.n_exp);
     h.rd(h.act, (size_t)A_LOGITS * 4, new_logits.data(), new_logits.size() * 4);
     std::vector<uint32_t> new_dyn = read_dyn(h, f);
@@ -228,6 +233,15 @@ bool chain_case(H& h, const char* name, const Fixture& in) {
     for (int j = 0; j < f.k; j++) { ids[(size_t)j] = new_dyn[(size_t)16 + 2 * j]; wbits[(size_t)j] = new_dyn[(size_t)16 + 2 * j + 1]; }
     std::vector<float> tok0(new_logits.begin(), new_logits.begin() + f.n_exp);
     ok = cpu_topk(f, tok0, ids, wbits) && ok;
+
+    // R2 assertion: every selected expert claims a unique rank/slot. A
+    // collision means the tie-break rule was mis-transcribed.
+    int collisions = 0;
+    for (int a = 0; a < f.k; a++)
+        for (int b = a + 1; b < f.k; b++)
+            if (ids[(size_t)a] == ids[(size_t)b]) collisions++;
+    if (collisions) printf("{\"m\":\"vk.%s_rank_collision\",\"n\":%d}\n", name, collisions);
+    ok = (collisions == 0) && ok;
 
     h.report(name, ok, 1.0, (double)f.m * f.n_exp * f.cols * 4.0);
     return ok;
@@ -256,6 +270,21 @@ bool c_bias_softmax(H& h) {
 bool c_scale(H& h) {
     Fixture f; f.m = 1; f.scale = 3.0f;
     return chain_case(h, "route_chain_scale_bits_exact", f);
+}
+
+// AULTRAI_ROUTE_FAST (mode 3): R1 40-WG retile + R2 rank + R3 shuffle scans.
+// Must be byte-identical to the three production dispatches (run_old).
+bool cf_m1(H& h) { Fixture f; f.m = 1; return chain_case(h, "route_chain_fast_m1_exact", f, 3u); }
+bool cf_m2(H& h) { Fixture f; f.m = 2; return chain_case(h, "route_chain_fast_m2_exact", f, 3u); }
+bool cf_m7(H& h) { Fixture f; f.m = 7; return chain_case(h, "route_chain_fast_m7_exact", f, 3u); }
+bool cf_m32(H& h) { Fixture f; f.m = 32; return chain_case(h, "route_chain_fast_m32_exact", f, 3u); }
+bool cf_bias_softmax(H& h) {
+    Fixture f; f.m = 1; f.sigmoid = false; f.bias = true; f.scale = 2.5f;
+    return chain_case(h, "route_chain_fast_bias_softmax_exact", f, 3u);
+}
+bool cf_scale(H& h) {
+    Fixture f; f.m = 1; f.scale = 3.0f;
+    return chain_case(h, "route_chain_fast_scale_bits_exact", f, 3u);
 }
 
 // n_exp > 512 keeps the old two dispatches (the map's 512-slot limit); the
@@ -323,6 +352,12 @@ bool c_bench(H& h) {
     h.report("route_chain_bench_fused", true,
              h.bench(h.pipe("route_chain"), ((uint32_t)f.n_exp + 7u) / 8u, 1, 1, fz, h.iters),
              router_bytes);
+
+    PC fz3 = fz;
+    fz3.u[0] = 3;
+    h.report("route_chain_bench_fast", true,
+             h.bench(h.pipe("route_chain"), ((uint32_t)f.n_exp + 3u) / 4u, 1, 1, fz3, h.iters),
+             router_bytes);
     return true;
 }
 
@@ -350,5 +385,11 @@ VK_REGISTER_CASE("route_chain_m32_exact", c_m32);
 VK_REGISTER_CASE("route_chain_bias_softmax_exact", c_bias_softmax);
 VK_REGISTER_CASE("route_chain_scale_bits_exact", c_scale);
 VK_REGISTER_CASE("route_chain_n1024_fallback", c_n1024_fallback);
+VK_REGISTER_CASE("route_chain_fast_m1_exact", cf_m1);
+VK_REGISTER_CASE("route_chain_fast_m2_exact", cf_m2);
+VK_REGISTER_CASE("route_chain_fast_m7_exact", cf_m7);
+VK_REGISTER_CASE("route_chain_fast_m32_exact", cf_m32);
+VK_REGISTER_CASE("route_chain_fast_bias_softmax_exact", cf_bias_softmax);
+VK_REGISTER_CASE("route_chain_fast_scale_bits_exact", cf_scale);
 
 }  // namespace aul

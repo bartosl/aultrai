@@ -260,10 +260,17 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                             getenv("AULTRAI_ROUTE_CHAIN_OLD") == nullptr &&
                                             (uint32_t)cfg.n_expert <= 512u &&
                                             p_route_chain_ != VK_NULL_HANDLE;
+                // NODE-router (AULTRAI_ROUTE_FAST=1, default off): mode 3, the
+                // R1 retile (40 WGs) + R2 rank top-k + R3 shuffle scans. Byte-
+                // identical map; mode 2 stays the default path. The rank scan is
+                // one expert per thread, so the fast path needs n_expert <= 256.
+                const bool route_fast = route_chain_ok &&
+                                        getenv("AULTRAI_ROUTE_FAST") != nullptr &&
+                                        (uint32_t)cfg.n_expert <= 256u;
                 g.u[7] = kTileToks;
                 if (route_chain_ok) {
                     PC r{};
-                    r.u[0] = 2u;                                // mode 2: fused
+                    r.u[0] = route_fast ? 3u : 2u;              // 2: fused, 3: fast
                     r.u[1] = L.rt_f32;                          // wf_off
                     r.u[2] = act_off_.XB;                       // x_off
                     r.u[3] = act_off_.MOE_LOG;                  // logits_off
@@ -276,7 +283,9 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     const float rs0 = cfg.expert_weights_scale;
                     memcpy(&r.u[10], &rs0, 4);                  // scale_bits
                     r.u[11] = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used; // map_off
-                    dispatch2(p_route_chain_, ((uint32_t)cfg.n_expert + 7u) / 8u,
+                    const uint32_t rows_per_wg = route_fast ? 4u : 8u;
+                    dispatch2(p_route_chain_, ((uint32_t)cfg.n_expert + rows_per_wg - 1u) /
+                                                  rows_per_wg,
                               (uint32_t)M, r, "pre moe route_chain");
                     route_chain_done = true;
                 } else if (tile_ok) {
@@ -965,6 +974,40 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // first (decode path does the same via quantize(XB, E) after down).
                 quantize(act_off_.XB, (uint32_t)M * E);
                 const bool force_i8 = !caps_.shexp_add; // qwen3next needs int8 parity
+                // NODE-shexp (AULTRAI_SHEXP_FUSE=1, default off): 4 dispatches
+                // instead of 7. The ungated shared FFN (shexp_add) only: gate2 +
+                // up + swiglu become one r8 kernel (2 rows/subgroup), the down
+                // is an accumulating Q8_0 GEMV straight into X. The input
+                // quantize is kept (folding it is +45 % on the gate/up stream).
+                const bool shexp_fuse = M == 1 && caps_.shexp_add && !force_i8 &&
+                                        L.fmt_she == 0 && L.fmt_shu == 0 && L.fmt_shd == 0 &&
+                                        p_shexp_gu_swiglu_ != VK_NULL_HANDLE &&
+                                        getenv("AULTRAI_SHEXP_FUSE") != nullptr;
+                if (shexp_fuse) {
+                    PC gu{};
+                    gu.u[0] = (uint32_t)(L.she_q / 16u);   // gate2 weight (uvec4)
+                    gu.u[1] = (uint32_t)(L.she_s / 2u);    // gate2 scales (f16)
+                    gu.u[2] = (uint32_t)(L.shu_q / 16u);   // up weight (uvec4)
+                    gu.u[3] = (uint32_t)(L.shu_s / 2u);    // up scales (f16)
+                    gu.u[4] = act_off_.MOE_SHG;            // y out
+                    gu.u[5] = (uint32_t)E;                 // cols
+                    gu.u[6] = nfs;                         // rows
+                    dispatch(p_shexp_gu_swiglu_, (nfs + 7u) / 8u, gu, "pre shexp gu_swiglu");
+                    quantize(act_off_.MOE_SHG, (uint32_t)M * nfs);
+                    PC dn{};
+                    dn.u[0] = (uint32_t)(L.shd_q / 16u);   // down weight (uvec4)
+                    dn.u[1] = (uint32_t)(L.shd_s / 2u);    // down scales (f16)
+                    dn.u[2] = 0u;                          // aq
+                    dn.u[3] = 0u;                          // asc
+                    dn.u[4] = nfs;                         // cols
+                    dn.u[5] = act_off_.X;                  // out (accumulate)
+                    dn.u[6] = (uint32_t)E;                 // rows
+                    dn.u[7] = 1u;                          // accumulate
+                    // The down keeps gemv_q8_0's 1-row/warp shape: the r8
+                    // 2-row reshape measured 4x slower at cols=512 (half-idle
+                    // warp), so only gate2/up take the r8 body (design §3).
+                    dispatch(p_gemv_, ((uint32_t)E + 3u) / 4u, dn, "pre shexp down");
+                } else {
                 if (!caps_.shexp_add)
                     gemm(L.shg_q, L.shg_s, 1, (uint32_t)E, act_off_.MOE_SH, 1, "pre shexp gate",
                          L.fmt_shg);
@@ -1011,6 +1054,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     vkCmdDispatch(cb, ((uint32_t)E + 255) / 256, (uint32_t)M, 1);
                     if (!nobarrier_) vk.barrier(cb);
                 }
+                } // !shexp_fuse
             }
             }
 }
