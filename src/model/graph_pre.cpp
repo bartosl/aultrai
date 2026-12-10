@@ -39,6 +39,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     const bool skip_ssm_scan = getenv("AULTRAI_SKIP_SSMSCAN") != nullptr;
     const bool skip_ssm_aux = getenv("AULTRAI_SKIP_SSM_AUX") != nullptr;
     const bool skip_ssm_gemm = getenv("AULTRAI_SKIP_SSM_GEMM") != nullptr;
+    // NODE-qkv/wo/attn_gate: M=1 row-GEMV arms + q|k select + gate epilogue.
+    // Default off; unset leaves every existing line and push constant as-is.
+    const bool s3 = getenv("AULTRAI_Q8_GEMV_S3") != nullptr;
 
     if (getenv("AULTRAI_CHECK_GRAPH")) graph_used_.clear();
     VkCommandBuffer cb = vk.begin(false);
@@ -1004,13 +1007,65 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // qwen3moe keeps q/k/v separate (own formats); one GEMM each.
                 // A hybrid arch with experts (qwen3next) must use the q|gate branch
                 // below instead: its attn_q has 2*q_rows rows.
-                gemm(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV,
-                     (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
-                gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)q_rows,
-                     (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
-                gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
-                     act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
-                     "pre gemm v", L.fmt_v);
+                //
+                // NODE-qkv (AULTRAI_Q8_GEMV_S3=1, M=1): the three matrices share
+                // K and QKV[0..qkv_rows) is contiguous, so one row-GEMV dispatch
+                // does q|k|v with three bases (Q8_0), or q|k in one Q4_K select
+                // dispatch and v on the existing Q6_K row GEMV.
+                if (s3 && M == 1 && L.fmt_qkv == 0 && L.fmt_k == 0 && L.fmt_v == 0 &&
+                    p_gemv_q8_s3_ != VK_NULL_HANDLE) {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.qkv_q / 16);
+                    g.u[1] = (uint32_t)(L.qkv_s / 2);
+                    g.u[2] = (uint32_t)(L.k_q / 16);
+                    g.u[3] = (uint32_t)(L.k_s / 2);
+                    g.u[4] = (uint32_t)E;
+                    g.u[5] = act_off_.QKV;
+                    g.u[6] = (uint32_t)qkv_rows;
+                    g.u[7] = (uint32_t)(L.v_q / 16);
+                    g.u[8] = (uint32_t)(L.v_s / 2);
+                    g.u[9] = (uint32_t)q_rows;
+                    g.u[10] = (uint32_t)k_rows;
+                    g.u[11] = 0xFFFFFFFFu;
+                    dispatch(p_gemv_q8_s3_, ((uint32_t)qkv_rows + 3u) / 4u, g, "pre gemm qkv");
+                } else if (s3 && M == 1 && L.fmt_qkv == 1 && L.fmt_k == 1 &&
+                           p_gemv_q4k_r8_ != VK_NULL_HANDLE &&
+                           ((uint32_t)(q_rows + k_rows) % 8u) == 0u) {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.qkv_q / 16);
+                    g.u[1] = act_off_.QKV;
+                    g.u[2] = (uint32_t)E;
+                    g.u[3] = (uint32_t)(q_rows + k_rows);
+                    g.u[4] = 0; // no accumulate
+                    g.u[5] = 0; // old r8 body
+                    g.u[6] = (uint32_t)(L.k_q / 16); // second slice base
+                    g.u[7] = (uint32_t)q_rows;       // first slice rows
+                    g.u[8] = 0;                      // raw store
+                    dispatch(p_gemv_q4k_r8_, ((uint32_t)(q_rows + k_rows) + 7u) / 8u, g,
+                             "pre gemm qkv");
+                    if (L.fmt_v == 4 && p_gemv_q6k_ != VK_NULL_HANDLE) {
+                        PC gv{};
+                        gv.u[0] = (uint32_t)(L.v_q / 16);
+                        gv.u[1] = act_off_.QKV + (uint32_t)(q_rows + k_rows);
+                        gv.u[2] = (uint32_t)E;
+                        gv.u[3] = (uint32_t)k_rows;
+                        gv.u[4] = 0;
+                        gv.u[5] = (uint32_t)(L.v_s / 2);
+                        dispatch(p_gemv_q6k_, ((uint32_t)k_rows + 3u) / 4u, gv, "pre gemm v");
+                    } else {
+                        gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
+                             act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
+                             "pre gemm v", L.fmt_v);
+                    }
+                } else {
+                    gemm(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV,
+                         (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
+                    gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)q_rows,
+                         (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
+                    gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
+                         act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
+                         "pre gemm v", L.fmt_v);
+                }
             } else if (q35) {
                 gemm(L.qkv_q, L.qkv_s, (uint32_t)(2 * q_rows), (uint32_t)E, act_off_.QKV,
                      (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
@@ -1023,7 +1078,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 gemm(L.qkv_q, L.qkv_s, (uint32_t)qkv_rows, (uint32_t)E, act_off_.QKV, (uint32_t)qkv_rows,
                      "pre gemm qkv", L.fmt_qkv);
             }
-            if (caps_.gated_attn)
+            const bool gate_fused =
+                caps_.gated_attn && !q35 && M == 1 && s3 &&
+                ((L.fmt_ag == 0 && p_gemv_q8_s3_ != VK_NULL_HANDLE) ||
+                 (L.fmt_ag == 1 && p_gemv_q4k_r8_ != VK_NULL_HANDLE));
+            if (caps_.gated_attn && !gate_fused)
                 gemm(L.ag_q, L.ag_s, (uint32_t)q_rows, (uint32_t)E, act_off_.GATE,
                      (uint32_t)q_rows, "pre attn gate", L.fmt_ag);
             uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
@@ -1150,11 +1209,60 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                              (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc,
                              "pre attn");
             }
-            if (q35 || caps_.gated_attn)
+            if (gate_fused) {
+                // NODE-attn_gate: the gate GEMM moved after attention and folds
+                // sigmoid into the store; GATE is never materialised.
+                if (L.fmt_ag == 0) {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.ag_q / 16);
+                    g.u[1] = (uint32_t)(L.ag_s / 2);
+                    g.u[2] = 0;
+                    g.u[3] = 0;
+                    g.u[4] = (uint32_t)E;
+                    g.u[5] = 0;
+                    g.u[6] = (uint32_t)q_rows;
+                    g.u[7] = 0;
+                    g.u[8] = 0;
+                    g.u[9] = (uint32_t)q_rows;
+                    g.u[10] = 0;
+                    g.u[11] = act_off_.ATTN;
+                    dispatch(p_gemv_q8_s3_, ((uint32_t)q_rows + 3u) / 4u, g, "pre attn gate");
+                } else {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.ag_q / 16);
+                    g.u[1] = 0; // out_off unused with the epilogue
+                    g.u[2] = (uint32_t)E;
+                    g.u[3] = (uint32_t)q_rows;
+                    g.u[4] = 0;
+                    g.u[5] = 0;
+                    g.u[6] = 0;
+                    g.u[7] = (uint32_t)q_rows;
+                    g.u[8] = act_off_.ATTN;
+                    dispatch(p_gemv_q4k_r8_, ((uint32_t)q_rows + 7u) / 8u, g, "pre attn gate");
+                }
+            } else if (q35 || caps_.gated_attn)
                 apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows);
             quantize(act_off_.ATTN, (uint32_t)M * q_rows);
-            gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
-                 "pre gemm wo", L.fmt_wo);
+            if (s3 && M == 1 && L.fmt_wo == 0 && p_gemv_q8_s3_ != VK_NULL_HANDLE) {
+                // NODE-wo: single matrix, same row-GEMV body, contiguous output.
+                PC g{};
+                g.u[0] = (uint32_t)(L.wo_q / 16);
+                g.u[1] = (uint32_t)(L.wo_s / 2);
+                g.u[2] = 0;
+                g.u[3] = 0;
+                g.u[4] = (uint32_t)q_rows;
+                g.u[5] = act_off_.RES;
+                g.u[6] = (uint32_t)E;
+                g.u[7] = 0;
+                g.u[8] = 0;
+                g.u[9] = (uint32_t)E;
+                g.u[10] = 0;
+                g.u[11] = 0xFFFFFFFFu;
+                dispatch(p_gemv_q8_s3_, ((uint32_t)E + 3u) / 4u, g, "pre gemm wo");
+            } else {
+                gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
+                     "pre gemm wo", L.fmt_wo);
+            }
         }
         if (caps_.qwen4) {
             hc_combine(act_off_.HC_INJA, act_off_.RES);
