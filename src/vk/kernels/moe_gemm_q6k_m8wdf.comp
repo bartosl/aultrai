@@ -89,48 +89,13 @@ uint sbyte(uvec4 hw, uint j) {
 #define DOT4(Q, V) (dotPacked4x8EXT((Q).x, (V).x) + dotPacked4x8EXT((Q).y, (V).y) \
                   + dotPacked4x8EXT((Q).z, (V).z) + dotPacked4x8EXT((Q).w, (V).w))
 
-// Decode one 16-value word GI from the staged weight registers w##QI / w##HI
-// into q##GI and its scale dsc##GI (identical math to the old per-gi walk).
-#define Q6DEC(GI, QI, HI, SHF, SBI, HIGH)                                       \
-    const uvec4 a##GI = w##QI;                                                  \
-    const uvec4 h##GI = w##HI;                                                  \
-    uvec4 qv##GI = ((HIGH) ? ((a##GI >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))        \
-                           : (a##GI & uvec4(0x0F0F0F0Fu))) |                    \
-                   (((h##GI >> uvec4(SHF)) & uvec4(0x03030303u)) << uvec4(4u)); \
-    qv##GI = ((qv##GI | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^             \
-             uvec4(0x80808080u);                                                \
-    const ivec4 q##GI = ivec4(qv##GI);                                          \
-    int sc##GI = int(sbyte(scw, SBI));                                          \
-    sc##GI = (sc##GI << 24) >> 24;                                              \
-    const float dsc##GI = d * float(sc##GI);
-
-// One staged word against token T: ACC += dsc * dot4(q, a) * asc.
-#define Q6ADD(T, ACC, Q, DSC, WIDX, SIDX)                                       \
-    ACC += (DSC) * float(DOT4((Q), ivec4(saq[(T) * NW + sb * 16u + (WIDX)]))) * \
-           float(sasc[(T) * 16u + sb * 8u + (SIDX)]);
-
-// Eight staged words against one token, under a single dead-slot check; the
-// per-word ACC updates are still in ascending word order (bit-identical).
-#define Q6TOK(T, ACC, WB, SB2)                                                  \
+// one routed token against the staged 16-value word of superblock SB, group GI
+#define TOK1(T, ACC)                                                            \
     if ((T) < jn) {                                                             \
-        Q6ADD(T, ACC, q0, dsc0, (WB) + 0u, (SB2) + 0u)                          \
-        Q6ADD(T, ACC, q1, dsc1, (WB) + 1u, (SB2) + 0u)                          \
-        Q6ADD(T, ACC, q2, dsc2, (WB) + 2u, (SB2) + 1u)                          \
-        Q6ADD(T, ACC, q3, dsc3, (WB) + 3u, (SB2) + 1u)                          \
-        Q6ADD(T, ACC, q4, dsc4, (WB) + 4u, (SB2) + 2u)                          \
-        Q6ADD(T, ACC, q5, dsc5, (WB) + 5u, (SB2) + 2u)                          \
-        Q6ADD(T, ACC, q6, dsc6, (WB) + 6u, (SB2) + 3u)                          \
-        Q6ADD(T, ACC, q7, dsc7, (WB) + 7u, (SB2) + 3u)                          \
+        ivec4 v = ivec4(saq[(T) * NW + sb * 16u + gi]);                         \
+        ACC += dsc * float(DOT4(q, v)) *                                        \
+               float(sasc[(T) * 16u + sb * 8u + (gi >> 1u)]);                   \
     }
-#define Q6TOKS(WB, SB2)                                                         \
-    Q6TOK(0u, acc0, WB, SB2) Q6TOK(1u, acc1, WB, SB2)                           \
-    Q6TOK(2u, acc2, WB, SB2) Q6TOK(3u, acc3, WB, SB2)                           \
-    Q6TOK(4u, acc4, WB, SB2) Q6TOK(5u, acc5, WB, SB2)                           \
-    Q6TOK(6u, acc6, WB, SB2) Q6TOK(7u, acc7, WB, SB2)                           \
-    Q6TOK(8u, acc8, WB, SB2) Q6TOK(9u, acc9, WB, SB2)                           \
-    Q6TOK(10u, acc10, WB, SB2) Q6TOK(11u, acc11, WB, SB2)                       \
-    Q6TOK(12u, acc12, WB, SB2) Q6TOK(13u, acc13, WB, SB2)                       \
-    Q6TOK(14u, acc14, WB, SB2) Q6TOK(15u, acc15, WB, SB2)
 
 #define RED(ACC)                                                                \
     if (NLANE > 1u) ACC += subgroupShuffleXor(ACC, 1u);                          \
@@ -202,29 +167,32 @@ void main() {
                                   row * nsb * 13u + gsb * 13u;
                 const uvec4 scw = wq_load(boff + 12u);
                 const float d = float(ws[pc.ws_off + e * sstride + row * nsb + gsb]);
-                // Stage every value word of this (row, superblock) once, then
-                // run the identical per-gi decode from registers. The old walk
-                // called wq_load 2x per gi (32 loads for 12 words) on the
-                // critical path; at M=1 that re-read was the whole bottleneck.
-                {
-                    const uvec4 w0 = wq_load(boff + 0u), w1 = wq_load(boff + 1u);
-                    const uvec4 w2 = wq_load(boff + 2u), w3 = wq_load(boff + 3u);
-                    const uvec4 w8 = wq_load(boff + 8u), w9 = wq_load(boff + 9u);
-                    Q6DEC(0, 0, 8, 0u, 0u, false) Q6DEC(1, 1, 9, 0u, 1u, false)
-                    Q6DEC(2, 2, 8, 2u, 2u, false) Q6DEC(3, 3, 9, 2u, 3u, false)
-                    Q6DEC(4, 0, 8, 4u, 4u, true) Q6DEC(5, 1, 9, 4u, 5u, true)
-                    Q6DEC(6, 2, 8, 6u, 6u, true) Q6DEC(7, 3, 9, 6u, 7u, true)
-                    Q6TOKS(0u, 0u)
-                }
-                {
-                    const uvec4 w4 = wq_load(boff + 4u), w5 = wq_load(boff + 5u);
-                    const uvec4 w6 = wq_load(boff + 6u), w7 = wq_load(boff + 7u);
-                    const uvec4 w10 = wq_load(boff + 10u), w11 = wq_load(boff + 11u);
-                    Q6DEC(0, 4, 10, 0u, 8u, false) Q6DEC(1, 5, 11, 0u, 9u, false)
-                    Q6DEC(2, 6, 10, 2u, 10u, false) Q6DEC(3, 7, 11, 2u, 11u, false)
-                    Q6DEC(4, 4, 10, 4u, 12u, true) Q6DEC(5, 5, 11, 4u, 13u, true)
-                    Q6DEC(6, 6, 10, 6u, 14u, true) Q6DEC(7, 7, 11, 6u, 15u, true)
-                    Q6TOKS(8u, 4u)
+                for (uint gi = 0u; gi < 16u; gi++) {
+                    // gi = value_index / 16 inside the superblock (q6k_m8 math)
+                    uint hf = gi >> 3u;
+                    uint g = (gi & 7u) >> 1u;
+                    uint l16 = gi & 1u;
+                    uint qi = hf * 4u + (g & 1u) * 2u + l16;
+                    uint hi_ = 8u + hf * 2u + l16;
+                    bool high = (g >= 2u);
+                    uint sh = g * 2u;
+                    uint sbi = hf * 8u + g * 2u + l16;
+                    uvec4 a = wq_load(boff + qi);
+                    uvec4 h = wq_load(boff + hi_);
+                    uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))
+                                    : (a & uvec4(0x0F0F0F0Fu));
+                    uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+                    uvec4 qv = lo | (hb << uvec4(4u));
+                    qv = ((qv | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^
+                         uvec4(0x80808080u);
+                    const ivec4 q = ivec4(qv);
+                    int sc = int(sbyte(scw, sbi));
+                    sc = (sc << 24) >> 24;
+                    const float dsc = d * float(sc);
+                    TOK1(0u, acc0) TOK1(1u, acc1) TOK1(2u, acc2) TOK1(3u, acc3)
+                    TOK1(4u, acc4) TOK1(5u, acc5) TOK1(6u, acc6) TOK1(7u, acc7)
+                    TOK1(8u, acc8) TOK1(9u, acc9) TOK1(10u, acc10) TOK1(11u, acc11)
+                    TOK1(12u, acc12) TOK1(13u, acc13) TOK1(14u, acc14) TOK1(15u, acc15)
                 }
             }
             barrier();   // next pass overwrites the stage

@@ -112,61 +112,6 @@ void kmins(uvec4 hw, uint j, out uint d, out uint m) {
         ACC += t1 * da1 + t2 * da2;                                             \
     }
 
-// One even/odd chunk pair (U, U+1) per token: 4 DOT4 in one branch, the
-// per-chunk ACC updates still in U then U+1 order (same sum, FMA grouping only).
-#define Q5TOK2(T, ACC)                                                          \
-    if ((T) < jn) {                                                             \
-        const float da1 = float(sasc[(T) * NA + sb * 8u + (u / 2u) * 2u]);      \
-        const float da2 = float(sasc[(T) * NA + sb * 8u + (u / 2u) * 2u + 1u]); \
-        ACC += (d * float(s1) * float(DOT4(ilA, ivec4(saq[(T) * NW + w1A])))    \
-              - dmin * float(m1) * float(sasum[(T) * NW + w1A])) * da1          \
-             + (d * float(s2) * float(DOT4(ihA, ivec4(saq[(T) * NW + w1A + 2u]))) \
-              - dmin * float(m2) * float(sasum[(T) * NW + w1A + 2u])) * da2;    \
-        ACC += (d * float(s1) * float(DOT4(ilB, ivec4(saq[(T) * NW + w1B])))    \
-              - dmin * float(m1) * float(sasum[(T) * NW + w1B])) * da1          \
-             + (d * float(s2) * float(DOT4(ihB, ivec4(saq[(T) * NW + w1B + 2u]))) \
-              - dmin * float(m2) * float(sasum[(T) * NW + w1B + 2u])) * da2;    \
-    }
-
-// Decode the even/odd chunk pair (U, U+1) then run the 16-slot dot list.
-#define Q5PAIR(U, QSA, QSB)                                                     \
-    {                                                                           \
-        const uint u = uint(U);                                                 \
-        const uint w1A = sb * 16u + (u / 2u) * 4u;                              \
-        const uint w1B = w1A + 1u;                                              \
-        uint s1, m1, s2, m2;                                                    \
-        kmins(hw, (u / 2u) * 2u, s1, m1);                                       \
-        kmins(hw, (u / 2u) * 2u + 1u, s2, m2);                                  \
-        const uint shl = (u / 2u) * 2u;                                         \
-        const uvec4 qhA = qh0, qhB = qh1;                                       \
-        const uvec4 qsA = QSA, qsB = QSB;                                       \
-        const uvec4 mlA = ((qhA >> shl) & uvec4(0x01010101u)) * 16u;            \
-        const uvec4 mhA = ((qhA >> (shl + 1u)) & uvec4(0x01010101u)) * 16u;     \
-        const uvec4 mlB = ((qhB >> shl) & uvec4(0x01010101u)) * 16u;            \
-        const uvec4 mhB = ((qhB >> (shl + 1u)) & uvec4(0x01010101u)) * 16u;     \
-        const ivec4 ilA = ivec4(uvec4(qsA.x & 0x0F0F0F0Fu,                      \
-                                      qsA.y & 0x0F0F0F0Fu,                      \
-                                      qsA.z & 0x0F0F0F0Fu,                      \
-                                      qsA.w & 0x0F0F0F0Fu) | mlA);              \
-        const ivec4 ihA = ivec4(uvec4((qsA.x >> 4u) & 0x0F0F0F0Fu,              \
-                                      (qsA.y >> 4u) & 0x0F0F0F0Fu,              \
-                                      (qsA.z >> 4u) & 0x0F0F0F0Fu,              \
-                                      (qsA.w >> 4u) & 0x0F0F0F0Fu) | mhA);      \
-        const ivec4 ilB = ivec4(uvec4(qsB.x & 0x0F0F0F0Fu,                      \
-                                      qsB.y & 0x0F0F0F0Fu,                      \
-                                      qsB.z & 0x0F0F0F0Fu,                      \
-                                      qsB.w & 0x0F0F0F0Fu) | mlB);              \
-        const ivec4 ihB = ivec4(uvec4((qsB.x >> 4u) & 0x0F0F0F0Fu,              \
-                                      (qsB.y >> 4u) & 0x0F0F0F0Fu,              \
-                                      (qsB.z >> 4u) & 0x0F0F0F0Fu,              \
-                                      (qsB.w >> 4u) & 0x0F0F0F0Fu) | mhB);      \
-        Q5TOK2(0u, acc0) Q5TOK2(1u, acc1) Q5TOK2(2u, acc2) Q5TOK2(3u, acc3)     \
-        Q5TOK2(4u, acc4) Q5TOK2(5u, acc5) Q5TOK2(6u, acc6) Q5TOK2(7u, acc7)     \
-        Q5TOK2(8u, acc8) Q5TOK2(9u, acc9) Q5TOK2(10u, acc10) Q5TOK2(11u, acc11) \
-        Q5TOK2(12u, acc12) Q5TOK2(13u, acc13) Q5TOK2(14u, acc14)                \
-        Q5TOK2(15u, acc15)                                                      \
-    }
-
 #define RED(ACC)                                                                \
     if (NLANE > 1u) ACC += subgroupShuffleXor(ACC, 1u);                          \
     if (NLANE > 2u) ACC += subgroupShuffleXor(ACC, 2u);
@@ -237,19 +182,30 @@ void main() {
                 const uint sboff = pc.wq_off + e * pc.stride +
                                    (row * nsb + kw / 16u + sb) * 11u;
                 const uvec4 hdr = wq_load(sboff);
-                const uvec4 qh0 = wq_load(sboff + 1u);
-                const uvec4 qh1 = wq_load(sboff + 2u);
-                // Stage all 8 quant words once; the per-chunk decode below is
-                // pure register math (was 2 branchy wq_load calls per chunk).
-                const uvec4 qs0 = wq_load(sboff + 3u), qs1 = wq_load(sboff + 4u);
-                const uvec4 qs2 = wq_load(sboff + 5u), qs3 = wq_load(sboff + 6u);
-                const uvec4 qs4 = wq_load(sboff + 7u), qs5 = wq_load(sboff + 8u);
-                const uvec4 qs6 = wq_load(sboff + 9u), qs7 = wq_load(sboff + 10u);
                 const float d = unpackHalf2x16(hdr.x).x;
                 const float dmin = unpackHalf2x16(hdr.x).y;
                 const uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
-                Q5PAIR(0, qs0, qs1) Q5PAIR(2, qs2, qs3)
-                Q5PAIR(4, qs4, qs5) Q5PAIR(6, qs6, qs7)
+                for (uint u = 0u; u < 8u; u++) {
+                    const uint w1 = sb * 16u + (u / 2u) * 4u + (u % 2u);
+                    const uvec4 qh = wq_load(sboff + 1u + (u % 2u));
+                    const uvec4 qs = wq_load(sboff + 3u + u);
+                    uint s1, m1, s2, m2;
+                    kmins(hw, (u / 2u) * 2u, s1, m1);
+                    kmins(hw, (u / 2u) * 2u + 1u, s2, m2);
+                    const uint shl = (u / 2u) * 2u;
+                    const uvec4 ml = ((qh >> shl) & uvec4(0x01010101u)) * 16u;
+                    const uvec4 mh = ((qh >> (shl + 1u)) & uvec4(0x01010101u)) * 16u;
+                    const ivec4 il = ivec4(uvec4(qs.x & 0x0F0F0F0Fu, qs.y & 0x0F0F0F0Fu,
+                                                 qs.z & 0x0F0F0F0Fu, qs.w & 0x0F0F0F0Fu) | ml);
+                    const ivec4 ih = ivec4(uvec4((qs.x >> 4u) & 0x0F0F0F0Fu,
+                                                 (qs.y >> 4u) & 0x0F0F0F0Fu,
+                                                 (qs.z >> 4u) & 0x0F0F0F0Fu,
+                                                 (qs.w >> 4u) & 0x0F0F0F0Fu) | mh);
+                    TOK(0u, acc0) TOK(1u, acc1) TOK(2u, acc2) TOK(3u, acc3)
+                    TOK(4u, acc4) TOK(5u, acc5) TOK(6u, acc6) TOK(7u, acc7)
+                    TOK(8u, acc8) TOK(9u, acc9) TOK(10u, acc10) TOK(11u, acc11)
+                    TOK(12u, acc12) TOK(13u, acc13) TOK(14u, acc14) TOK(15u, acc15)
+                }
             }
             barrier();   // next pass overwrites the stage
         }
