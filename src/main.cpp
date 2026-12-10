@@ -712,8 +712,17 @@ int real_main(int argc, char** argv) {
             // keep generating past EOG so -n N really measures N tokens (a short answer
             // used to end the run after ~100 tokens and make the number meaningless).
             std::string user = "ahoj ako sa mas ?";
-            while ((int)engine.tok.encode(engine.tok.chat_prompt({{"user", user}}, true, true)).size() < pp_tokens)
-                user += " The quick brown fox jumps over the lazy dog.";
+            // Pad arithmetically (a per-iteration tokenize would be O(n^2) and hang at 8K+).
+            {
+                const std::string chunk = " The quick brown fox jumps over the lazy dog.";
+                int base = (int)engine.tok.encode(engine.tok.chat_prompt({{"user", user}}, true, true)).size();
+                if (base < pp_tokens) {
+                    int need_chars = (int)((double)(pp_tokens - base) * 3.6) + (int)chunk.size();
+                    int reps = need_chars / (int)chunk.size() + 1;
+                    user.reserve(user.size() + (size_t)reps * chunk.size());
+                    for (int i = 0; i < reps; i++) user += chunk;
+                }
+            }
             std::vector<ChatMsg> msgs{{"user", user}};
             auto ids = engine.tok.encode(engine.tok.chat_prompt(msgs, true, true));
             printf("bench: prompt=%zu tokens, gen=%d, runs=%d, temp=%.1f\n", ids.size(), n_predict, runs, temp);
