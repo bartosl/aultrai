@@ -1215,9 +1215,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // prefill shape cannot use it.
                 const bool want16 = getenv("AULTRAI_ATTN16") != nullptr;
                 const bool no16 = getenv("AULTRAI_NO_ATTN16") != nullptr;
-                // Prefill only: this builder also emits the M=1 decode graph
-                // (mrows=-1); decode must keep its existing attention kernel.
-                const bool shape16 = M > 1 && gqa == 16 && cfg.head_dim == 128 &&
+                // M=1 decode runs the same arm behind an opt-in flag (default off):
+                // one KV head + one row per workgroup removes the x16 K/V re-read.
+                const bool m1_16 = M == 1 && getenv("AULTRAI_ATTN_M1_SHAPE16") != nullptr;
+                // Prefill only by default: this builder also emits the M=1 decode
+                // graph (mrows=-1); decode must keep its existing attention kernel
+                // unless AULTRAI_ATTN_M1_SHAPE16 opts in.
+                const bool shape16 = (M > 1 || m1_16) && gqa == 16 && cfg.head_dim == 128 &&
                                      p_attn_pre3_ != VK_NULL_HANDLE;
                 const bool fa16 = !no16 && !getenv("AULTRAI_ATTN_OLD") && shape16;
                 if (want16 && !no16 && M > 1 && !shape16) {
