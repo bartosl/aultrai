@@ -152,7 +152,15 @@ void Engine::build_dspark_graph() {
     // Reference row count (P4.3b): block_size rows (anchor + 6 mask rows). The
     // ROW_BASE escape hatch restores the old 8-row diagnostic layout.
     const int nb = l.row_base1 ? 8 : dspark::kBlockRows;
-    if (head_fmt_ != 0) fail("dspark: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
+    if (head_fmt_ != 0) {
+        if (dspark_auto_) {
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0",
+                 (unsigned)head_fmt_);
+            dspark_.reset();
+            return;
+        }
+        fail("dspark: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
+    }
     const int ctx_alloc = std::max(cfg.ctx, 512);
     float epsf = cfg.rms_eps;
 

@@ -26,8 +26,15 @@ namespace aul {
 
 void Engine::build_dspark_verify() {
     if (!dspark_ || has_mtp_) return;
-    if (head_fmt_ != 0)
+    if (head_fmt_ != 0) {
+        if (dspark_auto_) {
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0",
+                 (unsigned)head_fmt_);
+            dspark_.reset();
+            return;
+        }
         fail("dspark verify: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
+    }
     // A 7-wide block reads the expert union of up to 8 rows; on this MoE target
     // that can cost more than the extra accepted tokens. AULTRAI_DSPARK_K picks
     // how many of the 7 drafts are verified (the acceptance harness reports the
