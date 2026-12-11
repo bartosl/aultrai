@@ -59,7 +59,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     prof_labels_.clear();
     if (profile_) vkCmdResetQueryPool(cb, vk.qpool, 0, 8192);
 
-    bool prof_l0 = profile_;
+    const bool prof_m1 = getenv("AULTRAI_PROF_DEC") == nullptr || mrows == -1;
+    bool prof_l0 = profile_ && prof_m1;
     int ndisp = 0;                                // capture-time dispatch counter
     const bool cap_on = ns_ && mrows == -1 && with_head; // NODE-SAMPLES (decode+head only)
     int cap_layer = -1;
@@ -1046,7 +1047,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // record layer 0 AND the first attention layer: layer 0 of qwen35moe is SSM,
         // and the MoE cost of attn layers (skewed token counts) was invisible to the
         // old 1.8 s vs 1.06 s accounting gap
-        prof_l0 = profile_; // full per-dispatch table (pool holds ~4000)
+        prof_l0 = profile_ && prof_m1; // full per-dispatch table (pool holds ~4000)
         const Layer& L = layers_[(size_t)i];
         if (caps_.qwen4 && i == cfg.ple_layer && !getenv("AULTRAI_Q4_NO_PLE")) ple_step(L);
         if (caps_.qwen4 && i == cfg.ple_layer) dbg_copy(act_off_.HC, 128 + 8192, 8192); // HC after PLE
@@ -1499,7 +1500,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             dispatch(p_trace_x_, ((uint32_t)E + 255) / 256, pc, "pre trace x");
         }
     }
-    prof_l0 = profile_;
+    prof_l0 = profile_ && prof_m1;
 
     if (with_head && !getenv("AULTRAI_SKIP_HEAD")) { // timing gate: logits stay stale,
         // decode budget per part (docs/PERFORMANCE.md); output is garbage by design.

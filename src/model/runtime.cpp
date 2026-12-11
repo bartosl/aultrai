@@ -191,10 +191,10 @@ void Engine::run_token(int32_t token, bool need_logits) {
     dbg_wait += t3 - t2;
     dbg_inv += t4 - t3;
     if (profile_ && !profile_done_) {
-        profile_done_ = true;
-        dump_profile((cmd_dec_ && !getenv("AULTRAI_DECODE_SEQ"))
-                         ? (need_logits ? cmd_dec_ : cmd_dec_nohead_)
-                         : (need_logits ? cmd_ : cmd_nohead_));
+        VkCommandBuffer pcb = (cmd_dec_ && !getenv("AULTRAI_DECODE_SEQ"))
+                                  ? (need_logits ? cmd_dec_ : cmd_dec_nohead_)
+                                  : (need_logits ? cmd_ : cmd_nohead_);
+        profile_done_ = dump_profile(pcb);
     }
     if (has_mtp_) mtp_ingest(std::vector<int32_t>{token}, pos_);
     if (const char* de = getenv("AULTRAI_DUMP_EACH")) {
@@ -395,10 +395,8 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     // kernel times. Dump the graph that ACTUALLY ran - with tail-decode cmd_pre_
     // was never submitted, and vkGetQueryPoolResults(WAIT_BIT) on its unretired
     // queries hangs forever (this was the "--profile freezes prefill" bug).
-    if (profile_pre_ && profile_ && !profile_done_ && !getenv("AULTRAI_PROFILE_DEC") && ran_cb) {
-        profile_done_ = true;
-        dump_profile(ran_cb);
-    }
+    if (profile_pre_ && profile_ && !profile_done_ && !getenv("AULTRAI_PROFILE_DEC") && ran_cb)
+        profile_done_ = dump_profile(ran_cb);
     if (tail >= 0) ingest(tail, true);
 }
 

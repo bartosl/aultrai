@@ -70,15 +70,15 @@ void Engine::check_graph_coverage() {
          (missing || wrong) ? "FAIL" : "OK");
 }
 
-void Engine::dump_profile(VkCommandBuffer cb) {
+bool Engine::dump_profile(VkCommandBuffer cb) {
     const ProfRec* rec = nullptr;
     for (auto& r : prof_recs_)
         if (r.cb == cb) rec = &r;
-    if (!rec || !rec->n) return;
+    if (!rec || !rec->n) return false;
     std::vector<uint64_t> ts(rec->n);
     VkResult r = vkGetQueryPoolResults(vk.dev, vk.qpool, 0, rec->n, ts.size() * 8, ts.data(), 8,
                                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-    if (r != VK_SUCCESS) return;
+    if (r != VK_SUCCESS) return false;
     double period = vk.timestamp_period / 1e6;
     double total = 0;
     double minms = 0.05;
@@ -90,6 +90,7 @@ void Engine::dump_profile(VkCommandBuffer cb) {
             logi("[prof] %-14s %.3f ms", i / 2 < rec->labels.size() ? rec->labels[i / 2].c_str() : "?", ms);
     }
     logi("[prof] %u queries, total kernel time %.2f ms", rec->n / 2, total);
+    return true;
 }
 
 // Raw read-bandwidth microbenchmark over a 1 GiB buffer, three access widths.

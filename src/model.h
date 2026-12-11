@@ -349,7 +349,8 @@ private:
     VkCommandBuffer cmd_mtp_prime_ = VK_NULL_HANDLE, cmd_mtp_prime_small_ = VK_NULL_HANDLE;
 
     void embed_to(int32_t token, uint32_t off);
-    void dump_profile(VkCommandBuffer cb);
+    // Returns true only when it actually printed a table for this command buffer.
+    bool dump_profile(VkCommandBuffer cb);
     void embed_row(int32_t token, int row = 0);
     void ple_row(int32_t token, uint32_t out_off); // qwen4exp n-gram PLE gather
     void run_token(int32_t token, bool need_logits);

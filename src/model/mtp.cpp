@@ -893,7 +893,7 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
         logi("[mtp-time] verify %.2f ms + head %.2f ms (vm=%d)", tv1 - tv0, now_ms() - tv1, vm);
     if (getenv("AU_PROF_V")) {
         static bool done = false;
-        if (!done) { done = true; dump_profile(cmd_verify_); }
+        if (!done) { done = true; (void)dump_profile(cmd_verify_); }
     }
     // Only the per-row logits are read on the host after the head pass; the
     // activation arena is hundreds of MB.
