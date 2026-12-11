@@ -124,13 +124,14 @@ void main() {
             float be = act[ab + pc.heads];
 
             float vv = act[v0 + xr];
-            float kv = ge * (s0 * ka + s1 * kb + s2 * kc + s3 * kd);
-            kv = reduce32(kv);
+            float dot_mk = s0 * ka + s1 * kb + s2 * kc + s3 * kd;
+            dot_mk = reduce32(dot_mk);
+            float kv = ge * dot_mk;
             float delta = (vv - kv) * be;
-            s0 = ge * s0 + ka * delta;
-            s1 = ge * s1 + kb * delta;
-            s2 = ge * s2 + kc * delta;
-            s3 = ge * s3 + kd * delta;
+            s0 = fma(ge, s0, ka * delta);
+            s1 = fma(ge, s1, kb * delta);
+            s2 = fma(ge, s2, kc * delta);
+            s3 = fma(ge, s3, kd * delta);
             float o = s0 * qa + s1 * qb + s2 * qc + s3 * qd;
             o = reduce32(o);
             if (lane == 0u) act[pc.out_off + (tb + t) * ostride + h * hd + col] = o;
