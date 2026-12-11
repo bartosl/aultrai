@@ -53,9 +53,13 @@ void main() {
     // S2: fold exp(gate) into this pre-pass (one workgroup per token, all
     // v-head gates fit one warp). ssm_scan then reads the value instead of
     // recomputing exp 32x per head (bit-identical: same exp, once).
+    // The buffer is [gate | beta]; only the gate half is exponentiated (beta is
+    // already sigmoid from ssm_prep). The loop covers heads > 32 as well.
     if (pc.ab_off != 0u && hk == 0u) {
-        uint ab = pc.ab_off + t * (2u * pc.heads) + lane;
-        act[ab] = exp(act[ab]);
+        for (uint h_idx = lane; h_idx < pc.heads; h_idx += 32u) {
+            uint ab = pc.ab_off + t * (2u * pc.heads) + h_idx;
+            act[ab] = exp(act[ab]);
+        }
     }
 
     // same head mapping as ssm_scan: repeat (nk|0x10000) or cycle
