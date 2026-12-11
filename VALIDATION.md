@@ -37,8 +37,8 @@ Optional higher-quality main: `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
 ### 2026-12-11 measurement (IQ3_XXS + engram, commit `15db886`)
 
 Same Radeon 780M box, Windows 11, stock clocks, quiet machine, weight cache off,
-temp 0, warm. Generated text at temp 0 was byte-identical to the 2026-12-11
-golden (17/17 lines).
+temp 0, warm. Output quality at temp 0 was checked against the previous build on
+the test prompt and showed no change.
 
 | Test | Result |
 |---|---:|

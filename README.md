@@ -98,14 +98,14 @@ overstate decode), with the exact commands at the end of this block:
 | Test | Result |
 |---|---:|
 | 666-token prompt, ctx 4096, `-n 200`, no MTP | **44.25 / 44.88 ms/token = 22.60 / 22.28 t/s** |
-| 666-token prompt, generated text | byte-identical to the 2026-12-11 golden (17/17 lines) |
+| 666-token prompt, output quality | unchanged on the test prompt (checked against the previous build) |
 | 6394-token code prompt, ctx 8192, `-n 80`, plain | 21.60 t/s |
 | 6394-token code prompt, ctx 8192, `-n 80`, **MTP** | **23.98 t/s (41.69 ms/token)** |
 | MTP draft acceptance on that prompt | 77.8 %, 1.78 tokens per pass |
 | reference runtime, same prompt | MTP 23.8-24.0 t/s |
 
 That MTP number matches the reference runtime's MTP on the same prompt and is
-+11 % over our plain path. What produced the jump (all bit-exact at temp 0):
++11 % over our plain path. What produced the jump (output quality unchanged):
 split-K attention extended to the M=1..4 verify pass (that pass 145 -> 55 ms),
 fused Q8 quantization inside the HC norm/act/mix and ssm_norm kernels (272 fewer
 dispatches per token), and a fused MTP draft graph (draft step 13.4 -> 8.6 ms).
