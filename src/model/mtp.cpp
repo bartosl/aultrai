@@ -22,7 +22,7 @@ void Engine::build_mtp_graph(bool with_head) {
     auto dispatch = [&](VkPipeline pl, uint32_t gx, const PC& pc, uint32_t gy = 1u) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, 1);
         if (!nobarrier_) vk.barrier(cb);
     };
@@ -227,7 +227,7 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
     auto dispatch = [&](VkPipeline pl, uint32_t gx, const PC& pc, uint32_t gy = 1u) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, 1);
         if (!nobarrier_) vk.barrier(cb);
     };
@@ -264,24 +264,24 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
     };
     auto hc_mix = [&](uint64_t up_q, uint64_t up_s, uint64_t dn_q, uint64_t dn_s,
                       uint8_t fup, uint8_t fdn, uint32_t norm, uint32_t inj) {
-        for (int s = 0; s < hc; s++)
-            rms(act_off_.HC + (uint32_t)s * (uint32_t)E,
-                act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
-                norm + (uint32_t)s * (uint32_t)E, (uint32_t)E, 1, (uint32_t)C);
-        quant(act_off_.HC_XN, (uint32_t)C);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC; pc.u[1] = act_off_.HC_XN; pc.u[2] = norm;
+            pc.u[3] = (uint32_t)E; pc.u[4] = 1u;
+            memcpy(&pc.u[5], &cfg.rms_eps, 4); pc.u[6] = (uint32_t)C; pc.u[7] = 1u;
+            dispatch(p_rms_, 1u, pc, (uint32_t)hc);
+        }
         gv(dn_q, dn_s, (uint32_t)(rank + hc), (uint32_t)C, act_off_.HC_LOW, fdn, false);
         PC a{};
         a.u[0] = act_off_.HC_LOW; a.u[1] = inj; a.u[2] = (uint32_t)rank; a.u[3] = (uint32_t)hc;
         a.u[4] = 1; const float inv = 1.0f / (float)hc;
-        memcpy(&a.u[5], &inv, 4); a.u[6] = act_off_.HC_LOWC;
+        memcpy(&a.u[5], &inv, 4); a.u[6] = act_off_.HC_LOWC; a.u[7] = 1u;
         dispatch(p_hc_act_, 1, a);
-        quant(act_off_.HC_LOWC, (uint32_t)rank);
         gv(up_q, up_s, (uint32_t)C, (uint32_t)rank, act_off_.HC_GATE, fup, false);
         PC m{};
         m.u[0] = act_off_.HC_XN; m.u[1] = act_off_.HC_GATE; m.u[2] = act_off_.XB;
-        m.u[3] = (uint32_t)E; m.u[4] = (uint32_t)hc; m.u[5] = 1;
+        m.u[3] = (uint32_t)E; m.u[4] = (uint32_t)hc; m.u[5] = 1; m.u[6] = 1u;
         dispatch(p_hc_mix_, ((uint32_t)E + 255u) / 256u, m);
-        quant(act_off_.XB, (uint32_t)E);
     };
     auto hc_combine = [&](uint32_t inj, uint32_t block) {
         PC pc{};
@@ -369,7 +369,18 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
         a.u[0] = qsrc; a.u[1] = act_off_.ATTN; a.u[2] = (uint32_t)L.kv_slot;
         a.u[3] = (uint32_t)cfg.n_heads; a.u[4] = (uint32_t)cfg.n_kv_heads;
         a.u[5] = (uint32_t)HD; a.u[6] = (uint32_t)cfg.ctx; a.u[7] = (uint32_t)q_rows;
-        dispatch(p_attn_, (uint32_t)cfg.n_heads, a);
+        a.u[8] = L.attn_sinks;
+        a.u[9] = attn_window(L.sliding, cfg.sliding_window);
+        const int gqa = cfg.n_heads / std::max(1, cfg.n_kv_heads);
+        const bool split_mtp = kPrefillMax >= 50 && !caps_.rel_bias &&
+                               p_attn_combine_ != VK_NULL_HANDLE &&
+                               gqa >= 1 && gqa <= 16 && (HD == 128 || HD == 256);
+        if (split_mtp) {
+            dispatch(p_attn_pre_, (uint32_t)cfg.n_kv_heads, a, 48u);
+            dispatch(p_attn_combine_, (uint32_t)cfg.n_heads, a);
+        } else {
+            dispatch(p_attn_, (uint32_t)cfg.n_heads, a);
+        }
     }
     {
         PC g{};
@@ -449,32 +460,40 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
 
     if (with_head) {
         // HC head mixer: per-stream norm -> down(rank) -> silu -> up(C) -> mean mix.
-        for (int s = 0; s < hc; s++)
-            rms(act_off_.HC + (uint32_t)s * (uint32_t)E,
-                act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
-                ohc_norm_ + (uint32_t)s * (uint32_t)E, (uint32_t)E, 1, (uint32_t)C);
-        quant(act_off_.HC_XN, (uint32_t)C);
+        {
+            PC pc{};
+            pc.u[0] = act_off_.HC; pc.u[1] = act_off_.HC_XN; pc.u[2] = ohc_norm_;
+            pc.u[3] = (uint32_t)E; pc.u[4] = 1u;
+            memcpy(&pc.u[5], &cfg.rms_eps, 4); pc.u[6] = (uint32_t)C; pc.u[7] = 1u;
+            dispatch(p_rms_, 1u, pc, (uint32_t)hc);
+        }
         gv(ohc_dn_q_, ohc_dn_s_, (uint32_t)rank, (uint32_t)C, act_off_.HC_LOW, fmt_ohc_dn_,
            false);
         {
             PC a{};
             a.u[0] = act_off_.HC_LOW; a.u[1] = 0; a.u[2] = (uint32_t)rank; a.u[3] = 0;
             a.u[4] = 1; const float inv = 1.0f / (float)hc;
-            memcpy(&a.u[5], &inv, 4); a.u[6] = act_off_.HC_LOWC;
+            memcpy(&a.u[5], &inv, 4); a.u[6] = act_off_.HC_LOWC; a.u[7] = 1u;
             dispatch(p_hc_act_, 1, a);
         }
-        quant(act_off_.HC_LOWC, (uint32_t)rank);
         gv(ohc_up_q_, ohc_up_s_, (uint32_t)C, (uint32_t)rank, act_off_.HC_GATE, fmt_ohc_up_,
            false);
         {
             PC m{};
             m.u[0] = act_off_.HC_XN; m.u[1] = act_off_.HC_GATE; m.u[2] = act_off_.XB;
-            m.u[3] = (uint32_t)E; m.u[4] = (uint32_t)hc; m.u[5] = 1;
+            m.u[3] = (uint32_t)E; m.u[4] = (uint32_t)hc; m.u[5] = 1; m.u[6] = 1u;
             dispatch(p_hc_mix_, ((uint32_t)E + 255u) / 256u, m);
         }
-        quant(act_off_.XB, (uint32_t)E);
-        gv(head_q_, head_s_, (uint32_t)cfg.n_vocab, (uint32_t)E, act_off_.MTP_LOGITS,
-           head_fmt_, false);
+        if (head_fmt_ == 4) {
+            PC g{};
+            g.u[0] = (uint32_t)(head_q_ / 16); g.u[1] = act_off_.MTP_LOGITS;
+            g.u[2] = (uint32_t)E; g.u[3] = (uint32_t)cfg.n_vocab;
+            g.u[4] = 0; g.u[5] = (uint32_t)(head_s_ / 2); g.u[6] = 1u;
+            dispatch(gemv_pipe(4), ((uint32_t)cfg.n_vocab + 7u) / 8u, g);
+        } else {
+            gv(head_q_, head_s_, (uint32_t)cfg.n_vocab, (uint32_t)E, act_off_.MTP_LOGITS,
+               head_fmt_, false);
+        }
         PC am{};
         am.u[0] = act_off_.MTP_LOGITS; am.u[1] = (uint32_t)cfg.n_vocab; am.u[2] = 11;
         dispatch(p_argmax_, 1, am);
@@ -553,7 +572,7 @@ void Engine::mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_r
         memcpy(&pc.u[5], &cfg.rms_eps, 4);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_rms_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, (uint32_t)m, 1, 1);
         vk.end(cb);
         vk.submit(cb);
@@ -656,7 +675,7 @@ void Engine::build_spec_graph() {
     auto dispatch = [&](VkPipeline pl, uint32_t gx, const PC& pc, uint32_t gy = 1u) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, 1);
         if (!nobarrier_) vk.barrier(cb);
     };
@@ -1003,7 +1022,7 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_ple_hist_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0,
                                 nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, ((uint32_t)ple_C + 255u) / 256u, 1, 1);
         vk.end(cb);
         vk.submit(cb);
@@ -1048,7 +1067,7 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
         memcpy(&pc.u[5], &cfg.rms_eps, 4);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_rms_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
+        vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, 1, 1, 1);
         vk.end(cb);
         vk.submit(cb);
