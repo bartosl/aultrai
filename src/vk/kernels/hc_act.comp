@@ -25,6 +25,7 @@ void main() {
         act[pc.inj_off + t * pc.hc + tid] = act[base + pc.rank + tid] * pc.inv_hc;
     for (uint i = tid; i < pc.rank; i += 256u) {
         float v = act[base + i] * pc.inv_hc;
-        act[pc.lowc_off + t * pc.rank + i] = v / (1.0 + exp(-v));
+        float sig = 1.0 / (1.0 + exp(-v));
+        act[pc.lowc_off + t * pc.rank + i] = v * sig;
     }
 }

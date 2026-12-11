@@ -20,7 +20,8 @@ void main() {
     for (uint s = 0u; s < pc.hc; s++) {
         uint o = (t * pc.hc + s) * pc.n + d;
         float g = act[pc.gate_off + o];
-        sum += act[pc.xn_off + o] / (1.0 + exp(-g));
+        float sig = 1.0 / (1.0 + exp(-g));
+        sum = fma(act[pc.xn_off + o], sig, sum);
     }
     act[pc.out_off + i] = sum / float(pc.hc);
 }

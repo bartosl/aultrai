@@ -876,7 +876,10 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
         static bool done = false;
         if (!done) { done = true; dump_profile(cmd_verify_); }
     }
-    vk.invalidate(act_);
+    // Only the per-row logits are read on the host after the head pass; the
+    // activation arena is hundreds of MB.
+    vk.invalidate_range(act_, (uint64_t)act_off_.SPEC_LOGITS * 4,
+                        (size_t)(n_draft + 1) * (size_t)cfg.n_vocab * 4);
 
     const double t_inv1 = now_ms();
     if (getenv("AU_MTP_TIME"))
