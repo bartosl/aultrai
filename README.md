@@ -133,7 +133,7 @@ downloader. Details: [docs/MODELS.md](docs/MODELS.md).
 
 ## Project status
 
-**Active, aggressive development.** Kernels, quantization paths and the graph
+**Version 1.0.0.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Prefill is the weakest area today (~2x behind
 the best reference on long prompts) and is the current focus; decode is already
