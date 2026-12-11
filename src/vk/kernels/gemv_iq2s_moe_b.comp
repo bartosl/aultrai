@@ -3,6 +3,17 @@
 // One warp per output row, one token per workgroup.x; the expert slot comes from
 // dyn. Block = 96 B = 8 records of 12 B: [qs 4][qs2 4][qh 1][scale 1][d f16].
 // Batched twin of gemv_iq2s_moe.comp.
+//
+// AULTRAI_MOE_FUSE_Q8 (bit5|bit6): one workgroup covers 32 output rows, runs the
+// gate and up dot products in the same K pass and writes silu(gate)*up as a
+// Q8_0 block straight into aq/asc/asum at offset 0. Each row still uses the
+// original 64-lane split and subgroupAdd. The activation is read from the
+// mirrored XB Q8 (aq_in_off) so the output cannot race the input. A separate
+// legacy bit7 keeps the original gather available as the unit-test reference.
+//
+// The record load is one coalesced uvec4 on lanes 0..5 of each 8-lane group
+// plus subgroupShuffle (96 B fetched, 96 B used), and the 8 KiB IQ2_S grid is
+// staged in LDS twice. Both changes are bit-identical to the old gather.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -55,7 +66,7 @@ uint comp(uvec4 a, uvec4 b, uint i) {
     return (j == 0u) ? b.x : ((j == 1u) ? b.y : ((j == 2u) ? b.z : b.w));
 }
 
-// three consecutive u32 at word offset `w` of the block starting at uvec4 `blk`
+// Legacy record load (bit7, unit-test reference only): two overlapping uvec4.
 void wq_rec3(uint blk, uint w, out uint a, out uint b, out uint c) {
     uint u = blk + (w >> 2u);
     uint i = w & 3u;
@@ -65,11 +76,42 @@ void wq_rec3(uint blk, uint w, out uint a, out uint b, out uint c) {
     c = comp(ra, rb, i + 2u);
 }
 
+// 0-overfetch 12 B record load: lanes 0..5 of an 8-lane group fetch one uvec4
+// each (96 B) and subgroupShuffle hands word 3g..3g+2 to lane g.
+void wq_rec3_coalesced(uint blk, uint gbase, uint g, out uint a, out uint b, out uint c) {
+    uvec4 r = uvec4(0u);
+    if (g < 6u) r = wq_load(blk + g);
+    uint w0 = g * 3u;
+    uint s0 = w0 >> 2u;
+    uvec4 r0 = subgroupShuffle(r, gbase + s0);
+    uvec4 r1 = subgroupShuffle(r, gbase + s0 + 1u);
+    uint i0 = w0 & 3u;
+    a = comp(r0, r1, i0);
+    b = comp(r0, r1, i0 + 1u);
+    c = comp(r0, r1, i0 + 2u);
+}
+
 layout(std430, binding = 3) buffer ACT { float act[]; };
-layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
-layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 4) buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) buffer ASC { float16_t asc[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 24) buffer ASUM { int asum[]; };
 layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+// 8 KiB IQ2_S grid, 2x replicated (16 KiB), plus the 32-row Q8 scratch.
+shared uint sgrid[4096];
+shared float sy[32];
+shared int sq[32];
+shared uint swords[8];
+
+float max32(float v) {
+    v = max(v, subgroupShuffleXor(v, 1u));
+    v = max(v, subgroupShuffleXor(v, 2u));
+    v = max(v, subgroupShuffleXor(v, 4u));
+    v = max(v, subgroupShuffleXor(v, 8u));
+    v = max(v, subgroupShuffleXor(v, 16u));
+    return v;
+}
 
 layout(push_constant) uniform PC {
     uint wq_off;
@@ -77,12 +119,42 @@ layout(push_constant) uniform PC {
     uint cols;
     uint out_off;
     uint rows;
-    uint accumulate;
+    uint accumulate; // bit0 acc, bit1 per-slot activation, bit2 per-slot out,
+                     // bit3 routing weight, bit4 wide, bit5 fused gu+swiglu,
+                     // bit6 direct Q8, bit7 legacy load/grid (test only)
     uint nslot;
     uint stride;
+    uint up_wq_off;  // u[8]: fused up weights (uvec4)
+    uint up_stride;  // u[9]: uvec4 per expert for up
+    uint aq_in_off;  // u[10]: mirrored activation Q8 (uvec4)
+    uint _pad;       // u[11]
 } pc;
 
-#define PAIR(L, ACC, A0, A1)                                                                   \
+// Grid words for one 32-value group. `cbase` selects the LDS replica.
+#define PAIR_L(L, ACC, A0, A1)                                                                  \
+    {                                                                                          \
+        uint gi = ((idxw >> (8u * (L))) & 0xFFu) | ((qh << (8u - 2u * (L))) & 0x300u);         \
+        uint sgb = (sgw >> (8u * (L))) & 0xFFu;                                                \
+        uint g0 = sgrid[cbase + 2u * gi], g1 = sgrid[cbase + 2u * gi + 1u];                    \
+        int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
+        int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
+        int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                                \
+        int v6 = int((g1 >> 16u) & 0xFFu), v7 = int(g1 >> 24u);                                \
+        if ((sgb & 1u) != 0u) v0 = -v0;                                                        \
+        if ((sgb & 2u) != 0u) v1 = -v1;                                                        \
+        if ((sgb & 4u) != 0u) v2 = -v2;                                                        \
+        if ((sgb & 8u) != 0u) v3 = -v3;                                                        \
+        if ((sgb & 16u) != 0u) v4 = -v4;                                                       \
+        if ((sgb & 32u) != 0u) v5 = -v5;                                                       \
+        if ((sgb & 64u) != 0u) v6 = -v6;                                                       \
+        if ((sgb & 128u) != 0u) v7 = -v7;                                                      \
+        uint p0 = (uint(v0) & 0xFFu) | ((uint(v1) & 0xFFu) << 8u) |                            \
+                  ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                   \
+        uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                            \
+                  ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                   \
+        ACC += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+    }
+#define PAIR_T(L, ACC, A0, A1)                                                                  \
     {                                                                                          \
         uint gi = ((idxw >> (8u * (L))) & 0xFFu) | ((qh << (8u - 2u * (L))) & 0x300u);         \
         uint sgb = (sgw >> (8u * (L))) & 0xFFu;                                                \
@@ -110,6 +182,126 @@ void main() {
     uint wave = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
     const uint tok = gl_WorkGroupID.x;
+    const bool legacy = (pc.accumulate & 128u) != 0u;
+
+    if (!legacy) {
+        for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+            sgrid[i] = tbl[1828u + i];
+            sgrid[2048u + i] = tbl[1828u + i];
+        }
+        barrier();
+    }
+
+    // Fused gate+up+SwiGLU (+ direct Q8). One workgroup covers 32 rows.
+    if ((pc.accumulate & 32u) != 0u) {
+        const bool q8out = (pc.accumulate & 64u) != 0u;
+        const uint nblk = pc.cols / 256u;
+        const uint g = lane % 8u;
+        const uint sb = lane / 8u;
+        const uint gbase = lane & ~7u;
+        const uint cbase = (g & 1u) * 2048u;
+        const uint rbase = gl_WorkGroupID.y * 32u;
+        // One expert slot per workgroup (the host dispatches gx = nslot), so
+        // the latency of the serial row loop is spread over 8x more waves.
+        const uint slot = gl_WorkGroupID.x;
+        const uint ibase = 16u;  // M == 1, single token
+        const uint aqin = pc.aq_in_off;
+        const uint asin = pc.aq_in_off >> 1u;
+        {
+            uint e = dyn[ibase + slot * 2u];
+            uint ro_g = pc.wq_off + e * pc.stride + rbase * nblk * 6u;
+            uint ro_u = pc.up_wq_off + e * pc.up_stride + rbase * nblk * 6u;
+            for (uint it = 0u; it < 4u; it++) {
+                for (uint rr = 0u; rr < 2u; rr++) {
+                    uint rl = it * 8u + wave * 2u + rr;
+                    uint row_off_g = ro_g + rl * nblk * 6u;
+                    uint row_off_u = ro_u + rl * nblk * 6u;
+                    float acc_g = 0.0;
+                    float acc_u = 0.0;
+                    for (uint k = sb; k < nblk; k += 8u) {
+                        uint iwg, swg, rcg, iwu, swu, rcu;
+                        wq_rec3_coalesced(row_off_g + k * 6u, gbase, g, iwg, swg, rcg);
+                        wq_rec3_coalesced(row_off_u + k * 6u, gbase, g, iwu, swu, rcu);
+                        uint qhg = rcg & 0xFFu;
+                        uint codeg = (rcg >> 8u) & 0xFFu;
+                        float dg = unpackHalf2x16(rcg >> 16u).x;
+                        float dbg0 = dg * (0.5 + float(codeg & 0xFu)) * 0.25;
+                        float dbg1 = dg * (0.5 + float(codeg >> 4u)) * 0.25;
+                        uint qhu = rcu & 0xFFu;
+                        uint codeu = (rcu >> 8u) & 0xFFu;
+                        float du = unpackHalf2x16(rcu >> 16u).x;
+                        float dbu0 = du * (0.5 + float(codeu & 0xFu)) * 0.25;
+                        float dbu1 = du * (0.5 + float(codeu >> 4u)) * 0.25;
+                        uint vbase = k * 256u + g * 32u;
+                        uvec4 av = aq[aqin + vbase / 16u];
+                        uvec4 bv = aq[aqin + vbase / 16u + 1u];
+                        float ascv = float(asc[asin + vbase / 32u]);
+                        uint idxw = iwg, sgw = swg, qh = qhg;
+                        int dg0 = 0, dg1 = 0;
+                        PAIR_L(0u, dg0, av.x, av.y)
+                        PAIR_L(1u, dg0, av.z, av.w)
+                        PAIR_L(2u, dg1, bv.x, bv.y)
+                        PAIR_L(3u, dg1, bv.z, bv.w)
+                        idxw = iwu; sgw = swu; qh = qhu;
+                        int du0 = 0, du1 = 0;
+                        PAIR_L(0u, du0, av.x, av.y)
+                        PAIR_L(1u, du0, av.z, av.w)
+                        PAIR_L(2u, du1, bv.x, bv.y)
+                        PAIR_L(3u, du1, bv.z, bv.w)
+                        acc_g += (float(dg0) * dbg0 + float(dg1) * dbg1) * ascv;
+                        acc_u += (float(du0) * dbu0 + float(du1) * dbu1) * ascv;
+                    }
+                    acc_g = subgroupAdd(acc_g);
+                    acc_u = subgroupAdd(acc_u);
+                    if (lane == 0u)
+                        sy[rl] = (acc_g / (1.0 + exp(-acc_g))) * acc_u;
+                }
+            }
+            barrier();
+            if (q8out) {
+                // Same expressions/layout as quantize_q8_0. Block order is
+                // slot-major: blk_lin = slot * (rows/32) + workgroup.y.
+                uint blk_lin = slot * (pc.rows / 32u) + gl_WorkGroupID.y;
+                float x = 0.0;
+                if (wave == 0u && lane < 32u) x = sy[lane];
+                float amax = max32(abs(x));
+                float d = amax / 127.0;
+                float id = (d > 0.0) ? (1.0 / d) : 0.0;
+                int q = int(round(clamp(x * id, -127.0, 127.0)));
+                if (wave == 0u && lane < 32u) {
+                    sq[lane] = q;
+                    if (lane == 0u) asc[blk_lin] = float16_t(d);
+                }
+                int s16 = q;
+                s16 += int(subgroupShuffleXor(s16, 1u));
+                s16 += int(subgroupShuffleXor(s16, 2u));
+                s16 += int(subgroupShuffleXor(s16, 4u));
+                s16 += int(subgroupShuffleXor(s16, 8u));
+                if (wave == 0u && lane < 32u && (lane & 15u) == 0u)
+                    asum[blk_lin * 2u + (lane >> 4u)] = s16;
+                barrier();
+                uint tid = gl_LocalInvocationID.x;
+                if (tid < 8u) {
+                    uint b = tid * 4u;
+                    swords[tid] = (uint(uint(sq[b]) & 0xFFu)) |
+                                  ((uint(sq[b + 1u]) & 0xFFu) << 8u) |
+                                  ((uint(sq[b + 2u]) & 0xFFu) << 16u) |
+                                  ((uint(sq[b + 3u]) & 0xFFu) << 24u);
+                }
+                barrier();
+                if (tid < 2u) {
+                    uint b = tid * 4u;
+                    aq[blk_lin * 2u + tid] = uvec4(swords[b], swords[b + 1u], swords[b + 2u],
+                                                   swords[b + 3u]);
+                }
+            } else if (wave == 0u && lane < 32u) {
+                // bit5 only: write the 32 SwiGLU floats per slot (no pack).
+                act[pc.out_off + slot * pc.rows + rbase + lane] = sy[lane];
+            }
+        }
+        return;
+    }
+
     // bit4: cols=512 wide mode, 4 output rows per warp (16 lanes per row).
     uint nblk = pc.cols / 256u;
     const bool wide = (pc.accumulate & 16u) != 0u && nblk == 2u;
@@ -117,14 +309,67 @@ void main() {
     const uint lpr = 64u / rpw;
     const uint rowg = lane / lpr;
     const uint lin = lane - rowg * lpr;
-    uint sb = lin / 8u;
-    uint g = lin % 8u;
+    const uint sb = lin / 8u;
+    const uint g = lin % 8u;
+    const uint gbase = lane & ~7u;
+    const uint cbase = (g & 1u) * 2048u;
     uint row = (gl_WorkGroupID.y * 4u + wave) * rpw + rowg;
     if (row >= pc.rows || tok >= dyn[4]) return;
     const uint ibase = 16u + 2u * tok * pc.nslot;
     const uint aqob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 16u);
     const uint asob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 32u);
     const uint obase = ((pc.accumulate & 4u) != 0u) ? tok * pc.nslot * pc.rows : tok * pc.rows;
+
+    if (legacy) {
+        float tot = 0.0;
+        for (uint slot = 0u; slot < pc.nslot; slot++) {
+            uint e = dyn[ibase + slot * 2u];
+            uint row_off = pc.wq_off + e * pc.stride + row * nblk * 6u;
+            uint aqo = aqob + (((pc.accumulate & 2u) != 0u) ? slot * (pc.cols / 16u) : 0u);
+            uint asco = asob + (((pc.accumulate & 2u) != 0u) ? slot * (pc.cols / 32u) : 0u);
+            float acc = 0.0;
+            for (uint k = sb; k < nblk; k += 8u) {
+                uint blk = row_off + k * 6u;
+                uint idxw, sgw, rc;
+                wq_rec3(blk, g * 3u, idxw, sgw, rc);
+                uint qh = rc & 0xFFu;
+                uint code = (rc >> 8u) & 0xFFu;
+                float d = unpackHalf2x16(rc >> 16u).x;
+                float db0 = d * (0.5 + float(code & 0xFu)) * 0.25;
+                float db1 = d * (0.5 + float(code >> 4u)) * 0.25;
+                uint vbase = k * 256u + g * 32u;
+                uvec4 av = aq[aqo + vbase / 16u];
+                uvec4 bv = aq[aqo + vbase / 16u + 1u];
+                int dot0 = 0, dot1 = 0;
+                PAIR_T(0u, dot0, av.x, av.y)
+                PAIR_T(1u, dot0, av.z, av.w)
+                PAIR_T(2u, dot1, bv.x, bv.y)
+                PAIR_T(3u, dot1, bv.z, bv.w)
+                acc += (float(dot0) * db0 + float(dot1) * db1) * float(asc[asco + vbase / 32u]);
+            }
+            if (wide) {
+                acc += subgroupShuffleXor(acc, 8u);
+                acc += subgroupShuffleXor(acc, 4u);
+                acc += subgroupShuffleXor(acc, 2u);
+                acc += subgroupShuffleXor(acc, 1u);
+            } else {
+                acc = subgroupAdd(acc);
+            }
+            float rw = ((pc.accumulate & 8u) != 0u) ? uintBitsToFloat(dyn[ibase + slot * 2u + 1u])
+                                                    : 1.0;
+            float contrib = acc * rw;
+            if ((pc.accumulate & 4u) != 0u) {
+                if (lin == 0u) act[pc.out_off + obase + slot * pc.rows + row] = contrib;
+            } else {
+                tot += contrib;
+            }
+        }
+        if ((pc.accumulate & 4u) == 0u && lin == 0u) {
+            if ((pc.accumulate & 1u) != 0u) act[pc.out_off + obase + row] += tot;
+            else act[pc.out_off + obase + row] = tot;
+        }
+        return;
+    }
 
     float tot = 0.0;
     for (uint slot = 0u; slot < pc.nslot; slot++) {
@@ -136,7 +381,7 @@ void main() {
         for (uint k = sb; k < nblk; k += 8u) {
             uint blk = row_off + k * 6u;
             uint idxw, sgw, rc;
-            wq_rec3(blk, g * 3u, idxw, sgw, rc);
+            wq_rec3_coalesced(blk, gbase, g, idxw, sgw, rc);
             uint qh = rc & 0xFFu;
             uint code = (rc >> 8u) & 0xFFu;
             float d = unpackHalf2x16(rc >> 16u).x;
@@ -146,10 +391,10 @@ void main() {
             uvec4 av = aq[aqo + vbase / 16u];
             uvec4 bv = aq[aqo + vbase / 16u + 1u];
             int dot0 = 0, dot1 = 0;
-            PAIR(0u, dot0, av.x, av.y)
-            PAIR(1u, dot0, av.z, av.w)
-            PAIR(2u, dot1, bv.x, bv.y)
-            PAIR(3u, dot1, bv.z, bv.w)
+            PAIR_L(0u, dot0, av.x, av.y)
+            PAIR_L(1u, dot0, av.z, av.w)
+            PAIR_L(2u, dot1, bv.x, bv.y)
+            PAIR_L(3u, dot1, bv.z, bv.w)
             acc += (float(dot0) * db0 + float(dot1) * db1) * float(asc[asco + vbase / 32u]);
         }
         if (wide) {
