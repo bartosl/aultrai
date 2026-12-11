@@ -346,8 +346,12 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // kernels' 4-rows-per-warp wide down (a 16-entry grouped stage
             // underfills completely at one entry per expert). Measured: decode
             // 19.4 -> 18.3 t/s while the fmt 8/9/11/12 layers were grouped at M=1.
+            // Small-M verify (M=2..5): at 2-3 tokens across 128-256 experts almost
+            // every active expert has 1 entry, so grouping only pays sort + reduce +
+            // underfilled 16-entry tiles. Keep M<8 on moe_gemv_b (bit-exact with M=1).
+            const int grp_min_m = getenv("AULTRAI_MOE_GROUP_SMALL_M") ? 2 : 8;
             const bool grouped_gu =
-                M >= 2 && (L.fmt_ge == L.fmt_ue) &&
+                M >= grp_min_m && (L.fmt_ge == L.fmt_ue) &&
                 moe_pipe_grouped(L.fmt_ge) != VK_NULL_HANDLE &&
                 (no_group_iq ? old_ge : true) &&
                 getenv("AULTRAI_MOE_NO_GROUP") == nullptr;

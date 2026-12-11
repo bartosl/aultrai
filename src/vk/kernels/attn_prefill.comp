@@ -29,6 +29,8 @@ layout(push_constant) uniform PC {
     uint _d;
     uint sink_off;
     uint window;
+    uint row_cfg; // 0: M=1 or 3D z=row; else (m_rows << 8) | row
+    uint _pad11;
 } pc;
 
 #define MAX_SCORES 4096u
@@ -73,7 +75,16 @@ void store_act4(uint off, vec4 v) {
 }
 
 void run_split_k_gqa() {
-    if (0u >= dyn[4]) return;
+    uint row = 0u;
+    uint scratch_row0 = 1u;
+    if (gl_NumWorkGroups.z > 1u) {
+        row = gl_WorkGroupID.z;
+        scratch_row0 = gl_NumWorkGroups.z + row * (ATTN_S_MAX + 1u);
+    } else if (pc.row_cfg != 0u) {
+        row = pc.row_cfg & 0xFFu;
+        scratch_row0 = pc.row_cfg >> 8u;
+    }
+    if (row >= dyn[4]) return;
 
     const uint kvh = gl_WorkGroupID.x;
     const uint chunk_id = gl_WorkGroupID.y;
@@ -84,7 +95,7 @@ void run_split_k_gqa() {
     const uint sub_id = tid >> 4u;                 // 0..3
     const uint sub_lane = gl_SubgroupInvocationID & 15u; // 0..15
 
-    const uint pos = dyn[0];
+    const uint pos = dyn[0] + row;
     const uint n_kv = pos + 1u;
     const uint p0 = (pc.window != 0u && n_kv > pc.window) ? (n_kv - pc.window) : 0u;
     const uint total_keys = n_kv - p0;
@@ -100,6 +111,7 @@ void run_split_k_gqa() {
 
     const uint group = pc.n_heads / pc.n_kv_heads;
     const uint qstride = pc._d != 0u ? pc._d : (pc.n_heads + 2u * pc.n_kv_heads) * pc.head_dim;
+    const uint q_row_off = pc.q_off + row * qstride;
     const uint ostride = pc.n_heads * pc.head_dim;
     const uint hd8 = pc.head_dim >> 3u; // 16 for HD=128, 32 for HD=256
     const uint kvbase4 = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd8;
@@ -124,10 +136,10 @@ void run_split_k_gqa() {
             vec4 q2a = vec4(0.0), q2b = vec4(0.0);
             vec4 q3a = vec4(0.0), q3b = vec4(0.0);
 
-            if (hl0 < group) { uint qb = pc.q_off + h0 * 128u + d_off; q0a = load_act4(qb); q0b = load_act4(qb + 4u); }
-            if (hl1 < group) { uint qb = pc.q_off + h1 * 128u + d_off; q1a = load_act4(qb); q1b = load_act4(qb + 4u); }
-            if (hl2 < group) { uint qb = pc.q_off + h2 * 128u + d_off; q2a = load_act4(qb); q2b = load_act4(qb + 4u); }
-            if (hl3 < group) { uint qb = pc.q_off + h3 * 128u + d_off; q3a = load_act4(qb); q3b = load_act4(qb + 4u); }
+            if (hl0 < group) { uint qb = q_row_off + h0 * 128u + d_off; q0a = load_act4(qb); q0b = load_act4(qb + 4u); }
+            if (hl1 < group) { uint qb = q_row_off + h1 * 128u + d_off; q1a = load_act4(qb); q1b = load_act4(qb + 4u); }
+            if (hl2 < group) { uint qb = q_row_off + h2 * 128u + d_off; q2a = load_act4(qb); q2b = load_act4(qb + 4u); }
+            if (hl3 < group) { uint qb = q_row_off + h3 * 128u + d_off; q3a = load_act4(qb); q3b = load_act4(qb + 4u); }
 
             vec4 a0a = vec4(0.0), a0b = vec4(0.0);
             vec4 a1a = vec4(0.0), a1b = vec4(0.0);
@@ -285,8 +297,8 @@ void run_split_k_gqa() {
             }
 
             // Write partials into spare rows [1 .. ATTN_S_MAX+1] of act_off_.ATTN
-            const uint chunk_acc_off = pc.out_off + (1u + chunk_id) * ostride;
-            const uint chunk_ml_off  = pc.out_off + (1u + ATTN_S_MAX) * ostride;
+            const uint chunk_acc_off = pc.out_off + (scratch_row0 + chunk_id) * ostride;
+            const uint chunk_ml_off  = pc.out_off + (scratch_row0 + ATTN_S_MAX) * ostride;
             if (hl0 < group) {
                 uint ab = chunk_acc_off + h0 * 128u + d_off;
                 store_act4(ab, a0a); store_act4(ab + 4u, a0b);
@@ -321,12 +333,12 @@ void run_split_k_gqa() {
         vec4 q0a = vec4(0.0), q0b = vec4(0.0), q2a = vec4(0.0), q2b = vec4(0.0);
         vec4 q1a = vec4(0.0), q1b = vec4(0.0), q3a = vec4(0.0), q3b = vec4(0.0);
         if (hl0 < group) {
-            uint qb = pc.q_off + h0 * 256u + d_off;
+            uint qb = q_row_off + h0 * 256u + d_off;
             q0a = load_act4(qb);        q0b = load_act4(qb + 4u);
             q2a = load_act4(qb + 128u); q2b = load_act4(qb + 132u);
         }
         if (hl1 < group) {
-            uint qb = pc.q_off + h1 * 256u + d_off;
+            uint qb = q_row_off + h1 * 256u + d_off;
             q1a = load_act4(qb);        q1b = load_act4(qb + 4u);
             q3a = load_act4(qb + 128u); q3b = load_act4(qb + 132u);
         }
@@ -417,8 +429,8 @@ void run_split_k_gqa() {
             barrier();
         }
 
-        const uint chunk_acc_off = pc.out_off + (1u + chunk_id) * ostride;
-        const uint chunk_ml_off  = pc.out_off + (1u + ATTN_S_MAX) * ostride;
+        const uint chunk_acc_off = pc.out_off + (scratch_row0 + chunk_id) * ostride;
+        const uint chunk_ml_off  = pc.out_off + (scratch_row0 + ATTN_S_MAX) * ostride;
         if (hl0 < group) {
             uint ab = chunk_acc_off + h0 * 256u + d_off;
             store_act4(ab, a0a);        store_act4(ab + 4u, a0b);
