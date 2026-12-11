@@ -1,7 +1,9 @@
 #version 450
-// Native IQ4_XS mat-vec (M=1). One warp per row; 8 lanes per superblock
-// (one 32-value sub-block per lane), 8 superblocks per warp. Blocks padded to
-// 144 B: 16 B header (d/scales) + 128 B qs. Q8 activations + dp4a.
+// Native IQ3_XXS mat-vec (M=1). One warp per row; 8 lanes per superblock
+// (one 32-value sub-block per lane), 8 superblocks per warp. Q8 activations.
+// pc._a == 0: 1 row/warp (4 rows/WG, grid (rows+3)/4).
+// pc._a != 0: 2 rows/warp (8 rows/WG, grid (rows+7)/8) — halves the WG count
+//             and the AQ/ASC reads, and overlaps two weight-row fetches.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_integer_dot_product : require
@@ -63,9 +65,9 @@ layout(push_constant) uniform PC {
     uint cols;
     uint rows;
     uint accumulate;
-    uint _a, _b, _c;
+    uint r2_mode;   // 1 = two rows per warp
+    uint _b, _c;
 } pc;
-
 
 #define PAIR(L, A0, A1)                                                                        \
     {                                                                                          \
@@ -94,41 +96,72 @@ layout(push_constant) uniform PC {
         dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
     }
 
+// one lane record = one uvec4: [qs0][qs1][signs][scale|d]
+int dot_rec(uvec4 r, uvec4 av, uvec4 bv) {
+    uint qs0 = r.x, qs1 = r.y, sg = r.z;
+    int dot = 0;
+    PAIR(0u, av.x, av.y)
+    PAIR(1u, av.z, av.w)
+    PAIR(2u, bv.x, bv.y)
+    PAIR(3u, bv.z, bv.w)
+    return dot;
+}
+
+float eval_rec(uvec4 r, uvec4 av, uvec4 bv, float da) {
+    float db = unpackHalf2x16((r.w >> 8u) & 0xFFFFu).x * (0.5 + float(r.w & 0xFu)) * 0.5;
+    return float(dot_rec(r, av, bv)) * db * da;
+}
+
 void main() {
     if (gl_LocalInvocationID.x < 256u)
         gtbl[gl_LocalInvocationID.x] = tbl[gl_LocalInvocationID.x];
     barrier();
-    uint wave = gl_SubgroupID;
-    uint lane = gl_SubgroupInvocationID;
-    uint row = gl_WorkGroupID.x * 4u + wave;
-    if (row >= pc.rows) return;
 
-    uint sb_row = pc.cols / 256u;
-    uint row_off = pc.wq_off + row * sb_row * 8u; // uvec4 units, 8 per 128 B block
-    uint sb = lane / 8u;   // superblock 0..7
-    uint b = lane % 8u;    // 32-value sub-block
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const bool r2 = pc.r2_mode != 0u;
+    const uint row0 = r2 ? (gl_WorkGroupID.x * 8u + wave * 2u)
+                         : (gl_WorkGroupID.x * 4u + wave);
+    if (row0 >= pc.rows) return;
+    const uint row1 = row0 + 1u;
+    const bool has_r1 = r2 && (row1 < pc.rows);
 
-    float acc = 0.0;
+    const uint sb_row = pc.cols / 256u;
+    const uint rstride = sb_row * 8u;
+    const uint row_off0 = pc.wq_off + row0 * rstride;
+    const uint row_off1 = row_off0 + rstride;
+    const uint sb = lane / 8u;   // superblock 0..7
+    const uint b = lane % 8u;    // 32-value sub-block
+
+    float acc0 = 0.0;
+    float acc1 = 0.0;
     for (uint base = 0u; base < pc.cols; base += 2048u) {
         uint vbase = base + sb * 256u + b * 32u;
         if (vbase < pc.cols) {
-            // one lane record = one uvec4: [qs0][qs1][signs][scale|d]
-            uvec4 r = wq_load(row_off + ((base / 256u) + sb) * 8u + b);
-            uint qs0 = r.x, qs1 = r.y, sg = r.z, w = r.w;
-            float db = unpackHalf2x16((w >> 8u) & 0xFFFFu).x * (0.5 + float(w & 0xFu)) * 0.5;
+            uint blk = ((base / 256u) + sb) * 8u + b;
             uvec4 av = aq[vbase / 16u];
             uvec4 bv = aq[vbase / 16u + 1u];
-            int dot = 0;
-            PAIR(0u, av.x, av.y)
-            PAIR(1u, av.z, av.w)
-            PAIR(2u, bv.x, bv.y)
-            PAIR(3u, bv.z, bv.w)
-            acc += float(dot) * db * float(asc[vbase / 32u]);
+            float da = float(asc[vbase / 32u]);
+            uvec4 rec0 = wq_load(row_off0 + blk);
+            if (has_r1) {
+                uvec4 rec1 = wq_load(row_off1 + blk);
+                acc0 += eval_rec(rec0, av, bv, da);
+                acc1 += eval_rec(rec1, av, bv, da);
+            } else {
+                acc0 += eval_rec(rec0, av, bv, da);
+            }
         }
     }
-    acc = subgroupAdd(acc);
+    acc0 = subgroupAdd(acc0);
+    if (has_r1) acc1 = subgroupAdd(acc1);
+
     if (lane == 0u) {
-        if (pc.accumulate != 0u) act[pc.out_off + row] += acc;
-        else act[pc.out_off + row] = acc;
+        if (pc.accumulate != 0u) {
+            act[pc.out_off + row0] += acc0;
+            if (has_r1) act[pc.out_off + row1] += acc1;
+        } else {
+            act[pc.out_off + row0] = acc0;
+            if (has_r1) act[pc.out_off + row1] = acc1;
+        }
     }
 }

@@ -1,5 +1,8 @@
 #version 450
 // RMSNorm over the last dimension, one warp per row.
+// gl_WorkGroupID.y selects a contiguous stream slice (0 when dispatched 1D;
+// 0..hc-1 for the batched hyper-connection streams), so the four HC norms run
+// in one dispatch instead of one 1-WG dispatch + barrier each.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
@@ -21,10 +24,12 @@ layout(push_constant) uniform PC {
 void main() {
     uint row = gl_WorkGroupID.x;
     if (row >= pc.rows) return;
+    uint s = gl_WorkGroupID.y;
     uint lane = gl_LocalInvocationID.x;
     float eps = uintBitsToFloat(pc.eps_bits);
     uint st = (pc.stride == 0u) ? pc.n : pc.stride;
-    uint base = pc.in_off + row * st;
+    uint s_off = s * pc.n;
+    uint base = pc.in_off + row * st + s_off;
 
     float ss = 0.0;
     for (uint i = lane; i < pc.n; i += 64u) {
@@ -35,8 +40,8 @@ void main() {
     float inv_n = 1.0 / float(pc.n);
     float rstd = inversesqrt(fma(ss, inv_n, eps));
 
-    uint obase = pc.out_off + row * st;
+    uint obase = pc.out_off + row * st + s_off;
     for (uint i = lane; i < pc.n; i += 64u) {
-        act[obase + i] = act[base + i] * rstd * wf[pc.w_off + i];
+        act[obase + i] = act[base + i] * rstd * wf[pc.w_off + s_off + i];
     }
 }
