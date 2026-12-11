@@ -62,6 +62,10 @@ layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 29) readonly buffer WSC { uint wsc[]; };
 
+// 256-entry code grid staged once per workgroup; the inner PAIR macro does
+// random 4 B gathers and used to hit global memory for every pair.
+shared uint gtbl[256];
+
 layout(push_constant) uniform PC {
     uint wq_off;     // uvec4 units
     uint sc_off;     // u32 units into WSC (side data)
@@ -79,7 +83,7 @@ layout(push_constant) uniform PC {
         uint shq = ((L) & 1u) * 16u;                                                           \
         uint q0 = (qsb >> shq) & 0xFFu;                                                        \
         uint q1 = (qsb >> (shq + 8u)) & 0xFFu;                                                 \
-        uint g0 = tbl[q0], g1 = tbl[q1];                                                       \
+        uint g0 = gtbl[q0], g1 = gtbl[q1];                                                      \
         uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
         int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
         int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
@@ -101,6 +105,12 @@ layout(push_constant) uniform PC {
     }
 
 void main() {
+    // Stage the 1 KB code grid before any early return (all threads reach the
+    // barrier; a return before it would deadlock).
+    for (uint gi = gl_LocalInvocationID.x; gi < 256u; gi += gl_WorkGroupSize.x)
+        gtbl[gi] = tbl[gi];
+    barrier();
+
     uint wave = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
     const uint tok = gl_WorkGroupID.x;

@@ -1,4 +1,7 @@
 #version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 // MoE router (single token): softmax/sigmoid over all experts -> top-k ->
 // renormalise (Qwen3 semantics; LFM2 adds a selection bias and sigmoid gating).
 //   flags bit0: sigmoid gating (else softmax over all experts)
@@ -34,13 +37,11 @@ void main() {
     } else {
         float mx = -1e30;
         for (uint i = tid; i < n; i += 128u) mx = max(mx, act[pc.logits_off + i]);
-        sred[tid] = mx;
+        mx = subgroupMax(mx);
+        if (gl_SubgroupInvocationID == 0u) sred[gl_SubgroupID] = mx;
         barrier();
-        for (uint s = 64u; s > 0u; s >>= 1u) {
-            if (tid < s) sred[tid] = max(sred[tid], sred[tid + s]);
-            barrier();
-        }
         mx = sred[0];
+        for (uint g = 1u; g < uint(gl_NumSubgroups); g++) mx = max(mx, sred[g]);
         // exp (the softmax denominator cancels in the renormalised top-k weights)
         for (uint i = tid; i < n; i += 128u) sp[i] = exp(act[pc.logits_off + i] - mx);
     }
@@ -57,18 +58,21 @@ void main() {
         uint bi = 0u;
         for (uint i = tid; i < n; i += 128u)
             if (ssel[i] > best) { best = ssel[i]; bi = i; }
-        sred[tid] = best;
-        sidx[tid] = bi;
-        barrier();
-        for (uint s = 64u; s > 0u; s >>= 1u) {
-            if (tid < s && sred[tid + s] > sred[tid]) {
-                sred[tid] = sred[tid + s];
-                sidx[tid] = sidx[tid + s];
-            }
-            barrier();
+        for (uint off = gl_SubgroupSize >> 1u; off >= 1u; off >>= 1u) {
+            float ov = subgroupShuffleXor(best, off);
+            uint oi = subgroupShuffleXor(bi, off);
+            if (ov > best) { best = ov; bi = oi; }
         }
+        if (gl_SubgroupInvocationID == 0u) {
+            sred[gl_SubgroupID] = best;
+            sidx[gl_SubgroupID] = bi;
+        }
+        barrier();
         if (tid == 0u) {
-            uint ix = sidx[0];
+            uint win = 0u;
+            for (uint g = 1u; g < uint(gl_NumSubgroups); g++)
+                if (sred[g] > sred[win]) win = g;
+            uint ix = sidx[win];
             // interleaved layout: dyn[16 + 2*slot] = expert, [+1] = routing weight
             dyn[16u + 2u * j] = ix;
             stopk[j] = sp[ix];
