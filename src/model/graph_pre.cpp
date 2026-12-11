@@ -228,6 +228,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         static const bool no_gemv_m = getenv("AULTRAI_NO_GEMV_M") != nullptr;
         static const bool no_q8_gemv = getenv("AULTRAI_NO_Q8_GEMV") != nullptr;
         static const bool no_q8_n16 = getenv("AULTRAI_NO_Q8_N16") != nullptr;
+        // AULTRAI_Q4_SHEXP_GEMV (default off): Qwen4's shared expert is forced
+        // onto the int8 GEMM because the f16/coopmat path is not bit-compatible,
+        // but the int8 M=1 GEMV is bit-identical to the decode gv. Allow that
+        // GEMV at M=1 only; M>=2 and prefill keep the int8 GEMM. A value of 0
+        // is the same as unset (old condition).
+        static const char* shexp_gemv_env = getenv("AULTRAI_Q4_SHEXP_GEMV");
+        static const bool shexp_gemv =
+            shexp_gemv_env && shexp_gemv_env[0] == '1' && shexp_gemv_env[1] == 0;
         // AULTRAI_M1_ROWGEMV (default ON since 2026-12-10). At M == 1 there is
         // exactly one output token row, so a per-token stride wider than n_rows
         // (the fused qkv slice, ostride = qkv_rows != q_rows) is irrelevant:
@@ -305,7 +313,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 return;
             }
         }
-        if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && (ostride == n_rows || m1_rowgemv) &&
+        const bool i8_ok = !force_i8 || (fmt == 0 && M == 1 && shexp_gemv);
+        if (dec_gemv && M == 1 && i8_ok && fmt == 0 && (ostride == n_rows || m1_rowgemv) &&
             cols >= 256 && (caps_.qwen4 || m1_rowgemv) && !no_q8_gemv) {
             // Q8_0 GEMV instead of the 8-row int8 GEMM tile. The HC/PLE/head
             // mixers are narrow (cols 256..8192) and the GEMM tile is
@@ -319,7 +328,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             gv.u[5] = out_off;
             gv.u[6] = n_rows;
             gv.u[7] = 0; // no accumulate
-            if ((cols == 256u || cols == 512u) && p_gemv_q8_n16_ != VK_NULL_HANDLE &&
+            const bool n16_ok = !force_i8; // shared expert: keep the one-row-per-warp gemv
+            if (n16_ok && (cols == 256u || cols == 512u) && p_gemv_q8_n16_ != VK_NULL_HANDLE &&
                 !no_q8_n16) {
                 const uint32_t rpw = 8u / (cols / 256u);
                 dispatch(p_gemv_q8_n16_, (n_rows + 4u * rpw - 1u) / (4u * rpw), gv, label);
