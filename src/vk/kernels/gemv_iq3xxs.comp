@@ -1,6 +1,10 @@
 #version 450
-// Native IQ3_XXS mat-vec (M=1). One warp per row; 8 lanes per superblock
-// (one 32-value sub-block per lane), 8 superblocks per warp. Q8 activations.
+// Native IQ3_XXS mat-vec (M=1). 8 output rows per warp (pc.r2_mode == 2),
+// persistent row loop: the shared activation slice (aq/asc) and the code grid
+// staging + barrier are paid once per 8 rows instead of once per row. The
+// per-row reduction is still the exact 64-lane subgroupAdd tree, so the result
+// is bit-identical to the 1-row kernel.
+// pc.r2_mode == 0: 1 row/warp (4 rows/WG, grid (rows+3)/4), legacy A/B path.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_integer_dot_product : require
@@ -56,8 +60,10 @@ layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
 layout(std430, binding = 27) readonly buffer GRID { uint grid[]; };
 layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
-// the 256-entry grid is random-access: keep it in LDS
-shared uint gtbl[256];
+
+// 4x replicated code grid: lane&3 selects the copy, so the 8 random gathers per
+// wavefront spread over 4 disjoint bank sets instead of colliding on one.
+shared uint gtbl[1024];
 
 layout(push_constant) uniform PC {
     uint wq_off;
@@ -65,24 +71,26 @@ layout(push_constant) uniform PC {
     uint cols;
     uint rows;
     uint accumulate;
-    uint r2_mode;   // 1 = two rows per warp
+    uint r2_mode;   // 0 = 1 row/warp, 2 = 8 rows/warp
     uint _b, _c;
 } pc;
 
-// Exact byte-wise two's complement negation for 4 packed uint8 grid values
-// controlled by 4 sign bits (s4 in 0..15). Zero cross-byte carry even if a byte is 0.
+// Exact byte-wise two's complement negation of 4 packed grid bytes controlled
+// by 4 sign bits (s4 in 0..15).
 uint apply_signs4(uint g, uint s4) {
     uint add = (s4 * 0x00204081u) & 0x01010101u;
     uint x = g ^ (add * 0xFFu);
     return ((x & 0x7F7F7F7Fu) + add) ^ (x & 0x80808080u);
 }
 
+#define GIDX(q) gtbl[((q) << 2u) | (gl_SubgroupInvocationID & 3u)]
+
 #define PAIR(L, A0, A1)                                                                        \
     {                                                                                          \
         uint qsb = ((L) < 2u) ? qs0 : qs1;                                                     \
         uint shq = ((L) & 1u) * 16u;                                                           \
-        uint g0 = gtbl[(qsb >> shq) & 0xFFu];                                                  \
-        uint g1 = gtbl[(qsb >> (shq + 8u)) & 0xFFu];                                           \
+        uint g0 = GIDX((qsb >> shq) & 0xFFu);                                                  \
+        uint g1 = GIDX((qsb >> (shq + 8u)) & 0xFFu);                                           \
         uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
         uint p0 = apply_signs4(g0, sgb & 0xFu);                                                \
         uint p1 = apply_signs4(g1, sgb >> 4u);                                                 \
@@ -106,28 +114,28 @@ float eval_rec(uvec4 r, uvec4 av, uvec4 bv, float da) {
 }
 
 void main() {
-    if (gl_LocalInvocationID.x < 256u)
-        gtbl[gl_LocalInvocationID.x] = tbl[gl_LocalInvocationID.x];
+    for (uint gi = gl_LocalInvocationID.x; gi < 1024u; gi += gl_WorkGroupSize.x)
+        gtbl[gi] = tbl[gi >> 2u];
     barrier();
 
     const uint wave = gl_SubgroupID;
     const uint lane = gl_SubgroupInvocationID;
-    const bool r2 = pc.r2_mode != 0u;
-    const uint row0 = r2 ? (gl_WorkGroupID.x * 8u + wave * 2u)
-                         : (gl_WorkGroupID.x * 4u + wave);
+    const bool row8 = pc.r2_mode == 2u;
+    const uint R = row8 ? 8u : 1u;
+    const uint row0 = row8 ? (gl_WorkGroupID.x * 4u + wave) * 8u
+                           : (gl_WorkGroupID.x * 4u + wave);
     if (row0 >= pc.rows) return;
-    const uint row1 = row0 + 1u;
-    const bool has_r1 = r2 && (row1 < pc.rows);
+    const uint nrow = row8 ? min(8u, pc.rows - row0) : 1u;
 
     const uint sb_row = pc.cols / 256u;
     const uint rstride = sb_row * 8u;
     const uint row_off0 = pc.wq_off + row0 * rstride;
-    const uint row_off1 = row_off0 + rstride;
     const uint sb = lane / 8u;
     const uint b = lane % 8u;
 
-    float acc0 = 0.0;
-    float acc1 = 0.0;
+    float acc[8];
+    for (uint r = 0u; r < 8u; r++) acc[r] = 0.0;
+
     for (uint base = 0u; base < pc.cols; base += 2048u) {
         uint vbase = base + sb * 256u + b * 32u;
         if (vbase < pc.cols) {
@@ -135,26 +143,22 @@ void main() {
             uvec4 av = aq[vbase / 16u];
             uvec4 bv = aq[vbase / 16u + 1u];
             float da = float(asc[vbase / 32u]);
-            uvec4 rec0 = wq_load(row_off0 + blk);
-            if (has_r1) {
-                uvec4 rec1 = wq_load(row_off1 + blk);
-                acc0 += eval_rec(rec0, av, bv, da);
-                acc1 += eval_rec(rec1, av, bv, da);
-            } else {
-                acc0 += eval_rec(rec0, av, bv, da);
+            for (uint r = 0u; r < 8u; r++) {
+                if (r < nrow) {
+                    uvec4 rec = wq_load(row_off0 + r * rstride + blk);
+                    acc[r] += eval_rec(rec, av, bv, da);
+                }
             }
         }
     }
-    acc0 = subgroupAdd(acc0);
-    if (has_r1) acc1 = subgroupAdd(acc1);
 
-    if (lane == 0u) {
-        if (pc.accumulate != 0u) {
-            act[pc.out_off + row0] += acc0;
-            if (has_r1) act[pc.out_off + row1] += acc1;
-        } else {
-            act[pc.out_off + row0] = acc0;
-            if (has_r1) act[pc.out_off + row1] = acc1;
+    for (uint r = 0u; r < 8u; r++) {
+        if (r < nrow) {
+            acc[r] = subgroupAdd(acc[r]);
+            if (lane == 0u) {
+                if (pc.accumulate != 0u) act[pc.out_off + row0 + r] += acc[r];
+                else act[pc.out_off + row0 + r] = acc[r];
+            }
         }
     }
 }

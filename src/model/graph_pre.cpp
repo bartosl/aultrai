@@ -333,6 +333,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             if (fmt == 4) gv.u[5] = (uint32_t)(ws_off / 2);
             if (fmt == 1 && p_gemv_q4k_r8_ != VK_NULL_HANDLE && (n_rows % 8u) == 0u) {
                 dispatch(p_gemv_q4k_r8_, (n_rows + 7) / 8, gv, label);
+            } else if (fmt == 6 && n_rows >= 32u &&
+                       getenv("AULTRAI_NO_IQ3_R8") == nullptr) {
+                // 8 rows per warp: the activation slice and the code-grid
+                // staging/barrier are paid once per 8 rows. The per-row
+                // reduction is still the 64-lane subgroupAdd, so the result is
+                // identical to the 1-row kernel.
+                gv.u[5] = 2u;
+                dispatch(gemv_pipe(6), (n_rows + 31u) / 32u, gv, label);
             } else {
                 dispatch(gemv_pipe((uint8_t)fmt), (n_rows + 3) / 4, gv, label);
             }
