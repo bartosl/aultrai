@@ -576,8 +576,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     };
     // Batched HC norm: gl_WorkGroupID.y = stream index, so all hc streams run in
     // one dispatch. 4x fewer dispatches + barriers (measured 335 -> 84 per token).
+    const bool fuse_q8_all  = !skip_quant && getenv("AULTRAI_NO_HC_Q8_FUSE") == nullptr;
+    const bool fuse_hc_norm = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCNORM") == nullptr;
+    const bool fuse_hc_act  = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCACT") == nullptr;
+    const bool fuse_hc_mix  = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCMIX") == nullptr;
+    const bool fuse_ssm_nrm = fuse_q8_all && getenv("AULTRAI_NO_FUSE_SSMNORM") == nullptr;
     auto rmsnorm_hc = [&](uint32_t in, uint32_t out, uint32_t w, uint32_t n, int hc_cnt,
-                          uint32_t stride) {
+                          uint32_t stride, bool q8 = false) {
         PC pc{};
         pc.u[0] = in;
         pc.u[1] = out;
@@ -586,7 +591,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[4] = (uint32_t)M;
         memcpy(&pc.u[5], &cfg.rms_eps, 4);
         pc.u[6] = stride;
-        dispatch2(p_rms_, (uint32_t)M, (uint32_t)hc_cnt, pc, "pre hc norm");
+        pc.u[7] = q8 ? 1u : 0u;
+        dispatch2(p_rms_, (uint32_t)M, (uint32_t)hc_cnt, pc,
+                  q8 ? "pre hc norm+q8" : "pre hc norm");
     };
     auto hc_mix_step = [&](uint64_t up_q, uint64_t up_s, uint64_t dn_q, uint64_t dn_s,
                            uint8_t fup, uint8_t fdn,
@@ -594,8 +601,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         const int hc = cfg.hc_count;
         const int rank = cfg.hc_low_rank;
         rmsnorm_hc(act_off_.HC, act_off_.HC_XN, norm_off, (uint32_t)E, hc,
-                   (uint32_t)(hc * E));
-        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
+                   (uint32_t)(hc * E), fuse_hc_norm);
+        if (!fuse_hc_norm) quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
         gemm(dn_q, dn_s, (uint32_t)(rank + hc), (uint32_t)(hc * E), act_off_.HC_LOW,
              (uint32_t)(rank + hc), "pre hc down", fdn);
         {
@@ -608,9 +615,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const float inv = 1.0f / (float)hc;
             memcpy(&pc.u[5], &inv, 4);
             pc.u[6] = act_off_.HC_LOWC;
-            dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc act");
+            pc.u[7] = fuse_hc_act ? 1u : 0u;
+            dispatch(p_hc_act_, (uint32_t)M, pc,
+                     fuse_hc_act ? "pre hc act+q8" : "pre hc act");
         }
-        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
+        if (!fuse_hc_act) quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
         gemm(up_q, up_s, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
              (uint32_t)(hc * E), "pre hc up", fup);
         {
@@ -621,9 +630,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
-            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc mix");
+            pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
+                     fuse_hc_mix ? "pre hc mix+q8" : "pre hc mix");
         }
-        quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
+        if (!fuse_hc_mix) quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
     };
     auto hc_combine = [&](uint32_t inj_off, uint32_t block_off) {
         const int hc = cfg.hc_count;
@@ -660,8 +671,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             dispatch(p_hc_mean_, ((uint32_t)E + 255) / 256, pc, "pre trace hc head");
         }
         rmsnorm_hc(act_off_.HC, act_off_.HC_XN, ohc_norm_, (uint32_t)E, hc,
-                   (uint32_t)(hc * E));
-        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
+                   (uint32_t)(hc * E), fuse_hc_norm);
+        if (!fuse_hc_norm) quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
         gemm(ohc_dn_q_, ohc_dn_s_, (uint32_t)rank, (uint32_t)(hc * E), act_off_.HC_LOW,
              (uint32_t)rank, "pre hc head down", fmt_ohc_dn_);
         {
@@ -674,9 +685,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const float inv = 1.0f / (float)hc;
             memcpy(&pc.u[5], &inv, 4);
             pc.u[6] = act_off_.HC_LOWC;
-            dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc head act");
+            pc.u[7] = fuse_hc_act ? 1u : 0u;
+            dispatch(p_hc_act_, (uint32_t)M, pc,
+                     fuse_hc_act ? "pre hc act+q8" : "pre hc head act");
         }
-        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
+        if (!fuse_hc_act) quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
         gemm(ohc_up_q_, ohc_up_s_, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
              (uint32_t)(hc * E), "pre hc head up", fmt_ohc_up_);
         {
@@ -687,7 +700,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
-            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc head mix");
+            pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
+                     fuse_hc_mix ? "pre hc mix+q8" : "pre hc head mix");
         }
     };
     auto ple_step = [&](const Layer& L) {
@@ -822,7 +837,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         }
         dispatch(pscan, gx, pc, "pre ssm scan");
     };
-    auto ssm_norm = [&](uint32_t o, uint32_t z, const Layer& L) {
+    auto ssm_norm = [&](uint32_t o, uint32_t z, const Layer& L, bool q8 = false) {
         PC pc{};
         pc.u[0] = o;
         pc.u[1] = z;
@@ -831,8 +846,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[4] = (uint32_t)cfg.ssm_dt_rank;
         pc.u[5] = (uint32_t)cfg.ssm_state;
         memcpy(&pc.u[6], &cfg.rms_eps, 4);
-        pc.u[7] = caps_.qwen4 ? 1u : 0u; // sigmoid output gate instead of silu
-        dispatch(p_ssm_norm_, (uint32_t)M * cfg.ssm_dt_rank, pc, "pre ssm norm");
+        pc.u[7] = (caps_.qwen4 ? 1u : 0u) | (q8 ? 2u : 0u);
+        dispatch(p_ssm_norm_, (uint32_t)M * cfg.ssm_dt_rank, pc,
+                 q8 ? "pre ssm norm+q8" : "pre ssm norm");
     };
     // LFM2 shortconv (conv layers): depthwise causal conv over the token axis
     auto shortconv = [&](const Layer& L) {
@@ -914,9 +930,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const float inv = 1.0f / (float)hc;
             memcpy(&pc.u[5], &inv, 4);
             pc.u[6] = act_off_.HC_LOWC;
-            dispatch(p_hc_act_, (uint32_t)M, pc, "pre mtp hc act");
+            pc.u[7] = fuse_hc_act ? 1u : 0u;
+            dispatch(p_hc_act_, (uint32_t)M, pc,
+                     fuse_hc_act ? "pre mtp hc act+q8" : "pre mtp hc act");
         }
-        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)hrank);
+        if (!fuse_hc_act) quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)hrank);
         gemm(ML.hca_up_q, ML.hca_up_s, (uint32_t)C, (uint32_t)hrank, act_off_.HC_GATE,
              (uint32_t)C, "pre mtp hc up", ML.fmt_hca_up);
         {
@@ -927,7 +945,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
-            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre mtp hc mix");
+            pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
+                     fuse_hc_mix ? "pre mtp hc mix+q8" : "pre mtp hc mix");
         }
         quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
         // 5) q/k/v of the MTP layer -> KV store. No attention: only K/V are kept.
@@ -1065,8 +1085,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             if (!skip_ssm_aux) ssm_conv(act_off_.SQKV, act_off_.SCONV, L);
             if (!skip_ssm_scan) ssm_scan(act_off_.SCONV, act_off_.SOUT, L);
             if (!skip_ssm_aux) {
-                ssm_norm(act_off_.SOUT, act_off_.SGATE, L);
-                quantize(act_off_.SOUT, (uint32_t)M * cfg.ssm_inner);
+                ssm_norm(act_off_.SOUT, act_off_.SGATE, L, fuse_ssm_nrm);
+                if (!fuse_ssm_nrm) quantize(act_off_.SOUT, (uint32_t)M * cfg.ssm_inner);
             }
             if (!skip_ssm_gemm)
                 gemm(L.so_q, L.so_s, (uint32_t)E, (uint32_t)cfg.ssm_inner, act_off_.RES,
