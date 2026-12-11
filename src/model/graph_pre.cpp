@@ -2,6 +2,7 @@
 #include "model.h"
 #include "model/internal.h"
 #include "model/node_samples.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -242,14 +243,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
             !getenv("AULTRAI_NO_GEMV_M")) {
             // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
-            // weight row once for every token row. OPT-IN for now: with the
-            // shared expert (cols = E) active the M=2..5 verify logits diverged
-            // from the M=1 decode path (acceptance fell to 0, output drifted),
-            // so the default keeps the batched Q8 GEMM until the indexing is
-            // re-verified. AULTRAI_Q8_X7_M=1 enables it for the A/B.
-            if (fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
-                cols == (uint32_t)cfg.n_embd && cols <= 2048u &&
-                getenv("AULTRAI_Q8_X7_M") != nullptr) {
+            // weight row once for every token row. Default ON after the
+            // 2026-12-11 reduction fix (full lpr group); AULTRAI_NO_Q8_X7_M
+            // restores the batched Q8 GEMM.
+            static const bool q8_x7_m = getenv("AULTRAI_NO_Q8_X7_M") == nullptr;
+            if (q8_x7_m && fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
+                cols == (uint32_t)cfg.n_embd && cols <= 2048u) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
                 gv.u[1] = (uint32_t)(ws_off / 2);
@@ -261,11 +260,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 gv.u[7] = ostride;
                 gv.u[8] = (uint32_t)M;
                 gv.u[9] = 0; // no accumulate
-                // The kernel packs 8/nblk weight rows per warp, 4 warps per WG.
-                const uint32_t nblk = cols / 256u ? cols / 256u : 1u;
-                const uint32_t rpw = nblk < 8u ? 8u / nblk : 1u;
-                const uint32_t per_wg = 4u * rpw;
-                dispatch(p_gemv_q8_x7_, (n_rows + per_wg - 1u) / per_wg, gv, label);
+                // 4 warps per WG; nblk = cols / 256, rpw = 8 / nblk (min 1)
+                const uint32_t nblk = std::max(1u, cols / 256u);
+                const uint32_t rpw = std::max(1u, 8u / nblk);
+                const uint32_t rows_per_wg = 4u * rpw; // 256->32, 512->16, 1024->8, 2048->4
+                dispatch(p_gemv_q8_x7_, (n_rows + rows_per_wg - 1u) / rows_per_wg, gv, label);
                 return;
             }
             if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE && ostride == n_rows) {
