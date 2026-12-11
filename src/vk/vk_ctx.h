@@ -47,6 +47,7 @@ struct VkCtx {
     VkDescriptorSet ds = VK_NULL_HANDLE;
     VkPipelineCache pcache = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    bool fence_in_flight = false; // fence was submitted and not yet waited
     VkQueryPool qpool = VK_NULL_HANDLE;
     float timestamp_period = 1.0f;
     bool uma = false;
@@ -85,6 +86,7 @@ struct VkCtx {
     VkCommandBuffer begin(bool one_time = true);
     void end(VkCommandBuffer cb);
     void submit(VkCommandBuffer cb);
+    void submit2(VkCommandBuffer cb0, VkCommandBuffer cb1);
     void wait();
     void barrier(VkCommandBuffer cb);
     void flush(GpuBuffer& b);
