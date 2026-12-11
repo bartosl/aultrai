@@ -541,11 +541,14 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 // pass, gate and up weight fetches in flight. The per-matrix FP
                 // expression and the 64-lane subgroupAdd are unchanged; the final
                 // FP expression matches swiglu_batch.comp exactly.
-                const bool fuse_gu20 =
-                    M == 1 && L.fmt_ge == 20u && L.fmt_ue == 20u && !no_sw &&
-                    p_gemv_iq3xxs_c_moe_b_ != VK_NULL_HANDLE &&
-                    getenv("AULTRAI_NO_MOE_GU_FUSE") == nullptr;
-                if (fuse_gu20) {
+                const bool fuse_env = getenv("AULTRAI_NO_MOE_GU_FUSE") == nullptr;
+                const bool fuse_gu20 = fuse_env && M == 1 && !no_sw &&
+                                       L.fmt_ge == 20u && L.fmt_ue == 20u &&
+                                       p_gemv_iq3xxs_c_moe_b_ != VK_NULL_HANDLE;
+                const bool fuse_gu22 = fuse_env && M == 1 && !no_sw &&
+                                       L.fmt_ge == 22u && L.fmt_ue == 22u &&
+                                       p_gemv_iq3s_c_moe_b_ != VK_NULL_HANDLE;
+                if (fuse_gu20 || fuse_gu22) {
                     PC f{};
                     f.u[0] = (uint32_t)(L.ge_q / 16);
                     f.u[1] = (uint32_t)(L.ge_s / 4);
@@ -558,8 +561,8 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     f.u[8] = (uint32_t)(L.ue_q / 16);
                     f.u[9] = (uint32_t)(L.ue_s / 4);
                     f.u[10] = L.ue_stride;
-                    dispatch2(p_gemv_iq3xxs_c_moe_b_, 1u, (nfe + 3u) / 4u, f,
-                              "pre moe gu+swiglu");
+                    dispatch2(fuse_gu20 ? p_gemv_iq3xxs_c_moe_b_ : p_gemv_iq3s_c_moe_b_,
+                              1u, (nfe + 3u) / 4u, f, "pre moe gu+swiglu");
                     gu_swiglu_done = true;
                 } else if (fg != VK_NULL_HANDLE || fu != VK_NULL_HANDLE) {
                     mg_sort();

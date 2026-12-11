@@ -3,8 +3,6 @@
 // (one 32-value sub-block per lane), 8 superblocks per warp. Q8 activations.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#extension GL_KHR_shader_subgroup_vote : require
-#extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -50,11 +48,7 @@ uvec4 wq_load_c(uint c, uint o) {
 }
 
 uvec4 wq_load(uint u) {
-    uint c = u >> 27u;
-    uint o = u & 0x7FFFFFFu;
-    uint c0 = subgroupBroadcastFirst(c);
-    if (subgroupAll(c == c0)) return wq_load_c(c0, o);
-    return wq_load_c(c, o);
+    return wq_load_c(u >> 27u, u & 0x7FFFFFFu);
 }
 
 layout(std430, binding = 3) buffer ACT { float act[]; };
