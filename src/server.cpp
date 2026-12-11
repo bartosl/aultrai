@@ -12,6 +12,9 @@
 #include "server/gen.h"
 #include "server/routes.h"
 #include "server/webui_html.h"
+#include "server/profile.h"
+#include "server/workspace.h"
+#include "server/mcp.h"
 #include "platform.h"
 #include "platform.h"
 
@@ -249,6 +252,18 @@ int serve(const ServeOptions& opt_in) {
     app.opt = opt_in;
     app.models_dir_set(opt_in.models_dir);
 
+    // Server-side profile, MCP registry and sandboxed workspace root. Load the
+    // profile before the routes exist so the registry matches the stored config.
+    if (!opt_in.workspace.empty()) workspace_set_root(opt_in.workspace);
+    {
+        std::string pj;
+        uint64_t prev = 0;
+        if (profile_load(pj, prev, nullptr)) {
+            JV pv;
+            if (json_parse(pj, pv)) mcp_configure(pv);
+        }
+    }
+
     // Process-wide singleton, acquired before binding/loading. A second launch
     // must never bind a port or start a second engine: probe the existing
     // state/ports (retry while it is still loading) and open/print its URL.
@@ -381,6 +396,179 @@ int serve(const ServeOptions& opt_in) {
     svr.Get("/metrics", [&app](const httplib::Request&, httplib::Response& res) {
         res.set_content(app.metrics_json(), "application/json");
     });
+
+    // ---- server-side profile: survives a restart, a new window and a new port ----
+    svr.Get("/api/profile", [](const httplib::Request&, httplib::Response& res) {
+        std::string json, err;
+        uint64_t rev = 0;
+        if (!profile_load(json, rev, &err)) {
+            res.status = 500;
+            res.set_content(err, "text/plain");
+            return;
+        }
+        JV v;
+        if (!json_parse(json, v) || v.type != JV::OBJ) v = JV{};
+        v.type = JV::OBJ;
+        bool seen = false;
+        for (auto& kv : v.obj)
+            if (kv.first == "rev") {
+                kv.second.type = JV::NUM;
+                kv.second.num = (double)rev;
+                seen = true;
+            }
+        if (!seen) {
+            JV r;
+            r.type = JV::NUM;
+            r.num = (double)rev;
+            v.obj.emplace_back("rev", std::move(r));
+        }
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(jv_json(v), "application/json");
+    });
+    svr.Put("/api/profile", [](const httplib::Request& req, httplib::Response& res) {
+        std::string cur, err;
+        uint64_t rev = 0, nrev = 0;
+        profile_load(cur, rev, &err);
+        uint64_t want = rev;
+        if (req.has_param("force") && req.get_param_value("force") == "1") want = UINT64_MAX;
+        JV in;
+        if (json_parse(req.body, in) && in.type == JV::OBJ)
+            if (const JV* r = in.get("rev"))
+                if (r->type == JV::NUM) want = (uint64_t)r->num;
+        if (!profile_store(req.body, want, nrev, &err)) {
+            res.status = (err == "revision mismatch") ? 409 : 400;
+            res.set_content("{\"error\":" + jstr(err) + "}", "application/json");
+            return;
+        }
+        std::string doc, e2;
+        uint64_t r2 = 0;
+        if (profile_load(doc, r2, &e2)) {
+            JV v;
+            if (json_parse(doc, v)) mcp_configure(v);
+        }
+        res.set_content("{\"rev\":" + std::to_string(nrev) + "}", "application/json");
+    });
+
+    // ---- sandboxed workspace (local only) ----
+    const bool tools_local = opt_in.host == "127.0.0.1" || opt_in.host == "localhost" ||
+                             opt_in.host == "::1" || getenv("AULTRAI_ALLOW_REMOTE_TOOLS") != nullptr;
+    auto deny_remote = [](httplib::Response& res) {
+        res.status = 403;
+        res.set_content("{\"error\":\"local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to "
+                        "override\"}",
+                        "application/json");
+    };
+    auto ws_error = [](httplib::Response& res, int code, const std::string& e) {
+        res.status = code;
+        res.set_content("{\"error\":" + jstr(e) + "}", "application/json");
+    };
+    svr.Get("/api/ws/list", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.has_param("path") ? req.get_param_value("path") : "";
+        std::vector<WsEntry> v;
+        std::string err;
+        if (!ws_list(path, v, &err)) { ws_error(res, 400, err); return; }
+        std::string o = "{\"root\":" + jstr(workspace_root()) +
+                        ",\"usage\":" + std::to_string(ws_usage_bytes()) + ",\"entries\":[";
+        for (size_t i = 0; i < v.size(); i++) {
+            if (i) o += ",";
+            o += "{\"path\":" + jstr(v[i].path) + ",\"dir\":" + (v[i].dir ? "true" : "false") +
+                 ",\"size\":" + std::to_string(v[i].size) + "}";
+        }
+        o += "]}";
+        res.set_content(o, "application/json");
+    });
+    svr.Get("/api/ws/file", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.get_param_value("path");
+        std::string data, err;
+        bool binary = false;
+        if (!ws_read(path, data, binary, &err)) { ws_error(res, 400, err); return; }
+        res.set_header("X-Aultrai-Binary", binary ? "1" : "0");
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(data, binary ? "application/octet-stream" : "text/plain; charset=utf-8");
+    });
+    svr.Put("/api/ws/file", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.get_param_value("path");
+        std::string err;
+        if (!ws_write(path, req.body, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true,\"bytes\":" + std::to_string(req.body.size()) + "}",
+                        "application/json");
+    });
+    svr.Post("/api/ws/mkdir", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.get_param_value("path");
+        std::string err;
+        if (!ws_mkdir(path, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true}", "application/json");
+    });
+    svr.Delete("/api/ws/entry", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.get_param_value("path");
+        std::string err;
+        if (!ws_delete(path, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true}", "application/json");
+    });
+    svr.Get("/api/ws/zip", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.has_param("path") ? req.get_param_value("path") : "";
+        std::string data, err;
+        if (!ws_zip(path, data, &err)) { ws_error(res, 400, err); return; }
+        const std::string name = path.empty() ? "workspace.zip" : "workspace.zip";
+        res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+        res.set_content(data, "application/zip");
+    });
+    svr.Get("/api/ws/trash", [&](const httplib::Request&, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        std::vector<WsEntry> v;
+        std::string err;
+        if (!ws_trash_list(v, &err)) { ws_error(res, 400, err); return; }
+        std::string o = "{\"entries\":[";
+        for (size_t i = 0; i < v.size(); i++) {
+            if (i) o += ",";
+            o += "{\"path\":" + jstr(v[i].path) + ",\"dir\":" + (v[i].dir ? "true" : "false") + "}";
+        }
+        o += "]}";
+        res.set_content(o, "application/json");
+    });
+    svr.Post("/api/ws/restore", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string name = req.get_param_value("name");
+        std::string err;
+        if (!ws_restore(name, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true}", "application/json");
+    });
+
+    // ---- MCP: live registry, tool discovery, tool calls ----
+    svr.Get("/api/mcp/servers", [&](const httplib::Request&, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        res.set_content("{\"servers\":" + mcp_servers_json() + "}", "application/json");
+    });
+    svr.Post("/api/mcp/test", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string id = req.get_param_value("id");
+        std::string out, err;
+        if (!mcp_test(id, out, &err)) { ws_error(res, 400, err); return; }
+        res.set_content(out, "application/json");
+    });
+    svr.Get("/api/mcp/tools", [&](const httplib::Request&, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        res.set_content("{\"tools\":" + mcp_tools_json() + "}", "application/json");
+    });
+    svr.Post("/api/mcp/call", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        JV v;
+        if (!json_parse(req.body, v) || v.type != JV::OBJ) { ws_error(res, 400, "bad json"); return; }
+        std::string server, tool, args = "{}";
+        if (const JV* s = v.get("server")) server = s->s();
+        if (const JV* t = v.get("tool")) tool = t->s();
+        if (const JV* a = v.get("arguments")) args = jv_json(*a);
+        std::string out, err;
+        if (!mcp_call(server, tool, args, out, &err)) { ws_error(res, 400, err); return; }
+        res.set_content(out, "application/json");
+    });
+
 
     // Tools for the standalone UI: internet access through the server.
     svr.Get("/api/fetch", [](const httplib::Request& req, httplib::Response& res) {
@@ -941,6 +1129,7 @@ int serve(const ServeOptions& opt_in) {
         if (app.engine) app.engine->shutdown();
     }
     app.join_load();
+    mcp_shutdown(); // no child process may outlive the server
     return 0;
 }
 

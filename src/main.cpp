@@ -75,6 +75,7 @@ int real_main(int argc, char** argv) {
     int port = 8080;
     std::string host = "127.0.0.1";
     std::string models_dir = "models";
+    std::string workspace; // --workspace: sandboxed file root for the UI/tools
     bool model_set = false, native_q4k = true;
     float temp = 0.0f, top_p = 0.9f;
     bool no_think = false, validation = false, profile = false, nobarrier = false, debug_dump = false;
@@ -130,6 +131,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--port" && i + 1 < argc) port = atoi(argv[++i]);
         else if (a == "--host" && i + 1 < argc) host = argv[++i];
         else if (a == "--models-dir" && i + 1 < argc) models_dir = argv[++i];
+        else if (a == "--workspace" && i + 1 < argc) workspace = argv[++i];
         else if (a == "--pp" && i + 1 < argc) pp_tokens = atoi(argv[++i]);
         else if (a == "--selftest") cmd = "selftest";
         else if (a == "--mtp") opt_mtp = true;
@@ -271,6 +273,7 @@ int real_main(int argc, char** argv) {
             so.host = host;
             so.port = port;
             so.models_dir = models_dir;
+            so.workspace = workspace;
             so.ctx = ctx;
             so.prefill_chunk = prefill_chunk;
             so.validation = validation;

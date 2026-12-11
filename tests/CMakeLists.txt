@@ -120,6 +120,13 @@ aul_add_test_target(aultrai_server_chat
     "${CMAKE_SOURCE_DIR}/src/server/oai_chunk.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/prefix_reuse.cpp")
 
+# --- workspace/profile extensions (no engine, no GPU) -----------------------
+aul_add_test_target(aultrai_ext
+    "${CMAKE_SOURCE_DIR}/tests/server/ext_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/profile.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/workspace.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+
 # --- Inkling loader/manifest check (no weights) -----------------------------
 aul_add_test_target(aultrai_loader_check
     "${CMAKE_SOURCE_DIR}/tests/inkling/loader_check.cpp"
@@ -238,6 +245,12 @@ set_tests_properties(quant PROPERTIES
     LABELS portable
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     SKIP_RETURN_CODE 2)
+
+# --- workspace/profile extensions ------------------------------------------
+add_test(NAME ext COMMAND aultrai_ext)
+set_tests_properties(ext PROPERTIES
+    LABELS portable
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 # --- model-gated (AULTRAI_TEST_MODEL) --------------------------------------
 if(AULTRAI_TEST_MODEL)

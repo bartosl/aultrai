@@ -67,6 +67,7 @@ void usage() {
         "  --port N        port for --serve (default 8080)\n"
         "  --host ADDR     bind address for --serve (default 127.0.0.1)\n"
         "  --models-dir D  folder the UI model picker scans (default models)\n"
+        "  --workspace D   sandboxed file root for the UI/tools (default <config>/workspace)\n"
         "  --no-think      disable Qwen3 thinking prefill\n"
         "  --validation    enable Vulkan validation layers\n");
 }

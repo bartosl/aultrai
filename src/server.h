@@ -7,6 +7,7 @@ namespace aul {
 struct ServeOptions {
     std::string model;   // may be empty -> pick the best supported model in models/
     std::string models_dir = "models";
+    std::string workspace; // sandboxed file root (--workspace); empty = <config_dir>/workspace
     std::string host = "127.0.0.1";
     int port = 8080;
     int ctx = 16384; // 0 = auto: fit the memory budget (min 4k, cap 128k)

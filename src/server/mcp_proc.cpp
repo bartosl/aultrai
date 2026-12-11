@@ -1,0 +1,253 @@
+// Process + JSON-RPC framing implementation (see mcp_proc.h).
+#include "server/mcp_proc.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace aul {
+namespace mcp_detail {
+
+void kill_proc(Proc& p) {
+#ifdef _WIN32
+    if (p.child) {
+        TerminateProcess(p.child, 0);
+        CloseHandle(p.child);
+        p.child = nullptr;
+    }
+    if (p.pi) CloseHandle(p.pi);
+    if (p.po) CloseHandle(p.po);
+    if (p.pe) CloseHandle(p.pe);
+    p.pi = p.po = p.pe = nullptr;
+#else
+    if (p.child > 0) {
+        kill(p.child, SIGTERM);
+        int st = 0;
+        waitpid(p.child, &st, 0);
+        p.child = -1;
+    }
+    if (p.pi >= 0) close(p.pi);
+    if (p.po >= 0) close(p.po);
+    if (p.pe >= 0) close(p.pe);
+    p.pi = p.po = p.pe = -1;
+#endif
+    p.alive = false;
+}
+
+static std::string quote_win(const std::string& s) {
+    // CommandLineToArgvW rules, simplified for a regular path/argument.
+    if (s.find_first_of(" \t\"") == std::string::npos) return s;
+    std::string o = "\"";
+    for (char c : s) {
+        if (c == '"') o += "\\\"";
+        else o += c;
+    }
+    o += "\"";
+    return o;
+}
+
+bool start_proc(const std::string& command, const std::string& args_json,
+                const std::string& env_json, Proc& p, std::string* err) {
+    std::vector<std::string> args;
+    args.push_back(command);
+    JV av;
+    if (json_parse(args_json, av) && av.type == JV::ARR)
+        for (auto& a : av.arr) args.push_back(a.s());
+    JV ev;
+    if (!json_parse(env_json, ev) || ev.type != JV::OBJ) ev = JV{};
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE in_r = nullptr, out_w = nullptr, err_w = nullptr;
+    if (!CreatePipe(&in_r, &p.pi, &sa, 0) || !CreatePipe(&p.po, &out_w, &sa, 0) ||
+        !CreatePipe(&p.pe, &err_w, &sa, 0)) {
+        if (err) *err = "CreatePipe failed";
+        return false;
+    }
+    SetHandleInformation(p.pi, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p.po, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p.pe, HANDLE_FLAG_INHERIT, 0);
+    std::string cl;
+    for (auto& a : args) cl += (cl.empty() ? "" : " ") + quote_win(a);
+    // Environment: inherit, then apply the per-server overrides.
+    std::string env_block;
+    {
+        LPCH cur = GetEnvironmentStringsA();
+        if (cur) {
+            for (LPCH s = cur; *s;) {
+                env_block += s;
+                env_block.push_back('\0');
+                s += strlen(s) + 1;
+            }
+            FreeEnvironmentStringsA(cur);
+        }
+        for (auto& kv : ev.obj) {
+            env_block += kv.first + "=" + kv.second.s();
+            env_block.push_back('\0');
+        }
+        env_block.push_back('\0');
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r;
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+    PROCESS_INFORMATION pi{};
+    std::string cmdline = cl;
+    if (!CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                        env_block.data(), nullptr, &si, &pi)) {
+        if (err) *err = "cannot start '" + command + "' (error " + std::to_string(GetLastError()) + ")";
+        CloseHandle(in_r);
+        CloseHandle(out_w);
+        CloseHandle(err_w);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    p.child = pi.hProcess;
+    CloseHandle(in_r);
+    CloseHandle(out_w);
+    CloseHandle(err_w);
+#else
+    int in_p[2], out_p[2], err_p[2];
+    if (pipe(in_p) || pipe(out_p) || pipe(err_p)) {
+        if (err) *err = "pipe failed";
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (err) *err = "fork failed";
+        return false;
+    }
+    if (pid == 0) {
+        dup2(in_p[0], 0);
+        dup2(out_p[1], 1);
+        dup2(err_p[1], 2);
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        for (auto& kv : ev.obj) setenv(kv.first.c_str(), kv.second.s().c_str(), 1);
+        std::vector<char*> av2;
+        for (auto& a : args) av2.push_back(const_cast<char*>(a.c_str()));
+        av2.push_back(nullptr);
+        execvp(av2[0], av2.data());
+        _exit(127);
+    }
+    close(in_p[0]);
+    close(out_p[1]);
+    close(err_p[1]);
+    p.pi = in_p[1];
+    p.po = out_p[0];
+    p.pe = err_p[0];
+    p.child = pid;
+    fcntl(p.po, F_SETFL, fcntl(p.po, F_GETFL, 0) | O_NONBLOCK);
+    fcntl(p.pe, F_SETFL, fcntl(p.pe, F_GETFL, 0) | O_NONBLOCK);
+#endif
+    p.alive = true;
+    return true;
+}
+
+bool proc_write(Proc& p, const std::string& data) {
+    size_t off = 0;
+#ifdef _WIN32
+    while (off < data.size()) {
+        DWORD w = 0;
+        if (!WriteFile(p.pi, data.data() + off, (DWORD)(data.size() - off), &w, nullptr)) return false;
+        if (!w) return false;
+        off += w;
+    }
+#else
+    while (off < data.size()) {
+        ssize_t w = write(p.pi, data.data() + off, data.size() - off);
+        if (w <= 0) return false;
+        off += (size_t)w;
+    }
+#endif
+    return true;
+}
+
+// Reads whatever is available into p.rbuf; returns false when the pipe dies.
+bool proc_pump(Proc& p) {
+    char buf[8192];
+#ifdef _WIN32
+    DWORD avail = 0;
+    if (!PeekNamedPipe(p.po, nullptr, 0, nullptr, &avail, nullptr)) return false;
+    while (avail) {
+        DWORD got = 0;
+        DWORD want = avail > sizeof(buf) ? (DWORD)sizeof(buf) : avail;
+        if (!ReadFile(p.po, buf, want, &got, nullptr) || !got) break;
+        p.rbuf.append(buf, got);
+        avail -= got;
+    }
+    DWORD eav = 0;
+    if (PeekNamedPipe(p.pe, nullptr, 0, nullptr, &eav, nullptr) && eav) {
+        DWORD got = 0;
+        DWORD want = eav > sizeof(buf) ? (DWORD)sizeof(buf) : eav;
+        if (ReadFile(p.pe, buf, want, &got, nullptr) && got) {
+            p.stderr_tail.append(buf, got);
+            if (p.stderr_tail.size() > 4000) p.stderr_tail.erase(0, p.stderr_tail.size() - 4000);
+        }
+    }
+#else
+    for (;;) {
+        ssize_t n = read(p.po, buf, sizeof(buf));
+        if (n > 0) p.rbuf.append(buf, (size_t)n);
+        else break;
+    }
+    for (;;) {
+        ssize_t n = read(p.pe, buf, sizeof(buf));
+        if (n > 0) {
+            p.stderr_tail.append(buf, (size_t)n);
+            if (p.stderr_tail.size() > 4000) p.stderr_tail.erase(0, p.stderr_tail.size() - 4000);
+        } else break;
+    }
+#endif
+    return true;
+}
+
+// Extracts one Content-Length framed message; false when none is complete.
+bool take_frame(Proc& p, std::string& msg) {
+    const std::string key = "Content-Length:";
+    size_t h = p.rbuf.find(key);
+    if (h == std::string::npos) return false;
+    size_t eol = p.rbuf.find("\r\n\r\n", h);
+    if (eol == std::string::npos) return false;
+    size_t v = h + key.size();
+    while (v < eol && (p.rbuf[v] == ' ' || p.rbuf[v] == '\t')) v++;
+    size_t len = 0;
+    bool any = false;
+    while (v < eol && p.rbuf[v] >= '0' && p.rbuf[v] <= '9') {
+        len = len * 10 + (size_t)(p.rbuf[v] - '0');
+        v++;
+        any = true;
+    }
+    if (!any || len > (16u << 20)) return false;
+    const size_t start = eol + 4;
+    if (p.rbuf.size() < start + len) return false;
+    msg = p.rbuf.substr(start, len);
+    p.rbuf.erase(0, start + len);
+    return true;
+}
+
+std::string rpc_frame(const std::string& body) {
+    return "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+std::string jrpc(int id, const char* method, const std::string& params) {
+    std::string o = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"method\":" +
+                    jstr(method);
+    if (!params.empty()) o += ",\"params\":" + params;
+    o += "}";
+    return o;
+}
+
+} // namespace mcp_detail
+} // namespace aul
