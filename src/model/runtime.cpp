@@ -157,7 +157,20 @@ void Engine::run_token(int32_t token, bool need_logits) {
                         : (need_logits ? cmd_ : cmd_nohead_));
     vk.wait();
     double t3 = now_ms();
-    vk.invalidate(act_);
+    // The host reads only the logits (and X in the debug build) after the wait;
+    // a full-arena invalidate is hundreds of MB per token. Captures and dumps
+    // still need the whole arena.
+    static const bool dbg_x = getenv("AULTRAI_DBG_X") != nullptr;
+    static const bool ink_dump = getenv("AULTRAI_INK_LOOP_DUMP") != nullptr;
+    static const bool dump_each = getenv("AULTRAI_DUMP_EACH") != nullptr;
+    if (ns_ != nullptr || ink_dump || dump_each) {
+        vk.invalidate(act_);
+    } else {
+        if (dbg_x)
+            vk.invalidate_range(act_, (uint64_t)act_off_.X * 4, (size_t)cfg.n_embd * 4);
+        if (need_logits)
+            vk.invalidate_range(act_, (uint64_t)act_off_.LOGITS * 4, (size_t)n_vocab_ * 4);
+    }
     // NODE-SAMPLES: the first M=1 token that ran the with-head decode graph is
     // the capture. finish() is a no-op on later tokens / when capture is off.
     if (ns_ && dec_batch && need_logits) ns_->finish();
@@ -358,9 +371,10 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         off += (size_t)m;
         chunk_no++;
         if (head) {
-            vk.invalidate(act_);
+            vk.invalidate_range(act_, (uint64_t)act_off_.LOGITS * 4, (size_t)n_vocab_ * 4);
             vk.invalidate(dyn_);
             if (getenv("AULTRAI_DBG_X")) {
+                vk.invalidate_range(act_, (uint64_t)act_off_.X * 4, (size_t)cfg.n_embd * 4);
                 const float* a = (const float*)act_.ptr;
                 logi("[dbg] X after graph+invalidate: %.5f %.5f %.5f %.5f", a[act_off_.X],
                      a[act_off_.X + 1], a[act_off_.X + 2], a[act_off_.X + 3]);

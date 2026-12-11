@@ -214,6 +214,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // band as the batch-graph dense path. AULTRAI_NO_DEC_GEMV=1 restores
         // the old batch-graph dense GEMVs.
         static const bool dec_gemv = !getenv("AULTRAI_NO_DEC_GEMV");
+        // Env is constant for the process and this lambda runs hundreds of times
+        // per graph build; cache the hot switches once.
+        static const bool no_gemv_m = getenv("AULTRAI_NO_GEMV_M") != nullptr;
+        static const bool no_q8_gemv = getenv("AULTRAI_NO_Q8_GEMV") != nullptr;
+        static const bool no_q8_n16 = getenv("AULTRAI_NO_Q8_N16") != nullptr;
         // AULTRAI_M1_ROWGEMV (default ON since 2026-12-10). At M == 1 there is
         // exactly one output token row, so a per-token stride wider than n_rows
         // (the fused qkv slice, ostride = qkv_rows != q_rows) is irrelevant:
@@ -241,7 +246,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // text), so only the non-strided shape uses it until the q8_x7 review
         // lands. The q6k and q8_x7 arms are unaffected.
         if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
-            !getenv("AULTRAI_NO_GEMV_M")) {
+            !no_gemv_m) {
             // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
             // weight row once for every token row. Default ON after the
             // 2026-12-11 reduction fix (full lpr group); AULTRAI_NO_Q8_X7_M
@@ -292,7 +297,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             }
         }
         if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && (ostride == n_rows || m1_rowgemv) &&
-            cols >= 256 && (caps_.qwen4 || m1_rowgemv) && !getenv("AULTRAI_NO_Q8_GEMV")) {
+            cols >= 256 && (caps_.qwen4 || m1_rowgemv) && !no_q8_gemv) {
             // Q8_0 GEMV instead of the 8-row int8 GEMM tile. The HC/PLE/head
             // mixers are narrow (cols 256..8192) and the GEMM tile is
             // overhead-bound at M=1.
@@ -306,7 +311,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             gv.u[6] = n_rows;
             gv.u[7] = 0; // no accumulate
             if ((cols == 256u || cols == 512u) && p_gemv_q8_n16_ != VK_NULL_HANDLE &&
-                !getenv("AULTRAI_NO_Q8_N16")) {
+                !no_q8_n16) {
                 const uint32_t rpw = 8u / (cols / 256u);
                 dispatch(p_gemv_q8_n16_, (n_rows + 4u * rpw - 1u) / (4u * rpw), gv, label);
             } else {
