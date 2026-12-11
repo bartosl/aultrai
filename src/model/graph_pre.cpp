@@ -242,11 +242,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
             !getenv("AULTRAI_NO_GEMV_M")) {
             // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
-            // weight row once for every token row. Its activation rows are
-            // strided by E, so only the full-width shape (cols == n_embd) maps
-            // onto the quantized staging; anything narrower keeps the old arm.
+            // weight row once for every token row. OPT-IN for now: with the
+            // shared expert (cols = E) active the M=2..5 verify logits diverged
+            // from the M=1 decode path (acceptance fell to 0, output drifted),
+            // so the default keeps the batched Q8 GEMM until the indexing is
+            // re-verified. AULTRAI_Q8_X7_M=1 enables it for the A/B.
             if (fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
-                cols == (uint32_t)cfg.n_embd && cols <= 2048u) {
+                cols == (uint32_t)cfg.n_embd && cols <= 2048u &&
+                getenv("AULTRAI_Q8_X7_M") != nullptr) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
                 gv.u[1] = (uint32_t)(ws_off / 2);
