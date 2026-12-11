@@ -53,17 +53,6 @@ aultrai.exe --gen "Write a complete Python BinarySearchTree class..." -n 300 ^
   --draft minicpm5-dspark-draft.gguf
 ```
 
-## 2026-12-11 - TwIL-8B, Q4_K_M (dense), build `ed98170`
-
-| Test | Result |
-|---|---|
-| prefill pp4096, ctx 4096 | 64.3 t/s |
-| decode, ctx 4096 | **95.32 ms/token = 10.49 t/s** |
-
-10.5 t/s is the memory limit, not an engine limit: 5.43 GB of weights per token
-at 95.3 ms is 57 GB/s, which is what this iGPU delivers on a dense stream. A
-dense 8B cannot be faster on this hardware.
-
 ## Other models (same box, earlier builds)
 
 | Model | Quant | Decode | Notes |
