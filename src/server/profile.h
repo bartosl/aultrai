@@ -9,6 +9,11 @@ namespace aul {
 
 std::string profile_path();
 
+// Atomic replace: write <path>.tmp, then replace path in one step
+// (MoveFileExA+REPLACE_EXISTING on Windows, rename() on POSIX). On failure the
+// old destination and the .tmp are left untouched.
+bool atomic_write_file(const std::string& path, const std::string& data, std::string* err);
+
 // Current document and its revision (0 when the file does not exist yet).
 bool profile_load(std::string& json, uint64_t& rev, std::string* err);
 

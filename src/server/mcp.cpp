@@ -1,16 +1,29 @@
 // MCP stdio client (see mcp.h). One child process per enabled server, lazily
-// started, JSON-RPC 2.0 with LSP-style Content-Length framing.
+// started, JSON-RPC 2.0 over newline-delimited stdio (Content-Length accepted
+// as a fallback for proxies).
 #include "server/mcp.h"
 #include "common.h"
+#include "platform.h"
+#include "server/profile.h"
 
+#include <cctype>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "server/mcp_proc.h"
+
+namespace fs = std::filesystem;
 
 namespace aul {
 
@@ -37,6 +50,107 @@ struct Conn {
 };
 
 static std::map<std::string, Conn> g_conns;
+
+static std::string mcp_path() {
+    if (const char* p = std::getenv("AULTRAI_MCP_CONFIG"))
+        if (*p) return p;
+    std::string dir = plat::config_dir();
+    if (dir.empty()) dir = ".";
+    return (fs::path(dir) / "mcp.json").string();
+}
+
+static bool read_file(const std::string& p, std::string& out) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    const uintmax_t n = fs::file_size(p, ec);
+    if (ec || n > (4u << 20)) return false;
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    out.resize((size_t)n);
+    if (n) f.read(out.data(), (std::streamsize)n);
+    return (bool)f;
+}
+
+static bool env_value(const std::string& name, std::string& value) {
+#ifdef _WIN32
+    char buf[32768];
+    const DWORD n = GetEnvironmentVariableA(name.c_str(), buf, (DWORD)sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) return false;
+    value.assign(buf, n);
+    return true;
+#else
+    const char* v = std::getenv(name.c_str());
+    if (!v) return false;
+    value = v;
+    return true;
+#endif
+}
+
+// env entries are references only: {"NAME":{"from_env":"ENV_NAME"}}.
+static bool validate_env(const JV* env, std::string* err) {
+    if (!env) return true;
+    if (env->type != JV::OBJ) {
+        if (err) *err = "env must be a JSON object";
+        return false;
+    }
+    for (auto& kv : env->obj) {
+        const JV* f = kv.second.type == JV::OBJ ? kv.second.get("from_env") : nullptr;
+        if (kv.second.type != JV::OBJ || kv.second.obj.size() != 1 || !f ||
+            f->type != JV::STR || f->str.empty()) {
+            if (err)
+                *err = "env." + kv.first +
+                       " must be {\"from_env\":\"NAME\"} (literal values are not allowed)";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Minimal child environment: a fixed allowlist plus the configured references.
+static std::vector<std::string> spawn_env(const std::string& env_json) {
+    static const char* const kAllow[] = {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
+        "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "TMPDIR"};
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& name) {
+        if (name.empty()) return;
+        std::string key = name;
+        for (auto& c : key) c = (char)std::tolower((unsigned char)c);
+        if (seen.count(key)) return;
+        std::string value;
+        if (!env_value(name, value)) return;
+        seen.insert(key);
+        out.push_back(name + "=" + value);
+    };
+    for (const char* n : kAllow) add(n);
+    JV ev;
+    if (json_parse(env_json, ev) && ev.type == JV::OBJ)
+        for (auto& kv : ev.obj) {
+            const JV* f = kv.second.get("from_env");
+            if (f && f->type == JV::STR) add(f->str);
+        }
+    return out;
+}
+
+static std::string config_json_locked() {
+    std::string o = "{\"servers\":[";
+    bool first = true;
+    for (auto& kv : g_conns) {
+        const Conn& c = kv.second;
+        if (!first) o += ",";
+        first = false;
+        o += "{\"id\":" + jstr(c.id) + ",\"name\":" + jstr(c.name) + ",\"command\":" +
+             jstr(c.command) + ",\"args\":" + c.args_json + ",\"env\":" + c.env_json +
+             ",\"enabled\":" + (c.enabled ? "true" : "false") + "}";
+    }
+    o += "]}";
+    return o;
+}
+
+static bool save_config_locked(std::string* err) {
+    return atomic_write_file(mcp_path(), config_json_locked(), err);
+}
 
 // Waits for the response with the given id. Returns false on timeout/exit.
 static bool rpc_wait(Conn& c, int id, JV& out, std::string* err, int timeout_ms) {
@@ -106,7 +220,7 @@ static bool ensure_started(Conn& c, std::string* err) {
         return false;
     }
     c.tools.clear();
-    if (!mcp_detail::start_proc(c.command, c.args_json, c.env_json, c.proc, err)) {
+    if (!mcp_detail::start_proc(c.command, c.args_json, spawn_env(c.env_json), c.proc, err)) {
         c.status = "error";
         c.error = err ? *err : "";
         return false;
@@ -152,12 +266,14 @@ static bool ensure_started(Conn& c, std::string* err) {
 
 } // namespace
 
-void mcp_configure(const JV& profile) {
+void mcp_configure(const JV& doc) {
     std::lock_guard<std::mutex> lk(g_mu);
-    const JV* m = profile.get("mcp");
-    if (!m || m->type != JV::OBJ) return;
-    const JV* sv = m->get("servers");
-    if (!sv || sv->type != JV::ARR) return;
+    const JV* sv = doc.get("servers");
+    if (!sv || sv->type != JV::ARR) {
+        for (auto& kv : g_conns) kill_proc(kv.second.proc);
+        g_conns.clear();
+        return;
+    }
     // Preserve live connections for ids that still exist and are unchanged.
     std::map<std::string, Conn> next;
     for (auto& s : sv->arr) {
@@ -165,6 +281,7 @@ void mcp_configure(const JV& profile) {
         Conn c;
         if (const JV* v = s.get("id")) c.id = v->s();
         if (c.id.empty()) continue;
+        if (!validate_env(s.get("env"), nullptr)) continue; // never accept literals
         if (const JV* v = s.get("name")) c.name = v->s(c.id.c_str());
         if (const JV* v = s.get("command")) c.command = v->s();
         if (const JV* v = s.get("args")) c.args_json = jv_json(*v);
@@ -182,6 +299,41 @@ void mcp_configure(const JV& profile) {
     }
     for (auto& kv : g_conns) kill_proc(kv.second.proc);
     g_conns = std::move(next);
+}
+
+bool mcp_load(std::string* err) {
+    std::string raw;
+    if (!read_file(mcp_path(), raw)) {
+        JV empty;
+        mcp_configure(empty);
+        return true;
+    }
+    JV v;
+    if (!json_parse(raw, v) || v.type != JV::OBJ) {
+        if (err) *err = "mcp.json is not a JSON object";
+        return false;
+    }
+    const JV* sv = v.get("servers");
+    if (sv) {
+        if (sv->type != JV::ARR) {
+            if (err) *err = "mcp.json servers must be an array";
+            return false;
+        }
+        for (auto& s : sv->arr) {
+            if (s.type != JV::OBJ) {
+                if (err) *err = "mcp.json server entry must be an object";
+                return false;
+            }
+            const JV* id = s.get("id");
+            if (!id || id->type != JV::STR || id->str.empty()) {
+                if (err) *err = "mcp.json server id is required";
+                return false;
+            }
+            if (!validate_env(s.get("env"), err)) return false;
+        }
+    }
+    mcp_configure(v);
+    return true;
 }
 
 std::string mcp_servers_json() {
@@ -208,9 +360,12 @@ bool mcp_upsert(const std::string& id, const std::string& body_json, std::string
         if (err) *err = "body must be a JSON object";
         return false;
     }
+    if (id.empty()) {
+        if (err) *err = "id is required";
+        return false;
+    }
+    if (!validate_env(v.get("env"), err)) return false;
     std::lock_guard<std::mutex> lk(g_mu);
-    auto it = g_conns.find(id);
-    if (it != g_conns.end()) kill_proc(it->second.proc);
     Conn c;
     c.id = id;
     c.name = id;
@@ -223,7 +378,22 @@ bool mcp_upsert(const std::string& id, const std::string& body_json, std::string
         if (err) *err = "command is required";
         return false;
     }
+    // Persist before replacing the live entry so a disk error changes nothing.
+    Conn old;
+    bool had = false;
+    auto it = g_conns.find(id);
+    if (it != g_conns.end()) {
+        old = std::move(it->second);
+        g_conns.erase(it);
+        had = true;
+    }
     g_conns[id] = std::move(c);
+    if (!save_config_locked(err)) {
+        g_conns.erase(id);
+        if (had) g_conns[id] = std::move(old);
+        return false;
+    }
+    kill_proc(old.proc); // no-op when the id did not exist
     return true;
 }
 
@@ -234,8 +404,13 @@ bool mcp_remove(const std::string& id, std::string* err) {
         if (err) *err = "not found";
         return false;
     }
-    kill_proc(it->second.proc);
+    Conn old = std::move(it->second);
     g_conns.erase(it);
+    if (!save_config_locked(err)) {
+        g_conns[id] = std::move(old);
+        return false;
+    }
+    kill_proc(old.proc);
     return true;
 }
 

@@ -43,6 +43,10 @@ static void unset_env(const char* name) {
 #endif
 }
 
+static bool contains(const std::string& hay, const std::string& needle) {
+    return hay.find(needle) != std::string::npos;
+}
+
 void run_ext_tests(int& pass, int& fail) {
     std::error_code ec;
     const fs::path base = fs::temp_directory_path(ec);
@@ -68,6 +72,10 @@ void run_ext_tests(int& pass, int& fail) {
         std::string out;
         check(ws_abs("a/b.txt", out, nullptr) && !out.empty(), "accept a/b.txt", pass, fail);
         check(ws_abs("dir/", out, nullptr) && !out.empty(), "accept dir/", pass, fail);
+        // The trash is reserved: only its dedicated endpoints may touch it.
+        check(!ws_abs(".trash", out, nullptr), "reject .trash", pass, fail);
+        check(!ws_abs(".trash/x", out, nullptr), "reject .trash/x", pass, fail);
+        check(!ws_write(".trash/y", "x", nullptr), "ws_write inside .trash rejected", pass, fail);
     }
 
     // ---- write/read, mkdir, list ------------------------------------------
@@ -126,6 +134,16 @@ void run_ext_tests(int& pass, int& fail) {
               fail);
     }
 
+    // ---- workspace quota (test override of the 2 GiB default) -------------
+    {
+        const uint64_t base = ws_usage_bytes();
+        set_env("AULTRAI_WS_QUOTA_BYTES", std::to_string(base + 10).c_str());
+        check(ws_write("quota_a.txt", "123456", nullptr), "quota: first write fits", pass, fail);
+        check(!ws_write("quota_b.txt", "123456", nullptr), "quota: second write rejected", pass,
+              fail);
+        unset_env("AULTRAI_WS_QUOTA_BYTES");
+    }
+
     // ---- profile: rev counter, stale write, force -------------------------
     {
         const fs::path profile = root / "profile.json";
@@ -142,8 +160,23 @@ void run_ext_tests(int& pass, int& fail) {
         check(profile_store("{\"a\":3}", UINT64_MAX, nrev, nullptr) && nrev == 2,
               "profile_store force (UINT64_MAX)", pass, fail);
 
+        // 16 MiB cap (checked before parsing/writing).
+        const std::string big = "{\"x\":\"" + std::string(16u << 20, 'a') + "\"}";
+        std::string cerr;
+        uint64_t caprev = 0;
+        check(!profile_store(big, UINT64_MAX, caprev, &cerr) && contains(cerr, "too large"),
+              "profile 16 MiB cap", pass, fail);
+
+        // A profile write can keep only mcpEnabled, never a command.
+        const std::string evil =
+            "{\"mcp\":{\"servers\":[{\"id\":\"x\",\"command\":\"evil\"}],\"mcpEnabled\":true}}";
+        check(profile_store(evil, UINT64_MAX, nrev, nullptr), "profile mcp sanitized store", pass,
+              fail);
+
         rev = 0;
-        check(profile_load(json, rev, nullptr) && rev == 2, "profile_load sees rev 2", pass, fail);
+        check(profile_load(json, rev, nullptr) && rev == 3, "profile_load sees rev 3", pass, fail);
+        check(contains(json, "mcpEnabled") && !contains(json, "evil") && !contains(json, "servers"),
+              "profile keeps only mcpEnabled", pass, fail);
         unset_env("AULTRAI_PROFILE_PATH");
     }
 

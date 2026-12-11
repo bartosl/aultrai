@@ -4,9 +4,16 @@
 #include "platform.h"
 #include "server/json.h"
 
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -16,7 +23,7 @@ static std::mutex g_mu;
 static std::string g_json = "{}";
 static uint64_t g_rev = 0;
 static bool g_loaded = false;
-static constexpr size_t kMaxProfile = 32u << 20; // 32 MB
+static constexpr size_t kMaxProfile = 16u << 20; // 16 MB
 
 std::string profile_path() {
     // Test/config override: point the store at an explicit file.
@@ -39,7 +46,7 @@ static bool read_all(const std::string& p, std::string& out) {
     return (bool)f;
 }
 
-static bool write_atomic(const std::string& p, const std::string& data, std::string* err) {
+bool atomic_write_file(const std::string& p, const std::string& data, std::string* err) {
     std::error_code ec;
     fs::path parent = fs::path(p).parent_path();
     if (!parent.empty()) fs::create_directories(parent, ec);
@@ -57,17 +64,34 @@ static bool write_atomic(const std::string& p, const std::string& data, std::str
             return false;
         }
     }
-    fs::rename(tmp, p, ec);
-    if (ec) {
-        fs::remove(p, ec);
-        ec.clear();
-        fs::rename(tmp, p, ec);
-        if (ec) {
-            if (err) *err = "rename failed: " + ec.message();
-            return false;
-        }
+#ifdef _WIN32
+    if (!MoveFileExA(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        // Keep the old destination and the .tmp for recovery; do not delete.
+        if (err) *err = "replace failed (error " + std::to_string(GetLastError()) + ")";
+        return false;
     }
+#else
+    if (::rename(tmp.c_str(), p.c_str()) != 0) {
+        if (err) *err = std::string("replace failed: ") + std::strerror(errno);
+        return false;
+    }
+#endif
     return true;
+}
+
+// profile.json may keep only the mcpEnabled boolean from the MCP section. The
+// server list (commands/env) lives in mcp.json and must never be importable
+// through a profile document.
+static void sanitize_mcp(JV& v) {
+    for (auto& kv : v.obj) {
+        if (kv.first != "mcp") continue;
+        JV m;
+        m.type = JV::OBJ;
+        const JV* e = kv.second.type == JV::OBJ ? kv.second.get("mcpEnabled") : nullptr;
+        if (e && e->type == JV::BOOL) m.obj.emplace_back("mcpEnabled", *e);
+        kv.second = std::move(m);
+        return;
+    }
 }
 
 bool profile_load(std::string& json, uint64_t& rev, std::string* err) {
@@ -85,7 +109,8 @@ bool profile_load(std::string& json, uint64_t& rev, std::string* err) {
             }
             if (const JV* r = v.get("rev"))
                 if (r->type == JV::NUM && r->num > 0) g_rev = (uint64_t)r->num;
-            g_json = raw;
+            sanitize_mcp(v);
+            g_json = jv_json(v);
         }
         g_loaded = true;
     }
@@ -96,11 +121,16 @@ bool profile_load(std::string& json, uint64_t& rev, std::string* err) {
 
 bool profile_store(const std::string& json, uint64_t expected_rev, uint64_t& new_rev,
                    std::string* err) {
+    if (json.size() > kMaxProfile) {
+        if (err) *err = "profile too large (max 16 MiB)";
+        return false;
+    }
     JV v;
     if (!json_parse(json, v) || v.type != JV::OBJ) {
         if (err) *err = "body must be a JSON object";
         return false;
     }
+    sanitize_mcp(v);
     std::lock_guard<std::mutex> lk(g_mu);
     if (!g_loaded) {
         // Load once so a stale client cannot clobber an existing file.
@@ -136,7 +166,11 @@ bool profile_store(const std::string& json, uint64_t expected_rev, uint64_t& new
         v.obj.emplace_back("rev", std::move(r));
     }
     const std::string out = jv_json(v);
-    if (!write_atomic(profile_path(), out, err)) return false;
+    if (out.size() > kMaxProfile) {
+        if (err) *err = "profile too large (max 16 MiB)";
+        return false;
+    }
+    if (!atomic_write_file(profile_path(), out, err)) return false;
     g_json = out;
     g_rev = next;
     new_rev = next;
@@ -145,7 +179,7 @@ bool profile_store(const std::string& json, uint64_t expected_rev, uint64_t& new
 
 bool profile_export_to(const std::string& dst, std::string* err) {
     std::lock_guard<std::mutex> lk(g_mu);
-    return write_atomic(dst, g_json, err);
+    return atomic_write_file(dst, g_json, err);
 }
 
 bool profile_import_from(const std::string& src, std::string* err) {
@@ -159,6 +193,7 @@ bool profile_import_from(const std::string& src, std::string* err) {
         if (err) *err = "not a JSON object";
         return false;
     }
+    sanitize_mcp(v);
     std::lock_guard<std::mutex> lk(g_mu);
     if (!g_loaded) {
         std::string cur;
@@ -187,7 +222,11 @@ bool profile_import_from(const std::string& src, std::string* err) {
         v.obj.emplace_back("rev", std::move(r));
     }
     const std::string out = jv_json(v);
-    if (!write_atomic(profile_path(), out, err)) return false;
+    if (out.size() > kMaxProfile) {
+        if (err) *err = "profile too large (max 16 MiB)";
+        return false;
+    }
+    if (!atomic_write_file(profile_path(), out, err)) return false;
     g_json = out;
     g_rev = next;
     return true;

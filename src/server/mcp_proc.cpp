@@ -1,6 +1,7 @@
 // Process + JSON-RPC framing implementation (see mcp_proc.h).
 #include "server/mcp_proc.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -12,6 +13,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 namespace aul {
@@ -56,14 +58,12 @@ static std::string quote_win(const std::string& s) {
 }
 
 bool start_proc(const std::string& command, const std::string& args_json,
-                const std::string& env_json, Proc& p, std::string* err) {
+                const std::vector<std::string>& env, Proc& p, std::string* err) {
     std::vector<std::string> args;
     args.push_back(command);
     JV av;
     if (json_parse(args_json, av) && av.type == JV::ARR)
         for (auto& a : av.arr) args.push_back(a.s());
-    JV ev;
-    if (!json_parse(env_json, ev) || ev.type != JV::OBJ) ev = JV{};
 #ifdef _WIN32
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE in_r = nullptr, out_w = nullptr, err_w = nullptr;
@@ -77,24 +77,14 @@ bool start_proc(const std::string& command, const std::string& args_json,
     SetHandleInformation(p.pe, HANDLE_FLAG_INHERIT, 0);
     std::string cl;
     for (auto& a : args) cl += (cl.empty() ? "" : " ") + quote_win(a);
-    // Environment: inherit, then apply the per-server overrides.
+    // Minimal environment: only the allowlist plus the configured from_env
+    // references, never the whole parent environment.
     std::string env_block;
-    {
-        LPCH cur = GetEnvironmentStringsA();
-        if (cur) {
-            for (LPCH s = cur; *s;) {
-                env_block += s;
-                env_block.push_back('\0');
-                s += strlen(s) + 1;
-            }
-            FreeEnvironmentStringsA(cur);
-        }
-        for (auto& kv : ev.obj) {
-            env_block += kv.first + "=" + kv.second.s();
-            env_block.push_back('\0');
-        }
+    for (auto& e : env) {
+        env_block += e;
         env_block.push_back('\0');
     }
+    env_block.push_back('\0');
     STARTUPINFOA si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -134,7 +124,12 @@ bool start_proc(const std::string& command, const std::string& args_json,
         close(in_p[0]); close(in_p[1]);
         close(out_p[0]); close(out_p[1]);
         close(err_p[0]); close(err_p[1]);
-        for (auto& kv : ev.obj) setenv(kv.first.c_str(), kv.second.s().c_str(), 1);
+        // Minimal environment for the child: replace environ instead of
+        // inheriting the parent's.
+        std::vector<char*> envp;
+        for (auto& e : env) envp.push_back(const_cast<char*>(e.c_str()));
+        envp.push_back(nullptr);
+        environ = envp.data();
         std::vector<char*> av2;
         for (auto& a : args) av2.push_back(const_cast<char*>(a.c_str()));
         av2.push_back(nullptr);
@@ -222,33 +217,56 @@ bool proc_pump(Proc& p) {
     return true;
 }
 
-// Extracts one Content-Length framed message; false when none is complete.
+// One newline-delimited JSON-RPC message. A line that starts with
+// "Content-Length:" is treated as an LSP-framed header/body pair (fallback for
+// proxies that still speak the old framing).
 bool take_frame(Proc& p, std::string& msg) {
     const std::string key = "Content-Length:";
-    size_t h = p.rbuf.find(key);
-    if (h == std::string::npos) return false;
-    size_t eol = p.rbuf.find("\r\n\r\n", h);
-    if (eol == std::string::npos) return false;
-    size_t v = h + key.size();
-    while (v < eol && (p.rbuf[v] == ' ' || p.rbuf[v] == '\t')) v++;
-    size_t len = 0;
-    bool any = false;
-    while (v < eol && p.rbuf[v] >= '0' && p.rbuf[v] <= '9') {
-        len = len * 10 + (size_t)(p.rbuf[v] - '0');
-        v++;
-        any = true;
+    for (;;) {
+        const size_t nl = p.rbuf.find('\n');
+        if (nl == std::string::npos) return false;
+        std::string line = p.rbuf.substr(0, nl);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) {
+            p.rbuf.erase(0, nl + 1);
+            continue;
+        }
+        bool is_cl = line.size() >= key.size();
+        for (size_t i = 0; is_cl && i < key.size(); i++)
+            if (std::tolower((unsigned char)line[i]) !=
+                std::tolower((unsigned char)key[i]))
+                is_cl = false;
+        if (is_cl) {
+            size_t eol = p.rbuf.find("\r\n\r\n");
+            size_t sep = 4;
+            if (eol == std::string::npos) {
+                eol = p.rbuf.find("\n\n");
+                sep = 2;
+            }
+            if (eol == std::string::npos) return false;
+            size_t v = key.size();
+            while (v < line.size() && (line[v] == ' ' || line[v] == '\t')) v++;
+            size_t len = 0;
+            bool any = false;
+            while (v < line.size() && line[v] >= '0' && line[v] <= '9') {
+                len = len * 10 + (size_t)(line[v] - '0');
+                v++;
+                any = true;
+            }
+            if (!any || len > (16u << 20)) return false;
+            const size_t start = eol + sep;
+            if (p.rbuf.size() < start + len) return false;
+            msg = p.rbuf.substr(start, len);
+            p.rbuf.erase(0, start + len);
+            return true;
+        }
+        msg = line;
+        p.rbuf.erase(0, nl + 1);
+        return true;
     }
-    if (!any || len > (16u << 20)) return false;
-    const size_t start = eol + 4;
-    if (p.rbuf.size() < start + len) return false;
-    msg = p.rbuf.substr(start, len);
-    p.rbuf.erase(0, start + len);
-    return true;
 }
 
-std::string rpc_frame(const std::string& body) {
-    return "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
-}
+std::string rpc_frame(const std::string& body) { return body + "\n"; }
 
 std::string jrpc(int id, const char* method, const std::string& params) {
     std::string o = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"method\":" +

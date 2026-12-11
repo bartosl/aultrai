@@ -2,6 +2,7 @@
 // its own module so mcp.cpp stays focused on the registry/tool logic.
 #pragma once
 #include <string>
+#include <vector>
 #include "server/json.h"
 
 #ifdef _WIN32
@@ -28,15 +29,17 @@ struct Proc {
 
 void kill_proc(Proc& p);
 
-// Start command with args_json (array) and env_json (object) applied on top of
-// the inherited environment.
+// Start command with args_json (array) and a resolved minimal environment
+// (each entry "NAME=VALUE"). The whole parent environment is NOT inherited.
 bool start_proc(const std::string& command, const std::string& args_json,
-                const std::string& env_json, Proc& p, std::string* err);
+                const std::vector<std::string>& env, Proc& p, std::string* err);
 
 bool proc_write(Proc& p, const std::string& data);
 bool proc_pump(Proc& p); // false when the pipe died
 
-bool take_frame(Proc& p, std::string& msg); // one Content-Length frame
+// One newline-delimited JSON-RPC message. A line starting with
+// "Content-Length:" is parsed as an LSP-framed body (proxy fallback).
+bool take_frame(Proc& p, std::string& msg);
 std::string rpc_frame(const std::string& body);
 std::string jrpc(int id, const char* method, const std::string& params);
 

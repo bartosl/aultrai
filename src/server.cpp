@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <thread>
 #include <chrono>
@@ -85,6 +86,104 @@ static bool send_web_file(const std::string& dir, const char* name, const char* 
     std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     res.set_header("Cache-Control", "no-cache");
     res.set_content(data, mime);
+    return true;
+}
+
+// ---- /api same-origin + content-type guard --------------------------------
+static std::string ascii_lower(std::string s) {
+    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+static bool path_is_api(const std::string& p) {
+    return p == "/api" || p.rfind("/api/", 0) == 0;
+}
+
+static void split_host_port(const std::string& auth, const std::string& scheme, std::string& host,
+                            std::string& port) {
+    std::string a = auth;
+    const size_t at = a.rfind('@');
+    if (at != std::string::npos) a = a.substr(at + 1);
+    if (!a.empty() && a[0] == '[') {
+        const size_t rb = a.find(']');
+        if (rb != std::string::npos) {
+            host = a.substr(1, rb - 1);
+            if (rb + 1 < a.size() && a[rb + 1] == ':') port = a.substr(rb + 2);
+        } else {
+            host = a;
+        }
+    } else {
+        const size_t colon = a.rfind(':');
+        if (colon != std::string::npos && a.find(':') == colon) {
+            host = a.substr(0, colon);
+            port = a.substr(colon + 1);
+        } else {
+            host = a;
+        }
+    }
+    host = ascii_lower(host);
+    if (port.empty()) port = (scheme == "https") ? "443" : "80";
+}
+
+// Origin's host:port must equal the request Host. No Origin (curl/local tools) is
+// allowed by the caller.
+static bool same_origin(const std::string& origin, const std::string& host_header) {
+    if (origin == "null" || host_header.empty()) return false;
+    const size_t sep = origin.find("://");
+    if (sep == std::string::npos) return false;
+    const std::string scheme = ascii_lower(origin.substr(0, sep));
+    if (scheme != "http" && scheme != "https") return false;
+    std::string auth = origin.substr(sep + 3);
+    const size_t slash = auth.find('/');
+    if (slash != std::string::npos) auth = auth.substr(0, slash);
+    std::string oh, op, hh, hp;
+    split_host_port(auth, scheme, oh, op);
+    split_host_port(host_header, scheme, hh, hp);
+    return oh == hh && op == hp;
+}
+
+static bool is_json_content_type(const std::string& ct) {
+    std::string base = ct.substr(0, ct.find(';'));
+    base = ascii_lower(base);
+    while (!base.empty() && (base.back() == ' ' || base.back() == '\t')) base.pop_back();
+    return base == "application/json";
+}
+
+// ---- generic static handler for web/ --------------------------------------
+static const char* web_mime(const std::string& ext) {
+    if (ext == "html") return "text/html; charset=utf-8";
+    if (ext == "js") return "application/javascript; charset=utf-8";
+    if (ext == "css") return "text/css; charset=utf-8";
+    if (ext == "svg") return "image/svg+xml";
+    if (ext == "png") return "image/png";
+    if (ext == "woff2") return "font/woff2";
+    if (ext == "json" || ext == "map") return "application/json";
+    return nullptr;
+}
+
+static bool under_dir(const fs::path& root, const fs::path& p) {
+    std::string r = root.string(), q = p.string();
+#ifdef _WIN32
+    r = ascii_lower(r);
+    q = ascii_lower(q);
+#endif
+    if (q == r) return true;
+    if (q.size() <= r.size()) return false;
+    if (q.compare(0, r.size(), r) != 0) return false;
+    const char sep = q[r.size()];
+    return sep == '/' || sep == '\\';
+}
+
+static bool safe_static_rel(const std::string& rel) {
+    if (rel.empty() || rel.find('\0') != std::string::npos) return false;
+    if (rel.find('\\') != std::string::npos || rel[0] == '/') return false;
+    size_t i = 0;
+    while (i <= rel.size()) {
+        size_t j = rel.find('/', i);
+        if (j == std::string::npos) j = rel.size();
+        if (rel.substr(i, j - i) == "..") return false;
+        i = j + 1;
+    }
     return true;
 }
 
@@ -252,16 +351,14 @@ int serve(const ServeOptions& opt_in) {
     app.opt = opt_in;
     app.models_dir_set(opt_in.models_dir);
 
-    // Server-side profile, MCP registry and sandboxed workspace root. Load the
-    // profile before the routes exist so the registry matches the stored config.
+    // Sandboxed workspace root, then the MCP registry. MCP is opt-in: without
+    // --allow-mcp the server never reads a command or spawns a child.
     if (!opt_in.workspace.empty()) workspace_set_root(opt_in.workspace);
-    {
-        std::string pj;
-        uint64_t prev = 0;
-        if (profile_load(pj, prev, nullptr)) {
-            JV pv;
-            if (json_parse(pj, pv)) mcp_configure(pv);
-        }
+    if (opt_in.allow_mcp) {
+        std::string me;
+        if (!mcp_load(&me)) logi("[mcp] config error: %s", me.c_str());
+    } else {
+        logi("[mcp] disabled (start with --allow-mcp to enable MCP servers)");
     }
 
     // Process-wide singleton, acquired before binding/loading. A second launch
@@ -345,8 +442,8 @@ int serve(const ServeOptions& opt_in) {
     }
 
     httplib::Server svr;
-    // The standalone web/ UI runs from file:// or another port.
-    svr.set_default_headers({{"Access-Control-Allow-Origin", "*"}});
+    // No global CORS header: /v1 and static files keep the standalone-UI
+    // header, while /api is same-origin only.
     svr.set_read_timeout(60, 0);
     svr.set_write_timeout(0, 0);
     // Keep idle keep-alive workers short-lived: the UI polls /metrics and the
@@ -354,6 +451,44 @@ int serve(const ServeOptions& opt_in) {
     svr.set_keep_alive_timeout(5);
     svr.set_payload_max_length(4 * 1024 * 1024);
     svr.new_task_queue = [] { return new httplib::ThreadPool(16); };
+
+    svr.set_pre_routing_handler(
+        [](const httplib::Request& req, httplib::Response& res) {
+            if (!path_is_api(req.path)) {
+                res.set_header("Access-Control-Allow-Origin", "*");
+                return httplib::Server::HandlerResponse::Unhandled;
+            }
+            // /api/*: no CORS headers, and no preflight method advertisement.
+            if (req.method == "OPTIONS") {
+                res.status = 403;
+                res.set_content("{\"error\":\"CORS preflight is not allowed for /api\"}",
+                                "application/json");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            const std::string origin = req.get_header_value("Origin");
+            if (!origin.empty() && !same_origin(origin, req.get_header_value("Host"))) {
+                res.status = 403;
+                res.set_content("{\"error\":\"cross-origin /api request rejected\"}",
+                                "application/json");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            // Body-bearing state changes must be JSON: this blocks the simple
+            // form/text-plain cross-site POSTs that never preflight. The body is
+            // not read yet at pre-routing time, so use the framing headers.
+            const bool changes = req.method == "POST" || req.method == "PUT" ||
+                                 req.method == "PATCH" || req.method == "DELETE";
+            const std::string clen = req.get_header_value("Content-Length");
+            const bool has_body = (!clen.empty() && clen != "0") ||
+                                  !req.get_header_value("Transfer-Encoding").empty();
+            if (changes && has_body &&
+                !is_json_content_type(req.get_header_value("Content-Type"))) {
+                res.status = 415;
+                res.set_content("{\"error\":\"Content-Type must be application/json\"}",
+                                "application/json");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
 
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
         // Prefer the web/ folder shipped next to the exe (edits apply without a
@@ -364,30 +499,32 @@ int serve(const ServeOptions& opt_in) {
             return;
         res.set_content(kIndexHtml, "text/html; charset=utf-8");
     });
-    svr.Get("/style.css", [](const httplib::Request&, httplib::Response& res) {
-        const std::string dir = web_dir();
-        if (dir.empty() || !send_web_file(dir, "style.css", "text/css; charset=utf-8", res))
-            res.status = 404;
-    });
-    svr.Get("/app.js", [](const httplib::Request&, httplib::Response& res) {
-        const std::string dir = web_dir();
-        if (dir.empty() ||
-            !send_web_file(dir, "app.js", "application/javascript; charset=utf-8", res))
-            res.status = 404;
-    });
-    svr.Get("/highlight.js", [](const httplib::Request&, httplib::Response& res) {
-        // The dev web/ folder keeps the renderer in its own file; the embedded
-        // page inlines it, but serving /highlight.js keeps both paths working.
-        const std::string dir = web_dir();
-        if (dir.empty() ||
-            !send_web_file(dir, "highlight.js", "application/javascript; charset=utf-8", res))
-            res.status = 404;
-    });
-    svr.Get("/logo.svg", [](const httplib::Request&, httplib::Response& res) {
-        const std::string dir = web_dir();
-        if (dir.empty() || !send_web_file(dir, "logo.svg", "image/svg+xml", res))
-            res.status = 404;
-    });
+    // Generic static handler for web/ (includes the new ext.js). Only the
+    // whitelisted extensions are served; no traversal.
+    svr.Get(R"(/.*\.(html|js|css|svg|png|woff2|json|map))",
+            [](const httplib::Request& req, httplib::Response& res) {
+                const std::string rel = req.path.size() > 1 ? req.path.substr(1) : "";
+                if (!safe_static_rel(rel)) {
+                    res.status = 404;
+                    return;
+                }
+                const size_t dot = rel.rfind('.');
+                const std::string ext = dot == std::string::npos ? "" : ascii_lower(rel.substr(dot + 1));
+                const char* mime = web_mime(ext);
+                const std::string dir = web_dir();
+                if (!mime || dir.empty()) {
+                    res.status = 404;
+                    return;
+                }
+                std::error_code ec;
+                const fs::path root = fs::weakly_canonical(fs::path(dir), ec);
+                const fs::path p = fs::weakly_canonical(root / fs::path(rel), ec);
+                if (ec || !under_dir(root, p)) {
+                    res.status = 404;
+                    return;
+                }
+                if (!send_web_file(dir, rel.c_str(), mime, res)) res.status = 404;
+            });
 
     svr.Get("/health", [&app](const httplib::Request&, httplib::Response& res) {
         res.set_content("{\"ok\":true,\"model\":" + jstr(app.current_model()) + "}", "application/json");
@@ -440,18 +577,14 @@ int serve(const ServeOptions& opt_in) {
             res.set_content("{\"error\":" + jstr(err) + "}", "application/json");
             return;
         }
-        std::string doc, e2;
-        uint64_t r2 = 0;
-        if (profile_load(doc, r2, &e2)) {
-            JV v;
-            if (json_parse(doc, v)) mcp_configure(v);
-        }
+        // MCP commands live in mcp.json; a profile write can never change them.
         res.set_content("{\"rev\":" + std::to_string(nrev) + "}", "application/json");
     });
 
     // ---- sandboxed workspace (local only) ----
     const bool tools_local = opt_in.host == "127.0.0.1" || opt_in.host == "localhost" ||
                              opt_in.host == "::1" || getenv("AULTRAI_ALLOW_REMOTE_TOOLS") != nullptr;
+    const bool mcp_allowed = opt_in.allow_mcp;
     auto deny_remote = [](httplib::Response& res) {
         res.status = 403;
         res.set_content("{\"error\":\"local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to "
@@ -541,12 +674,39 @@ int serve(const ServeOptions& opt_in) {
     });
 
     // ---- MCP: live registry, tool discovery, tool calls ----
+    // Spawning is opt-in (--allow-mcp) and cannot be turned on from the UI.
+    auto deny_mcp = [mcp_allowed](httplib::Response& res) {
+        if (mcp_allowed) return false;
+        res.status = 403;
+        res.set_content("{\"error\":\"MCP is disabled; restart with --allow-mcp\"}",
+                        "application/json");
+        return true;
+    };
     svr.Get("/api/mcp/servers", [&](const httplib::Request&, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
         res.set_content("{\"servers\":" + mcp_servers_json() + "}", "application/json");
+    });
+    // Store an MCP server in mcp.json (env must be {"from_env":"NAME"} refs).
+    svr.Post("/api/mcp/servers", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
+        const std::string id = req.get_param_value("id");
+        std::string err;
+        if (!mcp_upsert(id, req.body, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true}", "application/json");
+    });
+    svr.Delete("/api/mcp/servers", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
+        const std::string id = req.get_param_value("id");
+        std::string err;
+        if (!mcp_remove(id, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true}", "application/json");
     });
     svr.Post("/api/mcp/test", [&](const httplib::Request& req, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
         const std::string id = req.get_param_value("id");
         std::string out, err;
         if (!mcp_test(id, out, &err)) { ws_error(res, 400, err); return; }
@@ -554,10 +714,12 @@ int serve(const ServeOptions& opt_in) {
     });
     svr.Get("/api/mcp/tools", [&](const httplib::Request&, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
         res.set_content("{\"tools\":" + mcp_tools_json() + "}", "application/json");
     });
     svr.Post("/api/mcp/call", [&](const httplib::Request& req, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
         JV v;
         if (!json_parse(req.body, v) || v.type != JV::OBJ) { ws_error(res, 400, "bad json"); return; }
         std::string server, tool, args = "{}";

@@ -17,6 +17,18 @@ static std::mutex g_mu;
 static std::string g_root;
 static constexpr uint64_t kMaxFile = 8ull << 20;   // 8 MB per file
 static constexpr uint64_t kMaxZip = 512ull << 20;  // 512 MB per archive
+static constexpr uint64_t kMaxWorkspace = 2ull << 30; // 2 GiB total
+
+static uint64_t workspace_quota() {
+    // Test hook: keep the production default unless explicitly overridden.
+    const char* e = std::getenv("AULTRAI_WS_QUOTA_BYTES");
+    if (e && *e) {
+        char* end = nullptr;
+        const unsigned long long v = std::strtoull(e, &end, 10);
+        if (end && *end == '\0' && v > 0) return (uint64_t)v;
+    }
+    return kMaxWorkspace;
+}
 static constexpr int kMaxDepth = 4;
 static constexpr size_t kMaxEntries = 2000;
 
@@ -79,6 +91,12 @@ bool ws_abs(const std::string& rel, std::string& out, std::string* err) {
             return false;
         }
         i = j + 1;
+    }
+    // The trash is server-managed; only its dedicated endpoints may touch it.
+    const size_t slash = r.find('/');
+    if (r.substr(0, slash) == ".trash") {
+        if (err) *err = "reserved path";
+        return false;
     }
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(fs::path(workspace_root()), ec);
@@ -187,6 +205,14 @@ bool ws_write(const std::string& rel, const std::string& data, std::string* err)
     std::string abs;
     if (!ws_abs(rel, abs, err)) return false;
     std::error_code ec;
+    uint64_t usage = ws_usage_bytes();
+    uint64_t old = 0;
+    if (fs::is_regular_file(abs, ec)) old = (uint64_t)fs::file_size(abs, ec);
+    usage = usage >= old ? usage - old : 0;
+    if (usage + data.size() > workspace_quota()) {
+        if (err) *err = "workspace quota exceeded (2 GiB)";
+        return false;
+    }
     fs::path parent = fs::path(abs).parent_path();
     if (!parent.empty()) fs::create_directories(parent, ec);
     const std::string tmp = abs + ".tmp";
@@ -252,11 +278,11 @@ bool ws_delete(const std::string& rel, std::string* err) {
 }
 
 bool ws_trash_list(std::vector<WsEntry>& out, std::string* err) {
-    std::string abs;
-    if (!ws_abs(".trash", abs, err)) return false;
     std::error_code ec;
     out.clear();
-    for (auto it = fs::directory_iterator(abs, fs::directory_options::skip_permission_denied, ec);
+    const fs::path trash = fs::path(workspace_root()) / ".trash";
+    if (!fs::is_directory(trash, ec)) return true;
+    for (auto it = fs::directory_iterator(trash, fs::directory_options::skip_permission_denied, ec);
          !ec && it != fs::directory_iterator(); it.increment(ec)) {
         WsEntry e;
         e.path = it->path().filename().string();
@@ -270,13 +296,13 @@ bool ws_trash_list(std::vector<WsEntry>& out, std::string* err) {
 
 bool ws_restore(const std::string& trash_entry, std::string* err) {
     if (trash_entry.empty() || trash_entry.find("..") != std::string::npos ||
-        trash_entry.find('/') != std::string::npos) {
+        trash_entry.find('/') != std::string::npos ||
+        trash_entry.find('\\') != std::string::npos) {
         if (err) *err = "invalid trash entry";
         return false;
     }
-    std::string trash_abs;
-    if (!ws_abs(".trash", trash_abs, err)) return false;
-    const fs::path src = fs::path(trash_abs) / trash_entry;
+    // The trash root is resolved explicitly; ws_abs() deliberately rejects it.
+    const fs::path src = fs::path(workspace_root()) / ".trash" / trash_entry;
     std::error_code ec;
     if (!fs::exists(src, ec)) {
         if (err) *err = "not found";

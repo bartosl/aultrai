@@ -36,6 +36,37 @@ the browser.
   <sub>A small browser 3D game written and iterated entirely through the chat UI.</sub>
 </p>
 
+## Workspace and MCP
+
+The floating tools button (bottom right) opens a panel with two tabs:
+
+- **Workspace** — browse the server-side workspace, open text files in an
+  editor, create folders, upload/download files, delete entries into Trash and
+  restore them again. The header shows the current workspace usage.
+- **MCP** — list configured MCP servers with their live status and tool count,
+  add or edit a server (id, name, command, args, env, enabled), test it,
+  discover its tools and call a tool with JSON arguments. MCP is opt-in: start
+  the server with `--allow-mcp`. Without it every `/api/mcp/*` route returns 403
+  and the UI cannot turn spawning on.
+
+The server profile is the source of truth for chats, settings, paths, reasoning
+preferences and the sidebar state (`GET/PUT /api/profile`). On load the profile
+wins and the page reloads once if the browser copy was stale; afterwards edits
+are pushed back every five seconds and on tab hide/unload. Unknown profile
+fields are preserved.
+
+MCP servers are stored separately in `mcp.json` under the server config
+directory (only a boolean `mcpEnabled` may remain in `profile.json`), so a
+profile import can never add a command. Environment entries are references
+only: `{"NAME":{"from_env":"ENV_VAR"}}`; literal values are rejected. Child
+processes receive a minimal environment allowlist plus the resolved references,
+never the whole server environment.
+
+`/api/*` is same-origin only: cross-origin requests and CORS preflights are
+rejected, and state-changing requests with a body must use
+`Content-Type: application/json`. `/v1/*` keeps the permissive CORS header for
+the standalone UI and other clients.
+
 ## API
 
 OpenAI-compatible, so existing clients work:

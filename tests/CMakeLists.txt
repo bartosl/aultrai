@@ -135,6 +135,7 @@ aul_add_test_target(aultrai_mcp
     "${CMAKE_SOURCE_DIR}/tests/server/mcp_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/mcp.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/mcp_proc.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/profile.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 add_dependencies(aultrai_mcp aultrai_mcp_fixture)
 

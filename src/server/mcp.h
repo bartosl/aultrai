@@ -6,8 +6,14 @@
 
 namespace aul {
 
-// Replace the registry from the profile document (mcp.servers[]).
-void mcp_configure(const JV& profile);
+// Replace the registry from an mcp.json document ({"servers":[...]}). Never
+// spawns; children start lazily on the first tools/list or tools/call.
+void mcp_configure(const JV& doc);
+
+// Load/validate mcp.json (plat::config_dir()/mcp.json, AULTRAI_MCP_CONFIG
+// override) and install its servers. Missing file = empty registry.
+bool mcp_load(std::string* err);
+
 std::string mcp_servers_json();
 bool mcp_upsert(const std::string& id, const std::string& body_json, std::string* err);
 bool mcp_remove(const std::string& id, std::string* err);

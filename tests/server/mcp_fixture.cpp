@@ -1,7 +1,9 @@
-// Minimal MCP stdio fixture server used by mcp_test.cpp. Speaks
-// Content-Length framed JSON-RPC 2.0 on stdin/stdout, implements one "echo"
-// tool, and exits on EOF. Build: CMake target aultrai_mcp_fixture.
+// Minimal MCP stdio fixture server used by mcp_test.cpp. Speaks newline-delimited
+// JSON-RPC 2.0 by default and LSP Content-Length framing with --lsp. Implements
+// "echo" (returns text) and "env" (reads one environment variable), and exits on
+// EOF. Build: CMake target aultrai_mcp_fixture.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -9,6 +11,8 @@
 #include <fcntl.h>
 #include <io.h>
 #endif
+
+static bool g_lsp = false;
 
 static bool read_exact(char* dst, size_t n) {
     size_t off = 0;
@@ -20,24 +24,50 @@ static bool read_exact(char* dst, size_t n) {
     return true;
 }
 
-// Reads one Content-Length frame. False on EOF/truncated header.
-static bool read_frame(std::string& out) {
-    std::string hdr;
-    char c = 0;
-    while (hdr.size() < 8192) {
-        if (fread(&c, 1, 1, stdin) != 1) return false;
-        hdr.push_back(c);
-        if (hdr.size() >= 4 && hdr.compare(hdr.size() - 4, 4, "\r\n\r\n") == 0) break;
-        if (hdr.size() >= 2 && hdr.compare(hdr.size() - 2, 2, "\n\n") == 0) break;
+static bool read_line(std::string& out) {
+    out.clear();
+    int c = 0;
+    while ((c = fgetc(stdin)) != EOF) {
+        if (c == '\n') return true;
+        out.push_back((char)c);
     }
-    const size_t pos = hdr.find("Content-Length:");
-    if (pos == std::string::npos) return false;
-    size_t v = pos + std::strlen("Content-Length:");
-    while (v < hdr.size() && (hdr[v] == ' ' || hdr[v] == '\t')) v++;
+    return false;
+}
+
+// Reads one message. Newline-delimited by default; --lsp accepts either
+// framing on input.
+static bool read_message(std::string& out) {
+    if (!g_lsp) {
+        for (;;) {
+            if (!read_line(out)) return false;
+            if (!out.empty() && out.back() == '\r') out.pop_back();
+            if (!out.empty()) return true; // tolerate blank keep-alive lines
+        }
+    }
+    // --lsp: emit Content-Length responses, but accept either request framing
+    // (the client writes newline-delimited JSON).
+    std::string first;
+    for (;;) {
+        if (!read_line(first)) return false;
+        if (!first.empty() && first.back() == '\r') first.pop_back();
+        if (!first.empty()) break;
+    }
+    if (first.rfind("Content-Length:", 0) != 0) {
+        out = first;
+        return true;
+    }
+    // Header block: the first line is Content-Length; consume the blank line.
+    std::string line;
+    for (;;) {
+        if (!read_line(line)) return false;
+        if (line.empty() || line == "\r") break;
+    }
+    size_t v = std::strlen("Content-Length:");
+    while (v < first.size() && (first[v] == ' ' || first[v] == '\t')) v++;
     size_t len = 0;
     bool any = false;
-    while (v < hdr.size() && hdr[v] >= '0' && hdr[v] <= '9') {
-        len = len * 10 + (size_t)(hdr[v] - '0');
+    while (v < first.size() && first[v] >= '0' && first[v] <= '9') {
+        len = len * 10 + (size_t)(first[v] - '0');
         v++;
         any = true;
     }
@@ -46,8 +76,10 @@ static bool read_frame(std::string& out) {
     return len == 0 || read_exact(out.data(), len);
 }
 
-static void send_frame(const std::string& body) {
-    std::string f = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+static void send_message(const std::string& body) {
+    std::string f = body + "\n";
+    if (g_lsp)
+        f = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
     fwrite(f.data(), 1, f.size(), stdout);
     fflush(stdout);
 }
@@ -162,44 +194,66 @@ static std::string id_of(const std::string& msg) {
     return msg.substr(start, p - start);
 }
 
+static std::string text_result(const std::string& id, const std::string& text) {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" + id +
+           ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" + json_escape(text) +
+           "\"}]}}";
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    if (argc > 1 && std::strcmp(argv[1], "--crash") == 0) return 2; // immediate exit
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--crash") == 0) return 2; // immediate exit
+        if (std::strcmp(argv[i], "--lsp") == 0) g_lsp = true;
+    }
 
     std::string msg;
-    while (read_frame(msg)) {
+    while (read_message(msg)) {
         std::string method;
         if (!string_member(msg, "method", method)) continue;
         if (method == "notifications/initialized") continue; // notification: no reply
         const std::string id = id_of(msg);
 
         if (method == "initialize") {
-            send_frame("{\"jsonrpc\":\"2.0\",\"id\":" + id +
-                       ",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},"
-                       "\"serverInfo\":{\"name\":\"fixture\",\"version\":\"0\"}}}");
+            send_message("{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                         ",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},"
+                         "\"serverInfo\":{\"name\":\"fixture\",\"version\":\"0\"}}}");
         } else if (method == "tools/list") {
-            send_frame("{\"jsonrpc\":\"2.0\",\"id\":" + id +
-                       ",\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"echo text\","
-                       "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":"
-                       "\"string\"}},\"required\":[\"text\"]}}]}}");
+            send_message(
+                "{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                ",\"result\":{\"tools\":["
+                "{\"name\":\"echo\",\"description\":\"echo text\",\"inputSchema\":{\"type\":"
+                "\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":["
+                "\"text\"]}},"
+                "{\"name\":\"env\",\"description\":\"read an env variable\",\"inputSchema\":{"
+                "\"type\":\"object\",\"properties\":{\"var\":{\"type\":\"string\"}},"
+                "\"required\":[\"var\"]}}]}}");
         } else if (method == "tools/call") {
-            std::string name, text;
+            std::string name;
             string_member(msg, "name", name);
-            string_member(msg, "text", text);
             if (name == "echo") {
-                send_frame("{\"jsonrpc\":\"2.0\",\"id\":" + id +
-                           ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" +
-                           json_escape(text) + "\"}]}}");
+                std::string text;
+                string_member(msg, "text", text);
+                send_message(text_result(id, text));
+            } else if (name == "env") {
+                std::string var;
+                string_member(msg, "var", var);
+                std::string v;
+                if (!var.empty()) {
+                    const char* e = std::getenv(var.c_str());
+                    if (e) v = e;
+                }
+                send_message(text_result(id, v));
             } else {
-                send_frame("{\"jsonrpc\":\"2.0\",\"id\":" + id +
-                           ",\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}");
+                send_message("{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                             ",\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}");
             }
         } else {
-            send_frame("{\"jsonrpc\":\"2.0\",\"id\":" + id +
-                       ",\"error\":{\"code\":-32601,\"message\":\"method not found\"}}");
+            send_message("{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                         ",\"error\":{\"code\":-32601,\"message\":\"method not found\"}}");
         }
         msg.clear();
     }

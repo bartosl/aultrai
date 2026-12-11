@@ -24,6 +24,7 @@ struct ServeOptions {
     bool no_think = false;       // --no-think server-wide default (requests can override)
     bool open_browser = false;   // open the web UI after the server starts
     bool defer_load = false;     // start with no model; the UI picker loads one
+    bool allow_mcp = false;      // --allow-mcp: enable MCP servers (off by default)
 };
 
 // Blocks until the server is stopped (Ctrl+C).
