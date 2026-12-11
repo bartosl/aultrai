@@ -91,6 +91,35 @@ The same setup re-measured after an hour of continuous benchmarking drops to
 25.2 t/s, so read 26.3-26.6 as a quiet-machine figure. MTP draft acceptance on
 this file is 90 % (45/50 drafts, 1.90 tokens per pass).
 
+**2026-12-11 rebuild (commits `7dbdaf1`, `cdb9d02`, `15db886`), same file and box,
+weight cache off, temp 0, warm.** Longer runs than the table above (64-token runs
+overstate decode), with the exact commands at the end of this block:
+
+| Test | Result |
+|---|---:|
+| 666-token prompt, ctx 4096, `-n 200`, no MTP | **44.25 / 44.88 ms/token = 22.60 / 22.28 t/s** |
+| 666-token prompt, generated text | byte-identical to the 2026-12-11 golden (17/17 lines) |
+| 6394-token code prompt, ctx 8192, `-n 80`, plain | 21.60 t/s |
+| 6394-token code prompt, ctx 8192, `-n 80`, **MTP** | **23.98 t/s (41.69 ms/token)** |
+| MTP draft acceptance on that prompt | 77.8 %, 1.78 tokens per pass |
+| reference runtime, same prompt | MTP 23.8-24.0 t/s |
+
+That MTP number matches the reference runtime's MTP on the same prompt and is
++11 % over our plain path. What produced the jump (all bit-exact at temp 0):
+split-K attention extended to the M=1..4 verify pass (that pass 145 -> 55 ms),
+fused Q8 quantization inside the HC norm/act/mix and ssm_norm kernels (272 fewer
+dispatches per token), and a fused MTP draft graph (draft step 13.4 -> 8.6 ms).
+
+```bat
+aultrai.exe --gen-raw prompt.txt -n 200 --no-think --temp 0 --ctx 4096 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --no-mtp
+
+aultrai.exe --gen-raw code_prompt.txt -n 80 --no-think --temp 0 --ctx 8192 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf
+```
+
 **Second daily driver, MiniCPM5-15B-A2.5B (measured 2026-12-11, commit `7d7ee46`,
 same Radeon 780M box, Windows 11, stock clocks, quiet machine, weight cache off):**
 `MiniCPM5-15B-A2.5B-Q4_K_M` (9.1 GB, 15B total / 2.5B active per token). Plain
@@ -134,6 +163,10 @@ contexts fit as VRAM allows.
 quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
 A 2026-12-07 build-195 check measured **26.30 t/s at ctx 4096** and **25.73 t/s
 at ctx 16384** on the IQ2_S file below; earlier sessions reached 27.
+Those are 64-token runs, which overstate decode. On longer runs (2026-12-11,
+commit `15db886`) the same class of hardware measures **22.60 t/s plain** on a
+666-token prompt and **23.98 t/s with MTP** on a 6394-token code prompt - the same
+as the reference runtime's MTP on that prompt - with 77.8 % draft acceptance.
 **On by default when the file has a nextn/MTP block** (Qwen4-35B-A3B); `--no-mtp`
 disables it, and files without the block log one line and decode normally.
 `--mtp-n 1` is the recommended depth. It needs the host-RAM PLE table (the

@@ -34,6 +34,30 @@ The extension does not matter; pass the file path to `--ple`.
 Optional higher-quality main: `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf`
 (15.5 GB, 99.6% of the base task average; needs the same `--ple` table).
 
+### 2026-12-11 measurement (IQ3_XXS + engram, commit `15db886`)
+
+Same Radeon 780M box, Windows 11, stock clocks, quiet machine, weight cache off,
+temp 0, warm. Generated text at temp 0 was byte-identical to the 2026-12-11
+golden (17/17 lines).
+
+| Test | Result |
+|---|---:|
+| 666-token prompt, ctx 4096, `-n 200`, `--no-mtp` | **44.25 / 44.88 ms/token = 22.60 / 22.28 t/s** |
+| 6394-token code prompt, ctx 8192, `-n 80`, `--no-mtp` | 21.60 t/s |
+| same code prompt, MTP on | **23.98 t/s (41.69 ms/token)**, 77.8 % draft acceptance |
+| reference runtime, same code prompt, MTP | 23.8-24.0 t/s |
+
+```bat
+aultrai.exe --gen-raw prompt.txt -n 200 --no-think --temp 0 --ctx 4096 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --no-mtp
+
+aultrai.exe --gen-raw code_prompt.txt -n 80 --no-think --temp 0 --ctx 8192 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf
+```
+
+
 ## Commands
 
 ```bat
