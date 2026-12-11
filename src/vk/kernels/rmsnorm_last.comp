@@ -15,7 +15,8 @@ layout(push_constant) uniform PC {
     uint n;
     uint row_dyn;  // dyn[] slot holding the row index to normalize
     uint eps_bits;
-    uint _c, _d;
+    uint scale_bits; // nonzero = multiply the row by this float (Granite logit/residual scale)
+    uint _d;
 } pc;
 
 void main() {
