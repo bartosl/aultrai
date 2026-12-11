@@ -596,6 +596,17 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     const bool fuse_hc_act  = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCACT") == nullptr;
     const bool fuse_hc_mix  = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCMIX") == nullptr;
     const bool fuse_ssm_nrm = fuse_q8_all && getenv("AULTRAI_NO_FUSE_SSMNORM") == nullptr;
+    // AULTRAI_Q4_SHEXP_FUSE (default off): the Qwen4 M=1 shared expert reads a
+    // mirrored XB Q8 block (written by the FFN hc_mix) so one dispatch can do
+    // gate2+up+SwiGLU+Q8 and the down can fold the sigmoid gate. Only the
+    // mirror placement happens here; the fused branch is in graph_pre_moe.
+    static const char* q4_shexp_fuse_env = getenv("AULTRAI_Q4_SHEXP_FUSE");
+    static const bool q4_shexp_fuse =
+        q4_shexp_fuse_env && q4_shexp_fuse_env[0] == '1' && q4_shexp_fuse_env[1] == 0;
+    // AULTRAI_MOE_FUSE_Q8 (package B) reuses the same mirror.
+    static const char* moe_fuse_q8_env = getenv("AULTRAI_MOE_FUSE_Q8");
+    static const bool moe_fuse_q8 =
+        moe_fuse_q8_env && moe_fuse_q8_env[0] == '1' && moe_fuse_q8_env[1] == 0;
     auto rmsnorm_hc = [&](uint32_t in, uint32_t out, uint32_t w, uint32_t n, int hc_cnt,
                           uint32_t stride, bool q8 = false) {
         PC pc{};
@@ -612,7 +623,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     };
     auto hc_mix_step = [&](uint64_t up_q, uint64_t up_s, uint64_t dn_q, uint64_t dn_s,
                            uint8_t fup, uint8_t fdn,
-                           uint32_t norm_off, uint32_t inj_off) {
+                           uint32_t norm_off, uint32_t inj_off, uint32_t dup_blk = 0u) {
         const int hc = cfg.hc_count;
         const int rank = cfg.hc_low_rank;
         rmsnorm_hc(act_off_.HC, act_off_.HC_XN, norm_off, (uint32_t)E, hc,
@@ -646,6 +657,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
             pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            pc.u[7] = fuse_hc_mix ? dup_blk : 0u;
             dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
                      fuse_hc_mix ? "pre hc mix+q8" : "pre hc mix");
         }
@@ -1424,14 +1436,18 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                      "pre gemm wo", L.fmt_wo);
             }
         }
+        uint32_t xb_dup_blk = 0;
         if (caps_.qwen4) {
             hc_combine(act_off_.HC_INJA, act_off_.RES);
             if (i == 0) { dbg_copy(act_off_.RES, 32, 8); dbg_copy(act_off_.HC, 40, 8);
                           dbg_copy(act_off_.HC, 128 + 2 * 8192, 8192); }
             zero_f(act_off_.X, (uint32_t)M * (uint32_t)E);
-            if (!getenv("AULTRAI_SKIP_FFN_HC"))
-            hc_mix_step(L.hcf_up_q, L.hcf_up_s, L.hcf_dn_q, L.hcf_dn_s, L.fmt_hcf_up, L.fmt_hcf_dn,
-                        L.hcf_norm, act_off_.HC_INJF);
+            if (!getenv("AULTRAI_SKIP_FFN_HC")) {
+                if (M == 1 && L.is_moe && fuse_hc_mix && (q4_shexp_fuse || moe_fuse_q8))
+                    xb_dup_blk = 512u;
+                hc_mix_step(L.hcf_up_q, L.hcf_up_s, L.hcf_dn_q, L.hcf_dn_s, L.fmt_hcf_up,
+                            L.fmt_hcf_dn, L.hcf_norm, act_off_.HC_INJF, xb_dup_blk);
+            }
             if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // quantized FFN activation
                 PC pc{};
                 pc.u[0] = act_off_.TRACE + (uint32_t)(cfg.n_layers + 1) * (uint32_t)E +
@@ -1447,6 +1463,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (L.is_moe) {
             PreDispatch pd{dispatch, dispatch2, dispatch3, gemm, quantize};
             pd.hold_bar = (allow_sib && M <= 5) ? &hold_barrier : nullptr;
+            pd.xb_dup_blk = xb_dup_blk;
             emit_pre_moe(cb, L, M, pd);
             if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // MoE swiglu + up
                 const uint32_t na = (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp;

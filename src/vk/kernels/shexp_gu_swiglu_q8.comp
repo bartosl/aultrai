@@ -1,0 +1,201 @@
+#version 450
+// Qwen4 M=1 shared-expert GU: gate2 + up + SwiGLU + inline Q8_0 pack, plus the
+// one-row shared gate (shg) in the trailing workgroup.
+//
+// One workgroup covers 32 output rows (4 subgroups x 4 iterations x 2 rows).
+// Every row is a full 64-lane dot with the same per-lane expression, K order
+// and subgroupAdd as gemv_q8_0 / gemm_q8_0 at ntok=1:
+//   lane l covers uvec4 (base/16 + l), blk = base/32 + l/2,
+//   acc += float(s) * dw * da, then one 64-lane subgroupAdd.
+// Lane 0 computes (v / (1.0 + exp(-v))) * u into shared sy[32]; after the
+// barrier subgroup 0 packs the 32 values exactly like quantize_q8_0 would.
+//
+// The activation Q8 is read from the mirrored XB copy (aq_in_off/asc_in_off);
+// this kernel overwrites aq/asc/asum at offset 0 with its Q8 output, so the
+// mirror is what makes the read and the write disjoint. AULTRAI_Q4_SHEXP_FUSE
+// is the only caller.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+// The weight blob may be split over up to 16 x 2 GiB buffers: a single
+// Vulkan allocation is capped by maxMemoryAllocationSize (2 GiB on AMD/Windows).
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+// off is in uvec4 units, 2 GiB chunk = 2^27 uvec4
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    if (c == 1u) return wq1[o];
+    if (c == 2u) return wq2[o];
+    if (c == 3u) return wq3[o];
+    if (c == 4u) return wq4[o];
+    if (c == 5u) return wq5[o];
+    if (c == 6u) return wq6[o];
+    if (c == 7u) return wq7[o];
+    if (c == 8u) return wq8[o];
+    if (c == 9u) return wq9[o];
+    if (c == 10u) return wq10[o];
+    if (c == 11u) return wq11[o];
+    if (c == 12u) return wq12[o];
+    if (c == 13u) return wq13[o];
+    if (c == 14u) return wq14[o];
+    return wq15[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
+
+layout(push_constant) uniform PC {
+    uint wqg_off;   // gate2 weight, uvec4 units
+    uint wsg_off;   // gate2 block scales, f16 units
+    uint wqu_off;   // up weight, uvec4 units
+    uint wsu_off;   // up block scales, f16 units
+    uint shg_q_off; // shared gate weight (one row), uvec4 units
+    uint shg_s_off; // shared gate scales, f16 units
+    uint sh_out_off; // float units (MOE_SH)
+    uint cols;      // K (n_embd)
+    uint rows;      // N (n_ff_shexp), multiple of 32
+    uint aq_in_off;   // mirrored activation Q8, uvec4 units
+    uint asc_in_off;  // mirrored activation scales, f16 units
+    uint out_off;     // unused (0xFFFFFFFF)
+} pc;
+
+shared float sy[32];
+shared int sb[32];
+shared uint words[8];
+
+float max32(float v) {
+    v = max(v, subgroupShuffleXor(v, 1u));
+    v = max(v, subgroupShuffleXor(v, 2u));
+    v = max(v, subgroupShuffleXor(v, 4u));
+    v = max(v, subgroupShuffleXor(v, 8u));
+    v = max(v, subgroupShuffleXor(v, 16u));
+    return v;
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint wg = gl_WorkGroupID.x;
+    uint nblk = pc.rows / 32u;
+
+    if (wg >= nblk) {
+        // Trailing workgroup: the one-row shared gate (shg) over cols.
+        if (wg == nblk && sg == 0u) {
+            uint srow = pc.shg_s_off;
+            float acc = 0.0;
+            for (uint base = 0u; base < pc.cols; base += 1024u) {
+                if (base + lane * 16u >= pc.cols) break;
+                uvec4 w = wq_load(pc.shg_q_off + base / 16u + lane);
+                uvec4 a = aq[pc.aq_in_off + base / 16u + lane];
+                ivec4 wi = ivec4(w);
+                ivec4 ai = ivec4(a);
+                int s = dotPacked4x8EXT(wi.x, ai.x) + dotPacked4x8EXT(wi.y, ai.y) +
+                        dotPacked4x8EXT(wi.z, ai.z) + dotPacked4x8EXT(wi.w, ai.w);
+                uint blk = base / 32u + lane / 2u;
+                float dw = float(ws[srow + blk]);
+                float da = float(asc[pc.asc_in_off + blk]);
+                acc += float(s) * dw * da;
+            }
+            acc = subgroupAdd(acc);
+            if (lane == 0u) act[pc.sh_out_off] = acc;
+        }
+        return;
+    }
+
+    uint rbase = wg * 32u;
+    for (uint it = 0u; it < 4u; it++) {
+        for (uint rr = 0u; rr < 2u; rr++) {
+            uint rl = it * 8u + sg * 2u + rr;
+            uint row = rbase + rl;
+            uint wgrow = pc.wqg_off + row * (pc.cols / 16u);
+            uint wurow = pc.wqu_off + row * (pc.cols / 16u);
+            uint sgrow = pc.wsg_off + row * (pc.cols / 32u);
+            uint surow = pc.wsu_off + row * (pc.cols / 32u);
+            float accg = 0.0;
+            float accu = 0.0;
+            for (uint base = 0u; base < pc.cols; base += 1024u) {
+                if (base + lane * 16u >= pc.cols) break;
+                uint i = base / 16u + lane;
+                uvec4 wgv = wq_load(wgrow + i);
+                uvec4 wuv = wq_load(wurow + i);
+                uvec4 a = aq[pc.aq_in_off + i];
+                ivec4 ai = ivec4(a);
+                ivec4 gi = ivec4(wgv);
+                ivec4 ui = ivec4(wuv);
+                int sg_ = dotPacked4x8EXT(gi.x, ai.x) + dotPacked4x8EXT(gi.y, ai.y) +
+                          dotPacked4x8EXT(gi.z, ai.z) + dotPacked4x8EXT(gi.w, ai.w);
+                int su_ = dotPacked4x8EXT(ui.x, ai.x) + dotPacked4x8EXT(ui.y, ai.y) +
+                          dotPacked4x8EXT(ui.z, ai.z) + dotPacked4x8EXT(ui.w, ai.w);
+                uint blk = base / 32u + lane / 2u;
+                float dwg = float(ws[sgrow + blk]);
+                float dwu = float(ws[surow + blk]);
+                float da = float(asc[pc.asc_in_off + blk]);
+                accg += float(sg_) * dwg * da;
+                accu += float(su_) * dwu * da;
+            }
+            float g = subgroupAdd(accg);
+            float u = subgroupAdd(accu);
+            if (lane == 0u) sy[rl] = (g / (1.0 + exp(-g))) * u;
+        }
+    }
+    barrier();
+
+    // Inline Q8_0 pack of the 32 values, same expressions/layout as
+    // quantize_q8_0: block wg -> aq[2*wg, 2*wg+1], asc[wg], asum[2*wg, +1].
+    float x = 0.0;
+    if (sg == 0u && lane < 32u) x = sy[lane];
+    float amax = max32(abs(x));
+    float d = amax / 127.0;
+    float id = (d > 0.0) ? (1.0 / d) : 0.0;
+    int q = int(round(clamp(x * id, -127.0, 127.0)));
+    if (sg == 0u && lane < 32u) {
+        sb[lane] = q;
+        if (lane == 0u) asc[wg] = float16_t(d);
+    }
+    int s16 = q;
+    s16 += int(subgroupShuffleXor(s16, 1u));
+    s16 += int(subgroupShuffleXor(s16, 2u));
+    s16 += int(subgroupShuffleXor(s16, 4u));
+    s16 += int(subgroupShuffleXor(s16, 8u));
+    if (sg == 0u && lane < 32u && (lane & 15u) == 0u) asum[wg * 2u + (lane >> 4u)] = s16;
+    barrier();
+
+    if (tid < 8u) {
+        uint b = tid * 4u;
+        uint w = (uint(uint(sb[b]) & 0xFFu)) | ((uint(sb[b + 1u]) & 0xFFu) << 8u) |
+                 ((uint(sb[b + 2u]) & 0xFFu) << 16u) | ((uint(sb[b + 3u]) & 0xFFu) << 24u);
+        words[tid] = w;
+    }
+    barrier();
+
+    if (tid < 2u) {
+        uint b = tid * 4u;
+        aq[wg * 2u + tid] = uvec4(words[b], words[b + 1u], words[b + 2u], words[b + 3u]);
+    }
+}

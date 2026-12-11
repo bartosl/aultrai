@@ -1002,6 +1002,61 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             } // AULTRAI_SKIP_MOE_DN
             if (cfg.n_expert_shared && !no_sh) {
                 const uint32_t nfs = (uint32_t)cfg.n_ff_shexp;
+                // AULTRAI_Q4_SHEXP_FUSE (default off): the Qwen4 M=1 shared
+                // expert reads the mirrored XB Q8 written by hc_mix, so the
+                // gate2+up+SwiGLU+Q8 pack is one dispatch and the down folds
+                // sigmoid(MOE_SH) into X (gemv_q8_0 accumulate bit1).
+                static const char* q4_shexp_fuse_env = getenv("AULTRAI_Q4_SHEXP_FUSE");
+                static const bool q4_shexp_fuse =
+                    q4_shexp_fuse_env && q4_shexp_fuse_env[0] == '1' &&
+                    q4_shexp_fuse_env[1] == 0;
+                const bool fuse_q8_shexp =
+                    q4_shexp_fuse && pd.xb_dup_blk != 0u && L.fmt_shg == 0 &&
+                    L.fmt_she == 0 && L.fmt_shu == 0 && L.fmt_shd == 0 &&
+                    (nfs % 32u) == 0u && p_shexp_gu_swiglu_q8_ != VK_NULL_HANDLE;
+                if (fuse_q8_shexp) {
+                    static bool fused_logged = false;
+                    if (!fused_logged) {
+                        logi("[pre shexp] fused=1 q8 gu+down rows=%u cols=%u mirror=%u", nfs,
+                             (uint32_t)E, pd.xb_dup_blk);
+                        fused_logged = true;
+                    }
+                    PC gu{};
+                    gu.u[0] = (uint32_t)(L.she_q / 16u); // gate2 weight (uvec4)
+                    gu.u[1] = (uint32_t)(L.she_s / 2u);  // gate2 scales (f16)
+                    gu.u[2] = (uint32_t)(L.shu_q / 16u); // up weight (uvec4)
+                    gu.u[3] = (uint32_t)(L.shu_s / 2u);  // up scales (f16)
+                    gu.u[4] = (uint32_t)(L.shg_q / 16u); // shared gate row (uvec4)
+                    gu.u[5] = (uint32_t)(L.shg_s / 2u);  // shared gate scales (f16)
+                    gu.u[6] = act_off_.MOE_SH;           // sh_out
+                    gu.u[7] = (uint32_t)E;               // cols
+                    gu.u[8] = nfs;                       // rows
+                    gu.u[9] = pd.xb_dup_blk * 2u;        // aq input (uvec4 units)
+                    gu.u[10] = pd.xb_dup_blk;            // asc input (f16 units)
+                    gu.u[11] = 0xFFFFFFFFu;              // out (unused)
+                    dispatch(p_shexp_gu_swiglu_q8_, nfs / 32u + 1u, gu,
+                             "pre shexp gu_swiglu_q8");
+                    PC dn{};
+                    dn.u[0] = (uint32_t)(L.shd_q / 16u); // down weight (uvec4)
+                    dn.u[1] = (uint32_t)(L.shd_s / 2u);  // down scales (f16)
+                    dn.u[2] = 0u;                        // aq (fused output)
+                    dn.u[3] = 0u;                        // asc
+                    dn.u[4] = nfs;                       // cols
+                    dn.u[5] = act_off_.X;                // out
+                    dn.u[6] = (uint32_t)E;               // rows
+                    dn.u[7] = 2u;                        // gated accumulate
+                    dn.u[8] = act_off_.MOE_SH;           // gate
+                    dispatch(p_gemv_, ((uint32_t)E + 3u) / 4u, dn, "pre shexp down");
+                } else {
+                if (q4_shexp_fuse) {
+                    static bool fallback_logged = false;
+                    if (!fallback_logged) {
+                        logi("[pre shexp] fused=0 mirror=%u fmt=%u/%u/%u/%u nfs=%u handle=%d",
+                             pd.xb_dup_blk, L.fmt_shg, L.fmt_she, L.fmt_shu, L.fmt_shd, nfs,
+                             p_shexp_gu_swiglu_q8_ != VK_NULL_HANDLE ? 1 : 0);
+                        fallback_logged = true;
+                    }
+                }
                 // aq_ is a single scratch: the expert-down pass quantized MOE_GU into
                 // it, so the shared-expert GEMMs must re-quantize the FFN input XB
                 // first (decode path does the same via quantize(XB, E) after down).
@@ -1091,6 +1146,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     if (!nobarrier_) vk.barrier(cb);
                 }
                 } // !shexp_fuse
+                } // !fuse_q8_shexp
             }
             }
 }
