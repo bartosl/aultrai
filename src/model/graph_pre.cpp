@@ -1273,10 +1273,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // uses rows [1..49] of act_off_.ATTN as partial scratch.
                 // AULTRAI_NO_ATTN_SPLIT=1 / AULTRAI_ATTN_OLD=1 restore the old path.
                 const bool split_m1 =
-                    M == 1 && kPrefillMax >= 50 && !getenv("AULTRAI_ATTN_OLD") &&
+                    M == 1 && kPrefillMax >= 50 && !caps_.rel_bias &&
+                    !getenv("AULTRAI_ATTN_OLD") &&
                     !getenv("AULTRAI_NO_ATTN_SPLIT") && !m1_16 &&
                     p_attn_combine_ != VK_NULL_HANDLE &&
-                    (!fa2 || getenv("AULTRAI_ATTN_SPLIT_ALL") != nullptr) &&
                     gqa >= 1 && gqa <= 16 && (cfg.head_dim == 128 || cfg.head_dim == 256);
 
                 if (fa16)
@@ -1465,8 +1465,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             g.u[3] = (uint32_t)cfg.n_vocab;
             g.u[4] = 0;
             g.u[5] = (uint32_t)(head_s_ / 2); // block scales (Q6_K) — needed for fmt 4
+            const bool q6k_r2 = (head_fmt_ == 4);
+            if (q6k_r2) g.u[6] = 1u; // 2 rows/warp for the 130k lm_head
             VkPipeline hp = gemv_pipe(head_fmt_);
-            dispatch(hp, ((uint32_t)cfg.n_vocab + 3) / 4, g, "pre head gemv");
+            dispatch(hp, q6k_r2 ? (((uint32_t)cfg.n_vocab + 7u) / 8u)
+                                : (((uint32_t)cfg.n_vocab + 3u) / 4u),
+                     g, "pre head gemv");
         } else {
             PC g{};
             g.u[0] = (uint32_t)(head_q_ / 16);

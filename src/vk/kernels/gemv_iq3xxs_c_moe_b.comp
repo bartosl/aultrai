@@ -151,7 +151,7 @@ void main() {
             PAIR(1u, av.z, av.w)
             PAIR(2u, bv.x, bv.y)
             PAIR(3u, bv.z, bv.w)
-            acc += float(dot) * db * float(asc[asco + vbase / 32u]);
+            acc = fma(float(dot) * db, float(asc[asco + vbase / 32u]), acc);
         }
         acc = subgroupAdd(acc);
         float rw = ((pc.accumulate & 8u) != 0u) ? uintBitsToFloat(dyn[ibase + slot * 2u + 1u]) : 1.0;
