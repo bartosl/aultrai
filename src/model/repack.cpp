@@ -484,8 +484,6 @@ void Engine::repack_weights() {
         }
         logi("[mem] MTP block: blk.%d loaded (%s FFN, eh_proj %s, kv slot %d)", cfg.n_layers,
              cfg.n_expert ? "MoE" : "dense", L.fmt_eh ? "native" : "Q8_0", L.kv_slot);
-        logi("[mem] MTP block: blk.%d loaded (%s FFN, eh_proj %s, kv slot %d)", cfg.n_layers,
-             cfg.n_expert ? "MoE" : "dense", L.fmt_eh ? "native" : "Q8_0", L.kv_slot);
     }
     {
         const GGUFTensor* t = gguf.find("token_embd.weight");

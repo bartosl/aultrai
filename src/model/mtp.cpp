@@ -531,7 +531,8 @@ void Engine::mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_r
         }
         memcpy((float*)act_.ptr + act_off_.MTP_H,
                (float*)act_.ptr + act_off_.MTP_HB + (size_t)(m - 1) * C, (size_t)C * 4);
-        vk.flush(act_);
+        // Only this row is host-written after the loop; the arena is hundreds of MB.
+        vk.flush_range(act_, (uint64_t)act_off_.MTP_H * 4, (size_t)C * 4);
         return;
     }
     if (mtp_h_raw_) {
@@ -633,6 +634,9 @@ void Engine::mtp_draft(int32_t tok_emb, int n_drafts, int32_t* out, int h_row) {
             const size_t hbytes = (size_t)(caps_.qwen4 ? cfg.hc_count * cfg.n_embd : E) * 4;
             memcpy((float*)act_.ptr + act_off_.MTP_H, (float*)act_.ptr + act_off_.MTP_X,
                    hbytes);
+            // Make the new h visible to the device before the next draft step
+            // without flushing the whole activation arena.
+            vk.flush_range(act_, (uint64_t)act_off_.MTP_H * 4, hbytes);
         }
     }
 }
