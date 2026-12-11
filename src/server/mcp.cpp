@@ -266,6 +266,12 @@ static bool ensure_started(Conn& c, std::string* err) {
 
 } // namespace
 
+bool mcp_enabled_for(const std::string& host, bool allow_flag, bool deny_flag) {
+    if (deny_flag) return false;
+    if (allow_flag) return true;
+    return host == "127.0.0.1" || host == "localhost" || host == "::1";
+}
+
 void mcp_configure(const JV& doc) {
     std::lock_guard<std::mutex> lk(g_mu);
     const JV* sv = doc.get("servers");

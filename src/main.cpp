@@ -90,6 +90,7 @@ int real_main(int argc, char** argv) {
     bool opt_open = false;
     bool opt_defer_load = false;
     bool opt_allow_mcp = false;
+    bool opt_no_mcp = false;
     bool opt_auto_fit = false;
     bool ctx_set = false; // --ctx given explicitly (the plan must not override it)
     std::string dump_x_path;
@@ -126,6 +127,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--no-open") opt_open = false;
         else if (a == "--defer-load" || a == "--no-auto-load") opt_defer_load = true;
         else if (a == "--allow-mcp") opt_allow_mcp = true;
+        else if (a == "--no-mcp") opt_no_mcp = true;
         else if (a == "--auto-fit") opt_auto_fit = true;
         else if (a == "--list-models") cmd = "listmodels";
         else if (a == "--native-q4k") native_q4k = true;
@@ -288,6 +290,7 @@ int real_main(int argc, char** argv) {
             so.open_browser = opt_open;
             so.defer_load = opt_defer_load;
             so.allow_mcp = opt_allow_mcp;
+            so.deny_mcp = opt_no_mcp;
             return serve(so);
         }
         if (cmd == "coopmatbench") {

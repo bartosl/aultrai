@@ -45,9 +45,10 @@ The floating tools button (bottom right) opens a panel with two tabs:
   restore them again. The header shows the current workspace usage.
 - **MCP** — list configured MCP servers with their live status and tool count,
   add or edit a server (id, name, command, args, env, enabled), test it,
-  discover its tools and call a tool with JSON arguments. MCP is opt-in: start
-  the server with `--allow-mcp`. Without it every `/api/mcp/*` route returns 403
-  and the UI cannot turn spawning on.
+  discover its tools and call a tool with JSON arguments. MCP works out of the
+  box when the server listens on localhost; a network bind needs `--allow-mcp`,
+  and `--no-mcp` forces it off everywhere (every `/api/mcp/*` route then returns
+  403 and the UI cannot turn spawning on).
 
 The server profile is the source of truth for chats, settings, paths, reasoning
 preferences and the sidebar state (`GET/PUT /api/profile`). On load the profile

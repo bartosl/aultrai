@@ -6,6 +6,10 @@
 
 namespace aul {
 
+// One startup policy for MCP. --no-mcp wins; --allow-mcp enables any bind;
+// otherwise MCP is enabled only when the server listens on loopback.
+bool mcp_enabled_for(const std::string& host, bool allow_flag, bool deny_flag);
+
 // Replace the registry from an mcp.json document ({"servers":[...]}). Never
 // spawns; children start lazily on the first tools/list or tools/call.
 void mcp_configure(const JV& doc);

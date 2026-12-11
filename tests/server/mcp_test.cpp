@@ -106,6 +106,20 @@ static int live_fixture_procs(const std::string& fixture) {
 #endif
 
 void run_mcp_tests(int& pass, int& fail) {
+    // ---- startup policy (pure, no socket) ---------------------------------
+    check(mcp_enabled_for("127.0.0.1", false, false), "policy: loopback on by default", pass,
+          fail);
+    check(mcp_enabled_for("127.0.0.1", true, false), "policy: loopback + --allow-mcp", pass,
+          fail);
+    check(!mcp_enabled_for("127.0.0.1", false, true), "policy: --no-mcp wins on loopback", pass,
+          fail);
+    check(mcp_enabled_for("0.0.0.0", true, false), "policy: network + --allow-mcp", pass, fail);
+    check(!mcp_enabled_for("0.0.0.0", false, false), "policy: network off without flag", pass,
+          fail);
+    check(mcp_enabled_for("localhost", false, false) &&
+              mcp_enabled_for("::1", false, false),
+          "policy: localhost and ::1 are loopback", pass, fail);
+
     const std::string fixture = fixture_path();
     if (fixture.empty() || !fs::exists(fixture)) {
         printf("[FAIL] fixture not found: %s\n", fixture.c_str());

@@ -16,6 +16,10 @@
 
   function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
   function unsupported(e) { return !!(e && e.unsupported); }
+  function mcpError(e) {
+    if (e && e.status === 403) return 'MCP is disabled for this bind; restart with --allow-mcp or use localhost';
+    return unsupported(e) ? 'server build does not support this yet' : ((e && e.message) || String(e));
+  }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function apiRoot() {
     let s = {};
@@ -40,7 +44,7 @@
   }
   async function getJSON(path, opts) {
     const r = await req(path, Object.assign({ cache: 'no-store' }, opts || {}));
-    if (!r.ok) throw new Error(await errText(r));
+    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
     return r.json();
   }
   function toast(msg, bad) {
@@ -375,7 +379,7 @@
       cfg = Array.isArray(j.servers) ? j.servers : [];
       cfg.forEach((s) => { live[s.id] = s; });
     } catch (e) {
-      mcpNote(unsupported(e) ? 'server build does not support this yet' : e.message, true);
+      mcpNote(mcpError(e), true);
       if (!cfg.length) { table.innerHTML = '<div class="ext-empty">MCP is not available.</div>'; return; }
     }
     if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
@@ -433,22 +437,22 @@
     try {
       if (old && old !== id) {
         const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
-        if (!r.ok && r.status !== 404) throw new Error(await errText(r));
+        if (!r.ok && r.status !== 404) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       }
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry) });
-      if (!r.ok) throw new Error(await errText(r));
+      if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       toast('MCP server saved'); const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; loadMcp();
-    } catch (e) { formNote(e.message, true); }
+    } catch (e) { formNote(mcpError(e), true); }
   }
   async function deleteServer(id) {
     if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'DELETE' });
-      if (!r.ok) throw new Error(await errText(r));
+      if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       toast('MCP server deleted');
       if (editingId === id) { const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; }
       loadMcp();
-    } catch (e) { mcpNote(e.message, true); }
+    } catch (e) { mcpNote(mcpError(e), true); }
   }
   async function testServer(id) {
     mcpNote('Testing ' + id + '…', false, true);
@@ -457,7 +461,7 @@
       mcpNote(JSON.stringify(j, null, 2), false, true);
       const n = (j.tools || []).length;
       toast('MCP test ok · ' + n + ' tool' + (n === 1 ? '' : 's')); loadMcp();
-    } catch (e) { mcpNote(unsupported(e) ? 'server build does not support this yet' : e.message, true, true); }
+    } catch (e) { mcpNote(mcpError(e), true, true); }
   }
   async function discover() {
     const box = $('#mcpToolsBox'); if (!box) return;
@@ -477,7 +481,7 @@
         '<button class="ext-btn ext-primary" id="mcpCallBtn"' + (mcpTools.length ? '' : ' disabled') + '>Call</button><pre class="ext-pre" id="mcpCallOut" hidden></pre></div>';
       $('#mcpCallBtn').onclick = callTool;
     } catch (e) {
-      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(unsupported(e) ? 'server build does not support this yet' : e.message) + '</div>';
+      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
     }
   }
   async function callTool() {
@@ -491,7 +495,7 @@
     try {
       const j = await getJSON('/api/mcp/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server: t.server, tool: t.name, arguments: args }) });
       out.textContent = JSON.stringify(j, null, 2);
-    } catch (e) { out.textContent = unsupported(e) ? 'server build does not support this yet' : e.message; }
+    } catch (e) { out.textContent = mcpError(e); }
   }
 
   function init() { buildUI(); initProfile(); }

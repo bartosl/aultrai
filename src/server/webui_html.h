@@ -3531,6 +3531,10 @@ R"HTML(  /* ---------------------------------------------------------------- mod
 )HTML"
 R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
   function unsupported(e) { return !!(e && e.unsupported); }
+  function mcpError(e) {
+    if (e && e.status === 403) return 'MCP is disabled for this bind; restart with --allow-mcp or use localhost';
+    return unsupported(e) ? 'server build does not support this yet' : ((e && e.message) || String(e));
+  }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function apiRoot() {
     let s = {};
@@ -3555,7 +3559,7 @@ R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.
   }
   async function getJSON(path, opts) {
     const r = await req(path, Object.assign({ cache: 'no-store' }, opts || {}));
-    if (!r.ok) throw new Error(await errText(r));
+    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
     return r.json();
   }
   function toast(msg, bad) {
@@ -3691,11 +3695,11 @@ R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.
     fab.setAttribute('aria-label', 'Workspace and MCP tools'); fab.textContent = '🛠'; fab.onclick = openPanel;
     document.body.appendChild(fab);
     const modal = document.createElement('div');
-    modal.id = 'extModal'; modal.className = 'ext-modal';
+)HTML"
+R"HTML(    modal.id = 'extModal'; modal.className = 'ext-modal';
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
-)HTML"
-R"HTML(      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
+      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
       '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
       '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
       '<div class="ext-body" id="extBody"></div></div>';
@@ -3891,11 +3895,11 @@ R"HTML(      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MC
       cfg = Array.isArray(j.servers) ? j.servers : [];
       cfg.forEach((s) => { live[s.id] = s; });
     } catch (e) {
-      mcpNote(unsupported(e) ? 'server build does not support this yet' : e.message, true);
+)HTML"
+R"HTML(      mcpNote(mcpError(e), true);
       if (!cfg.length) { table.innerHTML = '<div class="ext-empty">MCP is not available.</div>'; return; }
     }
-)HTML"
-R"HTML(    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
+    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
     table.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Command</th><th>Enabled</th><th>Status</th><th>Tools</th><th></th></tr></thead><tbody>' +
       cfg.map((s) => {
         const l = (live && live[s.id]) || {}, args = Array.isArray(s.args) ? s.args.join(' ') : '';
@@ -3950,22 +3954,22 @@ R"HTML(    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP s
     try {
       if (old && old !== id) {
         const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
-        if (!r.ok && r.status !== 404) throw new Error(await errText(r));
+        if (!r.ok && r.status !== 404) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       }
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry) });
-      if (!r.ok) throw new Error(await errText(r));
+      if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       toast('MCP server saved'); const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; loadMcp();
-    } catch (e) { formNote(e.message, true); }
+    } catch (e) { formNote(mcpError(e), true); }
   }
   async function deleteServer(id) {
     if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'DELETE' });
-      if (!r.ok) throw new Error(await errText(r));
+      if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       toast('MCP server deleted');
       if (editingId === id) { const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; }
       loadMcp();
-    } catch (e) { mcpNote(e.message, true); }
+    } catch (e) { mcpNote(mcpError(e), true); }
   }
   async function testServer(id) {
     mcpNote('Testing ' + id + '…', false, true);
@@ -3974,7 +3978,7 @@ R"HTML(    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP s
       mcpNote(JSON.stringify(j, null, 2), false, true);
       const n = (j.tools || []).length;
       toast('MCP test ok · ' + n + ' tool' + (n === 1 ? '' : 's')); loadMcp();
-    } catch (e) { mcpNote(unsupported(e) ? 'server build does not support this yet' : e.message, true, true); }
+    } catch (e) { mcpNote(mcpError(e), true, true); }
   }
   async function discover() {
     const box = $('#mcpToolsBox'); if (!box) return;
@@ -3994,7 +3998,7 @@ R"HTML(    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP s
         '<button class="ext-btn ext-primary" id="mcpCallBtn"' + (mcpTools.length ? '' : ' disabled') + '>Call</button><pre class="ext-pre" id="mcpCallOut" hidden></pre></div>';
       $('#mcpCallBtn').onclick = callTool;
     } catch (e) {
-      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(unsupported(e) ? 'server build does not support this yet' : e.message) + '</div>';
+      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
     }
   }
   async function callTool() {
@@ -4008,7 +4012,7 @@ R"HTML(    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP s
     try {
       const j = await getJSON('/api/mcp/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server: t.server, tool: t.name, arguments: args }) });
       out.textContent = JSON.stringify(j, null, 2);
-    } catch (e) { out.textContent = unsupported(e) ? 'server build does not support this yet' : e.message; }
+    } catch (e) { out.textContent = mcpError(e); }
   }
 
   function init() { buildUI(); initProfile(); }

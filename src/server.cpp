@@ -351,14 +351,17 @@ int serve(const ServeOptions& opt_in) {
     app.opt = opt_in;
     app.models_dir_set(opt_in.models_dir);
 
-    // Sandboxed workspace root, then the MCP registry. MCP is opt-in: without
-    // --allow-mcp the server never reads a command or spawns a child.
+    // Sandboxed workspace root, then the MCP registry. MCP is on by default for
+    // a loopback bind; --allow-mcp opens it on a network bind and --no-mcp
+    // forces it off everywhere.
+    const bool mcp_allowed = mcp_enabled_for(opt_in.host, opt_in.allow_mcp, opt_in.deny_mcp);
     if (!opt_in.workspace.empty()) workspace_set_root(opt_in.workspace);
-    if (opt_in.allow_mcp) {
+    if (mcp_allowed) {
+        logi(opt_in.allow_mcp ? "[mcp] enabled (--allow-mcp)" : "[mcp] enabled (loopback)");
         std::string me;
         if (!mcp_load(&me)) logi("[mcp] config error: %s", me.c_str());
     } else {
-        logi("[mcp] disabled (start with --allow-mcp to enable MCP servers)");
+        logi("[mcp] disabled");
     }
 
     // Process-wide singleton, acquired before binding/loading. A second launch
@@ -584,7 +587,6 @@ int serve(const ServeOptions& opt_in) {
     // ---- sandboxed workspace (local only) ----
     const bool tools_local = opt_in.host == "127.0.0.1" || opt_in.host == "localhost" ||
                              opt_in.host == "::1" || getenv("AULTRAI_ALLOW_REMOTE_TOOLS") != nullptr;
-    const bool mcp_allowed = opt_in.allow_mcp;
     auto deny_remote = [](httplib::Response& res) {
         res.status = 403;
         res.set_content("{\"error\":\"local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to "
@@ -674,12 +676,15 @@ int serve(const ServeOptions& opt_in) {
     });
 
     // ---- MCP: live registry, tool discovery, tool calls ----
-    // Spawning is opt-in (--allow-mcp) and cannot be turned on from the UI.
+    // Spawning follows the startup policy (loopback/--allow-mcp/--no-mcp) and
+    // cannot be turned on from the UI.
     auto deny_mcp = [mcp_allowed](httplib::Response& res) {
         if (mcp_allowed) return false;
         res.status = 403;
-        res.set_content("{\"error\":\"MCP is disabled; restart with --allow-mcp\"}",
-                        "application/json");
+        res.set_content(
+            "{\"error\":\"MCP is disabled for this bind; restart with --allow-mcp or use "
+            "localhost\"}",
+            "application/json");
         return true;
     };
     svr.Get("/api/mcp/servers", [&](const httplib::Request&, httplib::Response& res) {
