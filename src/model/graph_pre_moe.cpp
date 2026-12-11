@@ -35,6 +35,8 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
     // which part: RT=router+top-k+sort, GU=expert gate/up, SW=swiglu+quant,
     // DN=expert down+reduce, SH=shared expert.
     const bool no_rt = getenv("AULTRAI_SKIP_MOE_RT") != nullptr;
+    // set by the fused M=1 gate+up+swiglu arm; skips the separate swiglu pass
+    bool gu_swiglu_done = false;
     const bool no_gu = getenv("AULTRAI_SKIP_MOE_GU") != nullptr;
     const bool no_sw = getenv("AULTRAI_SKIP_MOE_SW") != nullptr;
     const bool no_dn = getenv("AULTRAI_SKIP_MOE_DN") != nullptr;
@@ -117,6 +119,8 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         : (fmt == 12) ? p_gemv_iq1m_moe_b_
                         : (fmt == 5)  ? p_gemv_iq4xs_moe_b_
                                       : p_gemv_q8_moe_b_;
+        // Sibling elision: gate reads XB and writes MOE_GU; up writes MOE_UP.
+        // Hold the barrier across gate, release it on up (bit2 = per-slot out).
         dispatch2(pl, (uint32_t)M, wide ? (rows + 15u) / 16u : (rows + 3u) / 4u, pc, label);
     };
     // O2f grouped-exact expert GEMM (AULTRAI_MOE_GEMM2, default OFF). Only the
@@ -533,7 +537,31 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                         flat_warned = true;
                     }
                 }
-                if (fg != VK_NULL_HANDLE || fu != VK_NULL_HANDLE) {
+                // Fused M=1 gate+up+SwiGLU for fmt 20: one dispatch, one dyn/AQ/gtbl
+                // pass, gate and up weight fetches in flight. The per-matrix FP
+                // expression and the 64-lane subgroupAdd are unchanged; the final
+                // FP expression matches swiglu_batch.comp exactly.
+                const bool fuse_gu20 =
+                    M == 1 && L.fmt_ge == 20u && L.fmt_ue == 20u && !no_sw &&
+                    p_gemv_iq3xxs_c_moe_b_ != VK_NULL_HANDLE &&
+                    getenv("AULTRAI_NO_MOE_GU_FUSE") == nullptr;
+                if (fuse_gu20) {
+                    PC f{};
+                    f.u[0] = (uint32_t)(L.ge_q / 16);
+                    f.u[1] = (uint32_t)(L.ge_s / 4);
+                    f.u[2] = (uint32_t)E;
+                    f.u[3] = act_off_.MOE_GU;
+                    f.u[4] = nfe;
+                    f.u[5] = 4u | 32u; // per-slot out + fused gate+up+swiglu
+                    f.u[6] = (uint32_t)cfg.n_expert_used;
+                    f.u[7] = L.ge_stride;
+                    f.u[8] = (uint32_t)(L.ue_q / 16);
+                    f.u[9] = (uint32_t)(L.ue_s / 4);
+                    f.u[10] = L.ue_stride;
+                    dispatch2(p_gemv_iq3xxs_c_moe_b_, 1u, (nfe + 3u) / 4u, f,
+                              "pre moe gu+swiglu");
+                    gu_swiglu_done = true;
+                } else if (fg != VK_NULL_HANDLE || fu != VK_NULL_HANDLE) {
                     mg_sort();
                     map_ready = true;
                     const uint32_t map_off = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
@@ -630,8 +658,9 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                 }
                 } // grouped g16
             }
+            if (pd.hold_bar) *pd.hold_bar = false;
             if (!no_sw) {
-            {
+            if (!gu_swiglu_done) {
                 PC pc{};
                 pc.u[0] = act_off_.MOE_GU;
                 pc.u[1] = act_off_.MOE_UP;
@@ -1006,11 +1035,13 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     // warp), so only gate2/up take the r8 body (design §3).
                     dispatch(p_gemv_, ((uint32_t)E + 3u) / 4u, dn, "pre shexp down");
                 } else {
+                if (pd.hold_bar) *pd.hold_bar = true; // shg/she read XB, disjoint outputs
                 if (!caps_.shexp_add)
                     gemm(L.shg_q, L.shg_s, 1, (uint32_t)E, act_off_.MOE_SH, 1, "pre shexp gate",
                          L.fmt_shg);
                 gemm(L.she_q, L.she_s, nfs, (uint32_t)E, act_off_.MOE_SHG, nfs, "pre shexp gate2",
                      L.fmt_she, force_i8);
+                if (pd.hold_bar) *pd.hold_bar = false;
                 gemm(L.shu_q, L.shu_s, nfs, (uint32_t)E, act_off_.MOE_SHU, nfs, "pre shexp up",
                      L.fmt_shu, force_i8);
                 {

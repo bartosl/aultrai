@@ -1,11 +1,10 @@
 #version 450
 // Native IQ3_XXS mat-vec (M=1). One warp per row; 8 lanes per superblock
 // (one 32-value sub-block per lane), 8 superblocks per warp. Q8 activations.
-// pc._a == 0: 1 row/warp (4 rows/WG, grid (rows+3)/4).
-// pc._a != 0: 2 rows/warp (8 rows/WG, grid (rows+7)/8) — halves the WG count
-//             and the AQ/ASC reads, and overlaps two weight-row fetches.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -28,27 +27,34 @@ layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
 layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
 layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
 
-// uvec4 load with the 2 GiB chunk selected on the uvec4 index
+uvec4 wq_load_c(uint c, uint o) {
+    switch (c) {
+        case 0u:  return wq0[o];
+        case 1u:  return wq1[o];
+        case 2u:  return wq2[o];
+        case 3u:  return wq3[o];
+        case 4u:  return wq4[o];
+        case 5u:  return wq5[o];
+        case 6u:  return wq6[o];
+        case 7u:  return wq7[o];
+        case 8u:  return wq8[o];
+        case 9u:  return wq9[o];
+        case 10u: return wq10[o];
+        case 11u: return wq11[o];
+        case 12u: return wq12[o];
+        case 13u: return wq13[o];
+        case 14u: return wq14[o];
+        case 15u: return wq15[o];
+        default:  return wq0[o];
+    }
+}
+
 uvec4 wq_load(uint u) {
     uint c = u >> 27u;
     uint o = u & 0x7FFFFFFu;
-    if (c == 0u) return wq0[o];
-    else if (c == 1u) return wq1[o];
-    else if (c == 2u) return wq2[o];
-    else if (c == 3u) return wq3[o];
-    else if (c == 4u) return wq4[o];
-    else if (c == 5u) return wq5[o];
-    else if (c == 6u) return wq6[o];
-    else if (c == 7u) return wq7[o];
-    else if (c == 8u) return wq8[o];
-    else if (c == 9u) return wq9[o];
-    else if (c == 10u) return wq10[o];
-    else if (c == 11u) return wq11[o];
-    else if (c == 12u) return wq12[o];
-    else if (c == 13u) return wq13[o];
-    else if (c == 14u) return wq14[o];
-    else if (c == 15u) return wq15[o];
-    return wq0[o];
+    uint c0 = subgroupBroadcastFirst(c);
+    if (subgroupAll(c == c0)) return wq_load_c(c0, o);
+    return wq_load_c(c, o);
 }
 
 layout(std430, binding = 3) buffer ACT { float act[]; };
@@ -69,30 +75,23 @@ layout(push_constant) uniform PC {
     uint _b, _c;
 } pc;
 
+// Exact byte-wise two's complement negation for 4 packed uint8 grid values
+// controlled by 4 sign bits (s4 in 0..15). Zero cross-byte carry even if a byte is 0.
+uint apply_signs4(uint g, uint s4) {
+    uint add = (s4 * 0x00204081u) & 0x01010101u;
+    uint x = g ^ (add * 0xFFu);
+    return ((x & 0x7F7F7F7Fu) + add) ^ (x & 0x80808080u);
+}
+
 #define PAIR(L, A0, A1)                                                                        \
     {                                                                                          \
         uint qsb = ((L) < 2u) ? qs0 : qs1;                                                     \
         uint shq = ((L) & 1u) * 16u;                                                           \
-        uint q0 = (qsb >> shq) & 0xFFu;                                                        \
-        uint q1 = (qsb >> (shq + 8u)) & 0xFFu;                                                 \
-        uint g0 = gtbl[q0], g1 = gtbl[q1];                                                       \
+        uint g0 = gtbl[(qsb >> shq) & 0xFFu];                                                  \
+        uint g1 = gtbl[(qsb >> (shq + 8u)) & 0xFFu];                                           \
         uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
-        int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
-        int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
-        int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                                \
-        int v6 = int((g1 >> 16u) & 0xFFu), v7 = int(g1 >> 24u);                                \
-        if ((sgb & 1u) != 0u) v0 = -v0;                                                        \
-        if ((sgb & 2u) != 0u) v1 = -v1;                                                        \
-        if ((sgb & 4u) != 0u) v2 = -v2;                                                        \
-        if ((sgb & 8u) != 0u) v3 = -v3;                                                        \
-        if ((sgb & 16u) != 0u) v4 = -v4;                                                       \
-        if ((sgb & 32u) != 0u) v5 = -v5;                                                       \
-        if ((sgb & 64u) != 0u) v6 = -v6;                                                       \
-        if ((sgb & 128u) != 0u) v7 = -v7;                                                      \
-        uint p0 = (uint(v0) & 0xFFu) | ((uint(v1) & 0xFFu) << 8u) |                            \
-                  ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                   \
-        uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                            \
-                  ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                   \
+        uint p0 = apply_signs4(g0, sgb & 0xFu);                                                \
+        uint p1 = apply_signs4(g1, sgb >> 4u);                                                 \
         dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
     }
 
@@ -130,8 +129,8 @@ void main() {
     const uint rstride = sb_row * 8u;
     const uint row_off0 = pc.wq_off + row0 * rstride;
     const uint row_off1 = row_off0 + rstride;
-    const uint sb = lane / 8u;   // superblock 0..7
-    const uint b = lane % 8u;    // 32-value sub-block
+    const uint sb = lane / 8u;
+    const uint b = lane % 8u;
 
     float acc0 = 0.0;
     float acc1 = 0.0;

@@ -51,6 +51,7 @@ struct PreDispatch {
         gemm;
     std::function<void(uint32_t, uint32_t)> quantize;
     std::function<VkPipeline(uint8_t)> moe_pipe; // Inkling: per-format expert GEMV
+    bool* hold_bar = nullptr; // sibling barrier elision (graph_pre): defer one barrier
 };
 
 // Inkling-2 pass-0 MoE block (model/graph_inkling_moe.cpp). The descriptor keeps

@@ -1,9 +1,16 @@
 #version 450
-// Batched compact MoE mat-vec (prefill): one warp per output row, one token per
-// workgroup.x, expert slot from dyn. Weights are the 96 B record layout
-// ([qs 8][signs 4] per 32 values) plus side data in wsc_ (see docs/KERNEL_ABI.md).
+// Batched compact MoE mat-vec (prefill & M=1): one warp per output row, one
+// token per workgroup.x, expert slot from dyn. Weights are the 96 B record
+// layout ([qs 8][signs 4] per 32 values) plus side data in wsc_.
+//
+// accumulate bit5 (32u): fused M=1 gate + up + SwiGLU. Reads AQ/ASC and dyn[]
+// once, issues gate & up weight loads together per expert slot, reduces each
+// with the exact 64-lane subgroupAdd tree, and writes silu(gate)*up directly
+// to out_off (MOE_GU), removing the up and swiglu dispatches.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -26,26 +33,34 @@ layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
 layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
 layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
 
+uvec4 wq_load_c(uint c, uint o) {
+    switch (c) {
+        case 0u:  return wq0[o];
+        case 1u:  return wq1[o];
+        case 2u:  return wq2[o];
+        case 3u:  return wq3[o];
+        case 4u:  return wq4[o];
+        case 5u:  return wq5[o];
+        case 6u:  return wq6[o];
+        case 7u:  return wq7[o];
+        case 8u:  return wq8[o];
+        case 9u:  return wq9[o];
+        case 10u: return wq10[o];
+        case 11u: return wq11[o];
+        case 12u: return wq12[o];
+        case 13u: return wq13[o];
+        case 14u: return wq14[o];
+        case 15u: return wq15[o];
+        default:  return wq0[o];
+    }
+}
+
 uvec4 wq_load(uint u) {
     uint c = u >> 27u;
     uint o = u & 0x7FFFFFFu;
-    if (c == 0u) return wq0[o];
-    else if (c == 1u) return wq1[o];
-    else if (c == 2u) return wq2[o];
-    else if (c == 3u) return wq3[o];
-    else if (c == 4u) return wq4[o];
-    else if (c == 5u) return wq5[o];
-    else if (c == 6u) return wq6[o];
-    else if (c == 7u) return wq7[o];
-    else if (c == 8u) return wq8[o];
-    else if (c == 9u) return wq9[o];
-    else if (c == 10u) return wq10[o];
-    else if (c == 11u) return wq11[o];
-    else if (c == 12u) return wq12[o];
-    else if (c == 13u) return wq13[o];
-    else if (c == 14u) return wq14[o];
-    else if (c == 15u) return wq15[o];
-    return wq0[o];
+    uint c0 = subgroupBroadcastFirst(c);
+    if (subgroupAll(c == c0)) return wq_load_c(c0, o);
+    return wq_load_c(c, o);
 }
 
 uint comp(uvec4 a, uvec4 b, uint i) {
@@ -62,51 +77,42 @@ layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 29) readonly buffer WSC { uint wsc[]; };
 
-// 256-entry code grid staged once per workgroup; the inner PAIR macro does
-// random 4 B gathers and used to hit global memory for every pair.
 shared uint gtbl[256];
 
 layout(push_constant) uniform PC {
-    uint wq_off;     // uvec4 units
-    uint sc_off;     // u32 units into WSC (side data)
-    uint cols;
-    uint out_off;
-    uint rows;
-    uint accumulate; // bit0 accumulate, bit1 per-slot activation, bit2 per-slot out
-    uint nslot;
-    uint stride;     // uvec4 per expert
+    uint wq_off;     // u[0]: uvec4 units (gate when bit5 set)
+    uint sc_off;     // u[1]: u32 units into WSC (gate when bit5 set)
+    uint cols;       // u[2]
+    uint out_off;    // u[3]
+    uint rows;       // u[4]
+    uint accumulate; // u[5]: bit0 acc, bit1 slot-act, bit2 slot-out, bit3 rw, bit5 fused_gu_swiglu
+    uint nslot;      // u[6]
+    uint stride;     // u[7]: uvec4 per expert (gate when bit5 set)
+    uint up_wq_off;  // u[8]: uvec4 units for up weights (used when bit5 set)
+    uint up_sc_off;  // u[9]: u32 units into WSC for up side data (used when bit5 set)
+    uint up_stride;  // u[10]: uvec4 per expert for up (used when bit5 set)
+    uint _pad;       // u[11]
 } pc;
 
-#define PAIR(L, A0, A1)                                                                        \
+uint apply_signs4(uint g, uint s4) {
+    uint add = (s4 * 0x00204081u) & 0x01010101u;
+    uint x = g ^ (add * 0xFFu);
+    return ((x & 0x7F7F7F7Fu) + add) ^ (x & 0x80808080u);
+}
+
+#define PAIR_TO(DST, QS0, QS1, SG, L, A0, A1)                                                  \
     {                                                                                          \
-        uint qsb = ((L) < 2u) ? qs0 : qs1;                                                     \
+        uint qsb = ((L) < 2u) ? (QS0) : (QS1);                                                 \
         uint shq = ((L) & 1u) * 16u;                                                           \
-        uint q0 = (qsb >> shq) & 0xFFu;                                                        \
-        uint q1 = (qsb >> (shq + 8u)) & 0xFFu;                                                 \
-        uint g0 = gtbl[q0], g1 = gtbl[q1];                                                      \
-        uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
-        int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
-        int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
-        int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                                \
-        int v6 = int((g1 >> 16u) & 0xFFu), v7 = int(g1 >> 24u);                                \
-        if ((sgb & 1u) != 0u) v0 = -v0;                                                        \
-        if ((sgb & 2u) != 0u) v1 = -v1;                                                        \
-        if ((sgb & 4u) != 0u) v2 = -v2;                                                        \
-        if ((sgb & 8u) != 0u) v3 = -v3;                                                        \
-        if ((sgb & 16u) != 0u) v4 = -v4;                                                       \
-        if ((sgb & 32u) != 0u) v5 = -v5;                                                       \
-        if ((sgb & 64u) != 0u) v6 = -v6;                                                       \
-        if ((sgb & 128u) != 0u) v7 = -v7;                                                      \
-        uint p0 = (uint(v0) & 0xFFu) | ((uint(v1) & 0xFFu) << 8u) |                            \
-                  ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                   \
-        uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                            \
-                  ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                   \
-        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+        uint g0 = gtbl[(qsb >> shq) & 0xFFu];                                                  \
+        uint g1 = gtbl[(qsb >> (shq + 8u)) & 0xFFu];                                           \
+        uint sgb = ((SG) >> (8u * (L))) & 0xFFu;                                               \
+        uint p0 = apply_signs4(g0, sgb & 0xFu);                                                \
+        uint p1 = apply_signs4(g1, sgb >> 4u);                                                 \
+        DST += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
     }
 
 void main() {
-    // Stage the 1 KB code grid before any early return (all threads reach the
-    // barrier; a return before it would deadlock).
     for (uint gi = gl_LocalInvocationID.x; gi < 256u; gi += gl_WorkGroupSize.x)
         gtbl[gi] = tbl[gi];
     barrier();
@@ -124,6 +130,66 @@ void main() {
     const uint aqob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 16u);
     const uint asob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 32u);
     const uint obase = ((pc.accumulate & 4u) != 0u) ? tok * pc.nslot * pc.rows : tok * pc.rows;
+
+    // Fused Gate + Up + SwiGLU path (bit 5 = 32u): shared XB activation, per-slot output
+    if ((pc.accumulate & 32u) != 0u) {
+        for (uint slot = 0u; slot < pc.nslot; slot++) {
+            uint e = dyn[ibase + slot * 2u];
+            uint row_off_g = pc.wq_off + e * pc.stride + row * nblk * 6u;
+            uint srow_g = pc.sc_off + (e * pc.rows + row) * nblk * 2u;
+            uint row_off_u = pc.up_wq_off + e * pc.up_stride + row * nblk * 6u;
+            uint srow_u = pc.up_sc_off + (e * pc.rows + row) * nblk * 2u;
+
+            float acc_g = 0.0;
+            float acc_u = 0.0;
+            for (uint k = sb; k < nblk; k += 8u) {
+                uint w32 = k * 24u + b * 3u;
+                uint w_u = w32 >> 2u;
+                uint c = w32 & 3u;
+                uint vbase = k * 256u + b * 32u;
+
+                // Both gate and up global loads issued back to back (2x MLP).
+                uvec4 rag = wq_load(row_off_g + w_u), rbg = wq_load(row_off_g + w_u + 1u);
+                uint swg = wsc[srow_g + k * 2u], sdg = wsc[srow_g + k * 2u + 1u];
+                uvec4 rau = wq_load(row_off_u + w_u), rbu = wq_load(row_off_u + w_u + 1u);
+                uint swu = wsc[srow_u + k * 2u], sdu = wsc[srow_u + k * 2u + 1u];
+
+                uvec4 av = aq[aqob + vbase / 16u];
+                uvec4 bv = aq[aqob + vbase / 16u + 1u];
+                float asc_v = float(asc[asob + vbase / 32u]);
+
+                uint qs0g = comp(rag, rbg, c), qs1g = comp(rag, rbg, c + 1u),
+                     sgg = comp(rag, rbg, c + 2u);
+                float dg = unpackHalf2x16(sdg & 0xFFFFu).x;
+                float dbg = dg * (0.25 + 0.5 * float((swg >> (4u * b)) & 0xFu));
+                int dot_g = 0;
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, 0u, av.x, av.y)
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, 1u, av.z, av.w)
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, 2u, bv.x, bv.y)
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, 3u, bv.z, bv.w)
+                acc_g = fma(float(dot_g) * dbg, asc_v, acc_g);
+
+                uint qs0u = comp(rau, rbu, c), qs1u = comp(rau, rbu, c + 1u),
+                     sgu = comp(rau, rbu, c + 2u);
+                float du = unpackHalf2x16(sdu & 0xFFFFu).x;
+                float dbu = du * (0.25 + 0.5 * float((swu >> (4u * b)) & 0xFu));
+                int dot_u = 0;
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, 0u, av.x, av.y)
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, 1u, av.z, av.w)
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, 2u, bv.x, bv.y)
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, 3u, bv.z, bv.w)
+                acc_u = fma(float(dot_u) * dbu, asc_v, acc_u);
+            }
+            acc_g = subgroupAdd(acc_g);
+            acc_u = subgroupAdd(acc_u);
+            if (lane == 0u) {
+                // Same expression as swiglu_batch.comp: (v / (1 + exp(-v))) * u.
+                float s = acc_g / (1.0 + exp(-acc_g));
+                act[pc.out_off + obase + slot * pc.rows + row] = s * acc_u;
+            }
+        }
+        return;
+    }
 
     float tot = 0.0;
     for (uint slot = 0u; slot < pc.nslot; slot++) {
@@ -147,10 +213,10 @@ void main() {
             uvec4 av = aq[aqo + vbase / 16u];
             uvec4 bv = aq[aqo + vbase / 16u + 1u];
             int dot = 0;
-            PAIR(0u, av.x, av.y)
-            PAIR(1u, av.z, av.w)
-            PAIR(2u, bv.x, bv.y)
-            PAIR(3u, bv.z, bv.w)
+            PAIR_TO(dot, qs0, qs1, sg, 0u, av.x, av.y)
+            PAIR_TO(dot, qs0, qs1, sg, 1u, av.z, av.w)
+            PAIR_TO(dot, qs0, qs1, sg, 2u, bv.x, bv.y)
+            PAIR_TO(dot, qs0, qs1, sg, 3u, bv.z, bv.w)
             acc = fma(float(dot) * db, float(asc[asco + vbase / 32u]), acc);
         }
         acc = subgroupAdd(acc);

@@ -59,6 +59,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     int ndisp = 0;                                // capture-time dispatch counter
     const bool cap_on = ns_ && mrows == -1 && with_head; // NODE-SAMPLES (decode+head only)
     int cap_layer = -1;
+    // Sibling barrier elision: consecutive GEMVs that only read the same aq_/asc_
+    // and write disjoint act_ ranges need one barrier per group, not one each.
+    const bool allow_sib = getenv("AULTRAI_NO_SIBLING_NOBAR") == nullptr;
+    bool hold_barrier = false;
     auto dispatch_l = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
         if (cap_on) ns_->pre(cb, p, gx, 1, 1, pc, label, cap_layer);
         ndisp++;
@@ -74,7 +78,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_labels_.push_back(label);
             prof_idx_ += 2;
         }
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_barrier) vk.barrier(cb);
         if (cap_on) ns_->post(cb, p, gx, 1, 1, pc, label, cap_layer);
     };
     auto dispatch = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
@@ -96,7 +100,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_labels_.push_back(label);
             prof_idx_ += 2;
         }
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_barrier) vk.barrier(cb);
         if (cap_on) ns_->post(cb, p, gx, gy, 1, pc, label, cap_layer);
     };
     // 3-D grid variant: MoE coopmat kernels split an expert's token list over z
@@ -118,7 +122,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_labels_.push_back(label);
             prof_idx_ += 2;
         }
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_barrier) vk.barrier(cb);
         if (cap_on) ns_->post(cb, p, gx, gy, gz, pc, label, cap_layer);
     };
     auto rmsnorm = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n) {
@@ -1035,17 +1039,21 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (L.is_ssm) {
             if (!skip_ssm) {
             if (!skip_ssm_gemm) {
+            if (allow_sib && M == 1) hold_barrier = true; // qkv/gate/alpha+beta read XB
             gemm(L.qkv_q, L.qkv_s, (uint32_t)ssm_ch, (uint32_t)E, act_off_.SQKV, (uint32_t)ssm_ch,
                  "pre gemm qkv", L.fmt_qkv);
             gemm(L.ag_q, L.ag_s, (uint32_t)cfg.ssm_inner, (uint32_t)E, act_off_.SGATE,
                  (uint32_t)cfg.ssm_inner, "pre gemm gate", L.fmt_ag);
             gemm(L.al_q, L.al_s, (uint32_t)cfg.ssm_dt_rank, (uint32_t)E, act_off_.SAB,
                  (uint32_t)(2 * cfg.ssm_dt_rank), "pre gemm alpha", L.fmt_al);
+            if (hold_barrier) hold_barrier = false;
             gemm(L.be_q, L.be_s, (uint32_t)cfg.ssm_dt_rank, (uint32_t)E,
                  act_off_.SAB + (uint32_t)cfg.ssm_dt_rank, (uint32_t)(2 * cfg.ssm_dt_rank),
                  "pre gemm beta", L.fmt_be);
             }
+            if (!skip_ssm_aux && allow_sib && M == 1) hold_barrier = true; // prep vs conv
             if (!skip_ssm_aux) ssm_prep(L);
+            if (!skip_ssm_aux && hold_barrier) hold_barrier = false;
             if (!skip_ssm_aux) ssm_conv(act_off_.SQKV, act_off_.SCONV, L);
             if (!skip_ssm_scan) ssm_scan(act_off_.SCONV, act_off_.SOUT, L);
             if (!skip_ssm_aux) {
@@ -1130,10 +1138,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                          "pre gemm v", L.fmt_v);
                 }
             } else if (q35) {
+                if (allow_sib && M == 1) hold_barrier = true; // qkv/k/v read XB, write disjoint QKV
                 gemm(L.qkv_q, L.qkv_s, (uint32_t)(2 * q_rows), (uint32_t)E, act_off_.QKV,
                      (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
                 gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)(2 * q_rows),
                      (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
+                if (hold_barrier) hold_barrier = false;
                 gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
                      act_off_.QKV + (uint32_t)(2 * q_rows + k_rows), (uint32_t)qkv_rows,
                      "pre gemm v", L.fmt_v);
@@ -1159,6 +1169,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 qstride = (uint32_t)q_rows;
             }
             if (!caps_.no_qk_norm) {
+            if (allow_sib && M == 1) hold_barrier = true; // q_norm vs k_norm (disjoint)
             {
                 PC pc{};
                 pc.u[0] = qsrc;
@@ -1171,12 +1182,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[7] = 0;
                 dispatch(p_rms_heads_, (uint32_t)M * cfg.n_heads, pc, "pre q_norm");
             }
+            if (hold_barrier) hold_barrier = false;
             {
                 PC pc{};
                 pc.u[0] = ksrc;
                 pc.u[1] = ksrc;
-                pc.u[2] = L.k_norm;
-                pc.u[3] = (uint32_t)HD;
+                pc.u[2] = L.k_norm;                pc.u[3] = (uint32_t)HD;
                 pc.u[4] = (uint32_t)cfg.n_kv_heads;
                 memcpy(&pc.u[5], &cfg.rms_eps, 4);
                 pc.u[6] = (uint32_t)qkv_rows;
@@ -1185,6 +1196,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             }
             } // caps_.no_qk_norm
             if (L.has_rope) {
+            if (allow_sib && M == 1) hold_barrier = true; // rope q vs rope k (disjoint)
             {
                 PC pc{};
                 pc.u[0] = qsrc;
@@ -1197,6 +1209,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[7] = (uint32_t)cfg.n_rot;
                 dispatch(p_rope_b_, (uint32_t)M * cfg.n_heads, pc, "pre rope q");
             }
+            if (hold_barrier) hold_barrier = false;
             {
                 PC pc{};
                 pc.u[0] = 0;
@@ -1367,6 +1380,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         }
         if (L.is_moe) {
             PreDispatch pd{dispatch, dispatch2, dispatch3, gemm, quantize};
+            pd.hold_bar = (allow_sib && M == 1) ? &hold_barrier : nullptr;
             emit_pre_moe(cb, L, M, pd);
             if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // MoE swiglu + up
                 const uint32_t na = (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp;
