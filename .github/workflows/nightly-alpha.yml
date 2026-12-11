@@ -1,0 +1,113 @@
+name: nightly-alpha
+
+# Alpha channel for 2.0.0-alpha, built from branch `v2`. Publishes the same
+# content twice:
+#   - branch `release-alpha`: aultrai.exe, vulkan-1-fallback.dll, SHA256SUMS.txt,
+#     VERSION.txt (force-pushed, so the branch holds only the latest build)
+#   - rolling GitHub Release tagged `nightly-alpha` (prerelease), for the Releases page
+# Manual runs are allowed; pushing a normal commit does not publish anything.
+# The stable `release` branch and `nightly` release are never touched here.
+
+on:
+  # Manual refresh: `git tag -f nightly-alpha && git push -f origin nightly-alpha`.
+  push:
+    tags: [ 'nightly-alpha' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-alpha
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v2
+          fetch-depth: 0   # git describe --tags needs the tag history
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $ver = '1.4.363.1'
+          $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan_sdk.exe?Human=true"
+          $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
+          $sdk = Join-Path $env:RUNNER_TEMP 'VULKAN_SDK'
+          Write-Host "Downloading Vulkan SDK $ver"
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          Write-Host "Installing to $sdk"
+          Start-Process -FilePath $exe -Wait -NoNewWindow -ArgumentList @(
+            '--root', $sdk,
+            '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+          )
+          if (-not (Test-Path "$sdk\Include\vulkan\vulkan.h")) { throw 'Vulkan headers missing after install' }
+          if (-not (Test-Path "$sdk\Lib\vulkan-1.lib")) { throw 'vulkan-1.lib missing after install' }
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw 'glslc.exe missing after install' }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+          & "$sdk\Bin\glslc.exe" --version
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          if (-not (Test-Path .\release\aultrai.exe)) { throw 'release\aultrai.exe missing' }
+          $out = & .\release\aultrai.exe --version 2>&1
+          $out | ForEach-Object { $_ }
+          if ($LASTEXITCODE -ne 0) { throw '--version failed' }
+          $help = & .\release\aultrai.exe --help 2>&1
+          if ($LASTEXITCODE -ne 0) { throw '--help failed' }
+          # VERSION.txt must carry both the version and the build time.
+          $ver = Get-Content .\release\VERSION.txt
+          $ver | ForEach-Object { $_ }
+          if (-not $ver) { throw 'VERSION.txt is empty' }
+          if (-not ($out -match [regex]::Escape(($ver | Select-Object -First 1)))) {
+            throw 'VERSION.txt does not match the binary'
+          }
+          Get-ChildItem .\release | Select-Object Name, Length
+
+      - name: Publish release branch
+        shell: pwsh
+        run: |
+          Push-Location .\release
+          git init -q
+          git checkout -q -b release-alpha
+          git add -A
+          git -c user.name="aultrai-release" `
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" `
+              commit -q -m "nightly-alpha build: $((Get-Content VERSION.txt) -join ' / ')"
+          $url = "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push --force --quiet $url release-alpha
+          Pop-Location
+
+      - name: Publish rolling release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly-alpha
+          name: 2.0.0-alpha nightly
+          prerelease: true
+          make_latest: false
+          body: |
+            Rolling 2.0.0-alpha build from branch `v2`. The same files are on the
+            `release-alpha` branch. This is a preview; the stable 1.0.0 nightly is
+            unchanged.
+
+            ${{ github.sha }}
+          files: |
+            release/aultrai.exe
+            release/vulkan-1-fallback.dll
+            release/SHA256SUMS.txt
+            release/VERSION.txt
+          fail_on_unmatched_files: false

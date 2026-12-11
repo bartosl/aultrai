@@ -38,6 +38,9 @@ the browser.
 
 ## Workspace and MCP
 
+The alpha channel (2.0.0-alpha, `release-alpha` / `nightly-alpha`) is where the
+Workspace and MCP panels ship.
+
 The floating tools button (bottom right) opens a panel with two tabs:
 
 - **Workspace** — browse the server-side workspace, open text files in an

@@ -21,6 +21,15 @@ aultrai.exe --version
 `--version` prints the version, build number and build time; compare it with
 `VERSION.txt` to confirm the binary is the one you downloaded.
 
+## Alpha channel (2.0.0-alpha)
+
+The 2.0.0-alpha preview is built from branch
+[`v2`](https://github.com/bartosl/aultrai/tree/v2) and published separately to the
+[`release-alpha` branch](https://github.com/bartosl/aultrai/tree/release-alpha)
+and the `nightly-alpha` GitHub release (marked prerelease). It ships the
+Workspace, MCP and server-profile UI; the stable 1.0.0 nightly on the `release`
+branch and the `nightly` release is unchanged.
+
 ## First run
 
 ```bat
