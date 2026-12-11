@@ -17,7 +17,7 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `inkling2_loop` | Inkling-2 Mini | 24 layers in 4 blocks with a loop core, 128 experts top-8 |
 | `lfm2moe` | LFM2 | short-convolution layers next to attention |
 | `flint` | Flint family | gated attention, learned sinks, relative bias, NoPE layers |
-| `granite` | Granite / TwIL | explicit attention scale, embedding/residual/logit scales, no QK norm |
+| `granite` | Granite | explicit attention scale, embedding/residual/logit scales, no QK norm |
 
 An unsupported architecture fails at load with the list of what is supported;
 it never falls back silently.
@@ -58,4 +58,3 @@ Sizes used in the measurements on [BENCHMARKS.md](BENCHMARKS.md):
 | Qwen4-35B-A3B | `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` | 15.5 GB |
 | Qwen4 n-gram table | `Qwen4-35B-A3B-engram-IQ4_NL.gguf` | 11.5 GB |
 | MiniCPM5-15B-A2.5B | `minicpm5-15b-a2.5b-q4_k_m.gguf` | 9.1 GB |
-| TwIL-8B | `TwIL-8B-Q4_K_M-balanced.gguf` | 5.0 GB |

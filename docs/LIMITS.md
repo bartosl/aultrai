@@ -31,7 +31,7 @@ is not empty.
 
 ## Known rough edges
 
-- TwIL/Granite prefill runs well below the compute ceiling (64 t/s at 4k) - the
+- Granite prefill runs well below the compute ceiling - the
   dense path for that architecture has not been tuned yet.
 - The first start after a model change re-packs the file (one-time, ~1 minute
   per 15 GB); there is no incremental repack.

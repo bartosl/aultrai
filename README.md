@@ -64,7 +64,6 @@ sprints. Exact commands on [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Qwen4-35B-A3B, IQ3_XXS | 15.5 GB | **24.13 t/s** | spec decoding (MTP), 77.8 % acceptance |
 | Qwen4-35B-A3B, plain | 15.5 GB | **22.20 t/s** | 666-token prompt, ctx 4096, temp 0 |
 | MiniCPM5-15B-A2.5B, Q4_K_M | 9.1 GB | **34.6 t/s** | 56.3 t/s with the optional draft |
-| TwIL-8B, Q4_K_M (dense) | 5.0 GB | **10.5 t/s** | 4k context, at the bandwidth limit |
 | Qwen3-0.6B, Q8_0 | 0.6 GB | 66 t/s | |
 
 ## Why it is fast: the hardware limit is the design target
