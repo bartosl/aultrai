@@ -197,10 +197,18 @@ bool proc_pump(Proc& p) {
         }
     }
 #else
+    bool eof = false;
     for (;;) {
         ssize_t n = read(p.po, buf, sizeof(buf));
-        if (n > 0) p.rbuf.append(buf, (size_t)n);
-        else break;
+        if (n > 0) {
+            p.rbuf.append(buf, (size_t)n);
+            continue;
+        }
+        // A pipe with no data is EAGAIN (non-blocking); 0 means every write end
+        // is closed, i.e. the child has exited. Without this rpc_wait would spin
+        // until its full timeout instead of reporting "mcp server exited".
+        if (n == 0) eof = true;
+        break;
     }
     for (;;) {
         ssize_t n = read(p.pe, buf, sizeof(buf));
@@ -209,6 +217,7 @@ bool proc_pump(Proc& p) {
             if (p.stderr_tail.size() > 4000) p.stderr_tail.erase(0, p.stderr_tail.size() - 4000);
         } else break;
     }
+    if (eof) return false;
 #endif
     return true;
 }

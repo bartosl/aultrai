@@ -127,6 +127,17 @@ aul_add_test_target(aultrai_ext
     "${CMAKE_SOURCE_DIR}/src/server/workspace.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 
+# --- MCP stdio client + fixture server (no engine, no GPU) ------------------
+aul_add_test_target(aultrai_mcp_fixture
+    "${CMAKE_SOURCE_DIR}/tests/server/mcp_fixture.cpp")
+
+aul_add_test_target(aultrai_mcp
+    "${CMAKE_SOURCE_DIR}/tests/server/mcp_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/mcp.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/mcp_proc.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+add_dependencies(aultrai_mcp aultrai_mcp_fixture)
+
 # --- Inkling loader/manifest check (no weights) -----------------------------
 aul_add_test_target(aultrai_loader_check
     "${CMAKE_SOURCE_DIR}/tests/inkling/loader_check.cpp"
@@ -251,6 +262,13 @@ add_test(NAME ext COMMAND aultrai_ext)
 set_tests_properties(ext PROPERTIES
     LABELS portable
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+# --- MCP stdio client against the fixture server ---------------------------
+add_test(NAME mcp COMMAND aultrai_mcp)
+set_tests_properties(mcp PROPERTIES
+    LABELS portable
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    ENVIRONMENT "AULTRAI_MCP_FIXTURE=$<TARGET_FILE:aultrai_mcp_fixture>")
 
 # --- model-gated (AULTRAI_TEST_MODEL) --------------------------------------
 if(AULTRAI_TEST_MODEL)
