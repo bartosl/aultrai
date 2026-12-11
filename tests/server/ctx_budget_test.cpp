@@ -9,6 +9,18 @@
 
 using namespace aul;
 
+// Portable environment setter: _putenv_s on Windows, setenv/unsetenv elsewhere.
+static void set_env(const char* k, const char* v) {
+#ifdef _WIN32
+    _putenv_s(k, v);
+#else
+    if (v && *v)
+        setenv(k, v, 1);
+    else
+        unsetenv(k);
+#endif
+}
+
 void run_ctx_budget_tests(int& g_pass, int& g_fail) {
     auto check = [&](bool ok, const std::string& name) {
         if (ok) {
@@ -125,14 +137,14 @@ void run_ctx_budget_tests(int& g_pass, int& g_fail) {
     {
         const char* saved = std::getenv("AULTRAI_DSPARK_CTX_WINDOW");
         const std::string saved_s = saved ? saved : "";
-        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", ""); // remove
+        set_env("AULTRAI_DSPARK_CTX_WINDOW", ""); // remove
         check(dspark::ctx_window_for(131072) == 8192, "dspark window: default 8192");
         check(dspark::ctx_window_for(4096) == 4096, "dspark window: never above target ctx");
-        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", "2048");
+        set_env("AULTRAI_DSPARK_CTX_WINDOW", "2048");
         check(dspark::ctx_window_for(131072) == 2048, "dspark window: env override");
-        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", "1");
+        set_env("AULTRAI_DSPARK_CTX_WINDOW", "1");
         check(dspark::ctx_window_for(131072) >= dspark::kBlockRows + 1,
               "dspark window: floor is one block");
-        _putenv_s("AULTRAI_DSPARK_CTX_WINDOW", saved_s.c_str()); // restore
+        set_env("AULTRAI_DSPARK_CTX_WINDOW", saved_s.c_str()); // restore
     }
 }
