@@ -94,17 +94,17 @@ void main() {
         for (uint p = cs; p < cs + clen; p++) {
             float w = scores[p - cs];
             uint off = kvbase + p * pc.head_dim + d0;
-            acc0 += w * float(vc[off]);
-            acc1 += w * float(vc[off + 1u]);
+            acc0 = fma(w, float(vc[off]), acc0);
+            acc1 = fma(w, float(vc[off + 1u]), acc1);
             if (pc.head_dim > 128u) {
-                acc2 += w * float(vc[off + 128u]);
-                acc3 += w * float(vc[off + 129u]);
+                acc2 = fma(w, float(vc[off + 128u]), acc2);
+                acc3 = fma(w, float(vc[off + 129u]), acc3);
             }
         }
         barrier();
     }
 
-    float inv = 1.0 / l;
+    float inv = (l > 0.0) ? (1.0 / l) : 0.0;
     uint o = pc.out_off + h * pc.head_dim + d0;
     act[o] = acc0 * inv;
     act[o + 1u] = acc1 * inv;

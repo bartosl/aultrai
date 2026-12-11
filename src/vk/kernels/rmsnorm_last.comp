@@ -29,7 +29,8 @@ void main() {
         ss += v * v;
     }
     ss = subgroupAdd(ss);
-    float rstd = inversesqrt(ss / float(pc.n) + eps);
+    float inv_n = 1.0 / float(pc.n);
+    float rstd = inversesqrt(fma(ss, inv_n, eps));
 
     for (uint i = lane; i < pc.n; i += 64u) {
         act[pc.dst + i] = act[base + i] * rstd * wf[pc.w_off + i];
