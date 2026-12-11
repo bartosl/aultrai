@@ -52,6 +52,9 @@ struct PreDispatch {
     std::function<void(uint32_t, uint32_t)> quantize;
     std::function<VkPipeline(uint8_t)> moe_pipe; // Inkling: per-format expert GEMV
     bool* hold_bar = nullptr; // sibling barrier elision (graph_pre): defer one barrier
+    // Q8 mirror of the FFN input XB written by hc_mix (AULTRAI_Q4_SHEXP_FUSE),
+    // in 32-value block units. 0 = no mirror / fused shexp disabled.
+    uint32_t xb_dup_blk = 0;
 };
 
 // Inkling-2 pass-0 MoE block (model/graph_inkling_moe.cpp). The descriptor keeps
