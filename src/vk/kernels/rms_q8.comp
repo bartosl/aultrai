@@ -87,7 +87,8 @@ void main() {
     if (gl_SubgroupInvocationID == 0u) sred[gl_SubgroupID] = ss;
     barrier();
     float total = sred[0] + sred[1] + sred[2] + sred[3];
-    float rstd = inversesqrt(total / float(pc.n) + eps);
+    float inv_n = 1.0 / float(pc.n);
+    float rstd = inversesqrt(fma(total, inv_n, eps));
 
     const uint half_ = lane >> 5u;       // which 32-block inside a 256-float group
     const uint li = lane & 31u;

@@ -15,6 +15,6 @@ void main() {
     if (i >= pc.n) return;
     float g = act[pc.gate_off + i];
     float u = act[pc.up_off + i];
-    float s = g / (1.0 + exp(-g));
-    act[pc.gate_off + i] = s * u;
+    float sig = 1.0 / (1.0 + exp(-g));
+    act[pc.gate_off + i] = (g * sig) * u;
 }
