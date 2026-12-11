@@ -672,6 +672,10 @@ void Engine::build_spec_graph() {
     narrow_gemm_ = (VM == 2);
     VkCommandBuffer cb = vk.begin(false);
     cmd_head2_ = cb;
+    // The head pass reads what the verify pass wrote. Record the memory
+    // dependency inside this command buffer so it is self-contained and valid
+    // when submitted right after cmd_verify_ in the same queue submit.
+    if (!nobarrier_) vk.barrier(cb);
     auto dispatch = [&](VkPipeline pl, uint32_t gx, const PC& pc, uint32_t gy = 1u) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
@@ -876,21 +880,33 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
     dyn[9] = p0;
     vk.flush(dyn_);
     const double tv0 = now_ms();
-    vk.submit(cmd_verify_);
-    {
-        // separate submissions: make the verify writes visible to the head pass
-        VkCommandBuffer bar = vk.begin(true);
-        vk.barrier(bar);
-        vk.end(bar);
-        vk.submit(bar);
+    static const bool single_submit = [] {
+        const char* e = getenv("AULTRAI_MTP_SINGLE_SUBMIT");
+        return e && e[0] == '1' && e[1] == 0;
+    }();
+    if (single_submit) {
+        vk.submit2(cmd_verify_, cmd_head2_);
         vk.wait();
-        vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &bar);
+        if (getenv("AU_MTP_TIME"))
+            logi("[mtp-time] verify+head %.2f ms (vm=%d, single submit)", now_ms() - tv0, vm);
+    } else {
+        vk.submit(cmd_verify_);
+        vk.wait(); // the shared fence must be idle before the barrier CB is submitted
+        {
+            // separate submissions: make the verify writes visible to the head pass
+            VkCommandBuffer bar = vk.begin(true);
+            vk.barrier(bar);
+            vk.end(bar);
+            vk.submit(bar);
+            vk.wait();
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &bar);
+        }
+        const double tv1 = now_ms();
+        vk.submit(cmd_head2_);
+        vk.wait();
+        if (getenv("AU_MTP_TIME"))
+            logi("[mtp-time] verify %.2f ms + head %.2f ms (vm=%d)", tv1 - tv0, now_ms() - tv1, vm);
     }
-    const double tv1 = now_ms();
-    vk.submit(cmd_head2_);
-    vk.wait();
-    if (getenv("AU_MTP_TIME"))
-        logi("[mtp-time] verify %.2f ms + head %.2f ms (vm=%d)", tv1 - tv0, now_ms() - tv1, vm);
     if (getenv("AU_PROF_V")) {
         static bool done = false;
         if (!done) { done = true; dump_profile(cmd_verify_); }
