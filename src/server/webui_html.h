@@ -3661,7 +3661,7 @@ R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.
     const s = document.createElement('style');
     s.id = 'extStyle';
     s.textContent = `
-#toolsFab{position:fixed;right:18px;bottom:66px;z-index:60;width:44px;height:44px;border-radius:50%;border:1px solid var(--line-2);background:var(--panel);color:var(--ink-2);font-size:19px;cursor:pointer;box-shadow:var(--shadow);display:grid;place-items:center;opacity:.82} #toolsFab:hover{opacity:1;border-color:var(--accent)}
+#toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
 .ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px} .ext-modal.open{display:grid} .ext-on-top{z-index:80}
 .ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden}
 .ext-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px} .ext-head h2{margin:0;font-size:19px;letter-spacing:-.02em} .ext-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
@@ -3688,15 +3688,18 @@ R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.
 
   /* ------------------------------------------------------------- shell UI */
   function buildUI() {
-    if ($('#toolsFab')) return;
+    if ($('#toolsBtn')) return;
     injectCSS();
-    const fab = document.createElement('button');
-    fab.id = 'toolsFab'; fab.type = 'button'; fab.title = 'Workspace and MCP tools';
-    fab.setAttribute('aria-label', 'Workspace and MCP tools'); fab.textContent = '🛠'; fab.onclick = openPanel;
-    document.body.appendChild(fab);
-    const modal = document.createElement('div');
+    const bar = $('.appbar'), btn = document.createElement('button');
+    btn.id = 'toolsBtn'; btn.type = 'button'; btn.className = 'chip ghost'; btn.title = 'Workspace and MCP tools';
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
 )HTML"
-R"HTML(    modal.id = 'extModal'; modal.className = 'ext-modal';
+R"HTML(      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="9" x2="10" y2="5.5"/><line x1="14" y1="9" x2="14" y2="5.5"/><line x1="12" y1="16" x2="12" y2="19.5"/></svg>';
+    btn.onclick = openPanel;
+    const models = document.getElementById('modelsBtn');
+    if (models && models.parentNode) models.parentNode.insertBefore(btn, models.nextSibling); else if (bar) bar.appendChild(btn);
+    const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
       '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
@@ -3884,7 +3887,8 @@ R"HTML(    modal.id = 'extModal'; modal.className = 'ext-modal';
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
       '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
       '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
-      '<div class="ext-note" id="mcpNote" hidden></div>';
+)HTML"
+R"HTML(      '<div class="ext-note" id="mcpNote" hidden></div>';
     $('#mcpAdd').onclick = () => mcpForm(null); $('#mcpDiscover').onclick = discover; mcpNote(''); loadMcp();
   }
   async function loadMcp() {
@@ -3895,8 +3899,7 @@ R"HTML(    modal.id = 'extModal'; modal.className = 'ext-modal';
       cfg = Array.isArray(j.servers) ? j.servers : [];
       cfg.forEach((s) => { live[s.id] = s; });
     } catch (e) {
-)HTML"
-R"HTML(      mcpNote(mcpError(e), true);
+      mcpNote(mcpError(e), true);
       if (!cfg.length) { table.innerHTML = '<div class="ext-empty">MCP is not available.</div>'; return; }
     }
     if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
