@@ -1,0 +1,210 @@
+#version 450
+// moe_gemm_q6k_m8wf - moe_gemm_q6k_m8 with the flat (expert, 16-entry tile)
+// worklist, for the gate/up shape (rows = n_ff_exp, cols = n_embd).
+//
+// moe_sort_b already writes one descriptor per active (expert, 16-entry tile)
+// at dyn[co+512] (count) and dyn[co+513..]. One workgroup takes ONE 16-entry
+// chunk instead of looping all chunks of an expert, exactly like
+// moe_gemm_q4k_m8wf, so a hot expert cannot serialize its weight passes.
+//
+// This is the Q6_K arm that makes MiniCPM5's mixed gate(Q4_K)/up(Q6_K) layers
+// reachable from the flat worklist: the host dispatches the gate through the
+// Q4_K flat kernel and the up through this one over the same sorted map. The
+// value math is moe_gemm_q6k_m8's (lo4 | hi2<<4 - 32, per-16 sc bytes, f16 d
+// in the SoA scale array, no min term); activation staging and the output
+// contract are byte-identical to moe_gemm_q4k_m8wf.
+#define NLANE 1u           // lanes cooperating on one output row
+#define NROW 256u          // 256 / NLANE rows per workgroup
+#define NTOK 16u           // routed entries per block (staged token count)
+#define NW 64u             // aq words staged per token per 1024-K pass
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint ws_off;   // f16 units (SoA superblock scales)
+    uint map_off;  // u32 units into dyn (see moe_sort_b)
+    uint cols;     // K (n_embd)
+    uint out_off;  // float units: per-entry rows at out + entry*rows
+    uint rows;     // N (n_ff_exp)
+    uint flags;    // bit1 per-entry activation rows (same contract as m8b)
+    uint nslot;
+    uint stride;   // uvec4 per expert (13 per 256-value block)
+} pc;
+
+shared uvec4 saq[NTOK * NW];        // 16 KB: aq words of the 16-token block
+shared float16_t sasc[NTOK * 32u];  // 1 KB: asc pair per 16-value word (2/32)
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    return wq0[o];
+}
+
+uint sbyte(uvec4 hw, uint j) {
+    uint w = (j < 4u) ? hw.x : ((j < 8u) ? hw.y : ((j < 12u) ? hw.z : hw.w));
+    return (w >> ((j & 3u) * 8u)) & 0xFFu;
+}
+
+#define DOT4(Q, V) (dotPacked4x8EXT((Q).x, (V).x) + dotPacked4x8EXT((Q).y, (V).y) \
+                  + dotPacked4x8EXT((Q).z, (V).z) + dotPacked4x8EXT((Q).w, (V).w))
+
+// one routed token against the staged 16-value word of superblock SB, group GI
+#define TOK1(T, ACC)                                                            \
+    if ((T) < jn) {                                                             \
+        ivec4 v = ivec4(saq[(T) * NW + sb * 16u + gi]);                         \
+        ACC += dsc * float(DOT4(q, v)) *                                        \
+               float(sasc[(T) * 32u + sb * 8u + (gi >> 1u)]);                   \
+    }
+
+#define RED(ACC)                                                                \
+    if (NLANE > 1u) ACC += subgroupShuffleXor(ACC, 1u);                          \
+    if (NLANE > 2u) ACC += subgroupShuffleXor(ACC, 2u);
+
+#define OUT(T, ACC)                                                             \
+    if ((T) < jn && lane_row == 0u) {                                           \
+        uint entry = dyn[listb + st + j0 + (T)];                                \
+        act[pc.out_off + entry * pc.rows + row] = ACC;                          \
+    }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    uint n_exp = dyn[pc.map_off];
+    const uint co_ = dyn[5u];   // compact list + flat (expert,tile) worklist
+    if (gl_WorkGroupID.x >= dyn[co_ + 512u]) return;
+    const uint desc = dyn[co_ + 513u + gl_WorkGroupID.x];
+    const uint e = desc & 0xFFFFu;
+    const uint j0 = (desc >> 16u) * 16u;
+    const uint st = dyn[pc.map_off + 1u + e];
+    const uint cnt = dyn[pc.map_off + 2u + e] - st;
+    if (cnt == 0u || j0 >= cnt) return;
+    const uint listb = pc.map_off + 2u + 2u * n_exp;
+
+    const uint lane_row = tid % NLANE;       // which lane slot within the row
+    const uint row = gl_WorkGroupID.y * NROW + tid / NLANE;
+    if (row >= pc.rows) return;
+    const uint ncol16 = pc.cols / 16u;       // 16-value words per token row
+    const uint nsb = pc.cols / 256u;         // Q6_K superblocks per output row
+    if ((ncol16 % 64u) != 0u) return;        // host only dispatches cols%1024==0
+
+    const uint sstride = pc.stride / 13u;    // f16 scales per expert
+    float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+    float acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
+    float acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
+    float acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
+
+    {
+        uint jn = min(16u, cnt - j0);
+        for (uint kw = 0u; kw < ncol16; kw += 64u) {
+            // ---- stage the 16-token activation block for this pass ----
+            for (uint i = tid; i < NTOK * NW; i += 256u) {
+                uint t = i / NW, w = i - t * NW;
+                if (t < jn) {
+                    uint entry = dyn[listb + st + j0 + t];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    uint b = aqo * ncol16 + kw;
+                    saq[i] = aq[b + w];
+                } else {
+                    saq[i] = uvec4(0u);
+                }
+            }
+            for (uint i = tid; i < NTOK * 32u; i += 256u) {
+                uint t = i / 32u, s = i - t * 32u;
+                if (t < jn) {
+                    uint entry = dyn[listb + st + j0 + t];
+                    uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
+                    sasc[i] = asc[((aqo * ncol16 + kw) >> 1) + s];
+                } else sasc[i] = float16_t(0.0);
+            }
+            barrier();
+
+            for (uint sb = 0u; sb < 4u; sb++) {
+                const uint gsb = kw / 16u + sb;   // global superblock index
+                const uint boff = pc.wq_off + e * pc.stride +
+                                  row * nsb * 13u + gsb * 13u;
+                const uvec4 scw = wq_load(boff + 12u);
+                const float d = float(ws[pc.ws_off + e * sstride + row * nsb + gsb]);
+                for (uint gi = 0u; gi < 16u; gi++) {
+                    // gi = value_index / 16 inside the superblock (q6k_m8 math)
+                    uint hf = gi >> 3u;
+                    uint g = (gi & 7u) >> 1u;
+                    uint l16 = gi & 1u;
+                    uint qi = hf * 4u + (g & 1u) * 2u + l16;
+                    uint hi_ = 8u + hf * 2u + l16;
+                    bool high = (g >= 2u);
+                    uint sh = g * 2u;
+                    uint sbi = hf * 8u + g * 2u + l16;
+                    uvec4 a = wq_load(boff + qi);
+                    uvec4 h = wq_load(boff + hi_);
+                    uvec4 lo = high ? ((a >> uvec4(4u)) & uvec4(0x0F0F0F0Fu))
+                                    : (a & uvec4(0x0F0F0F0Fu));
+                    uvec4 hb = (h >> uvec4(sh)) & uvec4(0x03030303u);
+                    uvec4 qv = lo | (hb << uvec4(4u));
+                    qv = ((qv | uvec4(0x80808080u)) - uvec4(0x20202020u)) ^
+                         uvec4(0x80808080u);
+                    const ivec4 q = ivec4(qv);
+                    int sc = int(sbyte(scw, sbi));
+                    sc = (sc << 24) >> 24;
+                    const float dsc = d * float(sc);
+                    TOK1(0u, acc0) TOK1(1u, acc1) TOK1(2u, acc2) TOK1(3u, acc3)
+                    TOK1(4u, acc4) TOK1(5u, acc5) TOK1(6u, acc6) TOK1(7u, acc7)
+                    TOK1(8u, acc8) TOK1(9u, acc9) TOK1(10u, acc10) TOK1(11u, acc11)
+                    TOK1(12u, acc12) TOK1(13u, acc13) TOK1(14u, acc14) TOK1(15u, acc15)
+                }
+            }
+            barrier();   // next pass overwrites the stage
+        }
+
+        RED(acc0) RED(acc1) RED(acc2) RED(acc3)
+        RED(acc4) RED(acc5) RED(acc6) RED(acc7)
+        RED(acc8) RED(acc9) RED(acc10) RED(acc11)
+        RED(acc12) RED(acc13) RED(acc14) RED(acc15)
+
+        OUT(0u, acc0) OUT(1u, acc1) OUT(2u, acc2) OUT(3u, acc3)
+        OUT(4u, acc4) OUT(5u, acc5) OUT(6u, acc6) OUT(7u, acc7)
+        OUT(8u, acc8) OUT(9u, acc9) OUT(10u, acc10) OUT(11u, acc11)
+        OUT(12u, acc12) OUT(13u, acc13) OUT(14u, acc14) OUT(15u, acc15)
+    }
+}

@@ -127,7 +127,7 @@ void main() {
 
     for (uint j = 0u; j < GMAX; j++) {
         if (j >= group) break;
-        const float inv = 1.0 / l_[j];
+        const float inv = (l_[j] > 0.0) ? (1.0 / l_[j]) : 0.0;
         const uint ob = pc.out_off + row * ostride + (kvh * group + j) * hd;
         act[ob + dA] = aA0[j] * inv;
         act[ob + dA + 1u] = aA1[j] * inv;

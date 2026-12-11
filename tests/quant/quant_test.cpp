@@ -140,6 +140,173 @@ static void test_q2_0_regression() {
     check(worst < 1e-6, "Q2_0 known block unchanged", detail);
 }
 
+// ---- Q4_K encoder: must invert dequant_blocks type 12 exactly ----
+// 144 B / 256 values = f16 d, f16 dmin, 12 scale bytes (8x 6-bit scale +
+// 8x 6-bit min codes), then 128 B of nibbles at offset 16. Read the codes back
+// with the dequantizer's own unpack so the check is against the contract.
+static void q4k_codes(const uint8_t* block, uint8_t sc6[8], uint8_t m6[8]) {
+    for (int j = 0; j < 8; j++) k_scale_min(j, block + 4, &sc6[j], &m6[j]);
+}
+
+// Expected 6-bit codes from the spec equations (independent of the byte packing).
+static void q4k_expected_codes(const float* x, uint8_t sc6[8], uint8_t m6[8], float* d_out,
+                               float* dmin_out) {
+    float sc[8], mn[8];
+    for (int j = 0; j < 8; j++) {
+        float lo = x[j * 32], hi = x[j * 32];
+        for (int i = 1; i < 32; i++) {
+            lo = std::min(lo, x[j * 32 + i]);
+            hi = std::max(hi, x[j * 32 + i]);
+        }
+        const float minv = std::min(0.0f, lo); // Q4_K subtracts a non-positive offset
+        sc[j] = std::max(1e-8f, (hi - minv) / 15.0f);
+        mn[j] = -minv;
+    }
+    float max_sc = 0, max_mn = 0;
+    for (int j = 0; j < 8; j++) {
+        max_sc = std::max(max_sc, sc[j]);
+        max_mn = std::max(max_mn, mn[j]);
+    }
+    const float d = max_sc / 63.0f;
+    const float dmin = max_mn / 63.0f;
+    for (int j = 0; j < 8; j++) {
+        sc6[j] = (uint8_t)std::min(63.0f, std::max(1.0f, roundf(sc[j] / d)));
+        m6[j] = dmin > 0 ? (uint8_t)std::min(63.0f, std::max(0.0f, roundf(mn[j] / dmin))) : 0;
+    }
+    if (d_out) *d_out = d;
+    if (dmin_out) *dmin_out = dmin;
+}
+
+static void test_q4k_distinct_subblocks() {
+    // Mixed-sign ranges, one per sub-block, chosen so every sc/min code differs
+    // and sub-blocks 4..7 carry real low nibbles in bytes 8..11.
+    const int n = 256;
+    static const float lo[8] = {-2.0f, -1.5f, -1.0f, -0.5f, -2.5f, -0.75f, -1.25f, -1.8f};
+    static const float hi[8] = {0.5f, 1.0f, 1.5f, 2.0f, 0.1f, 1.75f, 1.25f, 1.8f};
+    std::vector<float> x((size_t)n);
+    for (int j = 0; j < 8; j++)
+        for (int i = 0; i < 32; i++)
+            x[(size_t)(j * 32 + i)] = lo[j] + (hi[j] - lo[j]) * (float)i / 31.0f;
+
+    uint8_t exp_sc[8], exp_m[8];
+    q4k_expected_codes(x.data(), exp_sc, exp_m, nullptr, nullptr);
+
+    bool distinct = true, low_nibble = true;
+    for (int j = 1; j < 8; j++)
+        distinct = distinct && (exp_sc[j] != exp_sc[j - 1] || exp_m[j] != exp_m[j - 1]);
+    for (int j = 4; j < 8; j++)
+        low_nibble = low_nibble && (exp_sc[j] & 0xF) != 0 && (exp_m[j] & 0xF) != 0;
+    check(distinct, "Q4_K fixture has distinct sub-block codes");
+    check(low_nibble, "Q4_K fixture exercises the low nibbles of bytes 8..11");
+
+    std::vector<uint8_t> block(144, 0xAA);
+    quantize_row_q4k(x.data(), n, block.data());
+
+    // Raw 12-byte layout straight from the spec equations (not the encoder).
+    uint8_t want[12];
+    for (int j = 0; j < 4; j++) {
+        want[j] = (uint8_t)((exp_sc[j] & 63) | ((exp_sc[j + 4] >> 4) << 6));
+        want[4 + j] = (uint8_t)((exp_m[j] & 63) | ((exp_m[j + 4] >> 4) << 6));
+        want[8 + j] = (uint8_t)((exp_sc[j + 4] & 0xF) | ((exp_m[j + 4] & 0xF) << 4));
+    }
+    bool written = true;
+    for (int i = 0; i < 12; i++) written = written && block[(size_t)(4 + i)] != 0xAA;
+    check(written, "Q4_K encoder writes all 12 scale bytes");
+    check(memcmp(block.data() + 4, want, 12) == 0,
+          "Q4_K 12-byte scale block matches the spec packing");
+
+    uint8_t got_sc[8], got_m[8];
+    q4k_codes(block.data(), got_sc, got_m);
+    int bad_sc = 0, bad_m = 0;
+    for (int j = 0; j < 8; j++) {
+        bad_sc += got_sc[j] != exp_sc[j];
+        bad_m += got_m[j] != exp_m[j];
+    }
+    char codes_detail[64];
+    snprintf(codes_detail, sizeof(codes_detail), "sc %d/8, min %d/8 mismatched", bad_sc, bad_m);
+    check(bad_sc == 0 && bad_m == 0, "Q4_K all 8 scale and min codes unpack correctly",
+          codes_detail);
+
+    const float d = half_to_float(*(const uint16_t*)block.data());
+    std::vector<float> y((size_t)n);
+    dequant_blocks(12, block.data(), n, y.data());
+    double worst = 0;
+    bool within = true;
+    for (int j = 0; j < 8; j++) {
+        // Half a quant step, plus a little float slack (the f16 d/dmin round).
+        const double tol = 0.5 * (double)(d * (float)exp_sc[j]) + 1e-4;
+        for (int i = 0; i < 32; i++) {
+            const double err =
+                fabs((double)y[(size_t)(j * 32 + i)] - (double)x[(size_t)(j * 32 + i)]);
+            worst = std::max(worst, err);
+            within = within && err <= tol;
+        }
+    }
+    char detail[64];
+    snprintf(detail, sizeof(detail), "max abs err %.3e", worst);
+    check(within, "Q4_K distinct sub-blocks round-trip within one quant step", detail);
+}
+
+static void test_q4k_positive_min() {
+    // Every 32-value group is in [0.5, 1.5]: dequant must keep m = 0 and a range
+    // starting at 0, not at lo (which loses ~lo per value).
+    const int n = 256;
+    std::vector<float> x((size_t)n);
+    for (int j = 0; j < 8; j++) {
+        const float lo = 0.5f + 0.1f * (float)j;
+        const float hi = 1.5f - 0.05f * (float)j;
+        for (int i = 0; i < 32; i++)
+            x[(size_t)(j * 32 + i)] = lo + (hi - lo) * (float)i / 31.0f;
+    }
+    uint8_t exp_sc[8], exp_m[8];
+    float exp_dmin = -1.0f;
+    q4k_expected_codes(x.data(), exp_sc, exp_m, nullptr, &exp_dmin);
+
+    std::vector<uint8_t> block(144, 0xAA);
+    quantize_row_q4k(x.data(), n, block.data());
+    const float dmin = half_to_float(*(const uint16_t*)(block.data() + 2));
+    uint8_t got_sc[8], got_m[8];
+    q4k_codes(block.data(), got_sc, got_m);
+    bool mins_zero = exp_dmin == 0.0f && dmin == 0.0f;
+    for (int j = 0; j < 8; j++) mins_zero = mins_zero && got_m[j] == 0;
+
+    const float d = half_to_float(*(const uint16_t*)block.data());
+    std::vector<float> y((size_t)n);
+    dequant_blocks(12, block.data(), n, y.data());
+    double worst = 0;
+    bool within = true;
+    for (int j = 0; j < 8; j++) {
+        const double tol = 0.5 * (double)(d * (float)exp_sc[j]) + 1e-5;
+        for (int i = 0; i < 32; i++) {
+            const double err =
+                fabs((double)y[(size_t)(j * 32 + i)] - (double)x[(size_t)(j * 32 + i)]);
+            worst = std::max(worst, err);
+            within = within && err <= tol;
+        }
+    }
+    char detail[64];
+    snprintf(detail, sizeof(detail), "max abs err %.3e (every lo >= 0.5)", worst);
+    check(mins_zero, "Q4_K all-positive block clamps the minimum to 0");
+    check(within, "Q4_K all-positive block round-trips without a lo offset", detail);
+}
+
+static void test_q4k_stride() {
+    // 144 B per 256 values: each superblock must land at 144*b, and 1024 values
+    // must equal four independent 256-value encodes.
+    const int n = 1024;
+    std::vector<float> x((size_t)n);
+    for (int i = 0; i < n; i++) x[(size_t)i] = (float)(i % 37) / 37.0f - 0.2f;
+    std::vector<uint8_t> all((size_t)144 * 4, 0xAA);
+    quantize_row_q4k(x.data(), n, all.data());
+    bool ok = true;
+    for (int b = 0; b < 4; b++) {
+        std::vector<uint8_t> one(144, 0xAA);
+        quantize_row_q4k(x.data() + b * 256, 256, one.data());
+        ok = ok && memcmp(all.data() + (size_t)b * 144, one.data(), 144) == 0;
+    }
+    check(ok, "Q4_K stride is 144 B / 256 values (n=256/512/1024)");
+}
+
 // ---- Inkling GGUF audit: 15 expected types, all handled natively ----
 // Returns 0 = checked, 1 = failures, 2 = SKIP (model unavailable).
 static int audit_model(const std::string& path) {
@@ -233,6 +400,9 @@ int main(int argc, char** argv) {
 
     test_iq4_nl();
     test_q2_0_regression();
+    test_q4k_distinct_subblocks();
+    test_q4k_positive_min();
+    test_q4k_stride();
 
     const std::string model = argc > 1 ? argv[1] : "C:\\RSI\\llm\\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf";
     const int audit = audit_model(model);

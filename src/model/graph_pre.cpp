@@ -1,6 +1,8 @@
 // Batched prefill graph (M = kPrefillMax rows, dyn[4] runtime rows).
 #include "model.h"
 #include "model/internal.h"
+#include "model/node_samples.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -43,6 +45,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     const bool skip_ssm_scan = getenv("AULTRAI_SKIP_SSMSCAN") != nullptr;
     const bool skip_ssm_aux = getenv("AULTRAI_SKIP_SSM_AUX") != nullptr;
     const bool skip_ssm_gemm = getenv("AULTRAI_SKIP_SSM_GEMM") != nullptr;
+    // NODE-qkv/wo/attn_gate: M=1 row-GEMV arms + q|k select + gate epilogue.
+    // Default ON since the 2026-12-11 clean run; AULTRAI_NO_Q8_GEMV_S3 reverts.
+    const bool s3 = getenv("AULTRAI_NO_Q8_GEMV_S3") == nullptr;
 
     if (getenv("AULTRAI_CHECK_GRAPH")) graph_used_.clear();
     VkCommandBuffer cb = vk.begin(false);
@@ -56,7 +61,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
 
     bool prof_l0 = profile_;
     int ndisp = 0;                                // capture-time dispatch counter
+    const bool cap_on = ns_ && mrows == -1 && with_head; // NODE-SAMPLES (decode+head only)
+    int cap_layer = -1;
+    // Sibling barrier elision: consecutive GEMVs that only read the same aq_/asc_
+    // and write disjoint act_ ranges need one barrier per group, not one each.
+    const bool allow_sib = getenv("AULTRAI_NO_SIBLING_NOBAR") == nullptr;
+    bool hold_barrier = false;
     auto dispatch_l = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
+        if (cap_on) ns_->pre(cb, p, gx, 1, 1, pc, label, cap_layer);
         ndisp++;
         bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
         if (rec)
@@ -70,13 +82,15 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_labels_.push_back(label);
             prof_idx_ += 2;
         }
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_barrier) vk.barrier(cb);
+        if (cap_on) ns_->post(cb, p, gx, 1, 1, pc, label, cap_layer);
     };
     auto dispatch = [&](VkPipeline p, uint32_t gx, const PC& pc, const char* label) {
         dispatch_l(p, gx, pc, label);
     };
     // 2-D grid variant (MoE kernels dispatch one workgroup per expert/token)
     auto dispatch2 = [&](VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc, const char* label) {
+        if (cap_on) ns_->pre(cb, p, gx, gy, 1, pc, label, cap_layer);
         ndisp++;
         bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
         if (rec)
@@ -90,13 +104,15 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_labels_.push_back(label);
             prof_idx_ += 2;
         }
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_barrier) vk.barrier(cb);
+        if (cap_on) ns_->post(cb, p, gx, gy, 1, pc, label, cap_layer);
     };
     // 3-D grid variant: MoE coopmat kernels split an expert's token list over z
     // (one 16-token block per workgroup) so hot experts run in parallel - see
     // moe_gemm_q4k_cm / moe_gemm_q6k_cm header comments.
     auto dispatch3 = [&](VkPipeline p, uint32_t gx, uint32_t gy, uint32_t gz, const PC& pc,
                          const char* label) {
+        if (cap_on) ns_->pre(cb, p, gx, gy, gz, pc, label, cap_layer);
         ndisp++;
         bool rec = prof_l0 && (prof_idx_ + 2 <= 8190);
         if (rec)
@@ -110,7 +126,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             prof_labels_.push_back(label);
             prof_idx_ += 2;
         }
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_barrier) vk.barrier(cb);
+        if (cap_on) ns_->post(cb, p, gx, gy, gz, pc, label, cap_layer);
     };
     auto rmsnorm = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n) {
         PC pc{};
@@ -205,12 +222,65 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // band as the batch-graph dense path. AULTRAI_NO_DEC_GEMV=1 restores
         // the old batch-graph dense GEMVs.
         static const bool dec_gemv = !getenv("AULTRAI_NO_DEC_GEMV");
+        // Env is constant for the process and this lambda runs hundreds of times
+        // per graph build; cache the hot switches once.
+        static const bool no_gemv_m = getenv("AULTRAI_NO_GEMV_M") != nullptr;
+        static const bool no_q8_gemv = getenv("AULTRAI_NO_Q8_GEMV") != nullptr;
+        static const bool no_q8_n16 = getenv("AULTRAI_NO_Q8_N16") != nullptr;
+        // AULTRAI_M1_ROWGEMV (default ON since 2026-12-10). At M == 1 there is
+        // exactly one output token row, so a per-token stride wider than n_rows
+        // (the fused qkv slice, ostride = qkv_rows != q_rows) is irrelevant:
+        // every row-GEMV body writes act[out_off .. out_off + n_rows), a
+        // contiguous row region (gemm_q8_0.comp OUT uses ostride only as the
+        // between-token stride; gemv_q4k_r8.comp writes act[out_off + row]). The
+        // old gate `ostride == n_rows` therefore only rejected a correct arm and
+        // bound the 32-token prefill tile to the q slice. Taken regardless of
+        // ostride for fmt 0 and fmt >= 1, and the fmt 0 arm no longer requires
+        // caps_.qwen4. Measured 2026-12-10: decode -4.0 % (our file), -3.6 %
+        // (official file), prefill unchanged. AULTRAI_M1_ROWGEMV=0 restores the
+        // old dispatch (byte-identical). The flag is logged once.
+        static const char* m1_rowgemv_env = getenv("AULTRAI_M1_ROWGEMV");
+        static const bool m1_rowgemv = !(m1_rowgemv_env && m1_rowgemv_env[0] == '0' && m1_rowgemv_env[1] == 0);
+        static bool m1_rowgemv_logged = false;
+        if (m1_rowgemv && M == 1 && !m1_rowgemv_logged) {
+            logi("[m1_rowgemv] dense M=1 row GEMV enabled (stride-agnostic, qwen4 gate off)");
+            m1_rowgemv_logged = true;
+        }
         // Small-M verify (2..5 rows): one weight read serves every token row and
         // we skip the 8-token LDS staging of gemm_q4k (which costs 2x the ideal
         // bandwidth even at M=1). Q4_K only; the decode M=1 path keeps gemv_q4k.
-        if (dec_gemv && M > 1 && M <= 5 && !force_i8 && ostride == n_rows &&
-            !getenv("AULTRAI_NO_GEMV_M")) {
-            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE) {
+        // The Q4_K arm keeps the contiguous-output requirement for now: a
+        // strided write here corrupted the M=2..5 verify rows (repeated CJK
+        // text), so only the non-strided shape uses it until the q8_x7 review
+        // lands. The q6k and q8_x7 arms are unaffected.
+        if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
+            !no_gemv_m) {
+            // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
+            // weight row once for every token row. Default ON after the
+            // 2026-12-11 reduction fix (full lpr group); AULTRAI_NO_Q8_X7_M
+            // restores the batched Q8 GEMM.
+            static const bool q8_x7_m = getenv("AULTRAI_NO_Q8_X7_M") == nullptr;
+            if (q8_x7_m && fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
+                cols == (uint32_t)cfg.n_embd && cols <= 2048u) {
+                PC gv{};
+                gv.u[0] = (uint32_t)(wq_off / 16);
+                gv.u[1] = (uint32_t)(ws_off / 2);
+                gv.u[2] = 0; // aq_off
+                gv.u[3] = 0; // asc_off
+                gv.u[4] = cols;
+                gv.u[5] = out_off;
+                gv.u[6] = n_rows;
+                gv.u[7] = ostride;
+                gv.u[8] = (uint32_t)M;
+                gv.u[9] = 0; // no accumulate
+                // 4 warps per WG; nblk = cols / 256, rpw = 8 / nblk (min 1)
+                const uint32_t nblk = std::max(1u, cols / 256u);
+                const uint32_t rpw = std::max(1u, 8u / nblk);
+                const uint32_t rows_per_wg = 4u * rpw; // 256->32, 512->16, 1024->8, 2048->4
+                dispatch(p_gemv_q8_x7_, (n_rows + rows_per_wg - 1u) / rows_per_wg, gv, label);
+                return;
+            }
+            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE && ostride == n_rows) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
                 gv.u[1] = out_off;
@@ -234,8 +304,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 return;
             }
         }
-        if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && ostride == n_rows && cols >= 256 &&
-            caps_.qwen4 && !getenv("AULTRAI_NO_Q8_GEMV")) {
+        if (dec_gemv && M == 1 && !force_i8 && fmt == 0 && (ostride == n_rows || m1_rowgemv) &&
+            cols >= 256 && (caps_.qwen4 || m1_rowgemv) && !no_q8_gemv) {
             // Q8_0 GEMV instead of the 8-row int8 GEMM tile. The HC/PLE/head
             // mixers are narrow (cols 256..8192) and the GEMM tile is
             // overhead-bound at M=1.
@@ -249,7 +319,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             gv.u[6] = n_rows;
             gv.u[7] = 0; // no accumulate
             if ((cols == 256u || cols == 512u) && p_gemv_q8_n16_ != VK_NULL_HANDLE &&
-                !getenv("AULTRAI_NO_Q8_N16")) {
+                !no_q8_n16) {
                 const uint32_t rpw = 8u / (cols / 256u);
                 dispatch(p_gemv_q8_n16_, (n_rows + 4u * rpw - 1u) / (4u * rpw), gv, label);
             } else {
@@ -257,7 +327,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             }
             return;
         }
-        if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && ostride == n_rows) {
+        if (dec_gemv && M == 1 && !force_i8 && fmt >= 1 && (ostride == n_rows || m1_rowgemv)) {
             PC gv{};
             gv.u[0] = (uint32_t)(wq_off / 16);
             gv.u[1] = out_off;
@@ -267,6 +337,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             if (fmt == 4) gv.u[5] = (uint32_t)(ws_off / 2);
             if (fmt == 1 && p_gemv_q4k_r8_ != VK_NULL_HANDLE && (n_rows % 8u) == 0u) {
                 dispatch(p_gemv_q4k_r8_, (n_rows + 7) / 8, gv, label);
+            } else if (fmt == 6 && n_rows >= 32u &&
+                       getenv("AULTRAI_NO_IQ3_R8") == nullptr) {
+                // 8 rows per warp: the activation slice and the code-grid
+                // staging/barrier are paid once per 8 rows. The per-row
+                // reduction is still the 64-lane subgroupAdd, so the result is
+                // identical to the 1-row kernel.
+                gv.u[5] = 2u;
+                dispatch(gemv_pipe(6), (n_rows + 31u) / 32u, gv, label);
             } else {
                 dispatch(gemv_pipe((uint8_t)fmt), (n_rows + 3) / 4, gv, label);
             }
@@ -432,23 +510,22 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[2] = n;
         pc.u[3] = n; // RES stride
         pc.u[4] = n; // X stride
-        if (cfg.res_scale != 1.0f) memcpy(&pc.u[5], &cfg.res_scale, 4);
         dispatch(p_add_b_, (uint32_t)M * ((n + 255) / 256), pc, "pre residual");
     };
-    // Fused (residual +) rmsnorm + quantize, one dispatch. Bit-exact by
-    // construction (op-for-op copy of the separate kernels) but measured
-    // 2026-10-31 -0.7 ms/tok on decode: the 1-wg-per-row quant pass costs more
-    // than the ~2 dispatches it saves at M=1. Split stays default; AULTRAI_FUSE_RQ
-    // enables the fused path (prefill-neutral). res == UINT32_MAX skips the add.
+    // Fused (residual +) rmsnorm + quantize, one dispatch. The original 64-lane
+    // one-workgroup-per-row shape measured 2026-10-31 -0.7 ms/tok on decode (32
+    // values per lane, serialised) - a documented negative. Reshaped 2026-12-10 to
+    // 256 threads / 4 subgroups per row (8 values per lane, shared[4] reduction);
+    // re-measured on MiniCPM5 the norm+quant+residual node is 1.005 -> 0.414
+    // ms/token and decode 38.33 -> 37.74 ms/token, so the fused path is now the
+    // default at M=1. M > 1 keeps the split path (prefill-neutral). AULTRAI_FUSE_RQ
+    // forces on, AULTRAI_RMSQ8_OLD=1 forces off. res == UINT32_MAX skips the add.
     auto rms_q8 = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n,
                       uint32_t res) {
-        // measured 2026-10-31: bit-identical to the split trio (o2_verify.py,
-        // max|diff|=0) but ~0.7 ms/tok SLOWER on decode: the single-wg-per-row
-        // quant pass costs more than the ~2 dispatches+barriers it removes
-        // (dispatch tax at M=1 is <5 us, not the 40+ we assumed). Split stays
-        // default; AULTRAI_FUSE_RQ=1 enables the fused path (prefill-neutral).
-        static const bool fuse = getenv("AULTRAI_FUSE_RQ") != nullptr;
-        if (!fuse || skip_quant) {
+        static const bool force_on = getenv("AULTRAI_FUSE_RQ") != nullptr;
+        static const bool force_off = getenv("AULTRAI_RMSQ8_OLD") != nullptr;
+        const bool use_fused = !force_off && (force_on || M == 1);
+        if (!use_fused || skip_quant) {
             if (res != UINT32_MAX) residual(n);
             rmsnorm(in_off, out_off, w_off, n);
             quantize(out_off, (uint32_t)M * n);
@@ -501,17 +578,35 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[6] = stride;
         dispatch(p_rms_, (uint32_t)M, pc, "pre hc norm");
     };
+    // Batched HC norm: gl_WorkGroupID.y = stream index, so all hc streams run in
+    // one dispatch. 4x fewer dispatches + barriers (measured 335 -> 84 per token).
+    const bool fuse_q8_all  = !skip_quant && getenv("AULTRAI_NO_HC_Q8_FUSE") == nullptr;
+    const bool fuse_hc_norm = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCNORM") == nullptr;
+    const bool fuse_hc_act  = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCACT") == nullptr;
+    const bool fuse_hc_mix  = fuse_q8_all && getenv("AULTRAI_NO_FUSE_HCMIX") == nullptr;
+    const bool fuse_ssm_nrm = fuse_q8_all && getenv("AULTRAI_NO_FUSE_SSMNORM") == nullptr;
+    auto rmsnorm_hc = [&](uint32_t in, uint32_t out, uint32_t w, uint32_t n, int hc_cnt,
+                          uint32_t stride, bool q8 = false) {
+        PC pc{};
+        pc.u[0] = in;
+        pc.u[1] = out;
+        pc.u[2] = w;
+        pc.u[3] = n;
+        pc.u[4] = (uint32_t)M;
+        memcpy(&pc.u[5], &cfg.rms_eps, 4);
+        pc.u[6] = stride;
+        pc.u[7] = q8 ? 1u : 0u;
+        dispatch2(p_rms_, (uint32_t)M, (uint32_t)hc_cnt, pc,
+                  q8 ? "pre hc norm+q8" : "pre hc norm");
+    };
     auto hc_mix_step = [&](uint64_t up_q, uint64_t up_s, uint64_t dn_q, uint64_t dn_s,
                            uint8_t fup, uint8_t fdn,
                            uint32_t norm_off, uint32_t inj_off) {
         const int hc = cfg.hc_count;
         const int rank = cfg.hc_low_rank;
-        for (int s = 0; s < hc; s++)
-            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
-                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
-                      norm_off + (uint32_t)s * (uint32_t)E, (uint32_t)E,
-                      (uint32_t)(hc * E));
-        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
+        rmsnorm_hc(act_off_.HC, act_off_.HC_XN, norm_off, (uint32_t)E, hc,
+                   (uint32_t)(hc * E), fuse_hc_norm);
+        if (!fuse_hc_norm) quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
         gemm(dn_q, dn_s, (uint32_t)(rank + hc), (uint32_t)(hc * E), act_off_.HC_LOW,
              (uint32_t)(rank + hc), "pre hc down", fdn);
         {
@@ -524,9 +619,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const float inv = 1.0f / (float)hc;
             memcpy(&pc.u[5], &inv, 4);
             pc.u[6] = act_off_.HC_LOWC;
-            dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc act");
+            pc.u[7] = fuse_hc_act ? 1u : 0u;
+            dispatch(p_hc_act_, (uint32_t)M, pc,
+                     fuse_hc_act ? "pre hc act+q8" : "pre hc act");
         }
-        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
+        if (!fuse_hc_act) quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
         gemm(up_q, up_s, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
              (uint32_t)(hc * E), "pre hc up", fup);
         {
@@ -537,9 +634,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
-            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc mix");
+            pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
+                     fuse_hc_mix ? "pre hc mix+q8" : "pre hc mix");
         }
-        quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
+        if (!fuse_hc_mix) quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
     };
     auto hc_combine = [&](uint32_t inj_off, uint32_t block_off) {
         const int hc = cfg.hc_count;
@@ -575,12 +674,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[4] = 1;
             dispatch(p_hc_mean_, ((uint32_t)E + 255) / 256, pc, "pre trace hc head");
         }
-        for (int s = 0; s < hc; s++)
-            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
-                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
-                      ohc_norm_ + (uint32_t)s * (uint32_t)E, (uint32_t)E,
-                      (uint32_t)(hc * E));
-        quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
+        rmsnorm_hc(act_off_.HC, act_off_.HC_XN, ohc_norm_, (uint32_t)E, hc,
+                   (uint32_t)(hc * E), fuse_hc_norm);
+        if (!fuse_hc_norm) quantize(act_off_.HC_XN, (uint32_t)M * (uint32_t)(hc * E));
         gemm(ohc_dn_q_, ohc_dn_s_, (uint32_t)rank, (uint32_t)(hc * E), act_off_.HC_LOW,
              (uint32_t)rank, "pre hc head down", fmt_ohc_dn_);
         {
@@ -593,9 +689,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const float inv = 1.0f / (float)hc;
             memcpy(&pc.u[5], &inv, 4);
             pc.u[6] = act_off_.HC_LOWC;
-            dispatch(p_hc_act_, (uint32_t)M, pc, "pre hc head act");
+            pc.u[7] = fuse_hc_act ? 1u : 0u;
+            dispatch(p_hc_act_, (uint32_t)M, pc,
+                     fuse_hc_act ? "pre hc act+q8" : "pre hc head act");
         }
-        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
+        if (!fuse_hc_act) quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)rank);
         gemm(ohc_up_q_, ohc_up_s_, (uint32_t)(hc * E), (uint32_t)rank, act_off_.HC_GATE,
              (uint32_t)(hc * E), "pre hc head up", fmt_ohc_up_);
         {
@@ -606,7 +704,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
-            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc head mix");
+            pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
+                     fuse_hc_mix ? "pre hc mix+q8" : "pre hc head mix");
         }
     };
     auto ple_step = [&](const Layer& L) {
@@ -618,14 +718,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
              "pre ple key", L.fmt_ple_key);
         gemm(L.ple_value_q, L.ple_value_s, (uint32_t)E, (uint32_t)E, act_off_.PLE_VAL, (uint32_t)E,
              "pre ple value", L.fmt_ple_value);
-        for (int s = 0; s < hc; s++)
-            rmsnorm_s(act_off_.PLE_KEY + (uint32_t)s * (uint32_t)E,
-                      act_off_.PLE_KEY + (uint32_t)s * (uint32_t)E,
-                      L.ple_norm_key + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
-        for (int s = 0; s < hc; s++)
-            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
-                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
-                      L.ple_norm_query + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        rmsnorm_hc(act_off_.PLE_KEY, act_off_.PLE_KEY, L.ple_norm_key, (uint32_t)E, hc,
+                   (uint32_t)C);
+        rmsnorm_hc(act_off_.HC, act_off_.HC_XN, L.ple_norm_query, (uint32_t)E, hc,
+                   (uint32_t)C);
         {
             PC pc{};
             pc.u[0] = act_off_.PLE_KEY;
@@ -637,10 +733,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[6] = (uint32_t)M;
             dispatch(p_ple_gate_, (uint32_t)M * hc, pc, "pre ple gate");
         }
-        for (int s = 0; s < hc; s++)
-            rmsnorm_s(act_off_.PLE_GATED + (uint32_t)s * (uint32_t)E,
-                      act_off_.PLE_NORM + (uint32_t)s * (uint32_t)E,
-                      L.ple_norm_conv + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        rmsnorm_hc(act_off_.PLE_GATED, act_off_.PLE_NORM, L.ple_norm_conv, (uint32_t)E, hc,
+                   (uint32_t)C);
         {
             PC pc{};
             pc.u[0] = act_off_.PLE_NORM;
@@ -747,7 +841,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         }
         dispatch(pscan, gx, pc, "pre ssm scan");
     };
-    auto ssm_norm = [&](uint32_t o, uint32_t z, const Layer& L) {
+    auto ssm_norm = [&](uint32_t o, uint32_t z, const Layer& L, bool q8 = false) {
         PC pc{};
         pc.u[0] = o;
         pc.u[1] = z;
@@ -756,8 +850,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[4] = (uint32_t)cfg.ssm_dt_rank;
         pc.u[5] = (uint32_t)cfg.ssm_state;
         memcpy(&pc.u[6], &cfg.rms_eps, 4);
-        pc.u[7] = caps_.qwen4 ? 1u : 0u; // sigmoid output gate instead of silu
-        dispatch(p_ssm_norm_, (uint32_t)M * cfg.ssm_dt_rank, pc, "pre ssm norm");
+        pc.u[7] = (caps_.qwen4 ? 1u : 0u) | (q8 ? 2u : 0u);
+        dispatch(p_ssm_norm_, (uint32_t)M * cfg.ssm_dt_rank, pc,
+                 q8 ? "pre ssm norm+q8" : "pre ssm norm");
     };
     // LFM2 shortconv (conv layers): depthwise causal conv over the token axis
     auto shortconv = [&](const Layer& L) {
@@ -795,10 +890,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // 1) norm every HC stream of the trunk h rows *before* HC is overwritten
         //    below (these are exactly the hnorm inputs, bias-free RMS is linear
         //    in the weight, so the eh_proj activation can reuse them as-is).
-        for (int s = 0; s < hc; s++)
-            rmsnorm_s(act_off_.HC + (uint32_t)s * (uint32_t)E,
-                      act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
-                      ML.hca_norm + (uint32_t)s * (uint32_t)E, (uint32_t)E, (uint32_t)C);
+        rmsnorm_hc(act_off_.HC, act_off_.HC_XN, ML.hca_norm, (uint32_t)E, hc, (uint32_t)C);
         // 2) pending h for the first draft = trunk h of the last chunk row
         //    (dyn[3] = row of the last token in this chunk, see Engine::prefill)
         {
@@ -842,9 +934,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const float inv = 1.0f / (float)hc;
             memcpy(&pc.u[5], &inv, 4);
             pc.u[6] = act_off_.HC_LOWC;
-            dispatch(p_hc_act_, (uint32_t)M, pc, "pre mtp hc act");
+            pc.u[7] = fuse_hc_act ? 1u : 0u;
+            dispatch(p_hc_act_, (uint32_t)M, pc,
+                     fuse_hc_act ? "pre mtp hc act+q8" : "pre mtp hc act");
         }
-        quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)hrank);
+        if (!fuse_hc_act) quantize(act_off_.HC_LOWC, (uint32_t)M * (uint32_t)hrank);
         gemm(ML.hca_up_q, ML.hca_up_s, (uint32_t)C, (uint32_t)hrank, act_off_.HC_GATE,
              (uint32_t)C, "pre mtp hc up", ML.fmt_hca_up);
         {
@@ -855,7 +949,9 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = (uint32_t)hc;
             pc.u[5] = (uint32_t)M;
-            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre mtp hc mix");
+            pc.u[6] = fuse_hc_mix ? 1u : 0u;
+            dispatch(p_hc_mix_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc,
+                     fuse_hc_mix ? "pre mtp hc mix+q8" : "pre mtp hc mix");
         }
         quantize(act_off_.XB, (uint32_t)M * (uint32_t)E);
         // 5) q/k/v of the MTP layer -> KV store. No attention: only K/V are kept.
@@ -946,6 +1042,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         dispatch(p_hc_init_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc init");
     }
     for (int i = 0; i < n_layers; i++) {
+        cap_layer = i;
         // record layer 0 AND the first attention layer: layer 0 of qwen35moe is SSM,
         // and the MoE cost of attn layers (skewed token counts) was invisible to the
         // old 1.8 s vs 1.06 s accounting gap
@@ -974,22 +1071,26 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (L.is_ssm) {
             if (!skip_ssm) {
             if (!skip_ssm_gemm) {
+            if (allow_sib && M <= 5) hold_barrier = true; // qkv/gate/alpha+beta read XB
             gemm(L.qkv_q, L.qkv_s, (uint32_t)ssm_ch, (uint32_t)E, act_off_.SQKV, (uint32_t)ssm_ch,
                  "pre gemm qkv", L.fmt_qkv);
             gemm(L.ag_q, L.ag_s, (uint32_t)cfg.ssm_inner, (uint32_t)E, act_off_.SGATE,
                  (uint32_t)cfg.ssm_inner, "pre gemm gate", L.fmt_ag);
             gemm(L.al_q, L.al_s, (uint32_t)cfg.ssm_dt_rank, (uint32_t)E, act_off_.SAB,
                  (uint32_t)(2 * cfg.ssm_dt_rank), "pre gemm alpha", L.fmt_al);
+            if (hold_barrier) hold_barrier = false;
             gemm(L.be_q, L.be_s, (uint32_t)cfg.ssm_dt_rank, (uint32_t)E,
                  act_off_.SAB + (uint32_t)cfg.ssm_dt_rank, (uint32_t)(2 * cfg.ssm_dt_rank),
                  "pre gemm beta", L.fmt_be);
             }
+            if (!skip_ssm_aux && allow_sib && M <= 5) hold_barrier = true; // prep vs conv
             if (!skip_ssm_aux) ssm_prep(L);
+            if (!skip_ssm_aux && hold_barrier) hold_barrier = false;
             if (!skip_ssm_aux) ssm_conv(act_off_.SQKV, act_off_.SCONV, L);
             if (!skip_ssm_scan) ssm_scan(act_off_.SCONV, act_off_.SOUT, L);
             if (!skip_ssm_aux) {
-                ssm_norm(act_off_.SOUT, act_off_.SGATE, L);
-                quantize(act_off_.SOUT, (uint32_t)M * cfg.ssm_inner);
+                ssm_norm(act_off_.SOUT, act_off_.SGATE, L, fuse_ssm_nrm);
+                if (!fuse_ssm_nrm) quantize(act_off_.SOUT, (uint32_t)M * cfg.ssm_inner);
             }
             if (!skip_ssm_gemm)
                 gemm(L.so_q, L.so_s, (uint32_t)E, (uint32_t)cfg.ssm_inner, act_off_.RES,
@@ -1009,18 +1110,72 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // qwen3moe keeps q/k/v separate (own formats); one GEMM each.
                 // A hybrid arch with experts (qwen3next) must use the q|gate branch
                 // below instead: its attn_q has 2*q_rows rows.
-                gemm(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV,
-                     (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
-                gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)q_rows,
-                     (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
-                gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
-                     act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
-                     "pre gemm v", L.fmt_v);
+                //
+                // NODE-qkv (AULTRAI_Q8_GEMV_S3=1, M=1): the three matrices share
+                // K and QKV[0..qkv_rows) is contiguous, so one row-GEMV dispatch
+                // does q|k|v with three bases (Q8_0), or q|k in one Q4_K select
+                // dispatch and v on the existing Q6_K row GEMV.
+                if (s3 && M == 1 && L.fmt_qkv == 0 && L.fmt_k == 0 && L.fmt_v == 0 &&
+                    p_gemv_q8_s3_ != VK_NULL_HANDLE) {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.qkv_q / 16);
+                    g.u[1] = (uint32_t)(L.qkv_s / 2);
+                    g.u[2] = (uint32_t)(L.k_q / 16);
+                    g.u[3] = (uint32_t)(L.k_s / 2);
+                    g.u[4] = (uint32_t)E;
+                    g.u[5] = act_off_.QKV;
+                    g.u[6] = (uint32_t)qkv_rows;
+                    g.u[7] = (uint32_t)(L.v_q / 16);
+                    g.u[8] = (uint32_t)(L.v_s / 2);
+                    g.u[9] = (uint32_t)q_rows;
+                    g.u[10] = (uint32_t)k_rows;
+                    g.u[11] = 0xFFFFFFFFu;
+                    dispatch(p_gemv_q8_s3_, ((uint32_t)qkv_rows + 3u) / 4u, g, "pre gemm qkv");
+                } else if (s3 && M == 1 && L.fmt_qkv == 1 && L.fmt_k == 1 &&
+                           p_gemv_q4k_r8_ != VK_NULL_HANDLE &&
+                           ((uint32_t)(q_rows + k_rows) % 8u) == 0u) {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.qkv_q / 16);
+                    g.u[1] = act_off_.QKV;
+                    g.u[2] = (uint32_t)E;
+                    g.u[3] = (uint32_t)(q_rows + k_rows);
+                    g.u[4] = 0; // no accumulate
+                    g.u[5] = 0; // old r8 body
+                    g.u[6] = (uint32_t)(L.k_q / 16); // second slice base
+                    g.u[7] = (uint32_t)q_rows;       // first slice rows
+                    g.u[8] = 0;                      // raw store
+                    dispatch(p_gemv_q4k_r8_, ((uint32_t)(q_rows + k_rows) + 7u) / 8u, g,
+                             "pre gemm qkv");
+                    if (L.fmt_v == 4 && p_gemv_q6k_ != VK_NULL_HANDLE) {
+                        PC gv{};
+                        gv.u[0] = (uint32_t)(L.v_q / 16);
+                        gv.u[1] = act_off_.QKV + (uint32_t)(q_rows + k_rows);
+                        gv.u[2] = (uint32_t)E;
+                        gv.u[3] = (uint32_t)k_rows;
+                        gv.u[4] = 0;
+                        gv.u[5] = (uint32_t)(L.v_s / 2);
+                        dispatch(p_gemv_q6k_, ((uint32_t)k_rows + 3u) / 4u, gv, "pre gemm v");
+                    } else {
+                        gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
+                             act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
+                             "pre gemm v", L.fmt_v);
+                    }
+                } else {
+                    gemm(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV,
+                         (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
+                    gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)q_rows,
+                         (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
+                    gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
+                         act_off_.QKV + (uint32_t)(q_rows + k_rows), (uint32_t)qkv_rows,
+                         "pre gemm v", L.fmt_v);
+                }
             } else if (q35) {
+                if (allow_sib && M <= 5) hold_barrier = true; // qkv/k/v read XB, write disjoint QKV
                 gemm(L.qkv_q, L.qkv_s, (uint32_t)(2 * q_rows), (uint32_t)E, act_off_.QKV,
                      (uint32_t)qkv_rows, "pre gemm qkv", L.fmt_qkv);
                 gemm(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E, act_off_.QKV + (uint32_t)(2 * q_rows),
                      (uint32_t)qkv_rows, "pre gemm k", L.fmt_k);
+                if (hold_barrier) hold_barrier = false;
                 gemm(L.v_q, L.v_s, (uint32_t)k_rows, (uint32_t)E,
                      act_off_.QKV + (uint32_t)(2 * q_rows + k_rows), (uint32_t)qkv_rows,
                      "pre gemm v", L.fmt_v);
@@ -1028,7 +1183,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 gemm(L.qkv_q, L.qkv_s, (uint32_t)qkv_rows, (uint32_t)E, act_off_.QKV, (uint32_t)qkv_rows,
                      "pre gemm qkv", L.fmt_qkv);
             }
-            if (caps_.gated_attn)
+            const bool gate_fused =
+                caps_.gated_attn && !q35 && M == 1 && s3 &&
+                ((L.fmt_ag == 0 && p_gemv_q8_s3_ != VK_NULL_HANDLE) ||
+                 (L.fmt_ag == 1 && p_gemv_q4k_r8_ != VK_NULL_HANDLE));
+            if (caps_.gated_attn && !gate_fused)
                 gemm(L.ag_q, L.ag_s, (uint32_t)q_rows, (uint32_t)E, act_off_.GATE,
                      (uint32_t)q_rows, "pre attn gate", L.fmt_ag);
             uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
@@ -1042,6 +1201,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 qstride = (uint32_t)q_rows;
             }
             if (!caps_.no_qk_norm) {
+            if (allow_sib && M <= 5) hold_barrier = true; // q_norm vs k_norm (disjoint)
             {
                 PC pc{};
                 pc.u[0] = qsrc;
@@ -1054,12 +1214,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[7] = 0;
                 dispatch(p_rms_heads_, (uint32_t)M * cfg.n_heads, pc, "pre q_norm");
             }
+            if (hold_barrier) hold_barrier = false;
             {
                 PC pc{};
                 pc.u[0] = ksrc;
                 pc.u[1] = ksrc;
-                pc.u[2] = L.k_norm;
-                pc.u[3] = (uint32_t)HD;
+                pc.u[2] = L.k_norm;                pc.u[3] = (uint32_t)HD;
                 pc.u[4] = (uint32_t)cfg.n_kv_heads;
                 memcpy(&pc.u[5], &cfg.rms_eps, 4);
                 pc.u[6] = (uint32_t)qkv_rows;
@@ -1068,6 +1228,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             }
             } // caps_.no_qk_norm
             if (L.has_rope) {
+            if (allow_sib && M <= 5) hold_barrier = true; // rope q vs rope k (disjoint)
             {
                 PC pc{};
                 pc.u[0] = qsrc;
@@ -1080,6 +1241,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[7] = (uint32_t)cfg.n_rot;
                 dispatch(p_rope_b_, (uint32_t)M * cfg.n_heads, pc, "pre rope q");
             }
+            if (hold_barrier) hold_barrier = false;
             {
                 PC pc{};
                 pc.u[0] = 0;
@@ -1116,11 +1278,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[6] = (uint32_t)cfg.ctx;
                 pc.u[7] = q35 ? (uint32_t)q_rows : 0;
                 pc.u[8] = L.attn_sinks; // flint learned attention sinks (wf offset)
-                pc.u[9] = L.sliding ? (uint32_t)cfg.sliding_window : 0u;
-                // Granite: explicit QK scale (0 = kernel default). attn_prefill3
-                // reads it from the unused rel_bias_off slot; attn_prefill2 only
-                // when rel_extent is 0 (no relative bias).
-                pc.u[10] = attn_scale_bits;
+                pc.u[9] = attn_window(L.sliding, cfg.sliding_window);
                 // attn_prefill2: GQA-fused online softmax (one warp per row x kv-head).
                 // Falls back to attn_prefill for group>8 / hd not 128 or 256 (the kernel
                 // owns dims 2*lane{,+1} and +128) or AULTRAI_ATTN_OLD.
@@ -1131,15 +1289,20 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // one K/V tile across the 16 heads of a KV group + 2 rows. Runs when
                 // gqa==16 / hd==128 / M>1 and the pipeline is embedded; other shapes
                 // fall back silently (normal, not an error). AULTRAI_NO_ATTN16
-                // restores the old path; explicitly setting AULTRAI_ATTN16 only
-                // forces the arm and warns once if the prefill shape cannot use it.
+                // or AULTRAI_ATTN_OLD restores the old path; explicitly setting
+                // AULTRAI_ATTN16 only forces the arm and warns once if the
+                // prefill shape cannot use it.
                 const bool want16 = getenv("AULTRAI_ATTN16") != nullptr;
                 const bool no16 = getenv("AULTRAI_NO_ATTN16") != nullptr;
-                // Prefill only: this builder also emits the M=1 decode graph
-                // (mrows=-1); decode must keep its existing attention kernel.
-                const bool shape16 = M > 1 && gqa == 16 && cfg.head_dim == 128 &&
+                // M=1 decode runs the same arm behind an opt-in flag (default off):
+                // one KV head + one row per workgroup removes the x16 K/V re-read.
+                const bool m1_16 = M == 1 && getenv("AULTRAI_ATTN_M1_SHAPE16") != nullptr;
+                // Prefill only by default: this builder also emits the M=1 decode
+                // graph (mrows=-1); decode must keep its existing attention kernel
+                // unless AULTRAI_ATTN_M1_SHAPE16 opts in.
+                const bool shape16 = (M > 1 || m1_16) && coopmat_ && !getenv("AULTRAI_NO_ATTN_CM") && gqa == 16 && cfg.head_dim == 128 &&
                                      p_attn_pre3_ != VK_NULL_HANDLE;
-                const bool fa16 = !no16 && shape16;
+                const bool fa16 = !no16 && !getenv("AULTRAI_ATTN_OLD") && shape16;
                 if (want16 && !no16 && M > 1 && !shape16) {
                     static bool attn16_warned = false;
                     if (!attn16_warned) {
@@ -1149,20 +1312,106 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                              gqa, cfg.head_dim, (int)(p_attn_pre3_ != VK_NULL_HANDLE));
                     }
                 }
-                if (fa16)
+                // M=1 RDNA Split-K + GQA decode arm: 2D grid (n_kv_heads x 48),
+                // shares each 16 KB K/V tile across all Q heads in the GQA group and
+                // uses rows [1..49] of act_off_.ATTN as partial scratch.
+                // AULTRAI_NO_ATTN_SPLIT=1 / AULTRAI_ATTN_OLD=1 restore the old path.
+                const bool split_m =
+                    M >= 1 && M <= 4 && kPrefillMax >= 49 + M && !caps_.rel_bias &&
+                    !getenv("AULTRAI_ATTN_OLD") &&
+                    !getenv("AULTRAI_NO_ATTN_SPLIT") && !m1_16 &&
+                    p_attn_combine_ != VK_NULL_HANDLE &&
+                    gqa >= 1 && gqa <= 16 && (cfg.head_dim == 128 || cfg.head_dim == 256);
+
+                PC ps = pc;
+                ps.u[11] = attn_scale_bits; // attn_pre: Granite QK scale (old _pad11 slot)
+                if (fa16) {
+                    PC p3 = ps;
+                    p3.u[10] = attn_scale_bits; // attn_prefill3: rel_bias_off slot
                     dispatch(p_attn_pre3_,
-                             (((uint32_t)M + 1u) / 2u) * (uint32_t)cfg.n_kv_heads, pc,
+                             (((uint32_t)M + 3u) / 4u) * (uint32_t)cfg.n_kv_heads, p3,
                              "pre attn");
-                else
-                    dispatch(fa2 ? p_attn_pre2_ : p_attn_pre_,
-                             (uint32_t)M * (fa2 ? cfg.n_kv_heads : cfg.n_heads), pc,
+                } else if (split_m) {
+                    if (M == 1) {
+                        dispatch2(p_attn_pre_, (uint32_t)cfg.n_kv_heads, 48u, ps, "pre attn");
+                        dispatch(p_attn_combine_, (uint32_t)cfg.n_heads, ps, "pre attn combine");
+                    } else if (kPrefillMax >= M * 50) {
+                        dispatch3(p_attn_pre_, (uint32_t)cfg.n_kv_heads, 48u, (uint32_t)M, ps,
+                                  "pre attn");
+                        dispatch2(p_attn_combine_, (uint32_t)cfg.n_heads, (uint32_t)M, ps,
+                                  "pre attn combine");
+                    } else {
+                        for (uint32_t r = 0; r < (uint32_t)M; r++) {
+                            PC pcr = ps;
+                            pcr.u[10] = ((uint32_t)M << 8u) | r;
+                            dispatch2(p_attn_pre_, (uint32_t)cfg.n_kv_heads, 48u, pcr, "pre attn");
+                            dispatch(p_attn_combine_, (uint32_t)cfg.n_heads, pcr,
+                                     "pre attn combine");
+                        }
+                    }
+                } else if (fa2) {
+                    PC p2 = ps;
+                    p2.u[10] = attn_scale_bits; // attn_prefill2 reads it when rel_extent == 0
+                    dispatch(p_attn_pre2_, (uint32_t)M * (uint32_t)cfg.n_kv_heads, p2,
+                             "pre attn");
+                } else
+                    dispatch(p_attn_pre_, (uint32_t)M * (uint32_t)cfg.n_heads, ps,
                              "pre attn");
             }
-            if (q35 || caps_.gated_attn)
+            if (gate_fused) {
+                // NODE-attn_gate: the gate GEMM moved after attention and folds
+                // sigmoid into the store; GATE is never materialised.
+                if (L.fmt_ag == 0) {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.ag_q / 16);
+                    g.u[1] = (uint32_t)(L.ag_s / 2);
+                    g.u[2] = 0;
+                    g.u[3] = 0;
+                    g.u[4] = (uint32_t)E;
+                    g.u[5] = 0;
+                    g.u[6] = (uint32_t)q_rows;
+                    g.u[7] = 0;
+                    g.u[8] = 0;
+                    g.u[9] = (uint32_t)q_rows;
+                    g.u[10] = 0;
+                    g.u[11] = act_off_.ATTN;
+                    dispatch(p_gemv_q8_s3_, ((uint32_t)q_rows + 3u) / 4u, g, "pre attn gate");
+                } else {
+                    PC g{};
+                    g.u[0] = (uint32_t)(L.ag_q / 16);
+                    g.u[1] = 0; // out_off unused with the epilogue
+                    g.u[2] = (uint32_t)E;
+                    g.u[3] = (uint32_t)q_rows;
+                    g.u[4] = 0;
+                    g.u[5] = 0;
+                    g.u[6] = 0;
+                    g.u[7] = (uint32_t)q_rows;
+                    g.u[8] = act_off_.ATTN;
+                    dispatch(p_gemv_q4k_r8_, ((uint32_t)q_rows + 7u) / 8u, g, "pre attn gate");
+                }
+            } else if (q35 || caps_.gated_attn)
                 apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows);
             quantize(act_off_.ATTN, (uint32_t)M * q_rows);
-            gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
-                 "pre gemm wo", L.fmt_wo);
+            if (s3 && M == 1 && L.fmt_wo == 0 && p_gemv_q8_s3_ != VK_NULL_HANDLE) {
+                // NODE-wo: single matrix, same row-GEMV body, contiguous output.
+                PC g{};
+                g.u[0] = (uint32_t)(L.wo_q / 16);
+                g.u[1] = (uint32_t)(L.wo_s / 2);
+                g.u[2] = 0;
+                g.u[3] = 0;
+                g.u[4] = (uint32_t)q_rows;
+                g.u[5] = act_off_.RES;
+                g.u[6] = (uint32_t)E;
+                g.u[7] = 0;
+                g.u[8] = 0;
+                g.u[9] = (uint32_t)E;
+                g.u[10] = 0;
+                g.u[11] = 0xFFFFFFFFu;
+                dispatch(p_gemv_q8_s3_, ((uint32_t)E + 3u) / 4u, g, "pre gemm wo");
+            } else {
+                gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
+                     "pre gemm wo", L.fmt_wo);
+            }
         }
         if (caps_.qwen4) {
             hc_combine(act_off_.HC_INJA, act_off_.RES);
@@ -1186,6 +1435,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         }
         if (L.is_moe) {
             PreDispatch pd{dispatch, dispatch2, dispatch3, gemm, quantize};
+            pd.hold_bar = (allow_sib && M <= 5) ? &hold_barrier : nullptr;
             emit_pre_moe(cb, L, M, pd);
             if (i == 0 && act_off_.TRACE && getenv("AULTRAI_DBG_HC")) { // MoE swiglu + up
                 const uint32_t na = (uint32_t)cfg.n_expert_used * (uint32_t)cfg.n_ff_exp;
@@ -1272,7 +1522,6 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = 3; // dyn[3] = row of the last token in the chunk
             memcpy(&pc.u[5], &cfg.rms_eps, 4);
-            if (cfg.logit_scale != 1.0f) memcpy(&pc.u[6], &cfg.logit_scale, 4);
             dispatch(p_rms_last_, 1, pc, "pre out_norm");
             quantize(act_off_.XB, (uint32_t)E);
         }
@@ -1284,8 +1533,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             g.u[3] = (uint32_t)cfg.n_vocab;
             g.u[4] = 0;
             g.u[5] = (uint32_t)(head_s_ / 2); // block scales (Q6_K) — needed for fmt 4
+            const bool q6k_r2 = (head_fmt_ == 4);
+            if (q6k_r2) g.u[6] = 1u; // 2 rows/warp for the 130k lm_head
             VkPipeline hp = gemv_pipe(head_fmt_);
-            dispatch(hp, ((uint32_t)cfg.n_vocab + 3) / 4, g, "pre head gemv");
+            dispatch(hp, q6k_r2 ? (((uint32_t)cfg.n_vocab + 7u) / 8u)
+                                : (((uint32_t)cfg.n_vocab + 3u) / 4u),
+                     g, "pre head gemv");
         } else {
             PC g{};
             g.u[0] = (uint32_t)(head_q_ / 16);

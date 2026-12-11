@@ -26,13 +26,22 @@ namespace aul {
 
 void Engine::build_dspark_verify() {
     if (!dspark_ || has_mtp_) return;
-    if (head_fmt_ != 0)
-        fail("dspark verify: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
+    if (head_fmt_ != 0 && head_fmt_ != 4) {
+        if (dspark_auto_) {
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
+                 (unsigned)head_fmt_);
+            dspark_.reset();
+            return;
+        }
+        fail("dspark verify: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
+    }
     // A 7-wide block reads the expert union of up to 8 rows; on this MoE target
     // that can cost more than the extra accepted tokens. AULTRAI_DSPARK_K picks
     // how many of the 7 drafts are verified (the acceptance harness reports the
     // per-k prefix so the choice is measured, not guessed).
-    dspark_ndraft_ = dspark::kBlockRows;
+    // Default k=4 (M=5): hits the M<=5 multi-row GEMV arm on dense + lm_head and
+    // avoids loading ~20 extra MoE experts/layer for the low-survival slots 5..7.
+    dspark_ndraft_ = std::min(4, dspark::kBlockRows);
     if (const char* k = getenv("AULTRAI_DSPARK_K")) {
         const int kv = atoi(k);
         dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
@@ -82,14 +91,33 @@ void Engine::build_dspark_verify() {
         {
             PC h{};
             h.u[0] = (uint32_t)(head_q_ / 16);
-            h.u[1] = (uint32_t)(head_s_ / 2);
-            h.u[2] = dspark_l_.DLOGITS;
-            h.u[3] = 0;
-            h.u[4] = 0;
-            h.u[5] = (uint32_t)E;
-            h.u[6] = (uint32_t)V;
-            h.u[7] = (uint32_t)V;
-            disp(p_gemm_, ((uint32_t)V + 7u) / 8u, h);
+            if (head_fmt_ == 4 && p_gemv_q6k_m_ != VK_NULL_HANDLE && nb <= 5) {
+                // Q6_K batched GEMV (the MTP verify-head mechanism): the lm_head
+                // block is read once for every row, block scales in u[5].
+                h.u[1] = dspark_l_.DLOGITS;
+                h.u[2] = (uint32_t)E;
+                h.u[3] = (uint32_t)V;
+                h.u[4] = 0;
+                h.u[5] = (uint32_t)(head_s_ / 2);
+                h.u[6] = (uint32_t)V;
+                disp(p_gemv_q6k_m_, ((uint32_t)V + 3u) / 4u, h);
+            } else if (head_fmt_ == 4) { // Q6_K: {wq, block scales, out, cols, rows, ostride}
+                h.u[1] = (uint32_t)(head_s_ / 2);
+                h.u[2] = dspark_l_.DLOGITS;
+                h.u[3] = (uint32_t)E;
+                h.u[4] = (uint32_t)V;
+                h.u[5] = (uint32_t)V;
+                disp(p_gemm_q6k_, ((uint32_t)V + 3u) / 4u, h);
+            } else {
+                h.u[1] = (uint32_t)(head_s_ / 2);
+                h.u[2] = dspark_l_.DLOGITS;
+                h.u[3] = 0;
+                h.u[4] = 0;
+                h.u[5] = (uint32_t)E;
+                h.u[6] = (uint32_t)V;
+                h.u[7] = (uint32_t)V;
+                disp(p_gemm_, ((uint32_t)V + 7u) / 8u, h);
+            }
         }
         vk.end(cb);
     };
@@ -174,15 +202,11 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
 
     const double t_verify = now_ms();
     vk.submit(vcb);
-    {
-        // Separate submission: make the verify writes visible to the head pass.
-        VkCommandBuffer bar = vk.begin(true);
-        vk.barrier(bar);
-        vk.end(bar);
-        vk.submit(bar);
-        vk.wait();
-        vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &bar);
-    }
+    // VkCtx::submit() resets the one shared fence on every call, so two queued
+    // submits without a wait would reset a fence that is still pending. Keep the
+    // wait; the separate barrier-only command buffer is redundant because
+    // build_prefill_graph already ends vcb with a compute->compute barrier.
+    vk.wait();
     const double trunk_ms = now_ms() - t_verify;
     const double t_head = now_ms();
     vk.submit(hcb);

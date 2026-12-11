@@ -34,6 +34,8 @@ struct GenStats {
 bool engine_supports_arch(const std::string& name);
 std::string engine_arch_list(); // "qwen3, qwen35, qwen3moe, qwen3next, qwen35moe"
 
+class NodeSampler; // NODE-SAMPLES capture (model/node_samples.cpp)
+
 class Engine {
 public:
     struct Options {
@@ -45,6 +47,12 @@ public:
         bool nobarrier = false;
         int layers = 0; // 0 = all (debug)
         int prefill_chunk = 512; // tokens per batched GEMM pass (<= kPrefillMax; 512 measured +6% pp512, cap bug fixed 2026-10-30)
+        // Per-submission prefill work budget: a full kPrefillMax-row chunk is
+        // allowed while its KV span is <= this; past it the chunk shrinks so
+        // rows*span stays under kPrefillMax*span. Keeps one submission bounded
+        // (the O(position) attention in attn_prefill3). 2048 leaves pp<=2048
+        // chunking untouched.
+        int prefill_kv_span = 2048;
         bool native_q4k = true; // keep Q4_K weights 4-bit (dp4a); --no-native-q4k dequantizes to Q8_0
         bool keep_gguf = false; // keep the mmap (needed by --selftest's CPU reference)
         // Optional external n-gram/PLE GGUF: split models ship the table as the
@@ -76,6 +84,11 @@ public:
 
     static constexpr int kPrefillMax = 512;
     static constexpr int kMaxDraft = 4; // rows in the verify graph are kMaxDraft + 1
+
+    // Benchmark mode: keep generating past EOG so `--bench -n N` really measures
+    // N tokens. The reference benchmark ignores EOS too; without this a short
+    // answer ends the run after ~100 tokens and the number is meaningless.
+    bool ignore_eog = false;
 
     void init(const Options& opt);
     void shutdown();
@@ -296,6 +309,8 @@ public:
     int layers_loaded_ = 0;
 
 private:
+    friend class NodeSampler;
+    NodeSampler* ns_ = nullptr; // AULTRAI_DUMP_NODE capture (null when unset)
     void load_config();
     void alloc_buffers();
     void repack_weights();
@@ -338,6 +353,9 @@ private:
     void embed_row(int32_t token, int row = 0);
     void ple_row(int32_t token, uint32_t out_off); // qwen4exp n-gram PLE gather
     void run_token(int32_t token, bool need_logits);
+    // True once pos_ has reached cfg.ctx: logs the one-line refusal and tells
+    // every decode/prefill loop to stop before a KV write would leave the cache.
+    bool kv_full();
 
     VkCtx vk;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
@@ -407,6 +425,8 @@ private:
                p_rope_ = VK_NULL_HANDLE, p_kvstore_ = VK_NULL_HANDLE, p_attn_ = VK_NULL_HANDLE,
                p_swiglu_ = VK_NULL_HANDLE, p_add_ = VK_NULL_HANDLE, p_argmax_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q8_n16_ = VK_NULL_HANDLE; // narrow-cols Q8 GEMV (multi-row/warp)
+    // NODE-qkv/wo/attn_gate: 3-slice Q8_0 row GEMV (AULTRAI_Q8_GEMV_S3).
+    VkPipeline p_gemv_q8_s3_ = VK_NULL_HANDLE;
     // O3.1: one Q8 GEMV, up to 7 activation rows, weight streamed once per
     // dispatch (DSpark markov W2 batch). Optional: missing shader -> sequential.
     VkPipeline p_gemv_q8_x7_ = VK_NULL_HANDLE;
@@ -441,9 +461,15 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_moe_q4k_m8b_ = VK_NULL_HANDLE; // m8 + LDS activation staging (GU A/B)
     VkPipeline p_moe_q4k_m8w_ = VK_NULL_HANDLE; // m8b + wide row tiles (AULTRAI_MOE_M8W)
     VkPipeline p_moe_q4k_m8wf_ = VK_NULL_HANDLE; // m8w + flat (expert,16-entry) worklist (AULTRAI_MOE_GU_FLAT)
+    VkPipeline p_moe_q6k_m8wf_ = VK_NULL_HANDLE; // Q6_K gate/up flat worklist (mixed gate/up layers)
     VkPipeline p_moe_q4k_m8wd_ = VK_NULL_HANDLE; // wide-row MoE DOWN (AULTRAI_MOE_DN_M8WD)
     VkPipeline p_moe_q4k_m8wdf_ = VK_NULL_HANDLE; // wide-row DOWN + flat worklist (AULTRAI_MOE_DN_FLAT)
     VkPipeline p_moe_q6k_m8wd_ = VK_NULL_HANDLE; // wide-row Q6_K DOWN (AULTRAI_MOE_DN_Q6WD)
+    // Flat (expert,16-entry tile) DOWN for the mixed-format layers
+    // (AULTRAI_NO_MOE_MIXED_FLAT restores the old cm/g16 arms).
+    VkPipeline p_moe_q6k_m8wdf_ = VK_NULL_HANDLE; // Q6_K down flat
+    VkPipeline p_moe_q5k_m8wdf_ = VK_NULL_HANDLE; // Q5_K down flat
+    VkPipeline p_moe_q8_m8wdf_ = VK_NULL_HANDLE;  // Q8_0 down flat
     // Wave 2b expert-major Q4_K gate/up tile (AULTRAI_MOE_TILE, default off).
     VkPipeline p_moe_q4k_ema_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q6k_m8_ = VK_NULL_HANDLE; // dp4a grouped Q6_K down (T-071 perf)
@@ -465,6 +491,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // path). Bit-identical per (row, slot): two experts per slot step, one row
     // per warp; q4k = gate/up, q6k = the K=512 down shape.
     VkPipeline p_gemv_q4k_moe_b2_ = VK_NULL_HANDLE, p_gemv_q6k_moe_b2_ = VK_NULL_HANDLE;
+    // AULTRAI_MOE_GU_STREAM (default OFF): M=1 gate/up streaming body.
+    VkPipeline p_gemv_q4k_moe_stream_ = VK_NULL_HANDLE,
+               p_gemv_q6k_moe_stream_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_c_moe_b_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,
@@ -476,6 +505,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_gemm_iq2_moe_gwd_ = VK_NULL_HANDLE,
                p_gemm_iq3sc_moe_gwd_ = VK_NULL_HANDLE,
                p_moe_sort_b_ = VK_NULL_HANDLE;
+    // DEC-ROUTER-TOPK: fused M=1 router matmul + top-k + sort map, one
+    // pipeline with a push-constant mode (optional: stale blobs keep the old
+    // three dispatches).
+    VkPipeline p_route_chain_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q4k_cm_ = VK_NULL_HANDLE;
     VkPipeline p_moe_reduce_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3_ = VK_NULL_HANDLE, p_gemm_iq3_ = VK_NULL_HANDLE;
@@ -508,6 +541,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     bool narrow_gemm_ = false;
     VkPipeline p_gemm_ = VK_NULL_HANDLE, p_rms_heads_ = VK_NULL_HANDLE, p_rms_last_ = VK_NULL_HANDLE,
                p_rope_b_ = VK_NULL_HANDLE, p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
+    p_attn_combine_ = VK_NULL_HANDLE,
                p_attn_pre2_ = VK_NULL_HANDLE, p_attn_pre3_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
                p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE;
     // qwen35: gated attention split, linear-attention (gated delta net) kernels
@@ -528,6 +562,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     int at_dense_bm_ = 0, at_dense_bn_ = 0;
     // Decode GEMV arm: 2 rows per subgroup (AULTRAI_GEMV_R8=1).
     VkPipeline p_gemv_q4k_r8_ = VK_NULL_HANDLE;
+    // NODE-shexp: fused shared-expert gate2+up+swiglu (AULTRAI_SHEXP_FUSE=1;
+    // default off, old path unchanged). The down reuses gemv_q8_0.
+    VkPipeline p_shexp_gu_swiglu_ = VK_NULL_HANDLE;
     VkPipeline p_shortconv_ = VK_NULL_HANDLE;
     // Inkling-2 kernels (created by INK-019 through make_pipeline_optional).
     VkPipeline p_situ_ = VK_NULL_HANDLE, p_clip_l2_ = VK_NULL_HANDLE,
@@ -537,7 +574,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_loop_norm_ = VK_NULL_HANDLE, p_loop_down_ = VK_NULL_HANDLE,
                p_loop_apply_ = VK_NULL_HANDLE,
                p_softcap_ = VK_NULL_HANDLE, p_gemv_f32_ = VK_NULL_HANDLE,
-               p_gemm_f32_ = VK_NULL_HANDLE;
+               p_gemm_f32_ = VK_NULL_HANDLE, p_gemm_f32_tiled_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq1s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_ = VK_NULL_HANDLE,
                p_gemv_iq2s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xxs_moe_ = VK_NULL_HANDLE,
                p_gemv_iq1m_moe_ = VK_NULL_HANDLE;
@@ -655,6 +692,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                             float temp);
     int32_t dspark_pos_anchor_ = 0, dspark_n_ctx_ = 0;
     int dspark_ctx_done_ = 0; // context rows already projected into CTXK/CTXV
+    bool dspark_window_logged_ = false; // the bounded ctx-window fallback was announced
     double dspark_markov_ms_ = 0; // last markov pass duration (P4.4 timing)
     // Mean top1-top2 logit margin over the draft's tail rows (positions 3..7),
     // computed while the markov head already reads those rows. The adaptive
@@ -747,7 +785,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     uint32_t test_wf_off_ = 0;
 
     uint32_t pos_ = 0;
+    bool kv_warned_ = false; // one [kv] refusal line per process
     int prefill_chunk_ = 256;
+    int prefill_kv_span_ = 2048;
     int32_t n_vocab_ = 0;
     double gpu_ms_last_ = 0;
     bool profile_ = false;

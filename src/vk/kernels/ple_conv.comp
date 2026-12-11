@@ -33,8 +33,9 @@ void main() {
                 int hi = int(pc.hist_len) + pos;
                 v = (hi >= 0) ? act[pc.hist_off + uint(hi) * pc.ch + c] : 0.0;
             }
-            sum += wf[pc.w_off + c * pc.kern + k] * v;
+            sum = fma(wf[pc.w_off + c * pc.kern + k], v, sum);
         }
-        act[pc.out_off + t * pc.ch + c] = sum / (1.0 + exp(-sum));
+        float sig = 1.0 / (1.0 + exp(-sum));
+        act[pc.out_off + t * pc.ch + c] = sum * sig;
     }
 }

@@ -1,18 +1,22 @@
 #version 450
-// Grouped-query causal attention for prefill: one warp per (token row, head).
-// K/V come from the fresh KV cache (the chunk has already been appended), so the
-// causal mask is simply p <= pos. head_dim is 128 or 256.
+// Grouped-query causal attention for prefill & M=1 Split-K GQA decode.
+// - 1D dispatch (gl_NumWorkGroups.y == 1): legacy one-WG-per-(row, head) path.
+// - 2D dispatch (gl_NumWorkGroups.y >  1): M=1 RDNA Split-K + GQA-16 tiled path
+//   (one WG per (kv_head, key_chunk), 4x 16-lane DPP clusters, uvec4 LDS staging).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
 layout(local_size_x = 64) in;
-layout(std430, binding = 2) readonly buffer WF { float wf[]; };
-layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer ACT          { float act[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
-layout(std430, binding = 7) readonly buffer KC { float16_t kc[]; };
-layout(std430, binding = 8) readonly buffer VC { float16_t vc[]; };
+layout(std430, binding = 7) readonly buffer KC  { float16_t kc[]; };
+layout(std430, binding = 7) readonly buffer KC4 { uvec4 kc4[]; };
+layout(std430, binding = 8) readonly buffer VC  { float16_t vc[]; };
+layout(std430, binding = 8) readonly buffer VC4 { uvec4 vc4[]; };
 
 layout(push_constant) uniform PC {
     uint q_off;
@@ -25,12 +29,431 @@ layout(push_constant) uniform PC {
     uint _d;
     uint sink_off;
     uint window;
+    uint row_cfg; // 0: M=1 or 3D z=row; else (m_rows << 8) | row
     uint scale_bits; // Granite explicit QK scale (0 = 1/sqrt(head_dim))
 } pc;
 
-shared float scores[4096];
+#define MAX_SCORES 4096u
+#define ATTN_S_MAX 48u
+
+// Shared 16 KB buffer: holds float scores[4096] in legacy mode, or 1024x uvec4
+// K/V tile (64x128 f16 or 32x256 f16) in Split-K mode. Keeps total LDS at 20 KB.
+shared uint s_buf[MAX_SCORES];
+shared float w_lds[4][4][64];
+
+void kv_store_lds(uint idx4, uvec4 v) {
+    uint b = idx4 << 2u;
+    s_buf[b | 0u] = v.x;
+    s_buf[b | 1u] = v.y;
+    s_buf[b | 2u] = v.z;
+    s_buf[b | 3u] = v.w;
+}
+
+uvec4 kv_load_lds(uint idx4) {
+    uint b = idx4 << 2u;
+    return uvec4(s_buf[b | 0u], s_buf[b | 1u], s_buf[b | 2u], s_buf[b | 3u]);
+}
+
+void unpack_f16x8(uvec4 u, out vec4 lo, out vec4 hi) {
+    vec2 p0 = unpackHalf2x16(u.x);
+    vec2 p1 = unpackHalf2x16(u.y);
+    vec2 p2 = unpackHalf2x16(u.z);
+    vec2 p3 = unpackHalf2x16(u.w);
+    lo = vec4(p0.x, p0.y, p1.x, p1.y);
+    hi = vec4(p2.x, p2.y, p3.x, p3.y);
+}
+
+vec4 load_act4(uint off) {
+    return vec4(act[off + 0u], act[off + 1u], act[off + 2u], act[off + 3u]);
+}
+
+void store_act4(uint off, vec4 v) {
+    act[off + 0u] = v.x;
+    act[off + 1u] = v.y;
+    act[off + 2u] = v.z;
+    act[off + 3u] = v.w;
+}
+
+void run_split_k_gqa() {
+    uint row = 0u;
+    uint scratch_row0 = 1u;
+    if (gl_NumWorkGroups.z > 1u) {
+        row = gl_WorkGroupID.z;
+        scratch_row0 = gl_NumWorkGroups.z + row * (ATTN_S_MAX + 1u);
+    } else if (pc.row_cfg != 0u) {
+        row = pc.row_cfg & 0xFFu;
+        scratch_row0 = pc.row_cfg >> 8u;
+    }
+    if (row >= dyn[4]) return;
+
+    const uint kvh = gl_WorkGroupID.x;
+    const uint chunk_id = gl_WorkGroupID.y;
+    const uint s_max = gl_NumWorkGroups.y; // ATTN_S_MAX (48)
+
+    // Subgroup-size agnostic 16-lane cluster mapping (works on Wave64 and Wave32)
+    const uint tid = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+    const uint sub_id = tid >> 4u;                 // 0..3
+    const uint sub_lane = gl_SubgroupInvocationID & 15u; // 0..15
+
+    const uint pos = dyn[0] + row;
+    const uint n_kv = pos + 1u;
+    const uint p0 = (pc.window != 0u && n_kv > pc.window) ? (n_kv - pc.window) : 0u;
+    const uint total_keys = n_kv - p0;
+
+    const uint tile_k = (pc.head_dim == 256u) ? 32u : 64u;
+    const uint raw_kpc = (total_keys + s_max - 1u) / s_max;
+    const uint keys_per_chunk = max(tile_k, ((raw_kpc + tile_k - 1u) / tile_k) * tile_k);
+    const uint S = (total_keys + keys_per_chunk - 1u) / keys_per_chunk;
+    if (chunk_id >= S) return;
+
+    const uint c_start = p0 + chunk_id * keys_per_chunk;
+    const uint c_end = min(n_kv, c_start + keys_per_chunk);
+
+    const uint group = pc.n_heads / pc.n_kv_heads;
+    const uint qstride = pc._d != 0u ? pc._d : (pc.n_heads + 2u * pc.n_kv_heads) * pc.head_dim;
+    const uint q_row_off = pc.q_off + row * qstride;
+    const uint ostride = pc.n_heads * pc.head_dim;
+    const uint hd8 = pc.head_dim >> 3u; // 16 for HD=128, 32 for HD=256
+    const uint kvbase4 = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * hd8;
+    const float scale = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits)
+                                            : inversesqrt(float(pc.head_dim));
+    const uint d_off = sub_lane << 3u; // 8 dims per sub_lane (0..120)
+
+    if (pc.head_dim == 128u) {
+        // 4 heads per 16-lane cluster = 16 Q heads per pass
+        for (uint hp = 0u; hp < group; hp += 16u) {
+            const uint hl0 = hp + (sub_id << 2u) + 0u;
+            const uint hl1 = hp + (sub_id << 2u) + 1u;
+            const uint hl2 = hp + (sub_id << 2u) + 2u;
+            const uint hl3 = hp + (sub_id << 2u) + 3u;
+
+            const uint h0 = kvh * group + hl0;
+            const uint h1 = kvh * group + hl1;
+            const uint h2 = kvh * group + hl2;
+            const uint h3 = kvh * group + hl3;
+
+            vec4 q0a = vec4(0.0), q0b = vec4(0.0);
+            vec4 q1a = vec4(0.0), q1b = vec4(0.0);
+            vec4 q2a = vec4(0.0), q2b = vec4(0.0);
+            vec4 q3a = vec4(0.0), q3b = vec4(0.0);
+
+            if (hl0 < group) { uint qb = q_row_off + h0 * 128u + d_off; q0a = load_act4(qb); q0b = load_act4(qb + 4u); }
+            if (hl1 < group) { uint qb = q_row_off + h1 * 128u + d_off; q1a = load_act4(qb); q1b = load_act4(qb + 4u); }
+            if (hl2 < group) { uint qb = q_row_off + h2 * 128u + d_off; q2a = load_act4(qb); q2b = load_act4(qb + 4u); }
+            if (hl3 < group) { uint qb = q_row_off + h3 * 128u + d_off; q3a = load_act4(qb); q3b = load_act4(qb + 4u); }
+
+            vec4 a0a = vec4(0.0), a0b = vec4(0.0);
+            vec4 a1a = vec4(0.0), a1b = vec4(0.0);
+            vec4 a2a = vec4(0.0), a2b = vec4(0.0);
+            vec4 a3a = vec4(0.0), a3b = vec4(0.0);
+
+            // IMPORTANT: Do NOT include sink in Split-K partials; attn_combine applies sink once.
+            float m0 = -3.0e38, m1 = -3.0e38, m2 = -3.0e38, m3 = -3.0e38;
+            float l0 = 0.0,     l1 = 0.0,     l2 = 0.0,     l3 = 0.0;
+
+            for (uint t0 = c_start; t0 < c_end; t0 += 64u) {
+                const uint cnt = min(64u, c_end - t0);
+                const uint total_u4 = cnt << 4u; // cnt * 16
+                const uint src4 = kvbase4 + (t0 << 4u);
+
+                // 1) Coalesced 128-bit cooperative K tile load into 16 KB LDS
+                for (uint idx4 = tid; idx4 < total_u4; idx4 += 64u) {
+                    kv_store_lds(idx4, kc4[src4 + idx4]);
+                }
+                barrier();
+
+                // 2) 4-key unrolled dot(q, k) with 16-lane intra-row DPP reduction
+                uint k = 0u;
+                for (; k + 3u < cnt; k += 4u) {
+                    vec4 k0a, k0b, k1a, k1b, k2a, k2b, k3a, k3b;
+                    unpack_f16x8(kv_load_lds(((k + 0u) << 4u) + sub_lane), k0a, k0b);
+                    unpack_f16x8(kv_load_lds(((k + 1u) << 4u) + sub_lane), k1a, k1b);
+                    unpack_f16x8(kv_load_lds(((k + 2u) << 4u) + sub_lane), k2a, k2b);
+                    unpack_f16x8(kv_load_lds(((k + 3u) << 4u) + sub_lane), k3a, k3b);
+
+                    float s00 = subgroupClusteredAdd(dot(q0a, k0a) + dot(q0b, k0b), 16u) * scale;
+                    float s01 = subgroupClusteredAdd(dot(q0a, k1a) + dot(q0b, k1b), 16u) * scale;
+                    float s02 = subgroupClusteredAdd(dot(q0a, k2a) + dot(q0b, k2b), 16u) * scale;
+                    float s03 = subgroupClusteredAdd(dot(q0a, k3a) + dot(q0b, k3b), 16u) * scale;
+
+                    float s10 = subgroupClusteredAdd(dot(q1a, k0a) + dot(q1b, k0b), 16u) * scale;
+                    float s11 = subgroupClusteredAdd(dot(q1a, k1a) + dot(q1b, k1b), 16u) * scale;
+                    float s12 = subgroupClusteredAdd(dot(q1a, k2a) + dot(q1b, k2b), 16u) * scale;
+                    float s13 = subgroupClusteredAdd(dot(q1a, k3a) + dot(q1b, k3b), 16u) * scale;
+
+                    float s20 = subgroupClusteredAdd(dot(q2a, k0a) + dot(q2b, k0b), 16u) * scale;
+                    float s21 = subgroupClusteredAdd(dot(q2a, k1a) + dot(q2b, k1b), 16u) * scale;
+                    float s22 = subgroupClusteredAdd(dot(q2a, k2a) + dot(q2b, k2b), 16u) * scale;
+                    float s23 = subgroupClusteredAdd(dot(q2a, k3a) + dot(q2b, k3b), 16u) * scale;
+
+                    float s30 = subgroupClusteredAdd(dot(q3a, k0a) + dot(q3b, k0b), 16u) * scale;
+                    float s31 = subgroupClusteredAdd(dot(q3a, k1a) + dot(q3b, k1b), 16u) * scale;
+                    float s32 = subgroupClusteredAdd(dot(q3a, k2a) + dot(q3b, k2b), 16u) * scale;
+                    float s33 = subgroupClusteredAdd(dot(q3a, k3a) + dot(q3b, k3b), 16u) * scale;
+
+                    if (sub_lane == 0u) {
+                        w_lds[sub_id][0][k + 0u] = s00; w_lds[sub_id][0][k + 1u] = s01;
+                        w_lds[sub_id][0][k + 2u] = s02; w_lds[sub_id][0][k + 3u] = s03;
+                        w_lds[sub_id][1][k + 0u] = s10; w_lds[sub_id][1][k + 1u] = s11;
+                        w_lds[sub_id][1][k + 2u] = s12; w_lds[sub_id][1][k + 3u] = s13;
+                        w_lds[sub_id][2][k + 0u] = s20; w_lds[sub_id][2][k + 1u] = s21;
+                        w_lds[sub_id][2][k + 2u] = s22; w_lds[sub_id][2][k + 3u] = s23;
+                        w_lds[sub_id][3][k + 0u] = s30; w_lds[sub_id][3][k + 1u] = s31;
+                        w_lds[sub_id][3][k + 2u] = s32; w_lds[sub_id][3][k + 3u] = s33;
+                    }
+                }
+                for (; k < cnt; k++) {
+                    vec4 ka, kb;
+                    unpack_f16x8(kv_load_lds((k << 4u) + sub_lane), ka, kb);
+                    float s0 = subgroupClusteredAdd(dot(q0a, ka) + dot(q0b, kb), 16u) * scale;
+                    float s1 = subgroupClusteredAdd(dot(q1a, ka) + dot(q1b, kb), 16u) * scale;
+                    float s2 = subgroupClusteredAdd(dot(q2a, ka) + dot(q2b, kb), 16u) * scale;
+                    float s3 = subgroupClusteredAdd(dot(q3a, ka) + dot(q3b, kb), 16u) * scale;
+                    if (sub_lane == 0u) {
+                        w_lds[sub_id][0][k] = s0;
+                        w_lds[sub_id][1][k] = s1;
+                        w_lds[sub_id][2][k] = s2;
+                        w_lds[sub_id][3][k] = s3;
+                    }
+                }
+                barrier();
+
+                // 3) Parallel 16-lane online softmax update for the 4 heads
+                {
+                    float tm0 = -3.0e38, tm1 = -3.0e38, tm2 = -3.0e38, tm3 = -3.0e38;
+                    for (uint i = sub_lane; i < cnt; i += 16u) {
+                        tm0 = max(tm0, w_lds[sub_id][0][i]);
+                        tm1 = max(tm1, w_lds[sub_id][1][i]);
+                        tm2 = max(tm2, w_lds[sub_id][2][i]);
+                        tm3 = max(tm3, w_lds[sub_id][3][i]);
+                    }
+                    float nm0 = max(m0, subgroupClusteredMax(tm0, 16u));
+                    float nm1 = max(m1, subgroupClusteredMax(tm1, 16u));
+                    float nm2 = max(m2, subgroupClusteredMax(tm2, 16u));
+                    float nm3 = max(m3, subgroupClusteredMax(tm3, 16u));
+
+                    float r0 = exp(m0 - nm0);
+                    float r1 = exp(m1 - nm1);
+                    float r2 = exp(m2 - nm2);
+                    float r3 = exp(m3 - nm3);
+
+                    float ts0 = 0.0, ts1 = 0.0, ts2 = 0.0, ts3 = 0.0;
+                    for (uint i = sub_lane; i < cnt; i += 16u) {
+                        float w0 = exp(w_lds[sub_id][0][i] - nm0); w_lds[sub_id][0][i] = w0; ts0 += w0;
+                        float w1 = exp(w_lds[sub_id][1][i] - nm1); w_lds[sub_id][1][i] = w1; ts1 += w1;
+                        float w2 = exp(w_lds[sub_id][2][i] - nm2); w_lds[sub_id][2][i] = w2; ts2 += w2;
+                        float w3 = exp(w_lds[sub_id][3][i] - nm3); w_lds[sub_id][3][i] = w3; ts3 += w3;
+                    }
+                    l0 = l0 * r0 + subgroupClusteredAdd(ts0, 16u); m0 = nm0; a0a *= r0; a0b *= r0;
+                    l1 = l1 * r1 + subgroupClusteredAdd(ts1, 16u); m1 = nm1; a1a *= r1; a1b *= r1;
+                    l2 = l2 * r2 + subgroupClusteredAdd(ts2, 16u); m2 = nm2; a2a *= r2; a2b *= r2;
+                    l3 = l3 * r3 + subgroupClusteredAdd(ts3, 16u); m3 = nm3; a3a *= r3; a3b *= r3;
+                }
+                barrier();
+
+                // 4) Coalesced 128-bit cooperative V tile load into the same 16 KB LDS
+                for (uint idx4 = tid; idx4 < total_u4; idx4 += 64u) {
+                    kv_store_lds(idx4, vc4[src4 + idx4]);
+                }
+                barrier();
+
+                // 5) Pure FMA V accumulation (zero subgroup shuffles)
+                k = 0u;
+                for (; k + 3u < cnt; k += 4u) {
+                    vec4 v0a, v0b, v1a, v1b, v2a, v2b, v3a, v3b;
+                    unpack_f16x8(kv_load_lds(((k + 0u) << 4u) + sub_lane), v0a, v0b);
+                    unpack_f16x8(kv_load_lds(((k + 1u) << 4u) + sub_lane), v1a, v1b);
+                    unpack_f16x8(kv_load_lds(((k + 2u) << 4u) + sub_lane), v2a, v2b);
+                    unpack_f16x8(kv_load_lds(((k + 3u) << 4u) + sub_lane), v3a, v3b);
+
+                    float w0 = w_lds[sub_id][0][k + 0u], w1 = w_lds[sub_id][0][k + 1u];
+                    float w2 = w_lds[sub_id][0][k + 2u], w3 = w_lds[sub_id][0][k + 3u];
+                    a0a += w0 * v0a + w1 * v1a + w2 * v2a + w3 * v3a;
+                    a0b += w0 * v0b + w1 * v1b + w2 * v2b + w3 * v3b;
+
+                    w0 = w_lds[sub_id][1][k + 0u]; w1 = w_lds[sub_id][1][k + 1u];
+                    w2 = w_lds[sub_id][1][k + 2u]; w3 = w_lds[sub_id][1][k + 3u];
+                    a1a += w0 * v0a + w1 * v1a + w2 * v2a + w3 * v3a;
+                    a1b += w0 * v0b + w1 * v1b + w2 * v2b + w3 * v3b;
+
+                    w0 = w_lds[sub_id][2][k + 0u]; w1 = w_lds[sub_id][2][k + 1u];
+                    w2 = w_lds[sub_id][2][k + 2u]; w3 = w_lds[sub_id][2][k + 3u];
+                    a2a += w0 * v0a + w1 * v1a + w2 * v2a + w3 * v3a;
+                    a2b += w0 * v0b + w1 * v1b + w2 * v2b + w3 * v3b;
+
+                    w0 = w_lds[sub_id][3][k + 0u]; w1 = w_lds[sub_id][3][k + 1u];
+                    w2 = w_lds[sub_id][3][k + 2u]; w3 = w_lds[sub_id][3][k + 3u];
+                    a3a += w0 * v0a + w1 * v1a + w2 * v2a + w3 * v3a;
+                    a3b += w0 * v0b + w1 * v1b + w2 * v2b + w3 * v3b;
+                }
+                for (; k < cnt; k++) {
+                    vec4 va, vb;
+                    unpack_f16x8(kv_load_lds((k << 4u) + sub_lane), va, vb);
+                    float w0 = w_lds[sub_id][0][k]; a0a += w0 * va; a0b += w0 * vb;
+                    float w1 = w_lds[sub_id][1][k]; a1a += w1 * va; a1b += w1 * vb;
+                    float w2 = w_lds[sub_id][2][k]; a2a += w2 * va; a2b += w2 * vb;
+                    float w3 = w_lds[sub_id][3][k]; a3a += w3 * va; a3b += w3 * vb;
+                }
+                barrier();
+            }
+
+            // Write partials into spare rows [1 .. ATTN_S_MAX+1] of act_off_.ATTN
+            const uint chunk_acc_off = pc.out_off + (scratch_row0 + chunk_id) * ostride;
+            const uint chunk_ml_off  = pc.out_off + (scratch_row0 + ATTN_S_MAX) * ostride;
+            if (hl0 < group) {
+                uint ab = chunk_acc_off + h0 * 128u + d_off;
+                store_act4(ab, a0a); store_act4(ab + 4u, a0b);
+                if (sub_lane == 0u) { uint mb = chunk_ml_off + (h0 * ATTN_S_MAX + chunk_id) * 2u; act[mb] = m0; act[mb + 1u] = l0; }
+            }
+            if (hl1 < group) {
+                uint ab = chunk_acc_off + h1 * 128u + d_off;
+                store_act4(ab, a1a); store_act4(ab + 4u, a1b);
+                if (sub_lane == 0u) { uint mb = chunk_ml_off + (h1 * ATTN_S_MAX + chunk_id) * 2u; act[mb] = m1; act[mb + 1u] = l1; }
+            }
+            if (hl2 < group) {
+                uint ab = chunk_acc_off + h2 * 128u + d_off;
+                store_act4(ab, a2a); store_act4(ab + 4u, a2b);
+                if (sub_lane == 0u) { uint mb = chunk_ml_off + (h2 * ATTN_S_MAX + chunk_id) * 2u; act[mb] = m2; act[mb + 1u] = l2; }
+            }
+            if (hl3 < group) {
+                uint ab = chunk_acc_off + h3 * 128u + d_off;
+                store_act4(ab, a3a); store_act4(ab + 4u, a3b);
+                if (sub_lane == 0u) { uint mb = chunk_ml_off + (h3 * ATTN_S_MAX + chunk_id) * 2u; act[mb] = m3; act[mb + 1u] = l3; }
+            }
+        }
+        return;
+    }
+
+    // head_dim == 256 path: 2 heads per 16-lane cluster (same 32-float Q/ACC register footprint)
+    for (uint hp = 0u; hp < group; hp += 8u) {
+        const uint hl0 = hp + (sub_id << 1u) + 0u;
+        const uint hl1 = hp + (sub_id << 1u) + 1u;
+        const uint h0 = kvh * group + hl0;
+        const uint h1 = kvh * group + hl1;
+
+        vec4 q0a = vec4(0.0), q0b = vec4(0.0), q2a = vec4(0.0), q2b = vec4(0.0);
+        vec4 q1a = vec4(0.0), q1b = vec4(0.0), q3a = vec4(0.0), q3b = vec4(0.0);
+        if (hl0 < group) {
+            uint qb = q_row_off + h0 * 256u + d_off;
+            q0a = load_act4(qb);        q0b = load_act4(qb + 4u);
+            q2a = load_act4(qb + 128u); q2b = load_act4(qb + 132u);
+        }
+        if (hl1 < group) {
+            uint qb = q_row_off + h1 * 256u + d_off;
+            q1a = load_act4(qb);        q1b = load_act4(qb + 4u);
+            q3a = load_act4(qb + 128u); q3b = load_act4(qb + 132u);
+        }
+
+        vec4 a0a = vec4(0.0), a0b = vec4(0.0), a2a = vec4(0.0), a2b = vec4(0.0);
+        vec4 a1a = vec4(0.0), a1b = vec4(0.0), a3a = vec4(0.0), a3b = vec4(0.0);
+        float m0 = -3.0e38, m1 = -3.0e38;
+        float l0 = 0.0,     l1 = 0.0;
+
+        for (uint t0 = c_start; t0 < c_end; t0 += 32u) {
+            const uint cnt = min(32u, c_end - t0);
+            const uint total_u4 = cnt << 5u; // cnt * 32
+            const uint src4 = kvbase4 + (t0 << 5u);
+
+            for (uint idx4 = tid; idx4 < total_u4; idx4 += 64u) {
+                kv_store_lds(idx4, kc4[src4 + idx4]);
+            }
+            barrier();
+
+            uint k = 0u;
+            for (; k + 1u < cnt; k += 2u) {
+                vec4 k0Aa, k0Ab, k0Ba, k0Bb, k1Aa, k1Ab, k1Ba, k1Bb;
+                unpack_f16x8(kv_load_lds(((k + 0u) << 5u) + sub_lane),       k0Aa, k0Ab);
+                unpack_f16x8(kv_load_lds(((k + 0u) << 5u) + sub_lane + 16u), k0Ba, k0Bb);
+                unpack_f16x8(kv_load_lds(((k + 1u) << 5u) + sub_lane),       k1Aa, k1Ab);
+                unpack_f16x8(kv_load_lds(((k + 1u) << 5u) + sub_lane + 16u), k1Ba, k1Bb);
+
+                float s00 = subgroupClusteredAdd(dot(q0a, k0Aa) + dot(q0b, k0Ab) + dot(q2a, k0Ba) + dot(q2b, k0Bb), 16u) * scale;
+                float s01 = subgroupClusteredAdd(dot(q0a, k1Aa) + dot(q0b, k1Ab) + dot(q2a, k1Ba) + dot(q2b, k1Bb), 16u) * scale;
+                float s10 = subgroupClusteredAdd(dot(q1a, k0Aa) + dot(q1b, k0Ab) + dot(q3a, k0Ba) + dot(q3b, k0Bb), 16u) * scale;
+                float s11 = subgroupClusteredAdd(dot(q1a, k1Aa) + dot(q1b, k1Ab) + dot(q3a, k1Ba) + dot(q3b, k1Bb), 16u) * scale;
+
+                if (sub_lane == 0u) {
+                    w_lds[sub_id][0][k + 0u] = s00; w_lds[sub_id][0][k + 1u] = s01;
+                    w_lds[sub_id][1][k + 0u] = s10; w_lds[sub_id][1][k + 1u] = s11;
+                }
+            }
+            for (; k < cnt; k++) {
+                vec4 kAa, kAb, kBa, kBb;
+                unpack_f16x8(kv_load_lds((k << 5u) + sub_lane),       kAa, kAb);
+                unpack_f16x8(kv_load_lds((k << 5u) + sub_lane + 16u), kBa, kBb);
+                float s0 = subgroupClusteredAdd(dot(q0a, kAa) + dot(q0b, kAb) + dot(q2a, kBa) + dot(q2b, kBb), 16u) * scale;
+                float s1 = subgroupClusteredAdd(dot(q1a, kAa) + dot(q1b, kAb) + dot(q3a, kBa) + dot(q3b, kBb), 16u) * scale;
+                if (sub_lane == 0u) {
+                    w_lds[sub_id][0][k] = s0;
+                    w_lds[sub_id][1][k] = s1;
+                }
+            }
+            barrier();
+
+            {
+                float tm0 = -3.0e38, tm1 = -3.0e38;
+                for (uint i = sub_lane; i < cnt; i += 16u) {
+                    tm0 = max(tm0, w_lds[sub_id][0][i]);
+                    tm1 = max(tm1, w_lds[sub_id][1][i]);
+                }
+                float nm0 = max(m0, subgroupClusteredMax(tm0, 16u));
+                float nm1 = max(m1, subgroupClusteredMax(tm1, 16u));
+                float r0 = exp(m0 - nm0);
+                float r1 = exp(m1 - nm1);
+
+                float ts0 = 0.0, ts1 = 0.0;
+                for (uint i = sub_lane; i < cnt; i += 16u) {
+                    float w0 = exp(w_lds[sub_id][0][i] - nm0); w_lds[sub_id][0][i] = w0; ts0 += w0;
+                    float w1 = exp(w_lds[sub_id][1][i] - nm1); w_lds[sub_id][1][i] = w1; ts1 += w1;
+                }
+                l0 = l0 * r0 + subgroupClusteredAdd(ts0, 16u); m0 = nm0;
+                a0a *= r0; a0b *= r0; a2a *= r0; a2b *= r0;
+                l1 = l1 * r1 + subgroupClusteredAdd(ts1, 16u); m1 = nm1;
+                a1a *= r1; a1b *= r1; a3a *= r1; a3b *= r1;
+            }
+            barrier();
+
+            for (uint idx4 = tid; idx4 < total_u4; idx4 += 64u) {
+                kv_store_lds(idx4, vc4[src4 + idx4]);
+            }
+            barrier();
+
+            for (k = 0u; k < cnt; k++) {
+                vec4 vAa, vAb, vBa, vBb;
+                unpack_f16x8(kv_load_lds((k << 5u) + sub_lane),       vAa, vAb);
+                unpack_f16x8(kv_load_lds((k << 5u) + sub_lane + 16u), vBa, vBb);
+                float w0 = w_lds[sub_id][0][k];
+                a0a += w0 * vAa; a0b += w0 * vAb; a2a += w0 * vBa; a2b += w0 * vBb;
+                float w1 = w_lds[sub_id][1][k];
+                a1a += w1 * vAa; a1b += w1 * vAb; a3a += w1 * vBa; a3b += w1 * vBb;
+            }
+            barrier();
+        }
+
+        const uint chunk_acc_off = pc.out_off + (scratch_row0 + chunk_id) * ostride;
+        const uint chunk_ml_off  = pc.out_off + (scratch_row0 + ATTN_S_MAX) * ostride;
+        if (hl0 < group) {
+            uint ab = chunk_acc_off + h0 * 256u + d_off;
+            store_act4(ab, a0a);        store_act4(ab + 4u, a0b);
+            store_act4(ab + 128u, a2a); store_act4(ab + 132u, a2b);
+            if (sub_lane == 0u) { uint mb = chunk_ml_off + (h0 * ATTN_S_MAX + chunk_id) * 2u; act[mb] = m0; act[mb + 1u] = l0; }
+        }
+        if (hl1 < group) {
+            uint ab = chunk_acc_off + h1 * 256u + d_off;
+            store_act4(ab, a1a);        store_act4(ab + 4u, a1b);
+            store_act4(ab + 128u, a3a); store_act4(ab + 132u, a3b);
+            if (sub_lane == 0u) { uint mb = chunk_ml_off + (h1 * ATTN_S_MAX + chunk_id) * 2u; act[mb] = m1; act[mb + 1u] = l1; }
+        }
+    }
+}
 
 void main() {
+    if (gl_NumWorkGroups.y > 1u) {
+        run_split_k_gqa();
+        return;
+    }
+
+    // ---- Legacy 1D path (100% bit-identical to original attn_prefill.comp) ----
     uint gid = gl_WorkGroupID.x;
     uint row = gid / pc.n_heads;
     uint h = gid - row * pc.n_heads;
@@ -40,59 +463,134 @@ void main() {
     uint group = pc.n_heads / pc.n_kv_heads;
     uint kvh = h / group;
     uint d0 = lane * 2u;
-    // qwen35 keeps Q in a separate contiguous buffer (qstride = n_heads*hd);
-    // qwen3 uses the fused QKV row layout, signalled by _d == 0
     uint qstride = pc._d != 0u ? pc._d : (pc.n_heads + 2u * pc.n_kv_heads) * pc.head_dim;
     uint ostride = pc.n_heads * pc.head_dim;
     uint pos = dyn[0] + row;
     uint n_kv = pos + 1u;
-    uint p0 = (pc.window != 0u && n_kv > pc.window) ? n_kv - pc.window : 0u;
+    uint p0 = (pc.window != 0u && n_kv > pc.window) ? (n_kv - pc.window) : 0u;
     uint qbase = pc.q_off + row * qstride + h * pc.head_dim;
     uint kvbase = ((pc.layer * pc.n_kv_heads + kvh) * pc.ctx) * pc.head_dim;
 
     float scale = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits)
                                       : inversesqrt(float(pc.head_dim));
-    for (uint p = p0; p < n_kv; p++) {
-        float s = 0.0;
-        for (uint d = d0; d < pc.head_dim; d += 128u) {
-            uint off = kvbase + p * pc.head_dim + d;
-            s += act[qbase + d] * float(kc[off]) + act[qbase + d + 1u] * float(kc[off + 1u]);
-        }
-        s = subgroupAdd(s * scale);
-        if (lane == 0u) scores[p] = s;
-    }
-    barrier();
-
-    float mx = -3.0e38;
     const bool has_sink = pc.sink_off != 0xFFFFFFFFu;
     const float sink = has_sink ? wf[pc.sink_off + h] : 0.0;
-    if (has_sink) mx = sink;
-    for (uint p = lane; p < n_kv; p += 64u) {
-        if (p >= p0) mx = max(mx, scores[p]);
-    }
-    mx = subgroupMax(mx);
 
-    float sum = has_sink ? exp(sink - mx) : 0.0;
-    for (uint p = lane; p < n_kv; p += 64u)
-        if (p >= p0) sum += exp(scores[p] - mx);
-    sum = subgroupAdd(sum);
-    float inv = 1.0 / sum;
-    // weights in place -> the value pass stays a plain multiply-accumulate
-    for (uint p = lane; p < n_kv; p += 64u)
-        if (p >= p0) scores[p] = exp(scores[p] - mx) * inv;
-    barrier();
-
-    uint obase = pc.out_off + row * ostride + h * pc.head_dim;
-    for (uint d = d0; d < pc.head_dim; d += 128u) {
-        float a0 = 0.0;
-        float a1 = 0.0;
+    if (n_kv <= MAX_SCORES) {
         for (uint p = p0; p < n_kv; p++) {
-            float w = scores[p];
-            uint off = kvbase + p * pc.head_dim + d;
-            a0 += w * float(vc[off]);
-            a1 += w * float(vc[off + 1u]);
+            float s = 0.0;
+            for (uint d = d0; d < pc.head_dim; d += 128u) {
+                uint off = kvbase + p * pc.head_dim + d;
+                s += act[qbase + d] * float(kc[off]) + act[qbase + d + 1u] * float(kc[off + 1u]);
+            }
+            s = subgroupAdd(s * scale);
+            if (lane == 0u) s_buf[p] = floatBitsToUint(s);
         }
-        act[obase + d] = a0;
-        act[obase + d + 1u] = a1;
+        barrier();
+
+        float mx = -3.0e38;
+        if (has_sink) mx = sink;
+        for (uint p = lane; p < n_kv; p += 64u) {
+            if (p >= p0) mx = max(mx, uintBitsToFloat(s_buf[p]));
+        }
+        mx = subgroupMax(mx);
+
+        float sum = has_sink ? exp(sink - mx) : 0.0;
+        for (uint p = lane; p < n_kv; p += 64u)
+            if (p >= p0) sum += exp(uintBitsToFloat(s_buf[p]) - mx);
+        sum = subgroupAdd(sum);
+        float inv = 1.0 / sum;
+        for (uint p = lane; p < n_kv; p += 64u)
+            if (p >= p0) s_buf[p] = floatBitsToUint(exp(uintBitsToFloat(s_buf[p]) - mx) * inv);
+        barrier();
+
+        uint obase = pc.out_off + row * ostride + h * pc.head_dim;
+        for (uint d = d0; d < pc.head_dim; d += 128u) {
+            float a0 = 0.0;
+            float a1 = 0.0;
+            for (uint p = p0; p < n_kv; p++) {
+                float w = uintBitsToFloat(s_buf[p]);
+                uint off = kvbase + p * pc.head_dim + d;
+                a0 += w * float(vc[off]);
+                a1 += w * float(vc[off + 1u]);
+            }
+            act[obase + d] = a0;
+            act[obase + d + 1u] = a1;
+        }
+        return;
+    }
+
+    const bool seg0 = d0 < pc.head_dim;
+    const bool seg1 = d0 + 128u < pc.head_dim;
+    float q00 = 0.0, q01 = 0.0, q10 = 0.0, q11 = 0.0;
+    if (seg0) { q00 = act[qbase + d0]; q01 = act[qbase + d0 + 1u]; }
+    if (seg1) { q10 = act[qbase + d0 + 128u]; q11 = act[qbase + d0 + 129u]; }
+    float m = has_sink ? sink : -3.0e38;
+    float l = has_sink ? 1.0 : 0.0;
+    float a00 = 0.0, a01 = 0.0;
+    float a10 = 0.0, a11 = 0.0;
+    for (uint start = p0; start < n_kv; start += MAX_SCORES) {
+        const uint cnt = min(MAX_SCORES, n_kv - start);
+        for (uint k = 0u; k < cnt; k++) {
+            float s = 0.0;
+            if (seg0) {
+                uint off = kvbase + (start + k) * pc.head_dim + d0;
+                s += q00 * float(kc[off]) + q01 * float(kc[off + 1u]);
+            }
+            if (seg1) {
+                uint off = kvbase + (start + k) * pc.head_dim + d0 + 128u;
+                s += q10 * float(kc[off]) + q11 * float(kc[off + 1u]);
+            }
+            s = subgroupAdd(s * scale);
+            if (lane == 0u) s_buf[k] = floatBitsToUint(s);
+        }
+        barrier();
+
+        float tm = -3.0e38;
+        for (uint k = lane; k < cnt; k += 64u) tm = max(tm, uintBitsToFloat(s_buf[k]));
+        tm = subgroupMax(tm);
+        const float nm = max(m, tm);
+        const float r = exp(m - nm);
+        l *= r;
+        for (uint k = lane; k < cnt; k += 64u) s_buf[k] = floatBitsToUint(exp(uintBitsToFloat(s_buf[k]) - nm));
+        barrier();
+
+        float ts = 0.0;
+        for (uint k = lane; k < cnt; k += 64u) ts += uintBitsToFloat(s_buf[k]);
+        l += subgroupAdd(ts);
+
+        if (seg0) {
+            float x0 = a00 * r, x1 = a01 * r;
+            for (uint k = 0u; k < cnt; k++) {
+                float w = uintBitsToFloat(s_buf[k]);
+                uint off = kvbase + (start + k) * pc.head_dim + d0;
+                x0 += w * float(vc[off]);
+                x1 += w * float(vc[off + 1u]);
+            }
+            a00 = x0; a01 = x1;
+        }
+        if (seg1) {
+            float x0 = a10 * r, x1 = a11 * r;
+            for (uint k = 0u; k < cnt; k++) {
+                float w = uintBitsToFloat(s_buf[k]);
+                uint off = kvbase + (start + k) * pc.head_dim + d0 + 128u;
+                x0 += w * float(vc[off]);
+                x1 += w * float(vc[off + 1u]);
+            }
+            a10 = x0; a11 = x1;
+        }
+        barrier();
+        m = nm;
+    }
+
+    const float inv = 1.0 / l;
+    uint obase = pc.out_off + row * ostride + h * pc.head_dim;
+    if (seg0) {
+        act[obase + d0] = a00 * inv;
+        act[obase + d0 + 1u] = a01 * inv;
+    }
+    if (seg1) {
+        act[obase + d0 + 128u] = a10 * inv;
+        act[obase + d0 + 129u] = a11 * inv;
     }
 }

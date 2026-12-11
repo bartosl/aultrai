@@ -21,6 +21,6 @@ void main() {
         float w = act[pc.inj_off + t * pc.hc + s];
         w = 2.0 / (1.0 + exp(-w));
         uint o = (t * pc.hc + s) * pc.n + d;
-        act[pc.hc_off + o] += b * w;
+        act[pc.hc_off + o] = fma(b, w, act[pc.hc_off + o]);
     }
 }

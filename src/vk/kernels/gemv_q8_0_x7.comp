@@ -113,10 +113,12 @@ void main() {
         }
     }
 
-    if (lpr >= 16u) {
-        for (uint r = 0u; r < nact; r++) acc[r] += subgroupShuffleXor(acc[r], 8u);
-    }
-    for (uint off = 4u; off >= 1u; off >>= 1u) {
+    // Sum the whole per-row lane group: lpr is 8 (cols 256), 16 (512),
+    // 32 (1024) or 64 (2048). The old fixed 8/4/2/1 chain only covered the
+    // first 16 lanes, which dropped 3/4 of the dot at cols = 2048.
+    // lpr is dynamically uniform, so a runtime mask is allowed. Ownership of
+    // the output row is still lin == lane % lpr == 0 (one writer per row).
+    for (uint off = lpr >> 1u; off >= 1u; off >>= 1u) {
         for (uint r = 0u; r < nact; r++) acc[r] += subgroupShuffleXor(acc[r], off);
     }
     if (lin == 0u) {

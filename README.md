@@ -64,6 +64,7 @@ fix). All numbers and the exact files are in [VALIDATION.md](VALIDATION.md).
 |---|---|---:|---:|
 | 35B-A3B hybrid (20.2 GB) | Q4_K_M | 27-29.5 t/s | 182-188 t/s |
 | Qwen4-35B-A3B (`qwen4exp`, 12.6 GB) | GSQ-RCO IQ2_S 2.75 bpw | ~19.1-19.8 t/s | ~164-171 t/s |
+| MiniCPM5-15B-A2.5B (9.1 GB) | Q4_K_M | **34.6 t/s** (56-57 with draft) | **636 t/s** |
 | Inkling-2-Mini, 128 experts top-8 | IQ3_S | 12.3-13.8 t/s | 11.5 t/s |
 | Qwen3-0.6B dense | Q8_0 | 66 t/s | 1549 t/s |
 
@@ -90,27 +91,82 @@ The same setup re-measured after an hour of continuous benchmarking drops to
 25.2 t/s, so read 26.3-26.6 as a quiet-machine figure. MTP draft acceptance on
 this file is 90 % (45/50 drafts, 1.90 tokens per pass).
 
-**Second daily driver, MiniCPM5-15B-A2.5B (measured 2026-12-08, commit `15378f6`,
-Minisforum UM790 Pro, Radeon 780M, Windows 11, stock clocks, quiet machine):**
-`MiniCPM5-15B-A2.5B-Q4_K_M` (9.1 GB, 15B total / 2.5B active per token),
-64-token runs, three runs each:
+**2026-12-11 rebuild (commits `7dbdaf1`, `cdb9d02`, `15db886`), same file and box,
+weight cache off, temp 0, warm.** Longer runs than the table above (64-token runs
+overstate decode), with the exact commands at the end of this block:
 
-| Test | Best |
+| Test | Result |
 |---|---:|
-| decode, ctx 4096 | **26.02 t/s** |
-| decode, ctx 16384 | **26.05 t/s** |
-| load to ready | 5.8-7.3 s |
-| tool call, no-think / thinking | 2.2 s / 3.9 s |
+| 666-token prompt, ctx 4096, `-n 200`, no MTP | **44.25 / 44.88 ms/token = 22.60 / 22.28 t/s** |
+| 666-token prompt, output quality | unchanged on the test prompt (checked against the previous build) |
+| 6394-token code prompt, ctx 8192, `-n 80`, plain | 21.60 t/s |
+| 6394-token code prompt, ctx 8192, `-n 80`, **MTP** | **23.98 t/s (41.69 ms/token)** |
+| MTP draft acceptance on that prompt | 77.8 %, 1.78 tokens per pass |
+| reference runtime, same prompt | MTP 23.8-24.0 t/s |
 
-Greedy output matches a reference implementation on a 32-token prompt; the
-tokenizer and prefill gates are in `tests/`. The file ships no nextn block, so
-MTP does not apply. Context is memory-bound: 16k is measured, higher contexts fit
-as VRAM allows.
+That MTP number matches the reference runtime's MTP on the same prompt and is
++11 % over our plain path. What produced the jump (output quality unchanged):
+split-K attention extended to the M=1..4 verify pass (that pass 145 -> 55 ms),
+fused Q8 quantization inside the HC norm/act/mix and ssm_norm kernels (272 fewer
+dispatches per token), and a fused MTP draft graph (draft step 13.4 -> 8.6 ms).
+
+```bat
+aultrai.exe --gen-raw prompt.txt -n 200 --no-think --temp 0 --ctx 4096 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf --no-mtp
+
+aultrai.exe --gen-raw code_prompt.txt -n 80 --no-think --temp 0 --ctx 8192 ^
+  --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf ^
+  --ple Qwen4-35B-A3B-engram-IQ4_NL.gguf
+```
+
+**Second daily driver, MiniCPM5-15B-A2.5B (measured 2026-12-11, commit `7d7ee46`,
+same Radeon 780M box, Windows 11, stock clocks, quiet machine, weight cache off):**
+`MiniCPM5-15B-A2.5B-Q4_K_M` (9.1 GB, 15B total / 2.5B active per token). Plain
+path, three runs each:
+
+| Test | Result |
+|---|---:|
+| decode, ctx 8192, pp 2048 | **28.91 ms/token = 34.6 t/s** (28.91 / 28.57 ms) |
+| prefill pp512 | **636 t/s** (602 / 640 / 636) |
+| prefill pp2048 | **542 t/s** |
+
+With the optional 0.8 GB DSpark draft (`--draft`, 4 verified drafts per round,
+auto controller), 300-token code prompt, ctx 8192, temp 0:
+
+| Test | Result |
+|---|---:|
+| decode, draft on | **17.77 ms/token = 56.3 t/s** (+56 % over plain) |
+| draft acceptance | 86.9 %, 4.33 emitted tokens per round |
+| short code prompt | 17.4 ms/token = 57.6 t/s, 88.9 % |
+
+The greedy text matched the plain path on the tested prompts (temp 0). The
+controller measures real acceptance, so it drops back to plain decode for a
+cooldown when a stretch does not draft well instead of staying wrong. Commands:
+
+```bat
+aultrai.exe --bench -n 64 --pp 2048 --runs 3 --ctx 8192 ^
+  --model MiniCPM5-15B-A2.5B-Q4_K_M-official.gguf
+
+aultrai.exe --gen "Write a complete Python BinarySearchTree class..." -n 300 ^
+  --no-think --temp 0 --ctx 8192 ^
+  --model MiniCPM5-15B-A2.5B-Q4_K_M-official.gguf ^
+  --draft minicpm5-dspark-draft.gguf
+```
+
+Prefill is flat with prompt length and decode is flat with context at these
+sizes. The file ships no nextn block, so MTP does not apply; the draft is a
+separate 0.8 GB DSpark file. Context is memory-bound: 16k is measured, higher
+contexts fit as VRAM allows.
 
 **MTP (lossless speculative decoding):** **~27 t/s** on the integrated 780M in
 quiet runs (1.35x the 19-20 t/s baseline; 83-88% draft acceptance at depth 1).
 A 2026-12-07 build-195 check measured **26.30 t/s at ctx 4096** and **25.73 t/s
 at ctx 16384** on the IQ2_S file below; earlier sessions reached 27.
+Those are 64-token runs, which overstate decode. On longer runs (2026-12-11,
+commit `15db886`) the same class of hardware measures **22.60 t/s plain** on a
+666-token prompt and **23.98 t/s with MTP** on a 6394-token code prompt - the same
+as the reference runtime's MTP on that prompt - with 77.8 % draft acceptance.
 **On by default when the file has a nextn/MTP block** (Qwen4-35B-A3B); `--no-mtp`
 disables it, and files without the block log one line and decode normally.
 `--mtp-n 1` is the recommended depth. It needs the host-RAM PLE table (the
@@ -152,8 +208,6 @@ aultrai.exe --serve --model Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf ^
 Both n-gram tables are lookup tables read one row per token, not matrix
 products; the Q8 table is more faithful but costs ~5.7 ms/token in page faults
 on a 64 GB machine, which is why the IQ4_NL table is faster in practice.
-
-Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 
 Full methodology and more runs: [PERFORMANCE.md](PERFORMANCE.md).
 

@@ -15,8 +15,7 @@ layout(push_constant) uniform PC {
     uint n;
     uint row_dyn;  // dyn[] slot holding the row index to normalize
     uint eps_bits;
-    uint scale_bits; // nonzero = multiply the normalized row by this float (Granite logit_scale)
-    uint _d;
+    uint _c, _d;
 } pc;
 
 void main() {
@@ -30,7 +29,9 @@ void main() {
         ss += v * v;
     }
     ss = subgroupAdd(ss);
-    float rstd = inversesqrt(ss / float(pc.n) + eps);
+    float inv_n = 1.0 / float(pc.n);
+    float rstd = inversesqrt(fma(ss, inv_n, eps));
+    // Granite residual/logit scale (0 = 1.0); every other arch leaves it 0.
     float lscale = pc.scale_bits != 0u ? uintBitsToFloat(pc.scale_bits) : 1.0;
 
     for (uint i = lane; i < pc.n; i += 64u) {

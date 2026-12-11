@@ -24,6 +24,7 @@ void main() {
     uint total = pc.n_kv_heads * pc.head_dim;
     if (idx >= total) return;
     uint pos = dyn[9]; // KV write index (differs from the RoPE position for MTP)
+    if (pos >= pc.ctx) return; // second line of defence: never write past the cache
     uint h = idx / pc.head_dim;
     uint d = idx - h * pc.head_dim;
     uint off = ((pc.layer * pc.n_kv_heads + h) * pc.ctx + pos) * pc.head_dim + d;

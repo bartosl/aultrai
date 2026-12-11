@@ -1,82 +1,102 @@
 #version 450
-// F16 mat-vec with up to 7 activation rows (DSpark O3.2 draft block).
-//
-// The draft block is a 7-row forward. The generic cooperative-matrix GEMM pads
-// it to a 64-token tile and pays 9x the MACs, which kept the block at ~32 ms
-// even though only 680 MB of draft weights are streamed. This kernel is the
-// true M=7 shape: one warp per weight row, 64 lanes x 2 f16 values per K step,
-// and every weight is multiplied by all 7 activation rows while it is in
-// registers. A workgroup is 16 warps = 16 weight rows, so the 7-row activation
-// slice staged in LDS is amortized 16x instead of being re-read per four rows.
-//
-// Weights: binding 31, f16, row-major [rows][cols]. Activations: binding 30,
-// f16 (the same Q8->F16 staging the coopmat path uses; f16 halves the activation
-// stream that the 16-row tile re-reads). Output: act row r at
-// out_off + r*out_stride + row. Rank/cols is a multiple of 128 in the draft
-// (2048, 4096, 8192); the tail guards keep a caller honest anyway.
+// Fast RDNA3 vectorized F16 mat-vec for 1..7 activation rows (DSpark O3.2 v2).
+// - 4 warps/WG (256 threads) -> 4+ WGs/CU occupancy on RDNA3 (hides barrier latency)
+// - uvec4 (8 x fp16 = 16 B/lane) coalesced loads -> STEP = 512 cols per barrier
+// - Pure SCALAR accumulators a0..a6 -> zero SPIR-V local-memory array spilling
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
-layout(local_size_x = 1024) in;
-layout(std430, binding = 31) readonly buffer WF { float16_t wf[]; };
-layout(std430, binding = 30) readonly buffer AF { float16_t af[]; };
+layout(local_size_x = 256) in;
+layout(std430, binding = 31) readonly buffer WF { uvec4 wf4[]; };
+layout(std430, binding = 30) readonly buffer AF { uvec4 af4[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 
 layout(push_constant) uniform PC {
-    uint in_off;    // f16 units, activation row 0
-    uint w_off;     // f16 units, weight row 0
-    uint out_off;   // float units, output row 0
-    uint cols;      // K
-    uint rows;      // N
-    uint out_stride;// floats between activation rows
-    uint n_act;     // 1..7
+    uint in_off;     // f16 units (multiple of 8)
+    uint w_off;      // f16 units (multiple of 8)
+    uint out_off;    // float units
+    uint cols;       // K (multiple of 128; fast path multiple of 512)
+    uint rows;       // N
+    uint out_stride; // floats between activation rows
+    uint n_act;      // 1..7
     uint _a;
 } pc;
 
-const uint STEP = 128u;
+const uint STEP8 = 64u; // 64 x uvec4 = 512 fp16 columns per K-tile
 const uint MAX_ACT = 7u;
-shared float sA[MAX_ACT * STEP];
+shared uvec4 sA[MAX_ACT * STEP8];
+
+float dot8(vec2 w0, vec2 w1, vec2 w2, vec2 w3, uvec4 av) {
+    vec2 x0 = unpackHalf2x16(av.x);
+    vec2 x1 = unpackHalf2x16(av.y);
+    vec2 x2 = unpackHalf2x16(av.z);
+    vec2 x3 = unpackHalf2x16(av.w);
+    return (w0.x * x0.x + w0.y * x0.y) + (w1.x * x1.x + w1.y * x1.y) +
+           (w2.x * x2.x + w2.y * x2.y) + (w3.x * x3.x + w3.y * x3.y);
+}
 
 void main() {
     const uint tid = gl_LocalInvocationID.x;
-    const uint wave = gl_SubgroupID; // 16 warps
-    const uint lane = gl_SubgroupInvocationID;
-    const uint row = gl_WorkGroupID.x * 16u + wave;
+    const uint wave = gl_SubgroupID;           // 0..3 (4 warps per WG)
+    const uint lane = gl_SubgroupInvocationID; // 0..63
+    const uint row = gl_WorkGroupID.x * 4u + wave;
     const uint nact = min(pc.n_act, MAX_ACT);
+    if (nact == 0u) return;
+
     const bool valid = row < pc.rows;
-    const uint wrow = pc.w_off + row * pc.cols;
+    const uint cols8 = pc.cols >> 3u;         // cols / 8
+    const uint in_base8 = pc.in_off >> 3u;
+    const uint wrow8 = (pc.w_off >> 3u) + row * cols8;
 
-    float acc[MAX_ACT];
-    for (uint r = 0u; r < MAX_ACT; r++) acc[r] = 0.0;
+    float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, a4 = 0.0, a5 = 0.0, a6 = 0.0;
 
-    for (uint base = 0u; base < pc.cols; base += STEP) {
-        // All warps cooperate on the 7-row activation tile; an invalid row
-        // still participates in the barriers below.
-        for (uint i = tid; i < nact * STEP; i += 1024u) {
-            const uint r = i / STEP;
-            const uint k = i - r * STEP;
-            const uint idx = base + k;
-            sA[r * STEP + k] =
-                (idx < pc.cols) ? float(af[pc.in_off + r * pc.cols + idx]) : 0.0;
+    for (uint base8 = 0u; base8 < cols8; base8 += STEP8) {
+        // Cooperatively stage nact x 512 fp16 activations as uvec4 (7 KB LDS).
+        for (uint i = tid; i < nact * STEP8; i += 256u) {
+            const uint r = i >> 6u;       // i / 64
+            const uint k8 = i & 63u;      // i % 64
+            const uint idx8 = base8 + k8;
+            sA[i] = (idx8 < cols8) ? af4[in_base8 + r * cols8 + idx8] : uvec4(0u);
         }
         barrier();
-        const uint k0 = base + lane * 2u;
-        float w0 = 0.0, w1 = 0.0;
-        if (valid && k0 < pc.cols) {
-            w0 = float(wf[wrow + k0]);
-            if (k0 + 1u < pc.cols) w1 = float(wf[wrow + k0 + 1u]);
+
+        if (valid && (base8 + lane) < cols8) {
+            const uvec4 wv = wf4[wrow8 + base8 + lane];
+            const vec2 w0 = unpackHalf2x16(wv.x);
+            const vec2 w1 = unpackHalf2x16(wv.y);
+            const vec2 w2 = unpackHalf2x16(wv.z);
+            const vec2 w3 = unpackHalf2x16(wv.w);
+
+            a0 += dot8(w0, w1, w2, w3, sA[0u * STEP8 + lane]);
+            if (nact > 1u) a1 += dot8(w0, w1, w2, w3, sA[1u * STEP8 + lane]);
+            if (nact > 2u) a2 += dot8(w0, w1, w2, w3, sA[2u * STEP8 + lane]);
+            if (nact > 3u) a3 += dot8(w0, w1, w2, w3, sA[3u * STEP8 + lane]);
+            if (nact > 4u) a4 += dot8(w0, w1, w2, w3, sA[4u * STEP8 + lane]);
+            if (nact > 5u) a5 += dot8(w0, w1, w2, w3, sA[5u * STEP8 + lane]);
+            if (nact > 6u) a6 += dot8(w0, w1, w2, w3, sA[6u * STEP8 + lane]);
         }
-        for (uint r = 0u; r < nact; r++)
-            acc[r] += w0 * sA[r * STEP + lane * 2u] + w1 * sA[r * STEP + lane * 2u + 1u];
         barrier();
     }
 
     if (!valid) return;
-    for (uint r = 0u; r < nact; r++) acc[r] = subgroupAdd(acc[r]);
+    a0 = subgroupAdd(a0);
+    if (nact > 1u) a1 = subgroupAdd(a1);
+    if (nact > 2u) a2 = subgroupAdd(a2);
+    if (nact > 3u) a3 = subgroupAdd(a3);
+    if (nact > 4u) a4 = subgroupAdd(a4);
+    if (nact > 5u) a5 = subgroupAdd(a5);
+    if (nact > 6u) a6 = subgroupAdd(a6);
+
     if (lane == 0u) {
-        for (uint r = 0u; r < nact; r++)
-            act[pc.out_off + r * pc.out_stride + row] = acc[r];
+        const uint o = pc.out_off + row;
+        act[o] = a0;
+        if (nact > 1u) act[o + pc.out_stride] = a1;
+        if (nact > 2u) act[o + 2u * pc.out_stride] = a2;
+        if (nact > 3u) act[o + 3u * pc.out_stride] = a3;
+        if (nact > 4u) act[o + 4u * pc.out_stride] = a4;
+        if (nact > 5u) act[o + 5u * pc.out_stride] = a5;
+        if (nact > 6u) act[o + 6u * pc.out_stride] = a6;
     }
 }

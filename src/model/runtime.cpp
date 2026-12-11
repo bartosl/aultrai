@@ -1,6 +1,8 @@
 // Inference drivers: embed lookup, decode step, chunked prefill, reset.
 #include "model.h"
 #include "model/internal.h"
+#include "model/node_samples.h"
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -124,7 +126,17 @@ void Engine::ple_row(int32_t token, uint32_t out_off) {
     }
 }
 
+bool Engine::kv_full() {
+    if ((int)pos_ < cfg.ctx) return false;
+    if (!kv_warned_) {
+        logi("[kv] pos %u >= ctx %d - refusing to write", pos_, cfg.ctx);
+        kv_warned_ = true;
+    }
+    return true;
+}
+
 void Engine::run_token(int32_t token, bool need_logits) {
+    if (kv_full()) return; // never submit a KV write past the cache
     double t0 = now_ms();
     embed_row(token);
     if (caps_.qwen4) ple_row(token, act_off_.PLE_EMB);
@@ -154,7 +166,23 @@ void Engine::run_token(int32_t token, bool need_logits) {
                         : (need_logits ? cmd_ : cmd_nohead_));
     vk.wait();
     double t3 = now_ms();
-    vk.invalidate(act_);
+    // The host reads only the logits (and X in the debug build) after the wait;
+    // a full-arena invalidate is hundreds of MB per token. Captures and dumps
+    // still need the whole arena.
+    static const bool dbg_x = getenv("AULTRAI_DBG_X") != nullptr;
+    static const bool ink_dump = getenv("AULTRAI_INK_LOOP_DUMP") != nullptr;
+    static const bool dump_each = getenv("AULTRAI_DUMP_EACH") != nullptr;
+    if (ns_ != nullptr || ink_dump || dump_each) {
+        vk.invalidate(act_);
+    } else {
+        if (dbg_x)
+            vk.invalidate_range(act_, (uint64_t)act_off_.X * 4, (size_t)cfg.n_embd * 4);
+        if (need_logits)
+            vk.invalidate_range(act_, (uint64_t)act_off_.LOGITS * 4, (size_t)n_vocab_ * 4);
+    }
+    // NODE-SAMPLES: the first M=1 token that ran the with-head decode graph is
+    // the capture. finish() is a no-op on later tokens / when capture is off.
+    if (ns_ && dec_batch && need_logits) ns_->finish();
     if (const char* ld = getenv("AULTRAI_INK_LOOP_DUMP")) dump_loop(ld);
     double t4 = now_ms();
     gpu_ms_last_ = t3 - t2;
@@ -255,10 +283,30 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
                            getenv("AULTRAI_MTP_PREFILL_OLD") == nullptr &&
                            getenv("AULTRAI_MTP_NO_PREFILL") == nullptr;
     size_t off = 0;
+    int chunk_no = 0;
     bool prefill_head_ran = false; // which graph the chunks actually submitted
     VkCommandBuffer ran_cb = VK_NULL_HANDLE;
     while (off < use.size()) {
-        const int m = std::min<int>(prefill_chunk_, (int)(use.size() - off));
+        if (kv_full()) break;
+        int m = std::min<int>(prefill_chunk_, (int)(use.size() - off));
+        // Never cross the KV end; the final chunk is clamped to the remaining room.
+        const int room = cfg.ctx - (int)pos_;
+        if (m > room) m = room;
+        // Bound one submission's work: attn_prefill3 streams the whole KV range
+        // per query row, so rows*span grows with position. Keep
+        // m*(pos+m) <= kPrefillMax*prefill_kv_span_ by shrinking the chunk.
+        if (pos_ > 0) {
+            const uint64_t budget = (uint64_t)kPrefillMax * (uint64_t)prefill_kv_span_;
+            const uint64_t p = pos_;
+            if ((uint64_t)m * (p + (uint64_t)m) > budget) {
+                const double root = (-(double)p + std::sqrt((double)p * (double)p +
+                                                            4.0 * (double)budget)) * 0.5;
+                int capped = (int)root;
+                if (capped < 1) capped = 1;
+                if (capped < m) m = capped;
+            }
+        }
+        logi("[prefill] chunk %d pos %u..%u", chunk_no, pos_, pos_ + (uint32_t)m - 1u);
         const bool last = (off + (size_t)m == use.size());
         double tA = ph ? now_ms() : 0.0;
         for (int r = 0; r < m; r++) embed_row(use[off + (size_t)r], r);
@@ -330,10 +378,12 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         }
         pos_ += (uint32_t)m;
         off += (size_t)m;
+        chunk_no++;
         if (head) {
-            vk.invalidate(act_);
+            vk.invalidate_range(act_, (uint64_t)act_off_.LOGITS * 4, (size_t)n_vocab_ * 4);
             vk.invalidate(dyn_);
             if (getenv("AULTRAI_DBG_X")) {
+                vk.invalidate_range(act_, (uint64_t)act_off_.X * 4, (size_t)cfg.n_embd * 4);
                 const float* a = (const float*)act_.ptr;
                 logi("[dbg] X after graph+invalidate: %.5f %.5f %.5f %.5f", a[act_off_.X],
                      a[act_off_.X + 1], a[act_off_.X + 2], a[act_off_.X + 3]);

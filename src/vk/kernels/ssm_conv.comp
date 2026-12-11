@@ -21,7 +21,8 @@ layout(push_constant) uniform PC {
 void main() {
     uint ntok = dyn[4];
     uint c = gl_GlobalInvocationID.x;
-    if (c >= pc.ch || pc.conv != 4u) return;
+    // ntok == 0 would still store the unchanged s0..s2 back at the end; skip it.
+    if (ntok == 0u || c >= pc.ch || pc.conv != 4u) return;
     uint s = pc.st_off + c * 3u;
     float s0 = ssc[s + 0u];
     float s1 = ssc[s + 1u];
@@ -31,8 +32,9 @@ void main() {
     for (uint t = 0; t < ntok; t++) {
         uint idx = t * pc.ch + c;
         float x = act[pc.src_off + idx];
-        float y = w0 * s0 + w1 * s1 + w2 * s2 + w3 * x;
-        act[pc.dst_off + idx] = y / (1.0 + exp(-y));
+        float y = fma(w3, x, fma(w2, s2, fma(w1, s1, w0 * s0)));
+        float sig = 1.0 / (1.0 + exp(-y));
+        act[pc.dst_off + idx] = y * sig;
         s0 = s1;
         s1 = s2;
         s2 = x;

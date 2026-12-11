@@ -59,7 +59,13 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     const int q_rows = info.heads * info.head_dim;
     const int qkv_rows = q_rows + 2 * kv_rows;
     const int F = info.ffn, V = info.vocab;
-    const int ctx_alloc = std::max(ctx, 512);
+    // The draft context cache only needs the last W rows, not the full ctx: a
+    // draft proposal is verified by the target anyway, and a window at least a
+    // block wide is quality-neutral for an n-gram drafter. min(ctx, W) is the
+    // live bound; when the request's context passes it the draft is skipped
+    // and decode goes plain (dspark_draft_block / sampling.cpp enforce it).
+    const int window = ctx_window_for(ctx);
+    const int ctx_alloc = std::max(window, 512);
 
     uint64_t wf = 0;
     auto wf_take = [&](uint64_t n) {
@@ -109,11 +115,15 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
         return o;
     };
     const uint64_t rows_ctx = (uint64_t)ctx_alloc + 64;
+    l.ctx_rows = (int)rows_ctx;
+    l.ctx_window = window;
     l.HCTX = a_take(rows_ctx * (uint64_t)E);
     if (l.ctx_norm) l.HCTXN = a_take(rows_ctx * (uint64_t)E);
     l.ctx_layer = (uint32_t)(rows_ctx * (uint64_t)kv_rows);
     l.CTXK = a_take(5ull * rows_ctx * (uint64_t)kv_rows);
     l.CTXV = a_take(5ull * rows_ctx * (uint64_t)kv_rows);
+    p.ctx_cache_floats = rows_ctx * (uint64_t)E + (l.ctx_norm ? rows_ctx * (uint64_t)E : 0) +
+                         10ull * rows_ctx * (uint64_t)kv_rows;
     l.BLKQKV = a_take(64ull * (uint64_t)qkv_rows);
     l.BLKK = a_take(64ull * (uint64_t)kv_rows);
     l.BLKV = a_take(64ull * (uint64_t)kv_rows);
@@ -151,9 +161,24 @@ void Engine::build_dspark_graph() {
     const int L = dspark_->info().layers, F = cfg.n_ff, V = cfg.n_vocab;
     // Reference row count (P4.3b): block_size rows (anchor + 6 mask rows). The
     // ROW_BASE escape hatch restores the old 8-row diagnostic layout.
-    const int nb = l.row_base1 ? 8 : dspark::kBlockRows;
-    if (head_fmt_ != 0) fail("dspark: the target lm_head must be Q8_0 (head_fmt_=%d)", head_fmt_);
-    const int ctx_alloc = std::max(cfg.ctx, 512);
+    // The draft block only needs as many rows as we will verify; 7 rows cost
+    // ~40% more than the k=4 default with zero benefit (slots 5..7 are thrown
+    // away). Keep this env parsing in sync with build_dspark_verify().
+    dspark_ndraft_ = std::min(4, dspark::kBlockRows);
+    if (const char* ke = getenv("AULTRAI_DSPARK_K")) {
+        const int kv = atoi(ke);
+        dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
+    }
+    const int nb = l.row_base1 ? 8 : dspark_ndraft_;
+    if (head_fmt_ != 0 && head_fmt_ != 4) {
+        if (dspark_auto_) {
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
+                 (unsigned)head_fmt_);
+            dspark_.reset();
+            return;
+        }
+        fail("dspark: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
+    }
     float epsf = cfg.rms_eps;
 
     auto disp = [&](VkCommandBuffer cb, VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
@@ -239,7 +264,7 @@ void Engine::build_dspark_graph() {
             g.u[4] = rows;
             g.u[5] = ostride;
             g.u[6] = (uint32_t)nb;
-            disp(cb, p_dspark_f16x7_, (rows + 15u) / 16u, 1, g);
+            disp(cb, p_dspark_f16x7_, ((uint32_t)rows + 3u) / 4u, 1, g);
         } else {
             gemm16(cb, woff, rows, cols, out, ostride, (uint32_t)nb);
         }
@@ -338,20 +363,32 @@ void Engine::build_dspark_graph() {
     {
         PC h{};
         h.u[0] = (uint32_t)(head_q_ / 16);
-        h.u[1] = (uint32_t)(head_s_ / 2);
-        h.u[2] = l.DLOGITS;
-        h.u[3] = 0;
-        h.u[4] = 0;
-        h.u[5] = (uint32_t)E;
-        h.u[6] = (uint32_t)V;
-        h.u[7] = (uint32_t)V;
-        disp(cb, p_gemm_, ((uint32_t)V + 7) / 8, 1, h);
+        // The block is 7 rows (8 with ROW_BASE), so the 1..5-row GEMV does not
+        // apply here; use the MTP verify head's Q6_K batched GEMM instead.
+        if (head_fmt_ == 4) { // Q6_K: {wq, block scales, out, cols, rows, ostride}
+            h.u[1] = (uint32_t)(head_s_ / 2);
+            h.u[2] = l.DLOGITS;
+            h.u[3] = (uint32_t)E;
+            h.u[4] = (uint32_t)V;
+            h.u[5] = (uint32_t)V;
+            disp(cb, p_gemm_q6k_, ((uint32_t)V + 3) / 4, 1, h);
+        } else {
+            h.u[1] = (uint32_t)(head_s_ / 2);
+            h.u[2] = l.DLOGITS;
+            h.u[3] = 0;
+            h.u[4] = 0;
+            h.u[5] = (uint32_t)E;
+            h.u[6] = (uint32_t)V;
+            h.u[7] = (uint32_t)V;
+            disp(cb, p_gemm_, ((uint32_t)V + 7) / 8, 1, h);
+        }
     }
     vk.end(cb);
     nobarrier_ = saved_nobarrier;
-    logi("[dspark] graph: ctx [%d] + %d block layers, %d block rows, proj=%s, ctx_norm=%d "
-         "ctx_knorm=%d ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
-         ctx_alloc, L, nb, x7 ? "f16_x7" : "gemm64", (int)l.ctx_norm, (int)l.ctx_knorm,
+    logi("[dspark] graph: ctx window [%d/%d rows] + %d block layers, %d block rows, proj=%s, "
+         "ctx_norm=%d ctx_knorm=%d ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
+         l.ctx_window, l.ctx_rows, L, nb, x7 ? "f16_x7" : "gemm64", (int)l.ctx_norm,
+         (int)l.ctx_knorm,
          (int)l.ctx_rope, (int)l.ctx_excl, (int)l.causal, (int)l.row_base1, (int)l.markov);
 }
 
@@ -364,12 +401,16 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     const int E = cfg.n_embd, planes = dspark_->planes();
     const int cols = planes * E;
     // src_row/nrows index the [kPrefillMax][planes][E] staging; dst_row indexes
-    // HCTX (allocated for max(ctx,512)+64 rows). Both are internal invariants,
-    // but a bad value would dispatch a read/write past the arena, so hard-stop.
+    // HCTX (allocated for ctx_rows rows). Both are internal invariants, but a
+    // bad value would dispatch a read/write past the arena, so hard-stop.
     if (nrows <= 0 || nrows > 256 || src_row < 0 || src_row + nrows > kPrefillMax ||
-        dst_row < 0 || dst_row + nrows > std::max(cfg.ctx, 512) + 64)
-        fail("dspark_ctx_features: bad range dst=%d src=%d n=%d ctx=%d", dst_row, src_row, nrows,
-             cfg.ctx);
+        dst_row < 0)
+        fail("dspark_ctx_features: bad range dst=%d src=%d n=%d ctx_rows=%d", dst_row, src_row,
+             nrows, dspark_l_.ctx_rows);
+    // A request whose context has passed the draft window keeps its full target
+    // KV but the draft cache stops growing: clamp the tail (plain decode then).
+    if (dst_row >= dspark_l_.ctx_rows) return;
+    if (dst_row + nrows > dspark_l_.ctx_rows) nrows = dspark_l_.ctx_rows - dst_row;
     const uint32_t src = act_off_.DSPARK_CAP + (uint32_t)src_row * (uint32_t)cols;
     const uint32_t dst = dspark_l_.HCTX + (uint32_t)dst_row * (uint32_t)E;
     const int n = nrows * cols;
@@ -398,6 +439,11 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)n + 63) / 64), 1, c);
     }
     {
+        // A draft round commits only accepted+1 rows (1..5). The 64-row coopmat
+        // tile pads those to 64 and pays ~9x the MACs, so use the true M<=7
+        // kernel when the shape fits (AULTRAI_DSPARK_GEMM64 restores the tile).
+        const bool x7 = p_dspark_f16x7_ != VK_NULL_HANDLE && nrows <= 7 &&
+                        getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
         PC g{};
         g.u[0] = 0;
         g.u[1] = dspark_l_.w_fc;
@@ -405,7 +451,12 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         g.u[3] = (uint32_t)cols;
         g.u[4] = (uint32_t)E;
         g.u[5] = (uint32_t)E;
-        disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
+        if (x7) {
+            g.u[6] = (uint32_t)nrows;
+            disp(p_dspark_f16x7_, ((uint32_t)E + 3u) / 4u, 1, g);
+        } else {
+            disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
+        }
     }
     {
         PC r{};
@@ -438,11 +489,20 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     if (!dspark_ || cmd_dspark_blk_ == VK_NULL_HANDLE || !out) return 0;
     // The captured block reads dyn[0] (anchor position) and dyn[1] (live ctx
     // keys). A negative or out-of-range value would make the attention loop
-    // read past the cached K/V, so refuse to submit.
+    // read past the cached K/V, so refuse to submit. The cached context is
+    // bounded by the ctx window, not the full target ctx.
     if (dspark_pos_anchor_ < 0 || dspark_pos_anchor_ >= cfg.ctx || dspark_n_ctx_ < 0 ||
         dspark_n_ctx_ > cfg.ctx) {
         logi("[dspark] draft block: bad geometry pos=%d ctx=%d (limit %d)", dspark_pos_anchor_,
              dspark_n_ctx_, cfg.ctx);
+        return 0;
+    }
+    if (dspark_n_ctx_ > dspark_l_.ctx_window || dspark_pos_anchor_ >= dspark_l_.ctx_window) {
+        if (!dspark_window_logged_) {
+            logi("[dspark] ctx window %d rows passed at pos %d: plain decode",
+                 dspark_l_.ctx_window, (int)dspark_pos_anchor_);
+            dspark_window_logged_ = true;
+        }
         return 0;
     }
     if (anchor < 0 || anchor >= cfg.n_vocab) return 0;
@@ -451,7 +511,7 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     const int mask = dspark_->info().mask_token_id;
     // Reference (P4.3b): block_size rows = embedding(anchor) + 6 x embedding(mask),
     // positions anchor_pos + 0..nb-1; row r predicts anchor_pos + 1 + r.
-    const int nb = dspark_l_.row_base1 ? 8 : dspark::kBlockRows;
+    const int nb = dspark_l_.row_base1 ? 8 : std::max(1, dspark_ndraft_);
     if (dspark_l_.row0_hctx) {
         const uint64_t off = (uint64_t)(dspark_l_.HCTX + dspark_pos_anchor_ * E) * 4;
         vk.invalidate_range(act_, off, (uint64_t)E * 4);

@@ -67,26 +67,30 @@ layout(std430, binding = 29) readonly buffer WSC { uint wsc[]; };
 shared uint sgrid[512];
 
 layout(push_constant) uniform PC {
-    uint wq_off;     // uvec4 units
-    uint sc_off;     // u32 units into WSC (side data)
+    uint wq_off;     // uvec4 units (gate when bit5 set)
+    uint sc_off;     // u32 units into WSC (gate when bit5 set)
     uint cols;
     uint out_off;
     uint rows;
-    uint accumulate; // bit0 accumulate, bit1 per-slot activation, bit2 per-slot out
+    uint accumulate; // bit0 acc, bit1 per-slot activation, bit2 per-slot out, bit5 fused gu+swiglu
     uint nslot;
-    uint stride;     // uvec4 per expert
+    uint stride;     // uvec4 per expert (gate when bit5 set)
+    uint up_wq_off;  // u[8]: up weights (uvec4)
+    uint up_sc_off;  // u[9]: up side data (u32 units into WSC)
+    uint up_stride;  // u[10]: uvec4 per expert for up
+    uint _pad;       // u[11]
 } pc;
 
-#define PAIR(L, A0, A1)                                                                        \
+#define PAIR_TO(DST, QS0, QS1, SG, QH, L, A0, A1)                                              \
     {                                                                                          \
-        uint qsb = ((L) < 2u) ? qs0 : qs1;                                                     \
+        uint qsb = ((L) < 2u) ? (QS0) : (QS1);                                                 \
         uint shq = ((L) & 1u) * 16u;                                                           \
         uint q0 = (qsb >> shq) & 0xFFu;                                                        \
         uint q1 = (qsb >> (shq + 8u)) & 0xFFu;                                                 \
-        uint i0 = q0 | ((qh << (8u - 2u * (L))) & 0x100u);                                     \
-        uint i1 = q1 | ((qh << (7u - 2u * (L))) & 0x100u);                                     \
-        uint g0 = sgrid[i0], g1 = sgrid[i1];                                                     \
-        uint sgb = (sg >> (8u * (L))) & 0xFFu;                                                 \
+        uint i0 = q0 | (((QH) << (8u - 2u * (L))) & 0x100u);                                   \
+        uint i1 = q1 | (((QH) << (7u - 2u * (L))) & 0x100u);                                   \
+        uint g0 = sgrid[i0], g1 = sgrid[i1];                                                    \
+        uint sgb = ((SG) >> (8u * (L))) & 0xFFu;                                               \
         int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                                \
         int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                                \
         int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                                \
@@ -103,7 +107,7 @@ layout(push_constant) uniform PC {
                   ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                   \
         uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                            \
                   ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                   \
-        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+        DST += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
     }
 
 void main() {
@@ -127,6 +131,67 @@ void main() {
     const uint aqob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 16u);
     const uint asob = ((pc.accumulate & 2u) != 0u ? tok * pc.nslot : tok) * (pc.cols / 32u);
     const uint obase = ((pc.accumulate & 4u) != 0u) ? tok * pc.nslot * pc.rows : tok * pc.rows;
+
+    // Fused gate + up + SwiGLU (bit 5): one dyn/AQ/sgrid pass, both weight
+    // streams in flight, silu(gate)*up written straight to out_off (MOE_GU).
+    if ((pc.accumulate & 32u) != 0u) {
+        for (uint slot = 0u; slot < pc.nslot; slot++) {
+            uint e = dyn[ibase + slot * 2u];
+            uint ro_g = pc.wq_off + e * pc.stride + row * nblk * 6u;
+            uint sr_g = pc.sc_off + (e * pc.rows + row) * nblk * 4u;
+            uint ro_u = pc.up_wq_off + e * pc.up_stride + row * nblk * 6u;
+            uint sr_u = pc.up_sc_off + (e * pc.rows + row) * nblk * 4u;
+            float acc_g = 0.0;
+            float acc_u = 0.0;
+            for (uint k = sb; k < nblk; k += 8u) {
+                uint w32 = k * 24u + b * 3u;
+                uint uo = w32 >> 2u;
+                uint c = w32 & 3u;
+                uint vbase = k * 256u + b * 32u;
+                uvec4 rag = wq_load(ro_g + uo), rbg = wq_load(ro_g + uo + 1u);
+                uvec4 rau = wq_load(ro_u + uo), rbu = wq_load(ro_u + uo + 1u);
+                uint s0g = wsc[sr_g + k * 4u + (b >> 2u)];
+                uint qhg = (s0g >> (8u * (b & 3u))) & 0xFFu;
+                uint swg = wsc[sr_g + k * 4u + 2u];
+                float dg = unpackHalf2x16(wsc[sr_g + k * 4u + 3u] & 0xFFFFu).x;
+                float dbg = dg * (1.0 + 2.0 * float((swg >> (4u * b)) & 0xFu));
+                uint s0u = wsc[sr_u + k * 4u + (b >> 2u)];
+                uint qhu = (s0u >> (8u * (b & 3u))) & 0xFFu;
+                uint swu = wsc[sr_u + k * 4u + 2u];
+                float du = unpackHalf2x16(wsc[sr_u + k * 4u + 3u] & 0xFFFFu).x;
+                float dbu = du * (1.0 + 2.0 * float((swu >> (4u * b)) & 0xFu));
+                uvec4 av = aq[aqob + vbase / 16u];
+                uvec4 bv = aq[aqob + vbase / 16u + 1u];
+                float asc_v = float(asc[asob + vbase / 32u]);
+
+                uint qs0g = comp(rag, rbg, c), qs1g = comp(rag, rbg, c + 1u),
+                     sgg = comp(rag, rbg, c + 2u);
+                int dot_g = 0;
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, qhg, 0u, av.x, av.y)
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, qhg, 1u, av.z, av.w)
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, qhg, 2u, bv.x, bv.y)
+                PAIR_TO(dot_g, qs0g, qs1g, sgg, qhg, 3u, bv.z, bv.w)
+                acc_g += float(dot_g) * dbg * asc_v;
+
+                uint qs0u = comp(rau, rbu, c), qs1u = comp(rau, rbu, c + 1u),
+                     sgu = comp(rau, rbu, c + 2u);
+                int dot_u = 0;
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, qhu, 0u, av.x, av.y)
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, qhu, 1u, av.z, av.w)
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, qhu, 2u, bv.x, bv.y)
+                PAIR_TO(dot_u, qs0u, qs1u, sgu, qhu, 3u, bv.z, bv.w)
+                acc_u += float(dot_u) * dbu * asc_v;
+            }
+            acc_g = subgroupAdd(acc_g);
+            acc_u = subgroupAdd(acc_u);
+            if (lin == 0u) {
+                // Same expression as swiglu.comp / swiglu_batch.comp.
+                float s = acc_g / (1.0 + exp(-acc_g));
+                act[pc.out_off + obase + slot * pc.rows + row] = s * acc_u;
+            }
+        }
+        return;
+    }
 
     float tot = 0.0;
     for (uint slot = 0u; slot < pc.nslot; slot++) {
@@ -152,10 +217,10 @@ void main() {
             uvec4 av = aq[aqo + vbase / 16u];
             uvec4 bv = aq[aqo + vbase / 16u + 1u];
             int dot = 0;
-            PAIR(0u, av.x, av.y)
-            PAIR(1u, av.z, av.w)
-            PAIR(2u, bv.x, bv.y)
-            PAIR(3u, bv.z, bv.w)
+            PAIR_TO(dot, qs0, qs1, sg, qh, 0u, av.x, av.y)
+            PAIR_TO(dot, qs0, qs1, sg, qh, 1u, av.z, av.w)
+            PAIR_TO(dot, qs0, qs1, sg, qh, 2u, bv.x, bv.y)
+            PAIR_TO(dot, qs0, qs1, sg, qh, 3u, bv.z, bv.w)
             acc += float(dot) * db * float(asc[asco + vbase / 32u]);
         }
         if (wide) {

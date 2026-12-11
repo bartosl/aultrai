@@ -1,11 +1,23 @@
 #version 450
-// RMSNorm over the last dimension, one warp per row.
+// RMSNorm over the last dimension.
+// gl_WorkGroupID.y selects a contiguous stream slice (0 when dispatched 1D;
+// 0..hc-1 for the batched hyper-connection streams).
+// pc.flags == 0: 1-warp RMSNorm (waves 1..3 exit immediately, zero barriers).
+// pc.flags != 0: 4-warp (256-thread) fused RMSNorm + Q8_0 quantizer; subgroup 0
+//                reduces ss in the exact 64-lane order of the unfused kernel,
+//                then all 4 subgroups write ACT and AQ/ASC/ASUM in parallel.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
 
-layout(local_size_x = 64) in;
+layout(local_size_x = 256) in;
 layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
 
 layout(push_constant) uniform PC {
     uint in_off;
@@ -15,27 +27,124 @@ layout(push_constant) uniform PC {
     uint rows;
     uint eps_bits;
     uint stride; // 0 = n (contiguous rows)
-    uint _d;
+    uint flags;  // bit0: also Q8_0-quantize output into aq/asc/asum at offset 0
 } pc;
+
+shared float sx[2048];
+shared int sb[256];
+shared uint words[64];
+shared float s_rstd;
+
+float max32(float v) {
+    v = max(v, subgroupShuffleXor(v, 1u));
+    v = max(v, subgroupShuffleXor(v, 2u));
+    v = max(v, subgroupShuffleXor(v, 4u));
+    v = max(v, subgroupShuffleXor(v, 8u));
+    v = max(v, subgroupShuffleXor(v, 16u));
+    return v;
+}
 
 void main() {
     uint row = gl_WorkGroupID.x;
     if (row >= pc.rows) return;
-    uint lane = gl_LocalInvocationID.x;
+    uint s = gl_WorkGroupID.y;
+    uint tid = gl_LocalInvocationID.x;
     float eps = uintBitsToFloat(pc.eps_bits);
     uint st = (pc.stride == 0u) ? pc.n : pc.stride;
-    uint base = pc.in_off + row * st;
+    uint s_off = s * pc.n;
+    uint base = pc.in_off + row * st + s_off;
+    uint obase = pc.out_off + row * st + s_off;
 
-    float ss = 0.0;
-    for (uint i = lane; i < pc.n; i += 64u) {
-        float v = act[base + i];
-        ss += v * v;
+    if (pc.flags == 0u) {
+        if (gl_SubgroupID != 0u) return;
+        uint lane = gl_SubgroupInvocationID;
+        float ss = 0.0;
+        for (uint i = lane; i < pc.n; i += 64u) {
+            float v = act[base + i];
+            ss += v * v;
+        }
+        ss = subgroupAdd(ss);
+        float inv_n = 1.0 / float(pc.n);
+        float rstd = inversesqrt(fma(ss, inv_n, eps));
+        for (uint i = lane; i < pc.n; i += 64u) {
+            act[obase + i] = act[base + i] * rstd * wf[pc.w_off + s_off + i];
+        }
+        return;
     }
-    ss = subgroupAdd(ss);
-    float rstd = inversesqrt(ss / float(pc.n) + eps);
 
-    uint obase = pc.out_off + row * st;
-    for (uint i = lane; i < pc.n; i += 64u) {
-        act[obase + i] = act[base + i] * rstd * wf[pc.w_off + i];
+    const bool use_lds = (pc.n <= 2048u);
+    if (use_lds) {
+        for (uint i = tid; i < pc.n; i += 256u) {
+            sx[i] = act[base + i];
+        }
+        barrier();
+    }
+
+    if (gl_SubgroupID == 0u) {
+        uint lane = gl_SubgroupInvocationID;
+        float ss = 0.0;
+        if (use_lds) {
+            for (uint i = lane; i < pc.n; i += 64u) {
+                float v = sx[i];
+                ss += v * v;
+            }
+        } else {
+            for (uint i = lane; i < pc.n; i += 64u) {
+                float v = act[base + i];
+                ss += v * v;
+            }
+        }
+        ss = subgroupAdd(ss);
+        float inv_n = 1.0 / float(pc.n);
+        if (lane == 0u) s_rstd = inversesqrt(fma(ss, inv_n, eps));
+    }
+    barrier();
+    float rstd = s_rstd;
+
+    const uint half_ = tid >> 5u;
+    const uint li = tid & 31u;
+    const uint nbp = (pc.n + 255u) / 256u;
+    const uint stream_lin = row * st + s_off;
+    for (uint bp = 0u; bp < nbp; bp++) {
+        uint bb = bp * 256u + half_ * 32u;
+        uint in_idx = bb + li;
+        uint idx_lin = stream_lin + in_idx;
+        bool live = bb < pc.n;
+        float x = 0.0;
+        if (live) {
+            float val = use_lds ? sx[in_idx] : act[base + in_idx];
+            x = val * rstd * wf[pc.w_off + s_off + in_idx];
+            act[pc.out_off + idx_lin] = x;
+        }
+
+        float amax = max32(abs(x));
+        float d = amax / 127.0;
+        float id = (d > 0.0) ? (1.0 / d) : 0.0;
+        int q = int(round(clamp(x * id, -127.0, 127.0)));
+        sb[tid] = q;
+        uint blk_lin = idx_lin >> 5u;
+        if (li == 0u && live) asc[blk_lin] = float16_t(d);
+
+        int s16 = q;
+        s16 += int(subgroupShuffleXor(s16, 1u));
+        s16 += int(subgroupShuffleXor(s16, 2u));
+        s16 += int(subgroupShuffleXor(s16, 4u));
+        s16 += int(subgroupShuffleXor(s16, 8u));
+        if ((li & 15u) == 0u && live) asum[idx_lin >> 4u] = s16;
+        barrier();
+
+        if (li < 8u) {
+            uint b = half_ * 32u + li * 4u;
+            uint w = (uint(uint(sb[b]) & 0xFFu)) | ((uint(sb[b + 1u]) & 0xFFu) << 8u) |
+                     ((uint(sb[b + 2u]) & 0xFFu) << 16u) | ((uint(sb[b + 3u]) & 0xFFu) << 24u);
+            words[half_ * 8u + li] = w;
+        }
+        barrier();
+
+        if (li < 2u && live) {
+            uint wbase = half_ * 8u + li * 4u;
+            aq[blk_lin * 2u + li] =
+                uvec4(words[wbase], words[wbase + 1u], words[wbase + 2u], words[wbase + 3u]);
+        }
     }
 }

@@ -105,6 +105,9 @@ VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
 
 void Engine::create_pipelines() {
     p_gemv_ = vk.make_pipeline("gemv_q8_0", 32);
+    // NODE-qkv/wo/attn_gate: 3-slice Q8_0 row GEMV. Optional so an older
+    // embedded shader set keeps the old path; the graph checks the handle.
+    p_gemv_q8_s3_ = vk.make_pipeline_optional("gemv_q8_0_s3", 48);
     p_gemv_q8_n16_ = vk.make_pipeline_optional("gemv_q8_0_n16", 32);
     p_gemv_q8_x7_ = vk.make_pipeline_optional("gemv_q8_0_x7", 48);
     if (dspark_) { // P4.3 draft kernels (only when --draft loaded)
@@ -184,9 +187,17 @@ void Engine::create_pipelines() {
         }
     }
     p_gemv_q5k_ = vk.make_pipeline("gemv_q5k", 32);
-    // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg (AULTRAI_GEMV_R8=1).
-    if (getenv("AULTRAI_GEMV_R8"))
-        p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
+    // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg. Default ON since the
+    // 2026-12-11 clean run (NODE-qkv needs it for the q|k merged slice);
+    // AULTRAI_NO_Q8_GEMV_S3 restores the old 1-row arm. AULTRAI_GEMV_R8 stays
+    // accepted as the old explicit switch.
+    if (getenv("AULTRAI_GEMV_R8") || getenv("AULTRAI_NO_Q8_GEMV_S3") == nullptr)
+        p_gemv_q4k_r8_ = vk.make_pipeline("gemv_q4k_r8", 32);
+    p_gemm_q5k_ = vk.make_pipeline("gemm_q5k", 32);
+    // NODE-shexp: fused gate2+up+swiglu. Default ON (2026-12-11); optional so a
+    // blob without the shader keeps the old path. AULTRAI_NO_SHEXP_FUSE reverts.
+    if (getenv("AULTRAI_NO_SHEXP_FUSE") == nullptr)
+        p_shexp_gu_swiglu_ = vk.make_pipeline_optional("shexp_gu_swiglu", 32);
     p_gemv_iq3_ = vk.make_pipeline("gemv_iq3_s", 32);
     p_gemm_iq3_ = vk.make_pipeline("gemm_iq3_s", 32);
     p_gemv_iq4xs_ = vk.make_pipeline("gemv_iq4xs", 32);
@@ -221,6 +232,8 @@ void Engine::create_pipelines() {
     p_kvstore_b_ = vk.make_pipeline("kv_store_batch", 32);
     p_attn_pre_ = vk.make_pipeline("attn_prefill", 32);
     p_attn_pre2_ = vk.make_pipeline("attn_prefill2", 32);
+    // M=1 Split-K combine pass (reads the partials the 2D-grid attn_prefill wrote).
+    p_attn_combine_ = vk.make_pipeline_optional("attn_combine", 32);
     // GQA-16 tiled prefill (PREFILL-ATTN-16): default ON. Optional so a blob
     // built without it still starts and falls back; AULTRAI_NO_ATTN16 skips it.
     if (!getenv("AULTRAI_NO_ATTN16"))
@@ -250,6 +263,13 @@ void Engine::create_pipelines() {
         if (!getenv("AULTRAI_NO_MOE_GEMV2")) {
             p_gemv_q4k_moe_b2_ = vk.make_pipeline("gemv_q4k_moe_b2", 32);
             p_gemv_q6k_moe_b2_ = vk.make_pipeline("gemv_q6k_moe_b2", 32);
+        }
+        // M=1 gate/up streaming arm. Default ON since the 2026-12-11 clean run;
+        // AULTRAI_NO_MOE_GU_STREAM keeps it off and the old _b/_b2 arms stay
+        // reachable. Independent of AULTRAI_NO_MOE_GEMV2.
+        if (getenv("AULTRAI_NO_MOE_GU_STREAM") == nullptr) {
+            p_gemv_q4k_moe_stream_ = vk.make_pipeline("gemv_q4k_moe_stream", 32);
+            p_gemv_q6k_moe_stream_ = vk.make_pipeline("gemv_q6k_moe_stream", 32);
         }
         p_gemv_q3k_moe_ = vk.make_pipeline("gemv_q3k_moe", 32);
         p_gemv_q3k_moe_b_ = vk.make_pipeline("gemv_q3k_moe_b", 32);
@@ -321,6 +341,11 @@ void Engine::create_pipelines() {
             // the per-expert loop. Optional: a stale blob keeps m8w1.
             if (getenv("AULTRAI_MOE_NO_GU_FLAT") == nullptr)
                 p_moe_q4k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wf", 32);
+            // Q6_K arm of the same flat worklist, for the gate/up shape of the
+            // mixed gate(Q4_K)/up(Q6_K) layers (MiniCPM5 L1-L6) and L27's Q6_K
+            // gate. Optional: a stale blob keeps the grouped-exact / GEMV arm.
+            if (getenv("AULTRAI_MOE_NO_GU_FLAT") == nullptr)
+                p_moe_q6k_m8wf_ = vk.make_pipeline_optional("moe_gemm_q6k_m8wf", 36);
             // Wide-row DOWN arm (same trick at K=512, per-entry rows + rw).
             // Micro: 6.39 vs 18.41 ms (-65 %); model A/B: +12.1 % (unanimous).
             // The q4k-down bucket was 610 ms of the 2420 ms prefill profile.
@@ -332,6 +357,15 @@ void Engine::create_pipelines() {
             // 1.41x, pp2048 +8.3 %); AULTRAI_MOE_NO_DN_FLAT restores m8wd.
             if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr)
                 p_moe_q4k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q4k_m8wdf", 32);
+            // Flat down for the mixed-format layers: Q6_K/Q5_K/Q8_0 arms of the
+            // same worklist so the down matrices stop paying the grouped/cm
+            // activation re-stage. Optional: a stale blob keeps cm/g16, and
+            // AULTRAI_NO_MOE_MIXED_FLAT keeps the graph off them.
+            if (getenv("AULTRAI_MOE_NO_DN_FLAT") == nullptr) {
+                p_moe_q6k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q6k_m8wdf", 36);
+                p_moe_q5k_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q5k_m8wdf", 36);
+                p_moe_q8_m8wdf_ = vk.make_pipeline_optional("moe_gemm_q8_m8wdf", 36);
+            }
             if (getenv("AULTRAI_MOE_DN_Q6WD"))
                 p_moe_q6k_m8wd_ = vk.make_pipeline("moe_gemm_q6k_m8wd", 32);
         }
@@ -369,6 +403,9 @@ void Engine::create_pipelines() {
         p_moe_sort_b_ = vk.make_pipeline("moe_sort_b", 32);
         p_moe_reduce_b_ = vk.make_pipeline("moe_reduce_b", 32);
         p_moe_route_b_ = vk.make_pipeline("moe_route_b", 32);
+        // DEC-ROUTER-TOPK: fused M=1 router+top-k+sort. Optional so a build
+        // without the shader keeps the old three dispatches.
+        p_route_chain_ = vk.make_pipeline_optional("route_chain", 32);
     }
     if (caps_.hybrid || caps_.gated_attn) p_attn_gate_ = vk.make_pipeline("attn_gate", 32);
     if (caps_.hybrid) {
@@ -429,6 +466,8 @@ void Engine::create_pipelines() {
     p_softcap_ = vk.make_pipeline_optional("softcap", 32);
     p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
     p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);
+    // Blocked-token router matmul (prefill only); falls back to gemm_f32.
+    p_gemm_f32_tiled_ = vk.make_pipeline_optional("gemm_f32_tiled", 32);
     p_gemv_iq1s_moe_ = vk.make_pipeline_optional("gemv_iq1s_moe", 32);
     p_gemv_iq1m_moe_ = vk.make_pipeline_optional("gemv_iq1m_moe", 32);
     p_gemv_iq1s_moe_b_ = vk.make_pipeline_optional("gemv_iq1s_moe_b", 32);

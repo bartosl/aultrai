@@ -132,6 +132,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     if (seed == 0) seed = 0x9E3779B97F4A7C15ull;
     uint64_t rng = seed;
     stats = {};
+    dspark_window_logged_ = false;
     double t0 = now_ms();
     if (!prompt.empty()) {
         if (use_dspark) {
@@ -179,7 +180,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         // token, exactly the non-MTP path) when it stays below break-even.
         bool spec_on = true;
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
-        while (produced < n_predict && !tok.is_eog(t)) {
+        while (produced < n_predict && (ignore_eog || !tok.is_eog(t)) && !kv_full()) {
             if (should_stop && should_stop()) break;
             // the verify batch writes vm rows of KV/state - refuse to run off the end
             if ((int)(pos_ + (uint32_t)spec_vm_) > cfg.ctx) spec_on = false;
@@ -197,7 +198,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 gpu_sum += gpu_ms_last_;
                 t = sample(temp, top_k, top_p, rng);
                 dbg_sample += now_ms() - tp;
-                if (tok.is_eog(t)) break;
+                if (!ignore_eog && tok.is_eog(t)) break;
                 continue;
             }
             const int a0 = stats.spec_accepted;
@@ -207,7 +208,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             gpu_sum += now_ms() - tr0;
             if (n <= 0) break;
             for (int k = 0; k < n && produced < n_predict; k++) {
-                if (tok.is_eog(acc[k])) { produced = n_predict; break; }
+                if (!ignore_eog && tok.is_eog(acc[k])) { produced = n_predict; break; }
                 out.push_back(acc[k]);
                 if (on_token) on_token(acc[k], first);
                 first = false;
@@ -221,10 +222,10 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         }
     } else if (use_dspark && !prompt.empty()) {
         // DSpark proposal + target verify. Auto starts with a short k=2 probe;
-        // after N=2 consecutive full short acceptances it enables the long k=7
-        // block, and one long round with <2 accepted drops straight back to
-        // short. Force-on (=1) stays long. The signal is the previous round's
-        // own accepted count, so no extra device sync is added per step.
+        // two consecutive full short acceptances enable the wide block
+        // (dspark_ndraft_), a wide round with <2 accepted drops back to short.
+        // A failing draft is put on cooldown instead of being killed for the
+        // whole request, so a bad <think> stretch does not disable it forever.
         double ts0 = now_ms();
         int32_t t = sample(temp, top_k, top_p, rng);
         dbg_sample += now_ms() - ts0;
@@ -233,6 +234,11 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         int32_t acc[dspark::kBlockRows + 1];
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
         int short_rounds = 0, long_rounds = 0, low = 0;
+        // Measured acceptance (accepted/k) drives the block-width choice. The
+        // draft's own confidence/margin is only the fast entry hint; it says
+        // nothing about whether the target actually agrees.
+        float acc_ema = 0.65f;
+        int consec_full_short = 0;
         // Tail-margin gate: the draft's top1-top2 margin over positions 3..7 is
         // already host-resident from the markov pass. High margin -> the long
         // verify is worth it; low -> the break-even short probe. No extra sync.
@@ -243,17 +249,34 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         }
         const float conf_stay = conf_enter > 0.4f ? conf_enter - 0.4f : 0.0f;
         // Below conf_exit the draft's tail is so uncertain that even the short
-        // verify loses; switch to plain decode for the rest of the request.
+        // verify loses; put drafting on cooldown.
         const float conf_exit = conf_enter > 0.6f ? conf_enter - 0.6f : 0.0f;
         bool long_mode = force_on;
-        bool plain_mode = false; // auto: sticky low-confidence fallback
+        // Low measured acceptance puts drafting to sleep for a bounded number
+        // of tokens instead of disabling it for the rest of the request. When
+        // it wakes, it starts again with the cheap short probe.
+        const int kCooldown = 48;
+        int plain_cooldown = 0;
         double spec_ms = 0;
-        while (produced < n_predict && !tok.is_eog(t)) {
+        while (produced < n_predict && (ignore_eog || !tok.is_eog(t)) && !kv_full()) {
             if (should_stop && should_stop()) break;
-            // Never dispatch past the resolved context, and stay on plain decode
-            // when auto has decided this request is not draft-friendly.
+            // Never dispatch past the resolved context, stay on plain decode
+            // when auto has decided this request is not draft-friendly, and fall
+            // back to plain decode once the context passes the draft's bounded
+            // ctx window (the draft cache does not hold older positions).
+            const int dspark_ctx_window = dspark_l_.ctx_window;
+            const bool cooling = auto_mode && plain_cooldown > 0;
             if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx ||
-                (auto_mode && plain_mode)) {
+                (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window ||
+                cooling) {
+                if (!dspark_window_logged_ &&
+                    (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window &&
+                    (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) <= cfg.ctx) {
+                    logi("[dspark] ctx window %d rows passed at pos %u: plain decode for the rest",
+                         dspark_ctx_window, pos_);
+                    dspark_window_logged_ = true;
+                }
+                if (cooling) plain_cooldown--;
                 out.push_back(t);
                 push_recent(t);
                 if (on_token) on_token(t, first);
@@ -261,11 +284,24 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 produced++;
                 if (produced >= n_predict) break;
                 double tp = now_ms();
+                const uint32_t ppos = pos_;
                 ingest(t, true);
                 gpu_sum += gpu_ms_last_;
+                if (cooling) {
+                    // Keep the draft history and H_ctx aligned while asleep so
+                    // it can resume with the same context it would have had.
+                    dspark_hist_.push_back(t);
+                    dspark_ctx_features((int)ppos, 0, 1);
+                }
                 t = sample(temp, top_k, top_p, rng);
                 dbg_sample += now_ms() - tp;
-                if (tok.is_eog(t)) break;
+                if (!ignore_eog && tok.is_eog(t)) break;
+                if (cooling && plain_cooldown == 0) {
+                    long_mode = false; // wake with the cheap short probe
+                    acc_ema = 0.5f;
+                    consec_full_short = 0;
+                    low = 0;
+                }
                 continue;
             }
             const int a0 = stats.spec_accepted;
@@ -283,15 +319,18 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                         // One low step drops to short; two consecutive below
                         // conf_exit mean this request is not worth drafting.
                         long_mode = false;
-                        if (dspark_conf_ < conf_exit && ++low >= 4) plain_mode = true;
+                        if (dspark_conf_ < conf_exit && ++low >= 4) plain_cooldown = kCooldown;
                     } else {
                         low = 0;
                     }
-                } else if (dspark_conf_ >= conf_enter) {
+                } else if (dspark_conf_ >= conf_enter && (s_rounds < 2 || acc_ema >= 0.45f)) {
+                    // Margin is only the entry hint: once we have measured
+                    // acceptance, a high margin cannot override a low hit rate
+                    // (that is what kept the wide block on the wrong prompts).
                     long_mode = true;
                     low = 0;
                 } else if (dspark_conf_ < conf_exit) {
-                    if (++low >= 4) plain_mode = true;
+                    if (++low >= 4) plain_cooldown = kCooldown;
                 } else {
                     low = 0;
                 }
@@ -305,7 +344,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             gpu_sum += now_ms() - tr0;
             if (n <= 0) break;
             for (int j = 0; j < n && produced < n_predict; j++) {
-                if (tok.is_eog(acc[j])) { produced = n_predict; break; }
+                if (!ignore_eog && tok.is_eog(acc[j])) { produced = n_predict; break; }
                 out.push_back(acc[j]);
                 if (on_token) on_token(acc[j], first);
                 first = false;
@@ -316,11 +355,27 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             s_drafts += k;
             s_hits += accepted;
             if (short_block) short_rounds++; else long_rounds++;
-            // One bad long step disables the long block immediately; the next
-            // high-margin step may re-enable it.
-            if (auto_mode && want_long && accepted < 2) {
-                long_mode = false;
-                low = 0;
+            acc_ema = 0.70f * acc_ema + 0.30f * ((float)accepted / (float)std::max(1, k));
+            // Block width: a long round pays for k rows and only wins when the
+            // prefix keeps at least 2 drafts and the running rate stays above
+            // break-even; promote back on measured acceptance, not on margin.
+            if (auto_mode) {
+                if (want_long) {
+                    if (accepted < 2 || (s_rounds >= 3 && acc_ema < 0.35f)) {
+                        long_mode = false;
+                        low = 0;
+                        consec_full_short = 0;
+                    }
+                } else {
+                    consec_full_short = (accepted == k) ? consec_full_short + 1 : 0;
+                    if (consec_full_short >= 2 && acc_ema >= 0.45f) long_mode = true;
+                }
+                // A draft round costs ~90 ms; if the first two probes cannot
+                // recover even a third of the drafts, plain decode wins for a
+                // while. Cooldown, not a permanent kill: it wakes later.
+                if ((s_rounds >= 2 && s_hits * 3 < s_drafts) ||
+                    (s_rounds >= 4 && acc_ema < 0.25f))
+                    plain_cooldown = kCooldown;
             }
             t = nxt;
         }
@@ -334,6 +389,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     } else
     for (int i = 0; i < n_predict; i++) {
         if (should_stop && should_stop()) break;
+        if (kv_full()) break;
         if (const char* tk = getenv("AU_GEN_TOPK")) {
             int K = atoi(tk);
             if (K <= 0) K = 10;
@@ -355,7 +411,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         double ts0 = now_ms();
         int32_t t = sample(temp, top_k, top_p, rng);
         dbg_sample += now_ms() - ts0;
-        if (tok.is_eog(t)) break;
+        if (!ignore_eog && tok.is_eog(t)) break;
         out.push_back(t);
         push_recent(t);
         if (on_token) on_token(t, i == 0);

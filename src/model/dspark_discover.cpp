@@ -49,8 +49,10 @@ std::string discover(const std::string& model_path, const DiscoverTarget& target
     std::vector<std::string> candidates;
     candidates.push_back((dir / (stem + "-draft.gguf")).string());
 
-    // The two glob patterns are ordered: *dspark*draft* then *.draft.gguf.
-    std::vector<std::string> g_dspark, g_dot;
+    // The glob patterns are ordered: *dspark*draft*, then *dspark* (the
+    // official MiniCPM5-15B-A2.5B-DSpark.gguf), then *.draft.gguf. The match is
+    // case-insensitive, so *DSpark* is covered.
+    std::vector<std::string> g_dspark, g_dspark_any, g_dot;
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) break;
@@ -58,14 +60,20 @@ std::string discover(const std::string& model_path, const DiscoverTarget& target
         const std::string name = e.path().filename().string();
         const std::string low = lower(name);
         if (!ends_with(low, ".gguf")) continue;
-        if (low.find("dspark") != std::string::npos && low.find("draft") != std::string::npos)
-            g_dspark.push_back(e.path().string());
-        else if (ends_with(low, ".draft.gguf"))
+        if (low.find("dspark") != std::string::npos) {
+            if (low.find("draft") != std::string::npos)
+                g_dspark.push_back(e.path().string());
+            else
+                g_dspark_any.push_back(e.path().string());
+        } else if (ends_with(low, ".draft.gguf")) {
             g_dot.push_back(e.path().string());
+        }
     }
     std::sort(g_dspark.begin(), g_dspark.end());
+    std::sort(g_dspark_any.begin(), g_dspark_any.end());
     std::sort(g_dot.begin(), g_dot.end());
     candidates.insert(candidates.end(), g_dspark.begin(), g_dspark.end());
+    candidates.insert(candidates.end(), g_dspark_any.begin(), g_dspark_any.end());
     candidates.insert(candidates.end(), g_dot.begin(), g_dot.end());
 
     std::string seen;

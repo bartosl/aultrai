@@ -14,6 +14,7 @@
 #include "vk_harness.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace aul {
 
@@ -143,6 +144,80 @@ static bool run_attn_prefill3(H& h, const char* name, int pos0, int M, int ctx,
     return bad == 0;
 }
 
+// Optional raw-output dump for manual version-to-version diffs:
+// AULTRAI_VK_DUMP=<prefix> writes <prefix>.<case>.bin (f32 LE).
+static void maybe_dump(const char* name, const std::vector<float>& v) {
+    const char* prefix = getenv("AULTRAI_VK_DUMP");
+    if (!prefix || !*prefix) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s.%s.bin", prefix, name);
+    if (FILE* f = fopen(path, "wb")) {
+        fwrite(v.data(), sizeof(float), v.size(), f);
+        fclose(f);
+    }
+}
+
+// Production-shaped bench: M=512 chunk, 32 Q / 2 KV heads, hd 128. The reference
+// is the independent one-warp-per-head `attn_prefill` kernel (two-pass softmax,
+// same contract), so a K/V or mask regression shows up at the real shape that
+// the small f64 cases cannot cover.
+static bool run_attn_prefill3_prod(H& h, const char* name, int pos0, int M,
+                                   int ctx) {
+    const int nh = 32, nkv = 2, hd = 128, layer = 0;
+    uint32_t d[16] = {0};
+    d[0] = (uint32_t)pos0;
+    d[4] = (uint32_t)M;
+    h.wr(h.dyn, 0, d, sizeof(d));
+
+    std::vector<float> kf, vf;
+    fill_kv16(h, layer, nkv, ctx, hd, pos0 + M, kf, vf);
+
+    const int qstride = (nh + 2 * nkv) * hd;
+    std::vector<float> q((size_t)M * qstride);
+    for (auto& v : q) v = h.rndf();
+    h.set_act(A_Q, q.data(), q.size());
+
+    PC pc{};
+    pc.u[0] = A_Q;
+    pc.u[1] = A_ATT;
+    pc.u[2] = layer;
+    pc.u[3] = nh;
+    pc.u[4] = nkv;
+    pc.u[5] = hd;
+    pc.u[6] = ctx;
+    pc.u[7] = 0;
+    pc.u[8] = 0xFFFFFFFFu;  // no sink
+    pc.u[9] = 0;            // full causal
+
+    // Reference kernel first (fills A_ATT), then the tiled kernel on the same Q/K/V.
+    h.dispatch(h.pipe("attn_prefill"), (uint32_t)M * nh, 1, 1, pc);
+    const auto ref = h.get_act(A_ATT, (size_t)M * nh * hd);
+
+    const uint32_t gx = (uint32_t)((M + 1) / 2) * (uint32_t)nkv;
+    VkPipeline p = h.pipe("attn_prefill3");
+    h.dispatch(p, gx, 1, 1, pc);
+    const auto got = h.get_act(A_ATT, (size_t)M * nh * hd);
+    maybe_dump(name, got);
+
+    double maxabs = 0, maxrel = 0;
+    size_t bad = 0;
+    const double tolabs = 3e-3, tolrel = 1e-3;
+    for (size_t i = 0; i < ref.size(); i++) {
+        const double e = std::fabs((double)got[i] - ref[i]);
+        maxabs = std::max(maxabs, e);
+        if (std::fabs(ref[i]) > 1e-6) maxrel = std::max(maxrel, e / std::fabs(ref[i]));
+        const double lim = tolabs + tolrel * std::fabs(ref[i]);
+        if (got[i] != got[i] || e > lim) bad++;
+    }
+    printf("{\"m\":\"vk.%s.err\",\"maxabs\":%.3g,\"maxrel\":%.3g,"
+           "\"nbad\":%zu}\n", name, maxabs, maxrel, bad);
+    fflush(stdout);
+
+    const double ns = h.bench(p, gx, 1, 1, pc, h.iters);
+    h.report(name, bad == 0, ns, (double)M * nh * hd * 4 * 2);
+    return bad == 0;
+}
+
 // One registered case runs all three shapes so the filter "attn_prefill3"
 // exercises the whole contract.
 static bool c_attn_prefill3(H& h) {
@@ -150,6 +225,11 @@ static bool c_attn_prefill3(H& h) {
     ok &= run_attn_prefill3(h, "attn_prefill3_pos0", 0, 8, 64, 0u, false);
     ok &= run_attn_prefill3(h, "attn_prefill3_pos32_win", 32, 8, 128, 8u, false);
     ok &= run_attn_prefill3(h, "attn_prefill3_long_sink", 2000, 8, 2048, 0u, true);
+    ok &= run_attn_prefill3_prod(h, "attn_prefill3_prod512", 0, 512, 512);
+    ok &= run_attn_prefill3_prod(h, "attn_prefill3_prod2k", 1024, 512, 2048);
+    // M=1 decode shape: the AULTRAI_ATTN_M1_SHAPE16 arm dispatches Br=2 with a
+    // single active row (grid = 2) and must match attn_prefill exactly enough.
+    ok &= run_attn_prefill3_prod(h, "attn_prefill3_prod_m1", 2000, 1, 2048);
     return ok;
 }
 

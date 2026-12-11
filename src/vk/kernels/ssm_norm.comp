@@ -1,13 +1,21 @@
 #version 450
 // qwen35 linear-attention output: per-head RMSNorm of the delta-net output,
 // gated elementwise by silu(z) from attn_gate (build_norm_gated in the reference).
+// pc.mode bit0: 0 = silu(z), 1 = sigmoid(z) (qwen4exp).
+// pc.mode bit1 (2u): fuse Q8_0 activation quantization into aq/asc/asum.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
 
 layout(local_size_x = 64) in;
 layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
 
 layout(push_constant) uniform PC {
     uint o_off;
@@ -17,8 +25,20 @@ layout(push_constant) uniform PC {
     uint heads;
     uint hd;
     uint eps_bits;
-    uint mode; // 0 = silu(z), 1 = sigmoid(z) (qwen4exp)
+    uint mode; // bit0: 0 = silu(z), 1 = sigmoid(z); bit1: fuse Q8_0 quantize
 } pc;
+
+shared int sb[64];
+shared uint words[16];
+
+float max32(float v) {
+    v = max(v, subgroupShuffleXor(v, 1u));
+    v = max(v, subgroupShuffleXor(v, 2u));
+    v = max(v, subgroupShuffleXor(v, 4u));
+    v = max(v, subgroupShuffleXor(v, 8u));
+    v = max(v, subgroupShuffleXor(v, 16u));
+    return v;
+}
 
 void main() {
     uint gid = gl_WorkGroupID.x;
@@ -26,8 +46,9 @@ void main() {
     uint h = gid - t * pc.heads;
     if (t >= dyn[4]) return;
     uint lane = gl_LocalInvocationID.x;
-    uint base = pc.o_off + (t * pc.heads + h) * pc.hd;
-    uint zbase = pc.z_off + (t * pc.heads + h) * pc.hd;
+    uint head_lin = (t * pc.heads + h) * pc.hd;
+    uint base = pc.o_off + head_lin;
+    uint zbase = pc.z_off + head_lin;
 
     float ss = 0.0;
     for (uint i = lane; i < pc.hd; i += 64u) {
@@ -37,11 +58,60 @@ void main() {
     ss = subgroupAdd(ss);
     float eps = uintBitsToFloat(pc.eps_bits);
     float rstd = inversesqrt(ss / float(pc.hd) + eps);
-    for (uint i = lane; i < pc.hd; i += 64u) {
-        float z = act[zbase + i];
-        float g = ((pc.mode & 1u) != 0u) ? 1.0 / (1.0 + exp(-z)) : z / (1.0 + exp(-z));
-        act[base + i] = act[base + i] * rstd * wf[pc.w_off + i] * g;
+
+    if ((pc.mode & 2u) == 0u) {
+        for (uint i = lane; i < pc.hd; i += 64u) {
+            float z = act[zbase + i];
+            float g = ((pc.mode & 1u) != 0u) ? 1.0 / (1.0 + exp(-z)) : z / (1.0 + exp(-z));
+            act[base + i] = act[base + i] * rstd * wf[pc.w_off + i] * g;
+        }
+        return;
+    }
+
+    const uint half_ = lane >> 5u;
+    const uint li = lane & 31u;
+    const uint nbp = (pc.hd + 63u) / 64u;
+    for (uint bp = 0u; bp < nbp; bp++) {
+        uint bb = bp * 64u + half_ * 32u;
+        uint i = bb + li;
+        uint idx_lin = head_lin + i;
+        bool live = bb < pc.hd;
+        float x = 0.0;
+        if (live) {
+            float z = act[zbase + i];
+            float g = ((pc.mode & 1u) != 0u) ? 1.0 / (1.0 + exp(-z)) : z / (1.0 + exp(-z));
+            x = act[base + i] * rstd * wf[pc.w_off + i] * g;
+            act[base + i] = x;
+        }
+
+        float amax = max32(abs(x));
+        float d = amax / 127.0;
+        float id = (d > 0.0) ? (1.0 / d) : 0.0;
+        int q = int(round(clamp(x * id, -127.0, 127.0)));
+        sb[lane] = q;
+        uint blk_lin = idx_lin >> 5u;
+        if (li == 0u && live) asc[blk_lin] = float16_t(d);
+
+        int s16 = q;
+        s16 += int(subgroupShuffleXor(s16, 1u));
+        s16 += int(subgroupShuffleXor(s16, 2u));
+        s16 += int(subgroupShuffleXor(s16, 4u));
+        s16 += int(subgroupShuffleXor(s16, 8u));
+        if ((li & 15u) == 0u && live) asum[idx_lin >> 4u] = s16;
+        barrier();
+
+        if (li < 8u) {
+            uint b = half_ * 32u + li * 4u;
+            uint w = (uint(uint(sb[b]) & 0xFFu)) | ((uint(sb[b + 1u]) & 0xFFu) << 8u) |
+                     ((uint(sb[b + 2u]) & 0xFFu) << 16u) | ((uint(sb[b + 3u]) & 0xFFu) << 24u);
+            words[half_ * 8u + li] = w;
+        }
+        barrier();
+
+        if (li < 2u && live) {
+            uint wbase = half_ * 8u + li * 4u;
+            aq[blk_lin * 2u + li] =
+                uvec4(words[wbase], words[wbase + 1u], words[wbase + 2u], words[wbase + 3u]);
+        }
     }
 }
-
-

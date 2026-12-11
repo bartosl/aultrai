@@ -1,5 +1,6 @@
 #include "model.h"
 #include "model/internal.h"
+#include "model/node_samples.h"
 #include "platform.h"
 #include "vk/iq3s_grid.h"
 #include "vk/iq3xxs_tables.h"
@@ -101,6 +102,25 @@ void Engine::init(const Options& opt) {
         }
     }
     if (!draft_path.empty()) {
+        // The draft's batched target-head read supports Q8_0 (fmt 0) and Q6_K
+        // (fmt 4); any other natively stored output.weight repacks head_fmt_ to a
+        // format the draft kernels cannot read. Decline here, before vk.init and
+        // any GPU allocation, so an auto-discovered draft never reaches the fatal
+        // in build_dspark_graph/build_dspark_verify. An explicit --draft stays fatal.
+        const GGUFTensor* oh = gguf.find("output.weight");
+        const uint8_t head_fmt = oh ? native_fmt_of(oh->type) : 0;
+        if (head_fmt != 0 && head_fmt != 4) {
+            if (auto_draft) {
+                logi("[dspark] auto-attach skipped: target lm_head is fmt %d, the draft needs Q8_0 or Q6_K; run with a Q8_0/Q6_K-head model or --no-dspark", (int)head_fmt);
+                draft_path.clear();
+            } else {
+                fail("--draft %s: the target lm_head is %s; the DSpark draft needs a Q8_0 or Q6_K lm_head "
+                     "(load a Q8_0/Q6_K-head model, or run without --draft)",
+                     draft_path.c_str(), gguf_type_name(oh->type));
+            }
+        }
+    }
+    if (!draft_path.empty()) {
         std::string derr;
         dspark_ = dspark::DSparkCtx::load(draft_path, cfg.n_layers, derr);
         if (!dspark_) {
@@ -160,6 +180,7 @@ void Engine::init(const Options& opt) {
     vk.init(opt.validation);
     vk.load_pipeline_cache(pcache_path().c_str());
     prefill_chunk_ = std::max(1, std::min(opt.prefill_chunk, kPrefillMax));
+    prefill_kv_span_ = std::max(1, opt.prefill_kv_span);
     if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repeat_penalty_ = (float)atof(rp);
     if (const char* e = getenv("AU_MTP_H_RAW")) mtp_h_raw_ = atoi(e) != 0;
     // 2026-10-29: batched prefill is now numerically correct for hybrid (SSM)
@@ -256,6 +277,10 @@ void Engine::init(const Options& opt) {
     // (pp512 184.9 -> 160.7 t/s, measured 2026-10-31).
     build_prefill_graph(true, -2);
     build_prefill_graph(false, -2);
+    if (const char* nsnode = getenv("AULTRAI_DUMP_NODE"); nsnode && *nsnode) {
+        const char* nsdir = getenv("AULTRAI_DUMP_DIR");
+        ns_ = new NodeSampler(*this, nsnode, (nsdir && *nsdir) ? nsdir : ".agents/samples");
+    }
     build_prefill_graph(true, -1);  // decode: M=1 grids, batched numerics
     build_prefill_graph(false, -1);
     if (!caps_.inkling) build_prefill_graph(false, 32, &cmd_pre_small_); // short prompts
@@ -336,6 +361,8 @@ void Engine::init(const Options& opt) {
 
 void Engine::shutdown() {
     stop_ram_guard();
+    delete ns_;
+    ns_ = nullptr;
     if (vk.dev) {
         vkDeviceWaitIdle(vk.dev);
         vk.save_pipeline_cache(pcache_path().c_str());
