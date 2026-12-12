@@ -15,7 +15,7 @@ if (b < 0 || e < b) {
   process.exit(1);
 }
 const ctx = vm.createContext({});
-vm.runInContext(src.slice(b, e) + '\nglobalThis.policy = { requestTemperature, answerTemperature, toolMaxTokens, wantsWebTools, accumulateTurnMetrics };', ctx);
+vm.runInContext(src.slice(b, e) + '\nglobalThis.policy = { requestTemperature, answerTemperature, toolMaxTokens, wantsWebTools, wantsFiles, accumulateTurnMetrics };', ctx);
 const p = ctx.policy;
 
 let pass = 0, fail = 0;
@@ -49,6 +49,16 @@ ok(p.wantsWebTools('what time is it today?') === true, 'web: time/date');
 ok(p.wantsWebTools('write a 3D snake game in one HTML file') === false, 'web: coding request stays local');
 ok(p.wantsWebTools('build me a portfolio page') === false, 'web: app request stays local');
 ok(p.wantsWebTools('dnes je aky datum?') === true, 'web: Slovak date words');
+
+// File-creation requests (prose-retry gate in toolLoop): verb + artifact.
+ok(p.wantsFiles('Hi pleas create me 3d snake game with modularity and nice looking stored in separate files in html format pleas') === true, "files: owner's snake prompt");
+ok(p.wantsFiles('create a small HTML snake game in a single file game.html') === true, 'files: create + html/file');
+ok(p.wantsFiles('Build me a portfolio page') === true, 'files: build + page');
+ok(p.wantsFiles('vytvor mi hru v subore hra.html') === true, 'files: Slovak create + file');
+ok(p.wantsFiles('what is html?') === false, 'files: plain question stays local');
+ok(p.wantsFiles('write a poem about the sea') === false, 'files: write without artifact');
+ok(p.wantsFiles('explain how a file system works') === false, 'files: no creation verb');
+ok(p.wantsFiles('make me a sandwich') === false, 'files: make without artifact');
 
 // Per-turn metrics accumulate across tool rounds (regression: bubble showed
 // "2 tok" while the server generated 1558 tokens over the rounds).

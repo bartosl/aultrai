@@ -29,7 +29,7 @@
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
-      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet',
+      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet', generating: 'generating…',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
@@ -89,7 +89,7 @@
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
-      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek',
+      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
@@ -921,7 +921,12 @@
       const j = await (await fetch(settings.api + '/metrics')).json();
       const last = j.last, tot = j.total;
       const tr = I18N[settings.lang] || I18N.en;
-      if (!tot || !tot.requests) { $('#metrics').textContent = tr.noReq; return; }
+      if (!tot || !tot.requests) {
+        // The server counts a request only when it finishes, so during the
+        // first-ever generation the header must not claim "no requests yet".
+        $('#metrics').textContent = busy ? (tr.generating || tr.noReq) : tr.noReq;
+        return;
+      }
       const pt = last.prompt_tokens || 0;
       const prefill = pt >= 128 ? ` · prefill ${last.prefill_tps.toFixed(0)} t/s` : '';
       $('#metrics').textContent = `ttft ${last.ttft_ms.toFixed(0)} ms${prefill} · decode ${last.decode_tps.toFixed(1)} t/s  ·  ${tot.requests} req / ${tot.tokens_out} tok`;
@@ -1338,6 +1343,16 @@
     if (/(^|[^a-z])(search|find|lookup|latest|today|tonight|current|time|date|day|weather|news|price|release)([^a-z]|$)/.test(s)) return true;
     return /(hľadaj|nájdi|vyhľadaj|dnes|teraz|aktuál|čas|dátum|počasie|správy)/.test(s);
   }
+  // A file-creation request (creation verb + file/app artifact). Used to
+  // retry once when the model answers such a request in prose instead of
+  // calling ws_write; plain questions must not trigger the retry.
+  function wantsFiles(text) {
+    const s = String(text || '').toLowerCase();
+    const verb = /\b(create|build|make|write|generate|develop|implement|vytvor|urob|napis|napíš|postav|vyrob|vyrob)\b/.test(s);
+    if (!verb) return false;
+    return /\b(files?|html|games?|apps?|applications?|websites?|webpages?|pages?|scripts?|programs?|projects?|subory?|suboroch|stranky?|stranku|aplikacie|aplikaciu|hru|hier)\b/.test(s)
+      || /(súbor|stránku|aplikáci|hru)/.test(s);
+  }
   // TOOL-POLICY-END
 
   function enabledTools(lastUser) {
@@ -1572,8 +1587,8 @@
       ? ' Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.'
       : ' If you need current information or internet access, call fetch_url / web_search.';
     const wsRule = sk
-      ? ' Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.'
-      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
+      ? ' Ked pouzivatel poziada o vytvorenie suborov, hry, aplikacie alebo webstranky, MUSIS kazdy subor vytvorit nastrojom ws_write hned po kratkom uvode. Nevkladaj obsah suborov do chatu, neopisuj ich len slovami a na konci jednym riadkom vymenuj zapisane subory.'
+      : ' When the user asks you to create files, a game, an app or a website, you MUST create each file with the ws_write tool right away (after a brief intro). Do not paste file contents into the chat and do not merely describe the files; call ws_write with the path and the full content of every file, then end with a one-line list of the files written.';
     const sysText = baseSys + (hasWeb ? webRule : '') + (hasWs ? wsRule : '') + '\n\n' +
       (sk
         ? 'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
@@ -1596,6 +1611,7 @@
     }, 500);
     const seenTools = new Set();
     let retried = false;
+    let proseRetried = false;
     let usedTool = false;
     let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
@@ -1653,6 +1669,7 @@
             ntok = agg.gen_tokens;
             el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
             updateCtx(met);
+            pollMetrics(); // refresh the app-bar stats as soon as a round lands
           }
           if (!ch) continue;
           const d = ch.delta || {};
@@ -1732,6 +1749,30 @@
                   : 'The model hit the token limit without making a valid tool call.');
           assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
           updateTurn(el, assistant);
+        }
+        // finish=stop with prose for a file-creation request: the model
+        // answered in chat instead of calling ws_write. Retry once with a
+        // direct instruction; if it still answers in prose, say plainly
+        // that nothing was written instead of letting the prose pretend.
+        if (toolRound && hasWs && !usedTool && wantsFiles(lastUser) && !(assistant.wsWrites > 0)) {
+          if (!proseRetried && !retried && fin !== 'length') {
+            proseRetried = true;
+            if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
+            msgs.push({ role: 'user', content: sk
+              ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
+              : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'skusam zapisat subory nastrojom…' : 'retrying with ws_write…';
+            continue;
+          }
+          if (proseRetried) {
+            assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+              ? 'Model odpovedal textom namiesto volania ws_write; nic sa nezapisalo. Skus znova alebo napis kratku poziadavku na jeden subor.'
+              : 'The model answered in prose instead of calling ws_write; nothing was written. Retry, or ask for a single file in a short message.');
+            updateTurn(el, assistant);
+          }
         }
         return;
       }
