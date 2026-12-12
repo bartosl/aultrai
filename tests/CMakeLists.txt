@@ -74,6 +74,13 @@ aul_add_test_target(aultrai_granite_tok
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 
+# --- Qwen2 (R1 distill) tokenizer / DeepSeek chat template (needs the GGUF) --
+aul_add_test_target(aultrai_qwen2_tok
+    "${CMAKE_SOURCE_DIR}/tests/chat/qwen2_tokenizer_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+
 # --- quant codecs (no GPU needed) -------------------------------------------
 aul_add_test_target(aultrai_quant
     "${CMAKE_SOURCE_DIR}/tests/quant/quant_test.cpp"
@@ -329,6 +336,15 @@ if(AULTRAI_TEST_GRANITE)
     add_test(NAME granite_tokenizer
         COMMAND aultrai_granite_tok "${AULTRAI_TEST_GRANITE}")
     set_tests_properties(granite_tokenizer PROPERTIES
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2)
+endif()
+
+# --- Qwen2 (R1 distill) tokenizer -------------------------------------------
+if(AULTRAI_TEST_QWEN2_R1)
+    add_test(NAME qwen2_tokenizer
+        COMMAND aultrai_qwen2_tok "${AULTRAI_TEST_QWEN2_R1}")
+    set_tests_properties(qwen2_tokenizer PROPERTIES
         LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 endif()
