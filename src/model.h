@@ -33,9 +33,11 @@ struct GenStats {
 // picker in server.cpp used a hardcoded copy and silently marked qwen35moe as
 // unsupported even though the engine runs it.
 bool engine_supports_arch(const std::string& name);
-// GGUF-aware form: `llama` is supported only as the MiniCPM5 dense model
-// (tokenizer pre "minicpm5", internal arch "minicpm5_dense"); every other
-// llama GGUF stays unsupported, exactly as before.
+// GGUF-aware form: generic `llama` support is gated on a known tokenizer
+// pre - "minicpm5" (MiniCPM5 dense, internal arch "minicpm5_dense") or the
+// llama3 BPE family "llama-bpe"/"llama3"/"llama-v3" (internal arch
+// "llama_dense", e.g. DeepSeek-R1-Distill-Llama, Llama 3.x); every other
+// llama GGUF (unknown pre, sliding-window attention) stays unsupported.
 bool engine_supports_arch(const std::string& name, const std::string& pre);
 std::string engine_arch_list(); // "qwen3, qwen35, qwen3moe, qwen3next, qwen35moe"
 
@@ -335,8 +337,9 @@ public:
     std::vector<uint8_t> moe_; // per layer: 1 = routed expert FFN, 0 = dense FFN
     std::string arch_;
     // GGUF metadata prefix ("general.architecture" verbatim). Equals arch_
-    // for every arch except minicpm5_dense, whose file says "llama" and
-    // stores its KVs under llama.* - KV lookups must use this prefix.
+    // for every arch except the dense-llama rows (minicpm5_dense, llama_dense),
+    // whose files say "llama" and store their KVs under llama.* - KV lookups
+    // must use this prefix.
     std::string meta_arch_;
     int layers_loaded_ = 0;
 
