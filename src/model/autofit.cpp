@@ -109,7 +109,8 @@ AutoFitResult autofit_plan(const std::string& model_path, const AutoFitDevice& d
         GGUF g;
         g.open(model_path, true, false);
         const std::string arch = g.get<std::string>("general.architecture", "");
-        if (arch.empty() || !engine_supports_arch(arch)) {
+        const std::string pre = g.get<std::string>("tokenizer.ggml.pre", "");
+        if (arch.empty() || !engine_supports_arch(arch, pre)) {
             r.error = "unsupported architecture '" + arch + "'";
             return r;
         }

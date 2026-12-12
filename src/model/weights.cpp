@@ -1188,7 +1188,7 @@ void Engine::alloc_buffers() {
         uint64_t fit = heap > fixed ? (heap - fixed) / kv_per_tok : 0;
         fit = (fit / 1024) * 1024;
         uint64_t cap = 131072;
-        const int64_t trained = gguf.get<int64_t>(arch_ + ".context_length", 0);
+        const int64_t trained = gguf.get<int64_t>(meta_arch_ + ".context_length", 0);
         if (trained > 0) cap = std::min<uint64_t>(cap, (uint64_t)trained);
         if (vk.max_alloc) cap = std::min<uint64_t>(cap, vk.max_alloc / (kv_per_tok / 2));
         cfg.ctx = (int)std::min<uint64_t>(cap, std::max<uint64_t>(4096, fit));
