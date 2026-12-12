@@ -3,12 +3,16 @@
 // plus the one-row shg gate in the trailing workgroup) followed by gemv_q8_0
 // with accumulate bit1 (sigmoid(MOE_SH) fold into X).
 //
-// Reference = the production chain on the same Q8 input:
-//   gemv_q8_0 shg -> MOE_SH
-//   gemv_q8_0 gate2/up -> swiglu_batch -> quantize_q8_0 -> gemv_q8_0 down
+// Reference = the production chain on the same Q8 input (A0 unset, M=1):
+//   gemm_q8_0 shg -> MOE_SH
+//   gemm_q8_0 gate2/up -> swiglu_batch -> quantize_q8_0 -> gemm_q8_0 down
 //   shexp_scale_b (X += sigmoid(MOE_SH) * MOE_SHD)
-// The fused Q8 pack (aq/asc/asum) must be byte-identical to quantize_q8_0;
-// MOE_SH and X are compared numerically (the sigmoid lives in two modules).
+// The fused gu must be byte-identical to this chain: the pre-quantize SwiGLU
+// float, MOE_SH, the packed aq/asc/asum and the final X are all compared with
+// exact equality. The gate and up dots are separate loops: with both
+// accumulators in one loop the Windows driver contracted one of them, which
+// put the fused gu 1 ulp off the production int8 GEMM and flipped a near-tie
+// token on the code prompt.
 #include "vk_harness.h"
 #include <vector>
 
@@ -31,19 +35,19 @@ constexpr uint64_t kShgS = 3ull * (uint64_t)kNfs * (kE / 32) * 2;
 
 void set_m(H& h, uint32_t m) { h.wr(h.dyn, 4 * 4, &m, 4); }
 
-void gemv(H& h, uint64_t wb, uint64_t sb, uint32_t rows, uint32_t cols, uint32_t out,
-          uint32_t acc, uint32_t gate) {
+// Production baseline at M=1 with A0 unset: the int8 GEMM (gemm_q8_0).
+void gemm8(H& h, uint64_t wb, uint64_t sb, uint32_t rows, uint32_t cols, uint32_t out,
+           uint32_t ostride) {
     PC pc{};
     pc.u[0] = (uint32_t)(wb / 16u);
     pc.u[1] = (uint32_t)(sb / 2u);
-    pc.u[2] = 0; // aq
-    pc.u[3] = 0; // asc
-    pc.u[4] = cols;
-    pc.u[5] = out;
+    pc.u[2] = out;
+    pc.u[3] = 0;
+    pc.u[4] = 0;
+    pc.u[5] = cols;
     pc.u[6] = rows;
-    pc.u[7] = acc;
-    pc.u[8] = gate;
-    h.dispatch(h.pipe("gemv_q8_0"), (rows + 3u) / 4u, 1, 1, pc);
+    pc.u[7] = ostride;
+    h.dispatch(h.pipe("gemm_q8_0"), (rows + 7u) / 8u, 1, 1, pc);
 }
 
 // Copy the Q8 feed at offset 0 to the mirror block (production: hc_mix).
@@ -78,12 +82,14 @@ bool c_shexp_q8_fuse(H& h) {
     std::vector<double> xq;
     std::vector<float> res = rnd_vec(h, kE, 0.5f);
 
-    // Reference chain (all dispatches on the offset-0 Q8 feed).
+    // Reference chain (production baseline at M=1, A0 unset = int8 GEMM).
     h.feed_act_q8(x, xq);
     h.set_act(A_X, res.data(), res.size());
-    gemv(h, kShgW, kShgS, 1, kE, A_G, 0, 0);
-    gemv(h, kGateW, kGateS, kNfs, kE, A_ML, 0, 0);
-    gemv(h, kUpW, kUpS, kNfs, kE, A_UP, 0, 0);
+    gemm8(h, kShgW, kShgS, 1, kE, A_G, 1);
+    gemm8(h, kGateW, kGateS, kNfs, kE, A_ML, kNfs);
+    gemm8(h, kUpW, kUpS, kNfs, kE, A_UP, kNfs);
+    std::vector<float> g_base = h.get_act(A_ML, kNfs);
+    std::vector<float> u_base = h.get_act(A_UP, kNfs);
     {
         PC s{};
         s.u[0] = A_ML;
@@ -106,7 +112,7 @@ bool c_shexp_q8_fuse(H& h) {
     h.rd(h.aq, 0, rq.data(), rq.size());
     h.rd(h.asc, 0, rs.data(), rs.size());
     h.rd(h.asum, 0, rm.data(), rm.size());
-    gemv(h, kDnW, kDnS, kE, kNfs, A_OUT, 0, 0);
+    gemm8(h, kDnW, kDnS, kE, kNfs, A_OUT, kE);
     {
         PC s{};
         s.u[0] = A_X;
@@ -139,10 +145,24 @@ bool c_shexp_q8_fuse(H& h) {
         gu.u[8] = kNfs;
         gu.u[9] = (uint32_t)kDupBlk * 2u;
         gu.u[10] = (uint32_t)kDupBlk;
-        gu.u[11] = 0xFFFFFFFFu;
+        gu.u[11] = A_TMP; // test hook: exposes y/g/u (production passes 0xFFFFFFFF)
         h.dispatch(h.pipe("shexp_gu_swiglu_q8"), kNfs / 32u + 1u, 1, 1, gu);
     }
     std::vector<float> g_new = h.get_act(A_G, 1);
+    std::vector<float> y_new = h.get_act(A_TMP, kNfs);
+    std::vector<float> yg_new = h.get_act(A_TMP + kNfs, kNfs);
+    std::vector<float> yu_new = h.get_act(A_TMP + 2 * kNfs, kNfs);
+    // Same inputs through swiglu_batch: isolates expression vs dot.
+    {
+        PC s{};
+        s.u[0] = A_TMP + kNfs;
+        s.u[1] = A_TMP + 2 * kNfs;
+        s.u[2] = kNfs;
+        s.u[3] = kNfs;
+        s.u[4] = kNfs;
+        h.dispatch(h.pipe("swiglu_batch"), (kNfs + 255u) / 256u, 1, 1, s);
+    }
+    std::vector<float> y_expr = h.get_act(A_TMP + kNfs, kNfs);
     std::vector<char> nq(kNfs), ns(kNfs / 32 * 2), nm(kNfs / 16 * 4);
     h.rd(h.aq, 0, nq.data(), nq.size());
     h.rd(h.asc, 0, ns.data(), ns.size());
@@ -166,9 +186,13 @@ bool c_shexp_q8_fuse(H& h) {
     ok = h.cmp_exact("shexp_q8_asc", ns.data(), rs.data(), rs.size()) && ok;
     ok = h.cmp_exact("shexp_q8_asum", nm.data(), rm.data(), rm.size()) && ok;
     ok = h.cmp_exact("shexp_q8_gate", g_new.data(), g_old.data(), 4) && ok;
-    // The sigmoid is evaluated in two different modules; allow the design's
-    // fallback tolerance (NODE-shexp-DESIGN §11).
-    ok = h.cmp_f("shexp_q8_x_tol", x_new.data(), x_old.data(), kE, 2e-5, 1e-6) && ok;
+    ok = h.cmp_exact("shexp_q8_y", y_new.data(), y_old.data(), (size_t)kNfs * 4) && ok;
+    ok = h.cmp_exact("shexp_q8_dot_g", yg_new.data(), g_base.data(), (size_t)kNfs * 4) && ok;
+    ok = h.cmp_exact("shexp_q8_dot_u", yu_new.data(), u_base.data(), (size_t)kNfs * 4) && ok;
+    ok = h.cmp_exact("shexp_q8_expr", y_expr.data(), y_new.data(), (size_t)kNfs * 4) && ok;
+    // The sigmoid lives in two modules (gemv_q8_0 vs shexp_scale_b); the
+    // arithmetic is the same, so exact equality is expected after the gu fix.
+    ok = h.cmp_exact("shexp_q8_x", x_new.data(), x_old.data(), (size_t)kE * 4) && ok;
 
     // Independent CPU double reference for the gate row and post-SwiGLU y.
     std::vector<float> gate_cpu(1);
@@ -192,8 +216,61 @@ bool c_shexp_q8_fuse(H& h) {
     return ok;
 }
 
+// AULTRAI_Q4_SHEXP_FUSE mirror: hc_mix flags mode must write the same Q8 bytes
+// at dup_blk (512) as quantize_q8_0 writes at offset 0 for the same float XB.
+bool c_shexp_q8_mirror(H& h) {
+    const int n = kE;
+    set_m(h, 1);
+    std::vector<float> xn = rnd_vec(h, n, 0.1f);
+    std::vector<float> gate(n, 0.0f);
+    h.set_act(A_X, xn.data(), xn.size());
+    h.set_act(A_G, gate.data(), gate.size());
+    const uint32_t out = A_BIG;
+    PC hc{};
+    hc.u[0] = A_X;
+    hc.u[1] = A_G;
+    hc.u[2] = out;
+    hc.u[3] = (uint32_t)n;
+    hc.u[4] = 1; // hc
+    hc.u[5] = 1; // rows
+    hc.u[6] = 1; // flags: also quantize
+    hc.u[7] = 512; // dup_blk
+    h.dispatch(h.pipe("hc_mix"), ((uint32_t)n + 255u) / 256u, 1, 1, hc);
+
+    std::vector<char> oq(n), os(n / 32 * 2), om(n / 16 * 4);
+    std::vector<char> mq(n), ms(n / 32 * 2), mm(n / 16 * 4);
+    h.rd(h.aq, 0, oq.data(), oq.size());
+    h.rd(h.asc, 0, os.data(), os.size());
+    h.rd(h.asum, 0, om.data(), om.size());
+    h.rd(h.aq, 512 * 32, mq.data(), mq.size());
+    h.rd(h.asc, 512 * 2, ms.data(), ms.size());
+    h.rd(h.asum, 512 * 2 * 4, mm.data(), mm.size());
+
+    PC q{};
+    q.u[0] = out;
+    q.u[1] = 0;
+    q.u[2] = 0;
+    q.u[3] = (uint32_t)n;
+    q.u[4] = 0;
+    h.dispatch(h.pipe("quantize_q8_0"), (uint32_t)n / 64u, 1, 1, q);
+    std::vector<char> rq(n), rs(n / 32 * 2), rm(n / 16 * 4);
+    h.rd(h.aq, 0, rq.data(), rq.size());
+    h.rd(h.asc, 0, rs.data(), rs.size());
+    h.rd(h.asum, 0, rm.data(), rm.size());
+
+    bool ok = h.cmp_exact("shexp_mirror_aq", mq.data(), rq.data(), rq.size());
+    ok = h.cmp_exact("shexp_mirror_asc", ms.data(), rs.data(), rs.size()) && ok;
+    ok = h.cmp_exact("shexp_mirror_asum", mm.data(), rm.data(), rm.size()) && ok;
+    ok = h.cmp_exact("shexp_mirror_off0_aq", oq.data(), rq.data(), rq.size()) && ok;
+    ok = h.cmp_exact("shexp_mirror_off0_asc", os.data(), rs.data(), rs.size()) && ok;
+    ok = h.cmp_exact("shexp_mirror_off0_asum", om.data(), rm.data(), rm.size()) && ok;
+    h.report("shexp_q8_mirror_exact", ok, 1.0, 0.0);
+    return ok;
+}
+
 }  // namespace
 
 VK_REGISTER_CASE("shexp_q8_fuse_m1_exact", c_shexp_q8_fuse);
+VK_REGISTER_CASE("shexp_q8_mirror_exact", c_shexp_q8_mirror);
 
 }  // namespace aul
