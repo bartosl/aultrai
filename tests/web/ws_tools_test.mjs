@@ -49,6 +49,10 @@ ok(AulWs.resolve('abc', 'chats/abc/a.txt') === 'chats/abc/a.txt', 'strip own cha
 ok(AulWs.resolve('abc', 'chats/def/a.txt') === 'chats/abc/chats/def/a.txt',
    'foreign chats/<id>/ prefix stays inside own folder');
 
+// stale pre-workspace conversation id still resolves into its own folder
+ok(AulWs.resolve('mxk3credvukwk', 'index.html') === 'chats/mxk3credvukwk/index.html', 'stale conversation id resolves');
+ok(AulWs.resolve('mxk3credvukwk', '') === 'chats/mxk3credvukwk', 'stale conversation root folder');
+
 // isolation between conversations
 ok(AulWs.resolve('aaa', 'x') !== AulWs.resolve('bbb', 'x'), 'conversations map to different paths');
 ok(AulWs.resolve('aaa', 'x').startsWith('chats/aaa/') &&

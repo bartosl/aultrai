@@ -1318,6 +1318,15 @@
     return hasTools ? Math.min(base, 0.3) : base;
   }
   function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
+  // Per-turn totals accumulate across tool rounds: each round's server metrics
+  // (prompt/prefill + gen/decode tokens) are summed, never overwritten.
+  function accumulateTurnMetrics(agg, met) {
+    const a = agg || { prompt_tokens: 0, gen_tokens: 0, rounds: 0 };
+    a.prompt_tokens += Number(met && met.prompt_tokens) || 0;
+    a.gen_tokens += Number(met && met.gen_tokens) || 0;
+    a.rounds += 1;
+    return a;
+  }
   function toolMaxTokens(maxtok) {
     const n = Number(maxtok);
     const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
@@ -1369,7 +1378,9 @@
   }
 
   function convIdOf(c) {
-    if (!c.id) { c.id = uid(); saveChats(); renderList(); }
+    let ok = false;
+    if (c.id) { try { AulWs.convDir(c.id); ok = true; } catch {} }
+    if (!ok) { c.id = uid(); saveChats(); renderList(); }
     return c.id;
   }
 
@@ -1490,8 +1501,8 @@
         return text.length > MAX ? text.slice(0, MAX) + '\n\n...truncated (' + MAX + ' of ' + text.length + ' characters)' : text;
       }
       if (name === 'ws_write') {
-        const full = wsResolve(c, args.path || '');
-        if (!args.path) throw new Error('path is required');
+        if (!args.path) throw new Error('path is required: ws_write needs a relative path (e.g. "index.html") and the full file content');
+        const full = wsResolve(c, args.path);
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
@@ -1576,6 +1587,7 @@
       else msgs.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     const t0 = performance.now();
+    if (!assistant.metrics) delete assistant.metricsAgg;
     let ntok = 0;
     let label = 'preparing…';
     const timer = setInterval(() => {
@@ -1585,6 +1597,7 @@
     const seenTools = new Set();
     let retried = false;
     let usedTool = false;
+    let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
     for (let round = 0; round < 6; round++) {
@@ -1633,10 +1646,17 @@
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
-          if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }
+          if (met) {
+            const agg = accumulateTurnMetrics(assistant.metricsAgg, met);
+            assistant.metricsAgg = agg;
+            assistant.metrics = { ...met, prompt_tokens: agg.prompt_tokens, gen_tokens: agg.gen_tokens };
+            ntok = agg.gen_tokens;
+            el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
+            updateCtx(met);
+          }
           if (!ch) continue;
           const d = ch.delta || {};
-          if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; updateTurn(el, assistant); }
+          if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; ntok++; updateTurn(el, assistant); }
           if (d.content) {
             assistant.content += d.content; ntok++;
             const dt = (performance.now() - t0) / 1000;
@@ -1644,6 +1664,7 @@
             updateTurn(el, assistant);
           }
           if (d.tool_calls) for (const tc of d.tool_calls) {
+            ntok++;
             const k = tc.index || 0;
             const cur = tcs[k] || (tcs[k] = { id: '', type: 'function', function: { name: '', arguments: '' } });
             if (tc.id) cur.id = tc.id;
@@ -1657,6 +1678,27 @@
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       if (!tcs.length) {
+        // A failed ws_write (nothing written) gets exactly one explicit retry
+        // with the error spelled out; if that also fails, say so in the chat
+        // instead of letting prose pretend a file was written.
+        if (!finalAnswerPass && usedTool && hasWs && writeFailed && !(assistant.wsWrites > 0)) {
+          if (!writeRetried) {
+            writeRetried = true; writeFailed = false;
+            msgs.push({ role: 'user', content: sk
+              ? 'Volanie ws_write zlyhalo: ' + lastWriteError + '. Nic sa nezapisalo. Zavolaj ws_write znovu s platnou relativnou cestou a uplnym obsahom suboru. Ak uz nemas obsah, odpovedz jednym kratkym riadkom, ze sa nic nezapisalo.'
+              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'opakujem zapis suboru…' : 'retrying the file write…';
+            continue;
+          }
+          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+            ? 'Zapis do pracovneho priestoru zlyhal (' + lastWriteError + ') a nic sa nezapisalo. Zvys max tokens alebo skus znova.'
+            : 'The workspace write failed (' + lastWriteError + ') and nothing was written. Raise max tokens or retry.');
+          updateTurn(el, assistant);
+          return;
+        }
         // After at least one tool ran, the no-call round is the answer; run one
         // final pass without tools so it uses the user's own temperature.
         if (!finalAnswerPass && usedTool && tools.length) {
@@ -1714,6 +1756,7 @@
         try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
+          if (tname === 'ws_write') { writeFailed = true; lastWriteError = e.message; }
         }
         if (!ctrl || ctrl.signal.aborted) return;
         entry.result = out.slice(0, 4000);
@@ -1876,6 +1919,7 @@
     assistant.reasoning = '';
     assistant.error = '';
     delete assistant.metrics;
+    delete assistant.metricsAgg;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     if (el) el.classList.add('streaming');

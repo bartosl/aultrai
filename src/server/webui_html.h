@@ -3130,6 +3130,15 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
     return hasTools ? Math.min(base, 0.3) : base;
   }
   function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
+  // Per-turn totals accumulate across tool rounds: each round's server metrics
+  // (prompt/prefill + gen/decode tokens) are summed, never overwritten.
+  function accumulateTurnMetrics(agg, met) {
+    const a = agg || { prompt_tokens: 0, gen_tokens: 0, rounds: 0 };
+    a.prompt_tokens += Number(met && met.prompt_tokens) || 0;
+    a.gen_tokens += Number(met && met.gen_tokens) || 0;
+    a.rounds += 1;
+    return a;
+  }
   function toolMaxTokens(maxtok) {
     const n = Number(maxtok);
     const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
@@ -3181,7 +3190,9 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
   }
 
   function convIdOf(c) {
-    if (!c.id) { c.id = uid(); saveChats(); renderList(); }
+    let ok = false;
+    if (c.id) { try { AulWs.convDir(c.id); ok = true; } catch {} }
+    if (!ok) { c.id = uid(); saveChats(); renderList(); }
     return c.id;
   }
 
@@ -3197,7 +3208,8 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
     const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
     const withTimeout = () => (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
-      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
+)HTML"
+R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
       : sig;
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
@@ -3207,8 +3219,7 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
     if (name === 'web_search') {
       const allowed = ['ddg', 'mojeek', 'searxng', 'custom'];
       const engine = allowed.includes(args.engine) ? args.engine
-)HTML"
-R"HTML(        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
+        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
       let u = settings.api + '/api/search?q=' + encodeURIComponent(args.query || '') + '&engine=' + encodeURIComponent(engine);
       if (engine === 'searxng') u += '&searxng_url=' + encodeURIComponent(settings.searxngUrl || '');
       if (engine === 'custom') u += '&custom_url=' + encodeURIComponent(settings.searchCustomUrl || '');
@@ -3303,8 +3314,8 @@ R"HTML(        : (allowed.includes(settings.searchEngine) ? settings.searchEngin
         return text.length > MAX ? text.slice(0, MAX) + '\n\n...truncated (' + MAX + ' of ' + text.length + ' characters)' : text;
       }
       if (name === 'ws_write') {
-        const full = wsResolve(c, args.path || '');
-        if (!args.path) throw new Error('path is required');
+        if (!args.path) throw new Error('path is required: ws_write needs a relative path (e.g. "index.html") and the full file content');
+        const full = wsResolve(c, args.path);
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
@@ -3389,6 +3400,7 @@ R"HTML(        : (allowed.includes(settings.searchEngine) ? settings.searchEngin
       else msgs.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     const t0 = performance.now();
+    if (!assistant.metrics) delete assistant.metricsAgg;
     let ntok = 0;
     let label = 'preparing…';
     const timer = setInterval(() => {
@@ -3398,9 +3410,11 @@ R"HTML(        : (allowed.includes(settings.searchEngine) ? settings.searchEngin
     const seenTools = new Set();
     let retried = false;
     let usedTool = false;
+    let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
-    for (let round = 0; round < 6; round++) {
+)HTML"
+R"HTML(    for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
@@ -3412,8 +3426,7 @@ R"HTML(        : (allowed.includes(settings.searchEngine) ? settings.searchEngin
       const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
         model: 'x', messages: msgs,
-)HTML"
-R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
+        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
@@ -3447,10 +3460,17 @@ R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
-          if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }
+          if (met) {
+            const agg = accumulateTurnMetrics(assistant.metricsAgg, met);
+            assistant.metricsAgg = agg;
+            assistant.metrics = { ...met, prompt_tokens: agg.prompt_tokens, gen_tokens: agg.gen_tokens };
+            ntok = agg.gen_tokens;
+            el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
+            updateCtx(met);
+          }
           if (!ch) continue;
           const d = ch.delta || {};
-          if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; updateTurn(el, assistant); }
+          if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; ntok++; updateTurn(el, assistant); }
           if (d.content) {
             assistant.content += d.content; ntok++;
             const dt = (performance.now() - t0) / 1000;
@@ -3458,6 +3478,7 @@ R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings
             updateTurn(el, assistant);
           }
           if (d.tool_calls) for (const tc of d.tool_calls) {
+            ntok++;
             const k = tc.index || 0;
             const cur = tcs[k] || (tcs[k] = { id: '', type: 'function', function: { name: '', arguments: '' } });
             if (tc.id) cur.id = tc.id;
@@ -3471,6 +3492,27 @@ R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       if (!tcs.length) {
+        // A failed ws_write (nothing written) gets exactly one explicit retry
+        // with the error spelled out; if that also fails, say so in the chat
+        // instead of letting prose pretend a file was written.
+        if (!finalAnswerPass && usedTool && hasWs && writeFailed && !(assistant.wsWrites > 0)) {
+          if (!writeRetried) {
+            writeRetried = true; writeFailed = false;
+            msgs.push({ role: 'user', content: sk
+              ? 'Volanie ws_write zlyhalo: ' + lastWriteError + '. Nic sa nezapisalo. Zavolaj ws_write znovu s platnou relativnou cestou a uplnym obsahom suboru. Ak uz nemas obsah, odpovedz jednym kratkym riadkom, ze sa nic nezapisalo.'
+              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'opakujem zapis suboru…' : 'retrying the file write…';
+            continue;
+          }
+          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+            ? 'Zapis do pracovneho priestoru zlyhal (' + lastWriteError + ') a nic sa nezapisalo. Zvys max tokens alebo skus znova.'
+            : 'The workspace write failed (' + lastWriteError + ') and nothing was written. Raise max tokens or retry.');
+          updateTurn(el, assistant);
+          return;
+        }
         // After at least one tool ran, the no-call round is the answer; run one
         // final pass without tools so it uses the user's own temperature.
         if (!finalAnswerPass && usedTool && tools.length) {
@@ -3528,6 +3570,7 @@ R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings
         try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
+          if (tname === 'ws_write') { writeFailed = true; lastWriteError = e.message; }
         }
         if (!ctrl || ctrl.signal.aborted) return;
         entry.result = out.slice(0, 4000);
@@ -3594,7 +3637,8 @@ R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings
           $('#hint').textContent = 'prefill ' + j.prompt_tokens + ' tok…';
         } else if (ev === 'done') {
           el.querySelector('.meta-line').textContent =
-            `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
+)HTML"
+R"HTML(            `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
           updateCtx(j);
         } else if (ev === 'error') {
           assistant.error = j.error || 'stream error';
@@ -3665,8 +3709,7 @@ R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings
 
     try {
       if (settings.raw) await streamOnce(c, assistant, el);
-)HTML"
-R"HTML(      else await toolLoop(c, assistant, el);
+      else await toolLoop(c, assistant, el);
     } catch (e) {
       if (e.name !== 'AbortError') assistant.error = e.message || String(e);
     } finally {
@@ -3691,6 +3734,7 @@ R"HTML(      else await toolLoop(c, assistant, el);
     assistant.reasoning = '';
     assistant.error = '';
     delete assistant.metrics;
+    delete assistant.metricsAgg;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     if (el) el.classList.add('streaming');
@@ -3874,7 +3918,8 @@ R"HTML(      else await toolLoop(c, assistant, el);
     if (!p) { toast(L().pathRequired, true); return; }
     if (!loading) startLoad(p, ctxLimit);
   };
-  $('#modelPathInput').addEventListener('keydown', (e) => {
+)HTML"
+R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
   });
 
@@ -3946,8 +3991,7 @@ R"HTML(      else await toolLoop(c, assistant, el);
     const start = (el && el.value.trim()) || browseDir || settings.modelsDir || modelsDir || '';
     const panel = $('#browsePanel');
     if (panel) panel.hidden = false;
-)HTML"
-R"HTML(    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
+    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
   }
   function restorePaths() {
     const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
@@ -4161,7 +4205,8 @@ R"HTML(    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
     for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
     if (!changed) return false;
     for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
-    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+)HTML"
+R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
     return false;
   }
   async function ensureProfile(force) {
@@ -4225,8 +4270,7 @@ R"HTML(    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
     });
   }
 
-)HTML"
-R"HTML(  /* ----------------------------------------------------------------- CSS */
+  /* ----------------------------------------------------------------- CSS */
   function injectCSS() {
     if ($('#extStyle')) return;
     const s = document.createElement('style');
@@ -4310,7 +4354,8 @@ R"HTML(  /* ----------------------------------------------------------------- CS
     modal.querySelectorAll('.ext-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      const file = $('#extFileModal');
+)HTML"
+R"HTML(      const file = $('#extFileModal');
       if (file && file.classList.contains('open')) { closeFile(); return; }
       if (modal.classList.contains('open')) closePanel();
     });
@@ -4361,8 +4406,7 @@ R"HTML(  /* ----------------------------------------------------------------- CS
       '<input type="file" id="wsFile" hidden></div>' +
       '<div class="ext-crumbs" id="wsCrumbs"></div><div class="ext-note" id="wsNote" hidden></div>' +
       '<div class="ext-table-wrap" id="wsTable"></div>';
-)HTML"
-R"HTML(    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
+    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
     $('#wsMkdir').onclick = wsMkdir; $('#wsUploadBtn').onclick = () => $('#wsFile').click();
     $('#wsFile').onchange = (e) => wsUpload(e.target.files && e.target.files[0]);
     $('#wsZip').onclick = wsZip;
@@ -4517,7 +4561,8 @@ R"HTML(    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
       mcpNote(mcpError(e), true);
       if (!cfg.length) { table.innerHTML = '<div class="ext-empty">MCP is not available.</div>'; return; }
     }
-    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
+)HTML"
+R"HTML(    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
     table.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Command</th><th>Enabled</th><th>Status</th><th>Tools</th><th></th></tr></thead><tbody>' +
       cfg.map((s) => {
         const l = (live && live[s.id]) || {}, args = Array.isArray(s.args) ? s.args.join(' ') : '';
@@ -4542,8 +4587,7 @@ R"HTML(    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
       '<label class="ext-field"><span>enabled</span><span class="ext-switch"><input type="checkbox" id="mcpEnabled"' + (s && s.enabled ? ' checked' : '') + '> enabled</span></label>' +
       '<label class="ext-field"><span>args (JSON array)</span><input id="mcpArgs" spellcheck="false" value="' + esc(args) + '"></label>' +
       '<label class="ext-field"><span>env ({"NAME":{"from_env":"ENV_VAR"}})</span><input id="mcpEnv" spellcheck="false" value="' + esc(env) + '"></label>' +
-)HTML"
-R"HTML(      '</div><div class="ext-note">Env values are references only: {"NAME":{"from_env":"ENV_VAR"}}. Literal values are rejected by the server.</div>' +
+      '</div><div class="ext-note">Env values are references only: {"NAME":{"from_env":"ENV_VAR"}}. Literal values are rejected by the server.</div>' +
       '<div class="ext-actions"><button class="ext-btn" id="mcpCancel">Cancel</button>' +
       '<button class="ext-btn ext-primary" id="mcpSave">Save</button></div><div class="ext-note" id="mcpFormNote" hidden></div></div>';
     f.scrollIntoView({ block: 'nearest' });
@@ -4700,7 +4744,8 @@ R"HTML(      '</div><div class="ext-note">Env values are references only: {"NAME
 
   const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
   const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
-  const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
+)HTML"
+R"HTML(  const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
   const root = () => 'chats/' + convId;
   const joinRoot = (rel) => root() + '/' + rel;
   const relOf = (full) => full.startsWith(root() + '/') ? full.slice(root().length + 1) : '';
@@ -4767,8 +4812,7 @@ R"HTML(      '</div><div class="ext-note">Env values are references only: {"NAME
   function build() {
     if ($('#wsPane')) return;
     const app = $('.app'); if (!app) return;
-)HTML"
-R"HTML(    splitter = document.createElement('div');
+    splitter = document.createElement('div');
     splitter.id = 'wsSplitter'; splitter.className = 'ws-splitter'; splitter.hidden = true;
     pane = document.createElement('aside');
     pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
@@ -4967,7 +5011,8 @@ R"HTML(    splitter = document.createElement('div');
         if (row.dataset.dir === '1') {
           const i = state.expanded.indexOf(rel);
           if (i >= 0) state.expanded.splice(i, 1); else state.expanded.push(rel);
-          state.folder = rel; saveState(); renderTree();
+)HTML"
+R"HTML(          state.folder = rel; saveState(); renderTree();
         } else openTab(rel);
       };
     });
@@ -5017,8 +5062,7 @@ R"HTML(    splitter = document.createElement('div');
       box.innerHTML = '<div class="ws-pv-bar"><button type="button" class="ws-btn" id="wsRun">' + esc(t('run')) + '</button>' +
         '<a class="ws-btn" id="wsOpen" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a>' +
         '<span class="ws-pv-name">' + name + '</span></div>' +
-)HTML"
-R"HTML(        '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
+        '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
       $('#wsRun').onclick = () => { $('#wsFrame').src = wsUrl(rel) + '?r=' + Date.now(); };
       return;
     }

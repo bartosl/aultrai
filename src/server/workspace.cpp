@@ -158,6 +158,22 @@ bool ws_list(const std::string& rel, std::vector<WsEntry>& out, std::string* err
     if (!ws_abs(rel, abs, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(abs, ec)) {
+        // Conversation folders for chats created before the workspace existed
+        // (or before any file was written): create chats/<id>/ on demand so
+        // the panel shows the (empty) folder instead of an error.
+        std::string r = rel;
+        for (auto& c : r) if (c == '\\') c = '/';
+        while (!r.empty() && r.front() == '/') r.erase(r.begin());
+        while (!r.empty() && r.back() == '/') r.pop_back();
+        bool conv_root = false;
+        if (r.rfind("chats/", 0) == 0) {
+            const std::string id = r.substr(6);
+            conv_root = !id.empty() && id.find('/') == std::string::npos && id != ".." && id != ".";
+        }
+        if (conv_root) {
+            fs::create_directories(abs, ec);
+            if (!ec && fs::is_directory(abs, ec)) { out.clear(); return true; }
+        }
         if (err) *err = "not a directory";
         return false;
     }

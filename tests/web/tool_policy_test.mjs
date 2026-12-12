@@ -15,7 +15,7 @@ if (b < 0 || e < b) {
   process.exit(1);
 }
 const ctx = vm.createContext({});
-vm.runInContext(src.slice(b, e) + '\nglobalThis.policy = { requestTemperature, answerTemperature, toolMaxTokens, wantsWebTools };', ctx);
+vm.runInContext(src.slice(b, e) + '\nglobalThis.policy = { requestTemperature, answerTemperature, toolMaxTokens, wantsWebTools, accumulateTurnMetrics };', ctx);
 const p = ctx.policy;
 
 let pass = 0, fail = 0;
@@ -49,6 +49,16 @@ ok(p.wantsWebTools('what time is it today?') === true, 'web: time/date');
 ok(p.wantsWebTools('write a 3D snake game in one HTML file') === false, 'web: coding request stays local');
 ok(p.wantsWebTools('build me a portfolio page') === false, 'web: app request stays local');
 ok(p.wantsWebTools('dnes je aky datum?') === true, 'web: Slovak date words');
+
+// Per-turn metrics accumulate across tool rounds (regression: bubble showed
+// "2 tok" while the server generated 1558 tokens over the rounds).
+let agg = null;
+agg = p.accumulateTurnMetrics(agg, { prompt_tokens: 1200, gen_tokens: 1000 });
+agg = p.accumulateTurnMetrics(agg, { prompt_tokens: 1400, gen_tokens: 558 });
+ok(agg.gen_tokens === 1558, 'turn gen tokens sum across rounds', String(agg.gen_tokens));
+ok(agg.prompt_tokens === 2600, 'turn prompt tokens sum across rounds', String(agg.prompt_tokens));
+ok(agg.rounds === 2, 'round count accumulates', String(agg.rounds));
+ok(p.accumulateTurnMetrics(null, { prompt_tokens: 10, gen_tokens: 2 }).gen_tokens === 2, 'fresh accumulator starts at zero');
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
