@@ -1834,7 +1834,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
-      attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
+      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
@@ -1893,7 +1893,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
-      attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
+      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
@@ -1908,12 +1908,12 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
       browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
       browseError: 'Prehliadanie zlyhalo:',
-      draftPath: 'Draft model (voliteľné)',
+)HTML"
+R"HTML(      draftPath: 'Draft model (voliteľné)',
       draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
       draftAttached: 'priložený; použije sa pri špekulatívnom dekódovaní, keď je zapnuté',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
-)HTML"
-R"HTML(      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
+      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
       firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
       qwenNote: 'Architektúra qwen4exp je podporovaná. Repo ISTA-DASLab ponúka delené GGUF súbory (IQ2_S ~12,5 GB, IQ3_XXS ~14,5 GB); vyber model a k nemu n-gram/PLE shard (--ple). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
@@ -2025,6 +2025,7 @@ R"HTML(      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
+  let visionKnown = null; // null = unknown yet; resolved from /v1/models capabilities.vision
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
@@ -2150,15 +2151,15 @@ R"HTML(      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file
 
     for (const c of shown) {
       const row = document.createElement('div');
-      row.className = 'item' + (c.id === active ? ' active' : '') + (c.pinned ? ' pinned' : '');
+)HTML"
+R"HTML(      row.className = 'item' + (c.id === active ? ' active' : '') + (c.pinned ? ' pinned' : '');
 
       // Pin on the LEFT (deliberately away from the delete button).
       const pin = document.createElement('button');
       pin.type = 'button';
       pin.className = 'pin' + (c.pinned ? ' on' : '');
       pin.title = c.pinned ? L().unpin : L().pin;
-)HTML"
-R"HTML(      pin.setAttribute('aria-label', pin.title);
+      pin.setAttribute('aria-label', pin.title);
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
       pin.onclick = (e) => {
         e.stopPropagation();
@@ -2214,9 +2215,13 @@ R"HTML(      pin.setAttribute('aria-label', pin.title);
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
-      wrap.innerHTML = msg.attach.map(a => a.thumb
-        ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">'
-        : '<span class="file">' + esc(a.name) + '</span>').join('');
+      wrap.innerHTML = msg.attach.map(a => {
+        const st = attachStatusText(a.status);
+        const label = '<span class="file">' + esc(a.name) + (st ? ' — ' + esc(st) : '') + '</span>';
+        return a.thumb
+          ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">' + (st ? label : '')
+          : label;
+      }).join('');
       const bub = turn.querySelector('.bubble');
       bub.insertBefore(wrap, turn.querySelector('.body'));
     }
@@ -2389,6 +2394,7 @@ R"HTML(      pin.setAttribute('aria-label', pin.title);
     try {
       const info = await getInfo();
       applyInfo(info);
+      refreshVision().then(() => renderAttach());
       if (!firstRunChecked) {
         firstRunChecked = true;
         const idle = !info.load || info.load.state === 'idle' || info.load.state === 'error';
@@ -2405,7 +2411,8 @@ R"HTML(      pin.setAttribute('aria-label', pin.title);
     }
   }
 
-  function applyChatGate(on) {
+)HTML"
+R"HTML(  function applyChatGate(on) {
     const inp = $('#input'), btn = $('#send');
     const was = document.body.classList.contains('model-loading');
     if (inp) {
@@ -2421,8 +2428,7 @@ R"HTML(      pin.setAttribute('aria-label', pin.title);
     const el = $('#loadStrip');
     if (!el) return;
     const spin = el.querySelector('.ls-spinner');
-)HTML"
-R"HTML(    const text = $('#loadStripText');
+    const text = $('#loadStripText');
     const sub = $('#loadStripSub');
     const retry = $('#loadStripRetry');
     if (st && st.state === 'loading') {
@@ -2697,7 +2703,8 @@ R"HTML(    const text = $('#loadStripText');
       '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 32768);
     if ($('#snipCline')) $('#snipCline').textContent =
       'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
-    if ($('#snipCurl')) $('#snipCurl').textContent =
+)HTML"
+R"HTML(    if ($('#snipCurl')) $('#snipCurl').textContent =
       'curl ' + base + '/chat/completions \\\n  -H "Content-Type: application/json" \\\n' +
       '  -d \'{"model":"' + model + '","messages":[{"role":"user","content":"Hello"}]}\'';
   }
@@ -2708,8 +2715,7 @@ R"HTML(    const text = $('#loadStripText');
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
-)HTML"
-R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
+    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
@@ -2731,8 +2737,119 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
 
   /* ---------------------------------------------------------------- attachment */
   // Files come from three places: the attach button, drag & drop anywhere in the
-  // window, and Ctrl+V from the clipboard. They are kept in memory only (the
-  // model is text-only, so just the file names go into the prompt).
+  // window, and Ctrl+V from the clipboard. Attach is never disabled. Text files
+  // are read in-browser and actually sent (fenced, capped); images are sent only
+  // when the model advertises vision; other files go as name+size only.
+  // ATTACH-BEGIN (pure helpers; tests/web/attach_test.mjs extracts this block)
+  const ATTACH_MAX_FILE = 128 * 1024;
+  const ATTACH_MAX_TOTAL = 256 * 1024;
+  const ATTACH_TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'json', 'jsonc', 'yaml', 'yml',
+    'xml', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'toml', 'js', 'mjs', 'cjs', 'ts', 'tsx',
+    'jsx', 'vue', 'css', 'scss', 'sass', 'less', 'html', 'htm', 'c', 'cc', 'cpp', 'cxx', 'h',
+    'hpp', 'cs', 'java', 'py', 'rb', 'go', 'rs', 'php', 'sh', 'bash', 'ps1', 'bat', 'cmd',
+    'lua', 'sql', 'r', 'jl', 'swift', 'kt', 'kts', 'scala', 'pl', 'pm', 'tex', 'text']);
+  const ATTACH_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
+  function attachExt(name) {
+    const m = String(name || '').match(/\.([A-Za-z0-9]+)$/);
+    return m ? m[1].toLowerCase() : '';
+  }
+  function classifyAttach(name, type) {
+    const t = String(type || '').toLowerCase();
+    const ext = attachExt(name);
+    const base = String(name || '').toLowerCase().split(/[\\/]/).pop();
+    if (t.startsWith('image/') || ATTACH_IMAGE_EXTS.has(ext)) return 'image';
+    if (['dockerfile', 'makefile', 'makefile', 'cmakelists.txt'].includes(base)) return 'text';
+    if (t.startsWith('text/') || t === 'application/json' || t === 'application/xml' ||
+        t.endsWith('+json') || t.endsWith('+xml') || ATTACH_TEXT_EXTS.has(ext)) return 'text';
+    return 'other';
+  }
+  function attachFmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+  // items: [{name,type,size,text,dataUrl}] -> {blocks, imageParts, statuses}
+  function planAttachments(items, vision) {
+    const blocks = [], imageParts = [], statuses = [];
+    let remaining = ATTACH_MAX_TOTAL;
+    for (const it of items || []) {
+      const name = String(it.name || 'file');
+      const kind = classifyAttach(name, it.type);
+      const size = attachFmtSize(it.size);
+      if (kind === 'text' && typeof it.text === 'string') {
+        const full = it.text;
+        if (remaining <= 0) {
+          blocks.push('[attached file: ' + name + ' — truncated: total attach limit (256 KB) reached, content not included]');
+          statuses.push('text-truncated');
+          continue;
+        }
+        const cap = Math.min(ATTACH_MAX_FILE, remaining);
+        const slice = full.slice(0, cap);
+        const truncated = full.length > cap;
+        remaining -= slice.length;
+        blocks.push('[attached file: ' + name + (truncated
+          ? ' — truncated to first ' + slice.length + ' of ' + full.length + ' characters]' : ']') +
+          '\n```\n' + slice + '\n```');
+        statuses.push(truncated ? 'text-truncated' : 'text');
+      } else if (kind === 'image') {
+        if (vision && it.dataUrl) {
+          imageParts.push({ type: 'image_url', image_url: { url: it.dataUrl } });
+          statuses.push('image');
+        } else {
+          blocks.push('[attached image: ' + name + ' (' + size + ') — not sent - no vision tower (mmproj)]');
+          statuses.push('image-not-sent');
+        }
+      } else {
+        blocks.push('[attached file: ' + name + ' (' + size + ') — name and size only; content not sent]');
+        statuses.push('other');
+      }
+    }
+    return { blocks, imageParts, statuses };
+  }
+  // ATTACH-END
+  function attachStatusText(status) {
+    return ({
+      'text': 'text sent',
+      'text-truncated': 'text truncated',
+      'image': 'image sent',
+      'image-not-sent': 'not sent - no vision tower (mmproj)',
+      'other': 'name + size only'
+    })[status] || '';
+  }
+  function attachProvisionalStatus(a) {
+    if (a.status) return a.status;
+    if (a.kind === 'text') return (a.text != null && a.text.length > ATTACH_MAX_FILE) ? 'text-truncated' : 'text';
+    if (a.kind === 'image') return visionKnown === false ? 'image-not-sent' : (visionKnown ? 'image' : 'other');
+    return 'other';
+  }
+  async function refreshVision() {
+    try {
+      const r = await fetch(settings.api + '/v1/models', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const list = (j && (j.data || j.models)) || [];
+      const cur = list.find(m => m && m.id === 'aultrai') || list.find(m => m && m.id === modelId) || list[0];
+      visionKnown = !!(cur && cur.capabilities && cur.capabilities.vision === true);
+    } catch { visionKnown = false; }
+    return visionKnown;
+  }
+  function readAttachText(f) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result || ''));
+      r.onerror = () => rej(r.error || new Error('read failed'));
+      r.readAsText(f, 'UTF-8');
+    });
+  }
+  function readAttachDataUrl(f) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result || ''));
+      r.onerror = () => rej(r.error || new Error('read failed'));
+      r.readAsDataURL(f);
+    });
+  }
   function renderAttach() {
     const p = $('#attachPreview');
     if (!attached.length) { p.style.display = 'none'; p.innerHTML = ''; return; }
@@ -2740,6 +2857,7 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
     p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
       '<span class="nm">' + esc(a.name) + '</span>' +
+      '<span class="st">' + esc(attachStatusText(attachProvisionalStatus(a))) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -2753,9 +2871,19 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
   function addFiles(files) {
     for (const f of files) {
       if (!f) continue;
-      const isImg = /^image\//.test(f.type || '');
       const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
-      attached.push({ name, url: isImg ? URL.createObjectURL(f) : null });
+      const kind = classifyAttach(name, f.type || '');
+      const a = {
+        name, type: f.type || '', kind, size: f.size || 0,
+        url: kind === 'image' ? URL.createObjectURL(f) : null,
+        file: f, text: null, _ready: null
+      };
+      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
+        a._ready = readAttachText(f)
+          .then(t => { a.text = t; renderAttach(); })
+          .catch(() => { a.text = null; renderAttach(); });
+      }
+      attached.push(a);
     }
     renderAttach();
   }
@@ -2841,7 +2969,8 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
           model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
           messages: [
             { role: 'system', content: 'Zhrn obsah rozhovoru v slovencine. Zachovaj fakty, mena, cisla, rozhodnutia a otvorene ulohy. Max 12 odrazok.' },
-            { role: 'user', content: txt }
+)HTML"
+R"HTML(            { role: 'user', content: txt }
           ]
         })
       });
@@ -2983,7 +3112,7 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
     for (const m of c.msgs) {
       if (m === skip) continue;
       if (m.role === 'assistant' && m.reasoning) out.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
-      else out.push({ role: m.role, content: m.content });
+      else out.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     return out;
   }
@@ -2996,8 +3125,7 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
     const base = Number.isFinite(t) ? t : 0.7;
     return hasTools ? Math.min(base, 0.3) : base;
   }
-)HTML"
-R"HTML(  function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
+  function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
   function toolMaxTokens(maxtok) {
     const n = Number(maxtok);
     const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
@@ -3083,7 +3211,8 @@ R"HTML(  function answerTemperature(userTemp) { return requestTemperature(userTe
       if (!r.ok) return 'search error (HTTP ' + r.status + '): ' + stripHtml(txt).slice(0, 2000);
       return stripHtml(txt).slice(0, 12000);
     }
-    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
+)HTML"
+R"HTML(    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
       // Server-side ws_abs() validates every path; this maps the call into the
       // conversation sandbox chats/<id>/ and surfaces server errors to the model.
       const call = async (method, url, body) => {
@@ -3192,8 +3321,7 @@ R"HTML(  function answerTemperature(userTemp) { return requestTemperature(userTe
       : ' If you need current information or internet access, call fetch_url / web_search.';
     const wsRule = sk
       ? ' Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.'
-)HTML"
-R"HTML(      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
+      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
     const sysText = baseSys + (hasWeb ? webRule : '') + (hasWs ? wsRule : '') + '\n\n' +
       (sk
         ? 'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
@@ -3204,7 +3332,7 @@ R"HTML(      : ' If the user asks for several files or an app, create them with 
     for (const m of c.msgs) {
       if (m === assistant) continue;
       if (m.role === 'assistant' && m.reasoning) msgs.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
-      else msgs.push({ role: m.role, content: m.content });
+      else msgs.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     const t0 = performance.now();
     let ntok = 0;
@@ -3301,7 +3429,8 @@ R"HTML(      : ' If the user asks for several files or an app, create them with 
         // finish=length with no valid call: the model wrote prose instead of
         // calling a tool. Retry once with a direct instruction, then tell the
         // user instead of pretending the write happened.
-        if (fin === 'length' && toolRound) {
+)HTML"
+R"HTML(        if (fin === 'length' && toolRound) {
           if (!retried) {
             retried = true;
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
@@ -3427,16 +3556,32 @@ R"HTML(      : ' If the user asks for several files or an app, create them with 
   }
 
   async function send() {
-)HTML"
-R"HTML(    const raw = $('#input').value.trim();
+    const raw = $('#input').value.trim();
     const c = current();
     if (loading) { toast(L().modelBusy, true); return; }
     if ((!raw && !attached.length) || busy || !c) return;
 
-    const names = attached.map(a => a.name);
-    const text = raw + (names.length ? (raw ? '\n\n' : '') + '[prilozene subory: ' + names.join(', ') + ']' : '');
+    await Promise.all(attached.map(a => a._ready).filter(Boolean));
+    const vision = await refreshVision();
+    const items = [];
+    for (const a of attached) {
+      let dataUrl = null;
+      if (a.kind === 'image' && vision && a.file) {
+        try { dataUrl = await readAttachDataUrl(a.file); } catch { dataUrl = null; }
+      }
+      items.push({
+        name: a.name, type: a.type || '', size: a.size || 0,
+        text: a.kind === 'text' ? a.text : null, dataUrl
+      });
+    }
+    const plan = planAttachments(items, !!vision);
+    const suffix = plan.blocks.join('\n\n');
+    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const atts = [];
-    for (const a of attached) atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null });
+    for (let i = 0; i < attached.length; i++) {
+      const a = attached[i];
+      atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null, status: plan.statuses[i] || '' });
+    }
     $('#input').value = '';
     autoGrow();
     for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
@@ -3444,6 +3589,13 @@ R"HTML(    const raw = $('#input').value.trim();
     renderAttach();
 
     const user = { role: 'user', content: text, display: raw, attach: atts, reasoning: '' };
+    if (plan.imageParts.length) {
+      // Non-enumerable: carried to the request builders in this session but
+      // never persisted into localStorage (base64 can exceed its quota).
+      Object.defineProperty(user, 'parts', {
+        value: [{ type: 'text', text }, ...plan.imageParts], enumerable: false
+      });
+    }
     c.msgs.push(user);
     c.title = titleOf(c);
     c.updated = Date.now();
@@ -3545,7 +3697,8 @@ R"HTML(    const raw = $('#input').value.trim();
     $('#modal').classList.add('open');
   }
   $('#settings').onclick = openSettings;
-  $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
+)HTML"
+R"HTML(  $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
   $('#saveSettings').onclick = () => {
     settings = {
@@ -3712,8 +3865,7 @@ R"HTML(    const raw = $('#input').value.trim();
     for (const f of files) {
       const b = document.createElement('button');
       b.type = 'button';
-)HTML"
-R"HTML(      b.className = 'model-card browse-entry';
+      b.className = 'model-card browse-entry';
       b.innerHTML = '<div class="mc-main"><div class="mc-name">' +
         esc(f.split(/[\\/]/).filter(Boolean).pop() || f) + '</div></div>';
       b.onclick = () => setBrowseFile(f);
@@ -3843,7 +3995,8 @@ R"HTML(      b.className = 'model-card browse-entry';
     sideEl.classList.toggle('collapsed', on);
     const t = $('#sideToggle');
     if (t) {
-      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
+)HTML"
+R"HTML(      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
       t.setAttribute('aria-expanded', on ? 'false' : 'true');
     }
     try { localStorage.setItem(SIDE_KEY, on ? '1' : '0'); } catch {}
@@ -3990,8 +4143,7 @@ R"HTML(      b.className = 'model-card browse-entry';
           if (!r.ok) throw new Error(await errText(r));
           const j = await r.json().catch(() => ({}));
           doc.rev = (j && j.rev != null) ? j.rev : ((Number(doc.rev) || 0) + 1);
-)HTML"
-R"HTML(          profile = doc; lastPushed = str; status('saved'); return;
+          profile = doc; lastPushed = str; status('saved'); return;
         }
         throw new Error('profile revision conflict');
       });
@@ -4037,7 +4189,8 @@ R"HTML(          profile = doc; lastPushed = str; status('saved'); return;
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
 .ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
-.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+)HTML"
+R"HTML(.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)} .ext-field input,.ext-field textarea,.ext-field select{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--panel);color:var(--ink);font:12.5px var(--mono)} .ext-field textarea{resize:vertical;min-height:38px}
 .ext-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);padding:7px 0} .ext-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 .ext-section{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:12px} .ext-section-head{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:8px}
@@ -4138,8 +4291,7 @@ R"HTML(          profile = doc; lastPushed = str; status('saved'); return;
     s.tools = Object.assign({}, s.tools || {}, { files: !!on });
     localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
     try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
-)HTML"
-R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
+    toast(on ? 'Model file tools on' : 'Model file tools off');
   }
   function renderWorkspace() {
     const b = $('#extBody');
@@ -4215,7 +4367,8 @@ R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
     try {
       const text = TEXT_EXT.test(file.name), body = text ? await file.text() : await file.arrayBuffer();
       const r = await req('/api/ws/file?path=' + enc(wsJoin(wsPath, file.name)), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body });
-      if (!r.ok) throw new Error(await errText(r));
+)HTML"
+R"HTML(      if (!r.ok) throw new Error(await errText(r));
       toast('Uploaded ' + file.name); wsLoad(wsPath);
     } catch (e) { toast(e.message, true); }
     const inp = $('#wsFile'); if (inp) inp.value = '';
@@ -4326,8 +4479,7 @@ R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
     const f = $('#mcpForm'); if (!f) return;
     const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
     const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
-)HTML"
-R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
+    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
       '<label class="ext-field"><span>name</span><input id="mcpName" spellcheck="false" value="' + esc(s ? (s.name || '') : '') + '"></label>' +
       '<label class="ext-field"><span>command</span><input id="mcpCommand" spellcheck="false" value="' + esc(s ? (s.command || '') : '') + '"></label>' +
@@ -4399,7 +4551,8 @@ R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       const list = mcpTools.length ? mcpTools.map((t) => {
         let schema = 'null';
         try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
-        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
+)HTML"
+R"HTML(        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
       }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
       const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
@@ -4532,8 +4685,7 @@ R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
     const all = loadStates();
     let s = all[id];
     if ((!s || typeof s !== 'object') && create) {
-)HTML"
-R"HTML(      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
+      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
       all[id] = s;
       try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
     }
@@ -4629,7 +4781,8 @@ R"HTML(      s = { open: false, width: 340, tabs: [], active: '', expanded: [], 
     splitter.addEventListener('pointerup', endDrag);
     splitter.addEventListener('pointercancel', endDrag);
     applyLabels();
-  }
+)HTML"
+R"HTML(  }
 
   function applyLabels() {
     document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
@@ -4795,8 +4948,7 @@ R"HTML(      s = { open: false, width: 340, tabs: [], active: '', expanded: [], 
   }
 
   /* ------------------------------------------------------------- preview */
-)HTML"
-R"HTML(  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('/').map(enc).join('/'); }
+  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('/').map(enc).join('/'); }
   async function renderPreview() {
     const box = $('#wsPreview'); if (!box) return;
     const seq = ++pvSeq;
@@ -4889,7 +5041,8 @@ R"HTML(  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];
       box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
-        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+)HTML"
+R"HTML(        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };

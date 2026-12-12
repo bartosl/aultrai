@@ -29,7 +29,7 @@
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
-      attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
+      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
@@ -88,7 +88,7 @@
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
-      attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
+      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
@@ -219,6 +219,7 @@
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
+  let visionKnown = null; // null = unknown yet; resolved from /v1/models capabilities.vision
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
@@ -407,9 +408,13 @@
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
-      wrap.innerHTML = msg.attach.map(a => a.thumb
-        ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">'
-        : '<span class="file">' + esc(a.name) + '</span>').join('');
+      wrap.innerHTML = msg.attach.map(a => {
+        const st = attachStatusText(a.status);
+        const label = '<span class="file">' + esc(a.name) + (st ? ' — ' + esc(st) : '') + '</span>';
+        return a.thumb
+          ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">' + (st ? label : '')
+          : label;
+      }).join('');
       const bub = turn.querySelector('.bubble');
       bub.insertBefore(wrap, turn.querySelector('.body'));
     }
@@ -582,6 +587,7 @@
     try {
       const info = await getInfo();
       applyInfo(info);
+      refreshVision().then(() => renderAttach());
       if (!firstRunChecked) {
         firstRunChecked = true;
         const idle = !info.load || info.load.state === 'idle' || info.load.state === 'error';
@@ -922,8 +928,119 @@
 
   /* ---------------------------------------------------------------- attachment */
   // Files come from three places: the attach button, drag & drop anywhere in the
-  // window, and Ctrl+V from the clipboard. They are kept in memory only (the
-  // model is text-only, so just the file names go into the prompt).
+  // window, and Ctrl+V from the clipboard. Attach is never disabled. Text files
+  // are read in-browser and actually sent (fenced, capped); images are sent only
+  // when the model advertises vision; other files go as name+size only.
+  // ATTACH-BEGIN (pure helpers; tests/web/attach_test.mjs extracts this block)
+  const ATTACH_MAX_FILE = 128 * 1024;
+  const ATTACH_MAX_TOTAL = 256 * 1024;
+  const ATTACH_TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'json', 'jsonc', 'yaml', 'yml',
+    'xml', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'toml', 'js', 'mjs', 'cjs', 'ts', 'tsx',
+    'jsx', 'vue', 'css', 'scss', 'sass', 'less', 'html', 'htm', 'c', 'cc', 'cpp', 'cxx', 'h',
+    'hpp', 'cs', 'java', 'py', 'rb', 'go', 'rs', 'php', 'sh', 'bash', 'ps1', 'bat', 'cmd',
+    'lua', 'sql', 'r', 'jl', 'swift', 'kt', 'kts', 'scala', 'pl', 'pm', 'tex', 'text']);
+  const ATTACH_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
+  function attachExt(name) {
+    const m = String(name || '').match(/\.([A-Za-z0-9]+)$/);
+    return m ? m[1].toLowerCase() : '';
+  }
+  function classifyAttach(name, type) {
+    const t = String(type || '').toLowerCase();
+    const ext = attachExt(name);
+    const base = String(name || '').toLowerCase().split(/[\\/]/).pop();
+    if (t.startsWith('image/') || ATTACH_IMAGE_EXTS.has(ext)) return 'image';
+    if (['dockerfile', 'makefile', 'makefile', 'cmakelists.txt'].includes(base)) return 'text';
+    if (t.startsWith('text/') || t === 'application/json' || t === 'application/xml' ||
+        t.endsWith('+json') || t.endsWith('+xml') || ATTACH_TEXT_EXTS.has(ext)) return 'text';
+    return 'other';
+  }
+  function attachFmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+  // items: [{name,type,size,text,dataUrl}] -> {blocks, imageParts, statuses}
+  function planAttachments(items, vision) {
+    const blocks = [], imageParts = [], statuses = [];
+    let remaining = ATTACH_MAX_TOTAL;
+    for (const it of items || []) {
+      const name = String(it.name || 'file');
+      const kind = classifyAttach(name, it.type);
+      const size = attachFmtSize(it.size);
+      if (kind === 'text' && typeof it.text === 'string') {
+        const full = it.text;
+        if (remaining <= 0) {
+          blocks.push('[attached file: ' + name + ' — truncated: total attach limit (256 KB) reached, content not included]');
+          statuses.push('text-truncated');
+          continue;
+        }
+        const cap = Math.min(ATTACH_MAX_FILE, remaining);
+        const slice = full.slice(0, cap);
+        const truncated = full.length > cap;
+        remaining -= slice.length;
+        blocks.push('[attached file: ' + name + (truncated
+          ? ' — truncated to first ' + slice.length + ' of ' + full.length + ' characters]' : ']') +
+          '\n```\n' + slice + '\n```');
+        statuses.push(truncated ? 'text-truncated' : 'text');
+      } else if (kind === 'image') {
+        if (vision && it.dataUrl) {
+          imageParts.push({ type: 'image_url', image_url: { url: it.dataUrl } });
+          statuses.push('image');
+        } else {
+          blocks.push('[attached image: ' + name + ' (' + size + ') — not sent - no vision tower (mmproj)]');
+          statuses.push('image-not-sent');
+        }
+      } else {
+        blocks.push('[attached file: ' + name + ' (' + size + ') — name and size only; content not sent]');
+        statuses.push('other');
+      }
+    }
+    return { blocks, imageParts, statuses };
+  }
+  // ATTACH-END
+  function attachStatusText(status) {
+    return ({
+      'text': 'text sent',
+      'text-truncated': 'text truncated',
+      'image': 'image sent',
+      'image-not-sent': 'not sent - no vision tower (mmproj)',
+      'other': 'name + size only'
+    })[status] || '';
+  }
+  function attachProvisionalStatus(a) {
+    if (a.status) return a.status;
+    if (a.kind === 'text') return (a.text != null && a.text.length > ATTACH_MAX_FILE) ? 'text-truncated' : 'text';
+    if (a.kind === 'image') return visionKnown === false ? 'image-not-sent' : (visionKnown ? 'image' : 'other');
+    return 'other';
+  }
+  async function refreshVision() {
+    try {
+      const r = await fetch(settings.api + '/v1/models', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const list = (j && (j.data || j.models)) || [];
+      const cur = list.find(m => m && m.id === 'aultrai') || list.find(m => m && m.id === modelId) || list[0];
+      visionKnown = !!(cur && cur.capabilities && cur.capabilities.vision === true);
+    } catch { visionKnown = false; }
+    return visionKnown;
+  }
+  function readAttachText(f) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result || ''));
+      r.onerror = () => rej(r.error || new Error('read failed'));
+      r.readAsText(f, 'UTF-8');
+    });
+  }
+  function readAttachDataUrl(f) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result || ''));
+      r.onerror = () => rej(r.error || new Error('read failed'));
+      r.readAsDataURL(f);
+    });
+  }
   function renderAttach() {
     const p = $('#attachPreview');
     if (!attached.length) { p.style.display = 'none'; p.innerHTML = ''; return; }
@@ -931,6 +1048,7 @@
     p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
       '<span class="nm">' + esc(a.name) + '</span>' +
+      '<span class="st">' + esc(attachStatusText(attachProvisionalStatus(a))) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -944,9 +1062,19 @@
   function addFiles(files) {
     for (const f of files) {
       if (!f) continue;
-      const isImg = /^image\//.test(f.type || '');
       const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
-      attached.push({ name, url: isImg ? URL.createObjectURL(f) : null });
+      const kind = classifyAttach(name, f.type || '');
+      const a = {
+        name, type: f.type || '', kind, size: f.size || 0,
+        url: kind === 'image' ? URL.createObjectURL(f) : null,
+        file: f, text: null, _ready: null
+      };
+      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
+        a._ready = readAttachText(f)
+          .then(t => { a.text = t; renderAttach(); })
+          .catch(() => { a.text = null; renderAttach(); });
+      }
+      attached.push(a);
     }
     renderAttach();
   }
@@ -1174,7 +1302,7 @@
     for (const m of c.msgs) {
       if (m === skip) continue;
       if (m.role === 'assistant' && m.reasoning) out.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
-      else out.push({ role: m.role, content: m.content });
+      else out.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     return out;
   }
@@ -1393,7 +1521,7 @@
     for (const m of c.msgs) {
       if (m === assistant) continue;
       if (m.role === 'assistant' && m.reasoning) msgs.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
-      else msgs.push({ role: m.role, content: m.content });
+      else msgs.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     const t0 = performance.now();
     let ntok = 0;
@@ -1621,10 +1749,27 @@
     if (loading) { toast(L().modelBusy, true); return; }
     if ((!raw && !attached.length) || busy || !c) return;
 
-    const names = attached.map(a => a.name);
-    const text = raw + (names.length ? (raw ? '\n\n' : '') + '[prilozene subory: ' + names.join(', ') + ']' : '');
+    await Promise.all(attached.map(a => a._ready).filter(Boolean));
+    const vision = await refreshVision();
+    const items = [];
+    for (const a of attached) {
+      let dataUrl = null;
+      if (a.kind === 'image' && vision && a.file) {
+        try { dataUrl = await readAttachDataUrl(a.file); } catch { dataUrl = null; }
+      }
+      items.push({
+        name: a.name, type: a.type || '', size: a.size || 0,
+        text: a.kind === 'text' ? a.text : null, dataUrl
+      });
+    }
+    const plan = planAttachments(items, !!vision);
+    const suffix = plan.blocks.join('\n\n');
+    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const atts = [];
-    for (const a of attached) atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null });
+    for (let i = 0; i < attached.length; i++) {
+      const a = attached[i];
+      atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null, status: plan.statuses[i] || '' });
+    }
     $('#input').value = '';
     autoGrow();
     for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
@@ -1632,6 +1777,13 @@
     renderAttach();
 
     const user = { role: 'user', content: text, display: raw, attach: atts, reasoning: '' };
+    if (plan.imageParts.length) {
+      // Non-enumerable: carried to the request builders in this session but
+      // never persisted into localStorage (base64 can exceed its quota).
+      Object.defineProperty(user, 'parts', {
+        value: [{ type: 'text', text }, ...plan.imageParts], enumerable: false
+      });
+    }
     c.msgs.push(user);
     c.title = titleOf(c);
     c.updated = Date.now();

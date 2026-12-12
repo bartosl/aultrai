@@ -84,6 +84,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             // Stable alias for OpenAI-compatible clients (OpenCode/Continue):
             // the loaded model is advertised as "aultrai" as well as its file name.
             out += std::string("{\"id\":\"aultrai\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"") +
+                   ",\"capabilities\":{\"vision\":false}" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
                    ",\"supported\":true,\"reason\":\"alias for the loaded model\"" +
@@ -97,6 +98,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             snprintf(gb, sizeof(gb), "%.2f", m.gb);
             out += "{\"id\":" + jstr(m.name) +
                    ",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"" +
+                   ",\"capabilities\":{\"vision\":false}" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
