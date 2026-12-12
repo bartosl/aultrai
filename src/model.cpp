@@ -68,6 +68,34 @@ void Engine::init(const Options& opt) {
     add_qwen4_aliases(gguf);
     tok.load(gguf);
     load_config();
+    // Vision projector: --mmproj wins; otherwise auto-discover mmproj-*.gguf
+    // next to the text model. Only qwen4exp consumes image embeddings today.
+    {
+        std::string mp = opt.mmproj;
+        const bool mp_explicit = !mp.empty();
+        if (mp.empty() && arch_ == "qwen4exp" && !getenv("AULTRAI_NO_AUTO_MMPROJ"))
+            mp = Vision::discover(model_path_);
+        if (!mp.empty() && arch_ != "qwen4exp") {
+            if (mp_explicit)
+                fail("--mmproj: '%s' is a vision projector, but the text arch is '%s'",
+                     mp.c_str(), arch_.c_str());
+            logi("[mmproj] auto-attach skipped: text arch is '%s'", arch_.c_str());
+        } else if (!mp.empty()) {
+            auto v = std::make_unique<Vision>();
+            std::string verr;
+            if (!v->load(mp, verr)) {
+                if (mp_explicit)
+                    fail("--mmproj %s: %s", mp.c_str(), verr.c_str());
+                logi("[mmproj] auto-attach skipped: %s", verr.c_str());
+            } else {
+                const Vision::Cfg& vc = v->config();
+                logi("[mmproj] %dpx patch%d hidden%d %d blocks -> %d tokens/image",
+                     vc.image_size, vc.patch, vc.hidden, vc.blocks, vc.tokens);
+                logi("[mmproj] %s%s", mp.c_str(), mp_explicit ? "" : " (auto-discovered)");
+                vision_ = std::move(v);
+            }
+        }
+    }
     // DSpark draft: --draft wins; otherwise auto-discover a compatible file
     // next to the model (AULTRAI_NO_AUTO_DRAFT disables the search). Discovery
     // is a host-only lookup; the fit guard runs later in alloc_buffers so a
@@ -178,6 +206,10 @@ void Engine::init(const Options& opt) {
         logi("[model] partial load: %d of %d layers (output will NOT match the full model)",
              layers_loaded_, cfg.n_layers);
     vk.init(opt.validation);
+    if (vision_) {
+        vision_->upload(vk);
+        vision_->release_host(); // one F16 copy in VRAM, no duplicate host copy
+    }
     vk.load_pipeline_cache(pcache_path().c_str());
     prefill_chunk_ = std::max(1, std::min(opt.prefill_chunk, kPrefillMax));
     prefill_kv_span_ = std::max(1, opt.prefill_kv_span);
@@ -365,6 +397,10 @@ void Engine::shutdown() {
     ns_ = nullptr;
     if (vk.dev) {
         vkDeviceWaitIdle(vk.dev);
+        if (vision_) {
+            vision_->release(vk);
+            vision_.reset();
+        }
         vk.save_pipeline_cache(pcache_path().c_str());
         if (cmd_) {
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_);

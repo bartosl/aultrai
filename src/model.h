@@ -6,6 +6,7 @@
 #include "model/dspark_ctx.h"
 #include "model/dspark_graph.h"
 #include "model/sampling_defaults.h"
+#include "model/vision.h"
 #include "tokenizer.h"
 #include "vk/vk_ctx.h"
 #include "platform.h"
@@ -59,6 +60,9 @@ public:
         // second shard; mmap it and read the touched rows per token instead of
         // merging it into the main file.
         std::string ple_path;
+        // Vision projector sidecar (--mmproj). Empty = auto-discover mmproj-*.gguf
+        // next to the text model (qwen4exp only; AULTRAI_NO_AUTO_MMPROJ disables).
+        std::string mmproj;
         // MTP (nextn) speculative decoding, reference style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
         // Greedy output is token-for-token identical to the non-MTP path (verified
@@ -121,6 +125,10 @@ public:
     bool draft_active() const { return dspark_ != nullptr; }
     // Architecture name from the GGUF metadata (e.g. "minicpm5_moe").
     const std::string& arch() const { return arch_; }
+    // True when a vision projector sidecar loaded successfully.
+    bool vision_ready() const { return vision_ && vision_->ready(); }
+    int vision_tokens() const { return vision_ ? vision_->config().tokens : 0; }
+    Vision* vision() { return vision_.get(); }
     // Draft logits of the most recent mtp_draft() step (diagnostics: rank of the real token)
     const float* mtp_draft_logits() const { return (const float*)act_.ptr + act_off_.MTP_LOGITS; }
 
@@ -382,6 +390,7 @@ private:
     // file-backed weights: the blob lives in an mmap'd cache file and is imported
     // into Vulkan as host memory, so the driver never commits it as VRAM
     std::string model_path_;
+    std::unique_ptr<Vision> vision_; // mmproj sidecar (null when none / unsupported)
     std::string wq_cache_path_;
     uint8_t* wq_map_ = nullptr;   // base of the q blob inside the mapping
     void* wq_view_ = nullptr;
