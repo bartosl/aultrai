@@ -5260,7 +5260,11 @@ R"JSON([
     "id": "filesystem",
     "name": "Filesystem",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-filesystem",
+      "."
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5268,7 +5272,11 @@ R"JSON([
     "id": "memory",
     "name": "Memory",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-memory", "."],
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-memory",
+      "."
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5276,7 +5284,10 @@ R"JSON([
     "id": "fetch",
     "name": "Fetch",
     "command": "uv",
-    "args": ["run", "mcp-server-fetch"],
+    "args": [
+      "run",
+      "mcp-server-fetch"
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5284,7 +5295,10 @@ R"JSON([
     "id": "git",
     "name": "Git",
     "command": "uv",
-    "args": ["run", "mcp-server-git"],
+    "args": [
+      "run",
+      "mcp-server-git"
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5292,7 +5306,10 @@ R"JSON([
     "id": "time",
     "name": "Time",
     "command": "uv",
-    "args": ["run", "mcp-server-time"],
+    "args": [
+      "run",
+      "mcp-server-time"
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5300,7 +5317,10 @@ R"JSON([
     "id": "sequential",
     "name": "Sequential Thinking",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-sequential-thinking"
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5308,7 +5328,10 @@ R"JSON([
     "id": "github",
     "name": "GitHub",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-everything", "."],
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-github"
+    ],
     "verified": true,
     "prefill_only": true
   },
@@ -5316,10 +5339,15 @@ R"JSON([
     "id": "everything",
     "name": "Everything",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-everything", "."],
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-everything",
+      "."
+    ],
     "verified": true,
     "prefill_only": true
   }
-])JSON";
+]
+)JSON";
 
 } // namespace aul
