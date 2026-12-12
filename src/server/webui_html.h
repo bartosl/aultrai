@@ -8,7 +8,7 @@ R"HTML(<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
-<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg==" type="image/svg+xml">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
 /* aultrai web — light theme. Tune the variables below. */
 :root{
@@ -222,8 +222,7 @@ body.no-anim::before{display:none}
 .item.pinned.active{background:#e8f0fb}
 .item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .pin{
-)HTML"
-R"HTML(  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none;
+  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none;
   color:var(--muted);opacity:.35;cursor:pointer;display:grid;place-items:center;
   transition:opacity .12s,color .12s,transform .12s
 }
@@ -242,7 +241,8 @@ R"HTML(  flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none
 .item .del.armed{opacity:1;color:#fff;background:var(--danger)}
 .list-empty{padding:16px 10px;text-align:center;font-size:12.5px;color:var(--muted)}
 .side-foot{display:flex;align-items:center;gap:8px;padding:12px 6px 2px;border-top:1px solid var(--line);margin-top:8px}
-.status-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(23,178,106,.14)}
+)HTML"
+R"HTML(.status-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(23,178,106,.14)}
 .status-dot.bad{background:var(--danger);box-shadow:0 0 0 3px rgba(239,91,107,.14)}
 .side-model{flex:1;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .icon-btn{border:0;background:#eef2f7;color:var(--ink-2);width:30px;height:30px;border-radius:10px;cursor:pointer;font-size:15px}
@@ -363,8 +363,7 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .stop{border:0;background:#fff1f3;color:var(--danger);border-radius:10px;padding:8px 12px;font-weight:600;cursor:pointer}
 .stop:disabled{opacity:.45;cursor:default}
 .send{border:0;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-radius:11px;padding:9px 15px;font-weight:700;cursor:pointer;box-shadow:0 8px 18px rgba(31,111,235,.25)}
-)HTML"
-R"HTML(.send:disabled{opacity:.5;cursor:default}
+.send:disabled{opacity:.5;cursor:default}
 .send .arrow{margin-left:4px}
 .hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
@@ -377,7 +376,8 @@ R"HTML(.send:disabled{opacity:.5;cursor:default}
 /* ---------------- modal ---------------- */
 .modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
 .modal.open{display:grid}
-.sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px}
+)HTML"
+R"HTML(.sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px}
 .sheet-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:14px}
 .sheet-head h2{margin:0;font-size:19px;letter-spacing:-.02em}
 .sheet-head p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
@@ -518,8 +518,7 @@ body.dark .list-empty{color:#7d8794}
 body.dark .chip{background:#12233d;color:#79b8ff}
 body.dark .chip.ghost{background:#161b22;color:#8b949e}
 body.dark .tool{background:#161b22;color:#c2ccd6}
-)HTML"
-R"HTML(body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
+body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
 body.dark .icon-btn{background:#161b22;color:#c2ccd6}
 body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
@@ -538,7 +537,8 @@ body.dark .tag{color:#6e7b8b}
 
 /* ---------------- FORCECODE branding ---------------- */
 .fc-mark{
-  width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
+)HTML"
+R"HTML(  width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
   color:#fff;font-weight:900;font-size:14px;
   background:linear-gradient(135deg,#1d4ed8,#0891b2);
   box-shadow:0 6px 14px rgba(29,78,216,.35);
@@ -703,8 +703,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 .ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
 .ws-tab-x:hover{opacity:1;color:var(--danger)}
-)HTML"
-R"HTML(.ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:2px 8px 5px;flex:0 0 auto}
+.ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:2px 8px 5px;flex:0 0 auto}
 .ws-tab-add:hover{color:var(--accent)}
 .ws-filter{display:flex;align-items:center;gap:7px;margin:8px 10px;padding:6px 9px;border:1px solid var(--line-2);border-radius:9px;background:var(--panel-2);color:var(--muted);flex:0 0 auto}
 .ws-filter input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:12px ui-sans-serif,system-ui,"Segoe UI",sans-serif;outline:none}
@@ -714,7 +713,8 @@ R"HTML(.ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:
 .ws-row.dir{font-weight:600;color:var(--ink)}
 .ws-chev{width:11px;flex:0 0 11px;color:var(--muted);font-size:10px;text-align:center}
 .ws-glyph{width:16px;flex:0 0 16px;text-align:center;color:var(--accent);font:600 11px var(--mono)}
-.ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+)HTML"
+R"HTML(.ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-size{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .ws-empty,.ws-error{padding:14px 10px;color:var(--muted);font-size:12px}
 .ws-error{color:var(--danger)}
@@ -741,7 +741,7 @@ body.ws-resizing{cursor:col-resize;user-select:none}
 <header class="appbar">
   <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
   <div class="brand" aria-label="Aultra AI">
-    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg==" alt="" class="logo">
+    <img src="logo.svg" alt="" class="logo">
     <span class="wordmark"><span class="wm-a">A</span><span class="wm-ultra">ultra</span><span class="wm-ai">AI</span></span>
   </div>
   <span class="appbar-sep"></span>
@@ -2241,7 +2241,7 @@ R"HTML(        const empty = document.createElement('div');
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -2408,8 +2408,7 @@ R"HTML(        const empty = document.createElement('div');
       }
     } catch (e) {
       $('#dot').classList.add('bad');
-)HTML"
-R"HTML(      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
+      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
       try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: false } })); } catch {}
@@ -2441,7 +2440,8 @@ R"HTML(      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       if (retry) retry.hidden = true;
       const name = st.target || '';
       if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
-      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+)HTML"
+R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
       let extra = secs + ' s';
       if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
       if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
@@ -2703,8 +2703,7 @@ R"HTML(      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
     if ($('#snipContinue')) $('#snipContinue').textContent =
       'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
       '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
-)HTML"
-R"HTML(      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
+      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
       '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 32768);
     if ($('#snipCline')) $('#snipCline').textContent =
       'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
@@ -2731,7 +2730,8 @@ R"HTML(      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
     try {
       const j = await (await fetch(settings.api + '/metrics')).json();
       const last = j.last, tot = j.total;
-      const tr = I18N[settings.lang] || I18N.en;
+)HTML"
+R"HTML(      const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) { $('#metrics').textContent = tr.noReq; return; }
       const pt = last.prompt_tokens || 0;
       const prefill = pt >= 128 ? ` · prefill ${last.prefill_tps.toFixed(0)} t/s` : '';
@@ -2968,8 +2968,7 @@ R"HTML(      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
     btn.textContent = 'zhrnujem…';
     try {
       const res = await fetch(settings.api + '/v1/chat/completions', {
-)HTML"
-R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
           messages: [
@@ -2997,7 +2996,8 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
   $('#ctxCompact').onclick = compactChat;
 
   // Context slider (Models modal): picking a value reloads the model with that
-  // KV size; the choice is persisted so restarts keep it.
+)HTML"
+R"HTML(  // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
   const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
@@ -3208,8 +3208,7 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
     const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
     const withTimeout = () => (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
-)HTML"
-R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
+      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
       : sig;
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
@@ -3229,7 +3228,8 @@ R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortS
       return stripHtml(txt).slice(0, 12000);
     }
     if (name === 'screenshot') {
-      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
+)HTML"
+R"HTML(      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
       // the same ws upload path; the model receives only path + size as text.
       if (settings.screenshot !== true) return 'screenshot error: screenshot tool is disabled in Settings';
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function')
@@ -3413,8 +3413,7 @@ R"HTML(      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortS
     let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
-)HTML"
-R"HTML(    for (let round = 0; round < 6; round++) {
+    for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
@@ -3437,7 +3436,8 @@ R"HTML(    for (let round = 0; round < 6; round++) {
         reqBody.top_k = settings.topk;
       }
       const res = await fetch(settings.api + '/v1/chat/completions', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+)HTML"
+R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
         signal: ctrl ? ctrl.signal : undefined
       });
@@ -3637,8 +3637,7 @@ R"HTML(    for (let round = 0; round < 6; round++) {
           $('#hint').textContent = 'prefill ' + j.prompt_tokens + ' tok…';
         } else if (ev === 'done') {
           el.querySelector('.meta-line').textContent =
-)HTML"
-R"HTML(            `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
+            `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
           updateCtx(j);
         } else if (ev === 'error') {
           assistant.error = j.error || 'stream error';
@@ -3673,7 +3672,8 @@ R"HTML(            `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.t
       });
     }
     const plan = planAttachments(items, !!vision);
-    const suffix = plan.blocks.join('\n\n');
+)HTML"
+R"HTML(    const suffix = plan.blocks.join('\n\n');
     const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const atts = [];
     for (let i = 0; i < attached.length; i++) {
@@ -3918,8 +3918,7 @@ R"HTML(            `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.t
     if (!p) { toast(L().pathRequired, true); return; }
     if (!loading) startLoad(p, ctxLimit);
   };
-)HTML"
-R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
+  $('#modelPathInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
   });
 
@@ -3956,7 +3955,8 @@ R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
     }
     for (const d of dirs) {
       const b = document.createElement('button');
-      b.type = 'button';
+)HTML"
+R"HTML(      b.type = 'button';
       b.className = 'model-card browse-entry';
       b.innerHTML = '<div class="mc-main"><div class="mc-name">📁 ' +
         esc(d.split(/[\\/]/).filter(Boolean).pop() || d) + '</div></div>';
@@ -4205,8 +4205,7 @@ R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
     for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
     if (!changed) return false;
     for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
-)HTML"
-R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
     return false;
   }
   async function ensureProfile(force) {
@@ -4239,7 +4238,8 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
         if (!profile) await ensureProfile();
         for (let attempt = 0; attempt < 2; attempt++) {
           const doc = Object.assign({}, profile, snap);
-          const r = await req('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc), keepalive: !!keepalive });
+)HTML"
+R"HTML(          const r = await req('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc), keepalive: !!keepalive });
           if (r.status === 409) { await ensureProfile(true); continue; }
           if (!r.ok) throw new Error(await errText(r));
           const j = await r.json().catch(() => ({}));
@@ -4351,8 +4351,7 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
     document.body.appendChild(modal);
     $('#extClose').onclick = closePanel;
     modal.addEventListener('click', (e) => { if (e.target === modal) closePanel(); });
-)HTML"
-R"HTML(    modal.querySelectorAll('.ext-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+    modal.querySelectorAll('.ext-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       const file = $('#extFileModal');
@@ -4380,7 +4379,8 @@ R"HTML(    modal.querySelectorAll('.ext-tab').forEach((b) => { b.onclick = () =>
   function baseName(p) { return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop(); }
   function wsNote(msg, bad) {
     const n = $('#wsNote'); if (!n) return;
-    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
+)HTML"
+R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
   }
   function readSettings() {
     try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; }
@@ -4554,8 +4554,7 @@ R"HTML(    modal.querySelectorAll('.ext-tab').forEach((b) => { b.onclick = () =>
       '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
       '<div class="ext-note" id="mcpNote" hidden></div>';
     $('#mcpAdd').onclick = () => mcpForm(null); $('#mcpDiscover').onclick = discover; mcpNote(''); loadMcp();
-)HTML"
-R"HTML(  }
+  }
   async function loadMcp() {
     const table = $('#mcpTable'); if (!table) return;
     const cat = $('#mcpCatalog'); if (cat) cat.innerHTML = '';
@@ -4585,7 +4584,8 @@ R"HTML(  }
         return '<div class="ext-tool"><div>' + (isNew ? '<b>[new]</b> ' : '') + '</div>' +
           '<span>' + esc(s.name || s.id) + '</span>' +
           '<div class="ext-sub">' + esc(s.command || '') + '</div>' +
-          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
+)HTML"
+R"HTML(          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
           badge +
           '<button class="ext-btn ext-small ext-primary" data-id="' + esc(s.id) + '">Add</button>' +
           '</div>';
@@ -4749,8 +4749,7 @@ R"HTML(  }
 /* Right-hand workspace pane: file tree, tabs and a sandboxed preview.
  *
  * One responsibility: browsing chats/<conversation>/ and previewing files.
-)HTML"
-R"HTML( * Paths are resolved with AulWs (web/ws_sandbox.js); the server validates with
+ * Paths are resolved with AulWs (web/ws_sandbox.js); the server validates with
  * ws_abs() and serves HTML under a CSP sandbox. The iframe here never gets
  * allow-same-origin, so a generated page cannot touch the UI or /api/*.
  */
@@ -4774,7 +4773,8 @@ R"HTML( * Paths are resolved with AulWs (web/ws_sandbox.js); the server validate
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
     sk: {
-      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
+)HTML"
+R"HTML(      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
       zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
       offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
@@ -5005,8 +5005,7 @@ R"HTML( * Paths are resolved with AulWs (web/ws_sandbox.js); the server validate
       let node = top, acc = '';
       for (let i = 0; i < segs.length; i++) {
         acc = acc ? acc + '/' + segs[i] : segs[i];
-)HTML"
-R"HTML(        const last = i === segs.length - 1;
+        const last = i === segs.length - 1;
         let child = node.children.get(segs[i]);
         if (!child) {
           child = { name: segs[i], rel: acc, dir: last ? !!e.dir : true, children: new Map(), size: e.size || 0 };
@@ -5038,7 +5037,8 @@ R"HTML(        const last = i === segs.length - 1;
       const kids = [...node.children.values()].sort((a, b) => a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name));
       for (const k of kids) {
         if (q && !hasMatch(k, q)) continue;
-        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
+)HTML"
+R"HTML(        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
         out.push('<div class="ws-row' + (k.dir ? ' dir' : ' file') + '" data-rel="' + esc(k.rel) + '" data-dir="' + (k.dir ? '1' : '0') + '"' +
           ' style="padding-left:' + (7 + depth * 13) + 'px">' +
           '<span class="ws-chev">' + (k.dir ? (open ? '▾' : '▸') : '') + '</span>' +
@@ -5253,5 +5253,73 @@ R"HTML(        const last = i === segs.length - 1;
 
 
 )HTML";
+
+const char* kMcpCatalogJson =
+R"JSON([
+  {
+    "id": "filesystem",
+    "name": "Filesystem",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "memory",
+    "name": "Memory",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-memory", "."],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "fetch",
+    "name": "Fetch",
+    "command": "uv",
+    "args": ["run", "mcp-server-fetch"],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "git",
+    "name": "Git",
+    "command": "uv",
+    "args": ["run", "mcp-server-git"],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "time",
+    "name": "Time",
+    "command": "uv",
+    "args": ["run", "mcp-server-time"],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "sequential",
+    "name": "Sequential Thinking",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "github",
+    "name": "GitHub",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-everything", "."],
+    "verified": true,
+    "prefill_only": true
+  },
+  {
+    "id": "everything",
+    "name": "Everything",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-everything", "."],
+    "verified": true,
+    "prefill_only": true
+  }
+])JSON";
 
 } // namespace aul

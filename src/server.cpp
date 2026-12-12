@@ -766,18 +766,7 @@ int serve(const ServeOptions& opt_in) {
           res.set_content("{\"error\":\"MCP catalog disabled. Set AULTRAI_MCP_CATALOG=1\"}", "application/json");
           return;
         }
-        // Read catalog from web/mcp-catalog.json
-        std::string path = std::string(PLATFORM_CONFIG_DIR) + "/web/mcp-catalog.json";
-        // Try user dir first, then fallback to bundled
-        std::ifstream t(path);
-        if (!t.good()) {
-          // bundled under src/web/
-          path = "web/mcp-catalog.json";
-          t.open(path);
-        }
-        if (!t.good()) { res.status = 500; res.set_content("{\"error\":\"catalog not found\"}", "application/json"); return; }
-        std::stringstream buffer; buffer << t.rdbuf();
-        res.set_content(buffer.str(), "application/json");
+        res.set_content(aul::kMcpCatalogJson, "application/json");
     });
     svr.Get("/api/mcp/tools", [&](const httplib::Request&, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }

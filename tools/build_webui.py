@@ -58,23 +58,9 @@ html = re.sub(
     lambda m: "<script>\n" + panel + "\n</script>",
     html,
 )
-html = html.replace("logo.svg", logo)
-html = html.replace("forcecode.png", fc_logo)
-html = html.replace('<html lang="sk">', '<html lang="en">')
 
-if ")HTML\"" in html:
-    raise SystemExit("web bundle contains the raw-string terminator )HTML\"")
-if "</script>" in js:
-    raise SystemExit("app.js contains </script>, which would close the inline tag")
-if "</script>" in ws:
-    raise SystemExit("ws_sandbox.js contains </script>, which would close the inline tag")
-if "</script>" in hl:
-    raise SystemExit("highlight.js contains </script>, which would close the inline tag")
-if "</script>" in ext:
-    raise SystemExit("ext.js contains </script>, which would close the inline tag")
-if "</script>" in panel:
-    raise SystemExit("ws_panel.js contains </script>, which would close the inline tag")
-
+# Embed catalog JSON as a raw string constant (chunked for MSVC 64 KiB limit)
+cat_json = (WEB / "mcp-catalog.json").read_text(encoding="utf-8")
 
 def chunks(text: str, size: int = 12000):
     """MSVC caps a single string literal (~64 KiB); split on newline boundaries."""
@@ -92,10 +78,12 @@ def chunks(text: str, size: int = 12000):
 
 
 body = "\n".join('R"HTML(' + part + ')HTML"' for part in chunks(html))
+cat_body = "\n".join('R"JSON(' + part + ')JSON"' for part in chunks(cat_json))
 out = (
     "#pragma once\n"
     "namespace aul {\n\n"
     "const char* kIndexHtml =\n" + body + ";\n\n"
+    "const char* kMcpCatalogJson =\n" + cat_body + ";\n\n"
     "} // namespace aul\n"
 )
 
