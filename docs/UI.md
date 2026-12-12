@@ -22,11 +22,12 @@ the browser.
 
 ## What the UI does
 
-- Chat with streaming output, stop, regenerate, new chat.
+- Chat with streaming output, stop, and retry of the last answer, new chat.
 - Model settings: context length, temperature, top-k / top-p, thinking on/off,
   MTP depth, draft model.
 - Load and switch models without restarting the process where memory allows.
-- Server status: memory, tokens/s, prompt processing rate.
+- Server status: time to first token, prefill and decode rate, request and token
+  totals.
 - Copy-ready API snippets for the current model and settings.
 - Everything the CLI can do is reachable from the same process; the UI is a
   client of the local API.
@@ -39,19 +40,25 @@ the browser.
 ## Workspace and MCP
 
 The alpha channel (2.0.0-alpha, `release-alpha` / `nightly-alpha`) is where the
-Workspace and MCP panels ship.
+Workspace and MCP surfaces ship. Two icons in the app bar, right after
+**Models**:
 
-The floating tools button (bottom right) opens a panel with two tabs:
+- **Workspace** (folder icon) — a right-hand pane over the current conversation:
+  file tree, tabs, filter, and a preview for text, images and HTML (HTML runs in
+  a sandboxed iframe served from `/ws/chats/<id>/<file>`), plus new file/folder,
+  upload, ZIP download, trash and restore. Its scope is `chats/<id>/` — the same
+  sandbox the model's file tools write to. A whole-workspace view (usage,
+  breadcrumbs, text editor, and the **Files (workspace)** toggle) is the
+  Workspace tab of the Tools sheet.
+- **MCP** (nodes icon) — list configured MCP servers with their live status and
+  tool count, add or edit a server (id, name, command, args, env, enabled), test
+  it, discover its tools and call a tool with JSON arguments. MCP works out of
+  the box when the server listens on localhost; a network bind needs
+  `--allow-mcp`, and `--no-mcp` forces it off everywhere (every `/api/mcp/*`
+  route then returns 403 and the UI cannot turn spawning on). MCP tools are not
+  added to the chat model's tool list in this build: the panel calls them.
 
-- **Workspace** — browse the server-side workspace, open text files in an
-  editor, create folders, upload/download files, delete entries into Trash and
-  restore them again. The header shows the current workspace usage.
-- **MCP** — list configured MCP servers with their live status and tool count,
-  add or edit a server (id, name, command, args, env, enabled), test it,
-  discover its tools and call a tool with JSON arguments. MCP works out of the
-  box when the server listens on localhost; a network bind needs `--allow-mcp`,
-  and `--no-mcp` forces it off everywhere (every `/api/mcp/*` route then returns
-  403 and the UI cannot turn spawning on).
+The full walkthrough of both is in [MANUAL.md](MANUAL.md).
 
 The server profile is the source of truth for chats, settings, paths, reasoning
 preferences and the sidebar state (`GET/PUT /api/profile`). On load the profile
@@ -78,18 +85,18 @@ OpenAI-compatible, so existing clients work:
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"local","messages":[{"role":"user","content":"hello"}],"stream":true}'
+  -d '{"model":"aultrai","messages":[{"role":"user","content":"hello"}],"stream":true}'
 ```
 
 Endpoints:
 
 | Path | Purpose |
 |---|---|
-| `GET /v1/models` | the loaded model |
+| `GET /v1/models` | the loaded model first, then every GGUF in the models folder |
 | `POST /v1/chat/completions` | chat, streaming or not, tool calls |
 | `POST /v1/completions` | raw completion |
-| `POST /v1/embeddings` | only for models with an embedding head |
-| `GET /health` | liveness, memory, model identity |
+| `GET /health` | liveness and model identity |
+| `GET /metrics` | last and rolling timings, request and token totals |
 
 Streaming uses server-sent events (`data: {...}` lines, terminated by
 `data: [DONE]`), UTF-8 clean across token boundaries.

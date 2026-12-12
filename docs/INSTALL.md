@@ -49,7 +49,7 @@ file; later starts map the cache.
 - AMD GPU (integrated Radeon or discrete), Vulkan 1.4 driver.
 - Windows 10/11 x64 or Linux with Mesa RADV (Ubuntu 24.04+ tested).
 - RAM: the model must fit in RAM + VRAM combined. A model larger than VRAM can
-  stream from disk with `--stream`.
+  stream from disk with `--stream-weights`.
 - No Python, no CUDA, no ROCm, no extra runtime.
 
 ## Build from source
