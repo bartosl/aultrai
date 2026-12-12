@@ -17,6 +17,7 @@
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
+    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '',
     tools: { fetch: true, search: true, time: true, files: true }
   };
 
@@ -56,6 +57,7 @@
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
+      searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -114,6 +116,7 @@
       manageModels: 'Spravovať modely',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
+      searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
@@ -1203,7 +1206,7 @@
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
@@ -1259,8 +1262,16 @@
       return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
-      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
-      return stripHtml(await r.text()).slice(0, 12000);
+      const allowed = ['ddg', 'mojeek', 'searxng', 'custom'];
+      const engine = allowed.includes(args.engine) ? args.engine
+        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
+      let u = settings.api + '/api/search?q=' + encodeURIComponent(args.query || '') + '&engine=' + encodeURIComponent(engine);
+      if (engine === 'searxng') u += '&searxng_url=' + encodeURIComponent(settings.searxngUrl || '');
+      if (engine === 'custom') u += '&custom_url=' + encodeURIComponent(settings.searchCustomUrl || '');
+      const r = await fetch(u, { signal: withTimeout() });
+      const txt = await r.text();
+      if (!r.ok) return 'search error (HTTP ' + r.status + '): ' + stripHtml(txt).slice(0, 2000);
+      return stripHtml(txt).slice(0, 12000);
     }
     if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
       // Server-side ws_abs() validates every path; this maps the call into the
@@ -1712,6 +1723,9 @@
     $('#toolFetch').checked = !!tl.fetch;
     $('#toolSearch').checked = !!tl.search;
     $('#toolTime').checked = !!tl.time;
+    if ($('#searchEngine')) $('#searchEngine').value = ['ddg', 'mojeek', 'searxng', 'custom'].includes(settings.searchEngine) ? settings.searchEngine : 'ddg';
+    if ($('#searxngUrl')) $('#searxngUrl').value = settings.searxngUrl || '';
+    if ($('#searchCustomUrl')) $('#searchCustomUrl').value = settings.searchCustomUrl || '';
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
@@ -1734,6 +1748,9 @@
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
+      searchEngine: ($('#searchEngine') && ['ddg', 'mojeek', 'searxng', 'custom'].includes($('#searchEngine').value)) ? $('#searchEngine').value : 'ddg',
+      searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
+      searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);

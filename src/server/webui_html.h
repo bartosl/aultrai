@@ -917,6 +917,20 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     </div>
     <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
+    <label class="field"><span data-i18n="searchEngine">Search engine</span>
+      <select id="searchEngine">
+        <option value="ddg" selected>ddg (DuckDuckGo)</option>
+        <option value="mojeek">mojeek</option>
+        <option value="searxng">searxng (self-hosted)</option>
+        <option value="custom">custom URL template</option>
+      </select>
+    </label>
+    <label class="field"><span data-i18n="searxngUrl">SearXNG base URL</span>
+      <input id="searxngUrl" type="text" placeholder="http://127.0.0.1:8888">
+    </label>
+    <label class="field"><span data-i18n="searchCustomUrl">Custom search URL template ({query})</span>
+      <input id="searchCustomUrl" type="text" placeholder="https://example.com/search?q={query}">
+    </label>
     <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
 
@@ -984,7 +998,8 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     <div id="browsePanel" hidden>
       <div class="models-dir-row browse-head">
         <button class="ghost" id="browseUp" data-i18n="browseUp">Up</button>
-        <span class="muted-note grow" id="browsePath"></span>
+)HTML"
+R"HTML(        <span class="muted-note grow" id="browsePath"></span>
         <button class="ghost" id="browseClose" data-i18n="browseClose">Close</button>
       </div>
       <div class="model-list browse-list" id="browseList"></div>
@@ -1000,8 +1015,7 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     </div>
 
     <div class="models-dir-row ctx-row">
-)HTML"
-R"HTML(      <label class="field grow">
+      <label class="field grow">
         <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
         <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
       </label>
@@ -1148,10 +1162,10 @@ R"HTML(      <label class="field grow">
   const LUA_KW = 'and break do else elseif end false for function goto if in local nil not or repeat return then true until while';
   const SQL_KW = 'select from where insert into update delete create table drop alter add column index values set join inner left right outer full on as and or not null is in like between group by order having limit offset distinct union all case when then else end begin commit rollback transaction primary key foreign references unique default constraint cascade database schema view trigger procedure function returns declare if exists with recursive over partition window asc desc';
   const BASH_KW = 'if then else elif fi for while until do done case esac function in select time coproc return local export readonly declare typeset unset shift source alias break continue exit true false';
-  const GENERIC_KW = 'abstract and as async await bool break byte case catch char class const continue crate data def default defer delete do double dyn else elif end enum event except explicit export extends extern false final finally float fn for foreach from func function go goto if impl implements import in init inner instanceof int interface is lambda let local long loop match mod module move mut namespace native new next nil no none not null object of on open operator or override package params pass private protected pub public raise readonly record ref register return self select short signed sizeof static struct super switch synchronized template then this throw throws trait true try type typeof union unsafe until use using val var virtual void volatile where while with yield';
-  const PY_KW = 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case';
 )HTML"
-R"HTML(  const JS_KW = 'await break case catch class const continue debugger default delete do else export extends false finally for from function get if implements import in instanceof interface let new null of package private protected public return set static super switch this throw true try typeof undefined var void while with yield async';
+R"HTML(  const GENERIC_KW = 'abstract and as async await bool break byte case catch char class const continue crate data def default defer delete do double dyn else elif end enum event except explicit export extends extern false final finally float fn for foreach from func function go goto if impl implements import in init inner instanceof int interface is lambda let local long loop match mod module move mut namespace native new next nil no none not null object of on open operator or override package params pass private protected pub public raise readonly record ref register return self select short signed sizeof static struct super switch synchronized template then this throw throws trait true try type typeof union unsafe until use using val var virtual void volatile where while with yield';
+  const PY_KW = 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case';
+  const JS_KW = 'await break case catch class const continue debugger default delete do else export extends false finally for from function get if implements import in instanceof interface let new null of package private protected public return set static super switch this throw true try typeof undefined var void while with yield async';
   const TS_KW = JS_KW + ' abstract any as boolean declare enum keyof namespace never number object readonly string symbol type unknown';
 
   const LANGS = {
@@ -1357,7 +1371,8 @@ R"HTML(  const JS_KW = 'await break case catch class const continue debugger def
     r.push(["'(?:\\\\.|[^'\\\\\\n])*'", 'tok-str']);
     if (cfg.template) r.push(['`(?:\\\\[\\s\\S]|[^`\\\\])*`', 'tok-str']);
     else if (cfg.backtick) r.push(['`(?:\\\\.|[^`\\\\\\n])*`', 'tok-str']);
-    r.push(['\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?[\\d_]+)?)[uUlLfFdDmMnN]*\\b', 'tok-num']);
+)HTML"
+R"HTML(    r.push(['\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?[\\d_]+)?)[uUlLfFdDmMnN]*\\b', 'tok-num']);
     if (cfg.kw) r.push(['\\b(?:' + cfg.kw.trim().split(/\s+/).join('|') + ')\\b', 'tok-key']);
     if (cfg.types) r.push(['\\b(?:' + cfg.types.trim().split(/\s+/).join('|') + ')\\b', 'tok-type']);
     if (cfg.fn !== false) r.push(['\\b[A-Za-z_$][\\w$]*(?=\\s*\\()', 'tok-fn']);
@@ -1384,8 +1399,7 @@ R"HTML(  const JS_KW = 'await break case catch class const continue debugger def
     re.lastIndex = 0;
     let out = '', last = 0, m;
     while ((m = re.exec(src))) {
-)HTML"
-R"HTML(      if (!m[0]) { re.lastIndex++; continue; }
+      if (!m[0]) { re.lastIndex++; continue; }
       out += esc(src.slice(last, m.index));
       let cls = '';
       for (let i = 0; i < compiled.rules.length; i++) {
@@ -1661,7 +1675,8 @@ R"HTML(      if (!m[0]) { re.lastIndex++; continue; }
       if (!pane || !app) return;
       drag = {
         x: e.clientX,
-        w: pane.getBoundingClientRect().width,
+)HTML"
+R"HTML(        w: pane.getBoundingClientRect().width,
         max: app.getBoundingClientRect().width * 0.85
       };
       sp.classList.add('drag');
@@ -1689,8 +1704,7 @@ R"HTML(      if (!m[0]) { re.lastIndex++; continue; }
     sp.addEventListener('pointerup', endDrag);
     sp.addEventListener('pointercancel', endDrag);
     sp.addEventListener('dblclick', function () {
-)HTML"
-R"HTML(      const pane = document.getElementById('previewPane');
+      const pane = document.getElementById('previewPane');
       if (!pane) return;
       pane.style.flex = '';
       pane.style.width = '';
@@ -1808,6 +1822,7 @@ R"HTML(      const pane = document.getElementById('previewPane');
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
+    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '',
     tools: { fetch: true, search: true, time: true, files: true }
   };
 
@@ -1847,6 +1862,7 @@ R"HTML(      const pane = document.getElementById('previewPane');
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
+      searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -1896,7 +1912,8 @@ R"HTML(      const pane = document.getElementById('previewPane');
       draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
       draftAttached: 'priložený; použije sa pri špekulatívnom dekódovaní, keď je zapnuté',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
-      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
+)HTML"
+R"HTML(      needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
       firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
       qwenNote: 'Architektúra qwen4exp je podporovaná. Repo ISTA-DASLab ponúka delené GGUF súbory (IQ2_S ~12,5 GB, IQ3_XXS ~14,5 GB); vyber model a k nemu n-gram/PLE shard (--ple). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
@@ -1905,11 +1922,11 @@ R"HTML(      const pane = document.getElementById('previewPane');
       manageModels: 'Spravovať modely',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
+      searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
-)HTML"
-R"HTML(      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
+      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
       active: 'aktívny', unsupported: 'nepodporovaný',
       connectTitle: 'Použitie z editora',
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
@@ -2140,7 +2157,8 @@ R"HTML(      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav
       pin.type = 'button';
       pin.className = 'pin' + (c.pinned ? ' on' : '');
       pin.title = c.pinned ? L().unpin : L().pin;
-      pin.setAttribute('aria-label', pin.title);
+)HTML"
+R"HTML(      pin.setAttribute('aria-label', pin.title);
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
       pin.onclick = (e) => {
         e.stopPropagation();
@@ -2182,8 +2200,7 @@ R"HTML(      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav
 
   function traceHtml(list) {
     if (!list || !list.length) return '';
-)HTML"
-R"HTML(    return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
+    return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
       list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
         (t.result !== null && t.result !== undefined ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre>…</pre>') +
         '</div>').join('') + '</details>';
@@ -2404,7 +2421,8 @@ R"HTML(    return '<details class="trace" open><summary>' + list.length + ' tool
     const el = $('#loadStrip');
     if (!el) return;
     const spin = el.querySelector('.ls-spinner');
-    const text = $('#loadStripText');
+)HTML"
+R"HTML(    const text = $('#loadStripText');
     const sub = $('#loadStripSub');
     const retry = $('#loadStripRetry');
     if (st && st.state === 'loading') {
@@ -2438,8 +2456,7 @@ R"HTML(    return '<details class="trace" open><summary>' + list.length + ' tool
     loading = !!on;
     const banner = $('#loadBanner'), loader = $('#loader');
     if (banner) banner.hidden = !on;
-)HTML"
-R"HTML(    if (loader) loader.hidden = !on;
+    if (loader) loader.hidden = !on;
     if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
     if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
@@ -2691,7 +2708,8 @@ R"HTML(    if (loader) loader.hidden = !on;
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
-    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
+)HTML"
+R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
@@ -2719,8 +2737,7 @@ R"HTML(    if (loader) loader.hidden = !on;
     const p = $('#attachPreview');
     if (!attached.length) { p.style.display = 'none'; p.innerHTML = ''; return; }
     p.style.display = 'flex';
-)HTML"
-R"HTML(    p.innerHTML = attached.map((a, i) =>
+    p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
       '<span class="nm">' + esc(a.name) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
@@ -2979,7 +2996,8 @@ R"HTML(    p.innerHTML = attached.map((a, i) =>
     const base = Number.isFinite(t) ? t : 0.7;
     return hasTools ? Math.min(base, 0.3) : base;
   }
-  function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
+)HTML"
+R"HTML(  function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
   function toolMaxTokens(maxtok) {
     const n = Number(maxtok);
     const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
@@ -2998,9 +3016,8 @@ R"HTML(    p.innerHTML = attached.map((a, i) =>
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-)HTML"
-R"HTML(      web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
+      web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
@@ -3055,8 +3072,16 @@ R"HTML(      web && t.time && { type: 'function', function: { name: 'get_time', 
       return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
-      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
-      return stripHtml(await r.text()).slice(0, 12000);
+      const allowed = ['ddg', 'mojeek', 'searxng', 'custom'];
+      const engine = allowed.includes(args.engine) ? args.engine
+        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
+      let u = settings.api + '/api/search?q=' + encodeURIComponent(args.query || '') + '&engine=' + encodeURIComponent(engine);
+      if (engine === 'searxng') u += '&searxng_url=' + encodeURIComponent(settings.searxngUrl || '');
+      if (engine === 'custom') u += '&custom_url=' + encodeURIComponent(settings.searchCustomUrl || '');
+      const r = await fetch(u, { signal: withTimeout() });
+      const txt = await r.text();
+      if (!r.ok) return 'search error (HTTP ' + r.status + '): ' + stripHtml(txt).slice(0, 2000);
+      return stripHtml(txt).slice(0, 12000);
     }
     if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
       // Server-side ws_abs() validates every path; this maps the call into the
@@ -3167,7 +3192,8 @@ R"HTML(      web && t.time && { type: 'function', function: { name: 'get_time', 
       : ' If you need current information or internet access, call fetch_url / web_search.';
     const wsRule = sk
       ? ' Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.'
-      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
+)HTML"
+R"HTML(      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
     const sysText = baseSys + (hasWeb ? webRule : '') + (hasWs ? wsRule : '') + '\n\n' +
       (sk
         ? 'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
@@ -3205,8 +3231,7 @@ R"HTML(      web && t.time && { type: 'function', function: { name: 'get_time', 
       const reqBody = {
         model: 'x', messages: msgs,
         max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
-)HTML"
-R"HTML(        no_think: !!settings.nothink
+        no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
       if (settings.samplingAuto === false || toolRound || finalAnswerPass)
@@ -3402,7 +3427,8 @@ R"HTML(        no_think: !!settings.nothink
   }
 
   async function send() {
-    const raw = $('#input').value.trim();
+)HTML"
+R"HTML(    const raw = $('#input').value.trim();
     const c = current();
     if (loading) { toast(L().modelBusy, true); return; }
     if ((!raw && !attached.length) || busy || !c) return;
@@ -3459,8 +3485,7 @@ R"HTML(        no_think: !!settings.nothink
     assistant.error = '';
     delete assistant.metrics;
     updateTurn(el, assistant);
-)HTML"
-R"HTML(    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     if (el) el.classList.add('streaming');
     (async () => {
       await resumeStop();
@@ -3510,6 +3535,9 @@ R"HTML(    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     $('#toolFetch').checked = !!tl.fetch;
     $('#toolSearch').checked = !!tl.search;
     $('#toolTime').checked = !!tl.time;
+    if ($('#searchEngine')) $('#searchEngine').value = ['ddg', 'mojeek', 'searxng', 'custom'].includes(settings.searchEngine) ? settings.searchEngine : 'ddg';
+    if ($('#searxngUrl')) $('#searxngUrl').value = settings.searxngUrl || '';
+    if ($('#searchCustomUrl')) $('#searchCustomUrl').value = settings.searchCustomUrl || '';
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
@@ -3532,6 +3560,9 @@ R"HTML(    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
+      searchEngine: ($('#searchEngine') && ['ddg', 'mojeek', 'searxng', 'custom'].includes($('#searchEngine').value)) ? $('#searchEngine').value : 'ddg',
+      searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
+      searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
@@ -3681,7 +3712,8 @@ R"HTML(    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     for (const f of files) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'model-card browse-entry';
+)HTML"
+R"HTML(      b.className = 'model-card browse-entry';
       b.innerHTML = '<div class="mc-main"><div class="mc-name">' +
         esc(f.split(/[\\/]/).filter(Boolean).pop() || f) + '</div></div>';
       b.onclick = () => setBrowseFile(f);
@@ -3751,8 +3783,7 @@ R"HTML(    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     if (!input) return;
     const text = input.value;
     try { await navigator.clipboard.writeText(text); }
-)HTML"
-R"HTML(    catch {
+    catch {
       input.select();
       try { document.execCommand('copy'); } catch {}
     }
@@ -3959,7 +3990,8 @@ R"HTML(    catch {
           if (!r.ok) throw new Error(await errText(r));
           const j = await r.json().catch(() => ({}));
           doc.rev = (j && j.rev != null) ? j.rev : ((Number(doc.rev) || 0) + 1);
-          profile = doc; lastPushed = str; status('saved'); return;
+)HTML"
+R"HTML(          profile = doc; lastPushed = str; status('saved'); return;
         }
         throw new Error('profile revision conflict');
       });
@@ -3999,8 +4031,7 @@ R"HTML(    catch {
 .ext-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px} .ext-tab{border:0;background:transparent;color:var(--muted);font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px} .ext-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
 .ext-body{overflow:auto;min-height:0} .ext-profile{font-size:11.5px;font-weight:700;color:var(--muted);white-space:nowrap} .ext-profile[data-mode=saved]{color:var(--ok)} .ext-profile[data-mode=offline],.ext-profile[data-mode=off]{color:var(--danger)}
 .ext-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px} .ext-grow{flex:1}
-)HTML"
-R"HTML(.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
+.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
 .ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
 .ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
@@ -4107,7 +4138,8 @@ R"HTML(.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11
     s.tools = Object.assign({}, s.tools || {}, { files: !!on });
     localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
     try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
-    toast(on ? 'Model file tools on' : 'Model file tools off');
+)HTML"
+R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
   }
   function renderWorkspace() {
     const b = $('#extBody');
@@ -4152,8 +4184,7 @@ R"HTML(.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11
     const t = $('#wsTable'); if (!t) return;
     if (!entries.length) { t.innerHTML = '<div class="ext-empty">This folder is empty.</div>'; return; }
     const rows = entries.slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
-)HTML"
-R"HTML(    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path</th><th>Size</th><th></th></tr></thead><tbody>' +
+    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path</th><th>Size</th><th></th></tr></thead><tbody>' +
       rows.map((e) => {
         const rel = wsPath && String(e.path).startsWith(wsPath + '/') ? e.path.slice(wsPath.length + 1) : e.path;
         return '<tr><td>' + (e.dir ? '📁' : '📄') + '</td><td><button class="ext-link" data-open="' + esc(e.path) + '" data-dir="' + (e.dir ? '1' : '0') + '">' + esc(rel) + '</button></td>' +
@@ -4295,7 +4326,8 @@ R"HTML(    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path<
     const f = $('#mcpForm'); if (!f) return;
     const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
     const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
-    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
+)HTML"
+R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
       '<label class="ext-field"><span>name</span><input id="mcpName" spellcheck="false" value="' + esc(s ? (s.name || '') : '') + '"></label>' +
       '<label class="ext-field"><span>command</span><input id="mcpCommand" spellcheck="false" value="' + esc(s ? (s.command || '') : '') + '"></label>' +
@@ -4331,8 +4363,7 @@ R"HTML(    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path<
     const old = editingId;
     try {
       if (old && old !== id) {
-)HTML"
-R"HTML(        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
+        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
         if (!r.ok && r.status !== 404) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       }
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry) });
@@ -4501,7 +4532,8 @@ R"HTML(        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 
     const all = loadStates();
     let s = all[id];
     if ((!s || typeof s !== 'object') && create) {
-      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
+)HTML"
+R"HTML(      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
       all[id] = s;
       try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
     }
@@ -4553,8 +4585,7 @@ R"HTML(        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 
     app.appendChild(splitter);
     app.appendChild(pane);
 
-)HTML"
-R"HTML(    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
     $('#wsNewFile').onclick = newFile;
     $('#wsNewFolder').onclick = newFolder;
     $('#wsUploadBtn').onclick = () => $('#wsUpload').click();
@@ -4764,7 +4795,8 @@ R"HTML(    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
   }
 
   /* ------------------------------------------------------------- preview */
-  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('/').map(enc).join('/'); }
+)HTML"
+R"HTML(  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('/').map(enc).join('/'); }
   async function renderPreview() {
     const box = $('#wsPreview'); if (!box) return;
     const seq = ++pvSeq;
@@ -4812,8 +4844,7 @@ R"HTML(    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
   /* -------------------------------------------------------------- actions */
   async function writeFile(full, body) {
     const r = await req('/api/ws/file?path=' + enc(full), {
-)HTML"
-R"HTML(      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
     });
     if (!r.ok) throw new Error(await errText(r));
   }

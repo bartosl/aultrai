@@ -185,6 +185,20 @@
     </div>
     <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
+    <label class="field"><span data-i18n="searchEngine">Search engine</span>
+      <select id="searchEngine">
+        <option value="ddg" selected>ddg (DuckDuckGo)</option>
+        <option value="mojeek">mojeek</option>
+        <option value="searxng">searxng (self-hosted)</option>
+        <option value="custom">custom URL template</option>
+      </select>
+    </label>
+    <label class="field"><span data-i18n="searxngUrl">SearXNG base URL</span>
+      <input id="searxngUrl" type="text" placeholder="http://127.0.0.1:8888">
+    </label>
+    <label class="field"><span data-i18n="searchCustomUrl">Custom search URL template ({query})</span>
+      <input id="searchCustomUrl" type="text" placeholder="https://example.com/search?q={query}">
+    </label>
     <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
 

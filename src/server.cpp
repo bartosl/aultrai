@@ -789,20 +789,72 @@ int serve(const ServeOptions& opt_in) {
         res.set_header("X-Cache", hit ? "hit" : "miss");
         res.set_content(body, "text/plain; charset=utf-8");
     });
-    svr.Get("/api/search", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/search", [tools_local](const httplib::Request& req, httplib::Response& res) {
+        auto fail = [&](int code, const std::string& e) {
+            res.status = code;
+            res.set_content("{\"error\":" + jstr(e) + "}", "application/json");
+        };
+        if (!tools_local) { fail(403, "local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to override"); return; }
         std::string q = req.get_param_value("q");
-        if (q.empty()) { res.status = 400; res.set_content("missing q", "text/plain"); return; }
+        if (q.empty()) { fail(400, "missing q"); return; }
+        std::string engine = req.get_param_value("engine");
+        for (auto& c : engine) c = (char)std::tolower((unsigned char)c);
+        if (engine.empty()) engine = "ddg";
+        auto is_http = [](const std::string& u) {
+            return u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0;
+        };
+        auto url_enc = [](const std::string& s) {
+            static const char* hex = "0123456789ABCDEF";
+            std::string o;
+            for (unsigned char c : s) {
+                if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
+                else { o += '%'; o += hex[c >> 4]; o += hex[c & 15]; }
+            }
+            return o;
+        };
+        std::string url;
+        if (engine == "ddg") {
+            url = "https://html.duckduckgo.com/html/?q=" + url_enc(q);
+        } else if (engine == "mojeek") {
+            url = "https://www.mojeek.com/search?q=" + url_enc(q);
+        } else if (engine == "searxng") {
+            std::string base = req.get_param_value("searxng_url");
+            if (base.empty()) base = req.get_param_value("url");
+            if (base.empty()) { fail(400, "searxng base URL is not set; set it in Settings (searxngUrl)"); return; }
+            if (!is_http(base)) { fail(400, "searxng base URL must start with http:// or https://"); return; }
+            while (!base.empty() && base.back() == '/') base.pop_back();
+            const std::string sep = (base.find("?") != std::string::npos) ? "&" : "?";
+            if (base.size() >= 7 && base.compare(base.size() - 7, 7, "/search") == 0)
+                url = base + sep + "q=" + url_enc(q);
+            else
+                url = base + "/search?q=" + url_enc(q);
+        } else if (engine == "custom") {
+            std::string tmpl = req.get_param_value("custom_url");
+            if (tmpl.empty()) tmpl = req.get_param_value("url");
+            if (tmpl.empty()) { fail(400, "custom search URL template is not set; set it in Settings (searchCustomUrl) with a {query} placeholder"); return; }
+            if (tmpl.find("{query}") == std::string::npos) { fail(400, "custom search URL template must contain a {query} placeholder"); return; }
+            if (!is_http(tmpl)) { fail(400, "custom search URL template must start with http:// or https://"); return; }
+            url = tmpl;
+            size_t p = 0;
+            while ((p = url.find("{query}", p)) != std::string::npos) {
+                url.replace(p, 7, url_enc(q));
+                p += url_enc(q).size();
+            }
+        } else {
+            fail(400, "unknown search engine '" + engine + "'; allowed engines: ddg, mojeek, searxng, custom");
+            return;
+        }
         std::string body;
-        std::string key = "s:" + q;
+        std::string key = "s:" + engine + ":" + url;
         bool hit = cache_get(key, body);
         if (!hit) {
-            body = win_http_get("https://html.duckduckgo.com/html/?q=" + q, 400 * 1024);
+            body = win_http_get(url, 400 * 1024);
             if (!body.empty()) {
                 body = html_to_text(body, 12000);
                 cache_put(key, body);
             }
         }
-        if (body.empty()) { res.status = 502; res.set_content("search failed", "text/plain; charset=utf-8"); return; }
+        if (body.empty()) { fail(502, "search failed"); return; }
         res.set_header("X-Cache", hit ? "hit" : "miss");
         res.set_content(body, "text/plain; charset=utf-8");
     });
