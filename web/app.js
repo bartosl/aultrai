@@ -54,6 +54,7 @@
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
+      toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -110,6 +111,7 @@
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
+      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
@@ -1171,12 +1173,31 @@
     return out;
   }
 
-  function enabledTools() {
+  // TOOL-POLICY-BEGIN (pure helpers; tests/web/tool_policy_test.mjs extracts this block)
+  // Tool-carrying requests are capped: MiniCPM5 at >=0.5 writes a plan/code into
+  // the chat and never calls the tool. The user setting itself is not changed.
+  function requestTemperature(userTemp, hasTools) {
+    const t = Number(userTemp);
+    const base = Number.isFinite(t) ? t : 0.7;
+    return hasTools ? Math.min(base, 0.3) : base;
+  }
+  function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
+  function toolMaxTokens() { return 8192; } // routes_v1 hard clamp
+  function wantsWebTools(text) {
+    const s = String(text || '').toLowerCase();
+    if (/https?:\/\//.test(s) || /\bwww\./.test(s)) return true;
+    if (/(^|[^a-z])(search|find|lookup|latest|today|tonight|current|time|date|day|weather|news|price|release)([^a-z]|$)/.test(s)) return true;
+    return /(hľadaj|nájdi|vyhľadaj|dnes|teraz|aktuál|čas|dátum|počasie|správy)/.test(s);
+  }
+  // TOOL-POLICY-END
+
+  function enabledTools(lastUser) {
     const t = settings.tools || {};
+    const web = wantsWebTools(lastUser);
     return [
-      t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+      web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
+      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
@@ -1328,19 +1349,28 @@
   }
 
   async function toolLoop(c, assistant, el) {
-    const tools = enabledTools();
+    let lastUser = '';
+    for (const m of c.msgs) if (m !== assistant && m.role === 'user') lastUser = m.content || '';
+    const tools = enabledTools(lastUser);
     const sk = settings.lang === 'sk';
-    const sysText = (sk
+    const hasWs = tools.some(t => String(t.function.name).startsWith('ws_'));
+    const hasWeb = tools.some(t => t.function.name === 'fetch_url' || t.function.name === 'web_search');
+    const baseSys = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
-        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search. ' +
-        'Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.\n\n' +
-        'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-        'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
-      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
-        'If you need current information or internet access, call fetch_url / web_search. ' +
-        'If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.\n\n' +
-        'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-        'Q: What is the capital of Slovakia?\nA: Bratislava.');
+        'Bud strucny a konkretny.'
+      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete.');
+    const webRule = sk
+      ? ' Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.'
+      : ' If you need current information or internet access, call fetch_url / web_search.';
+    const wsRule = sk
+      ? ' Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.'
+      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
+    const sysText = baseSys + (hasWeb ? webRule : '') + (hasWs ? wsRule : '') + '\n\n' +
+      (sk
+        ? 'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
+          'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
+        : 'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
+          'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
     for (const m of c.msgs) {
       if (m === assistant) continue;
@@ -1355,21 +1385,29 @@
         el.querySelector('.meta-line').textContent = label + ' · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s';
     }, 500);
     const seenTools = new Set();
+    let retried = false;
+    let usedTool = false;
+    let finalAnswerPass = false;
     try {
     for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
       // With samplingAuto on, omit the sampling fields so the server applies
-      // the vendor defaults for the model and thinking mode. Any explicit
-      // temperature/top_p/top_k (or API field) still wins.
+      // the vendor defaults for the model and thinking mode. Tool-carrying
+      // requests always carry the capped temperature; the final answer is a
+      // request without tools and keeps the user's setting (the setting itself
+      // is never modified).
+      const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
-        model: 'x', messages: msgs, tools, tool_choice: 'auto',
-        max_tokens: settings.maxtok, stream: true,
+        model: 'x', messages: msgs,
+        max_tokens: toolRound ? toolMaxTokens() : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
+      if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
+      if (settings.samplingAuto === false || toolRound || finalAnswerPass)
+        reqBody.temperature = requestTemperature(settings.temp, toolRound);
       if (settings.samplingAuto === false) {
-        reqBody.temperature = settings.temp;
         reqBody.top_p = settings.topp;
         reqBody.top_k = settings.topk;
       }
@@ -1419,8 +1457,45 @@
           if (ch.finish_reason) fin = ch.finish_reason;
         }
       }
-      tcs = tcs.filter(Boolean);
-      if (!tcs.length) return;
+      tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
+      if (!tcs.length) {
+        // After at least one tool ran, the no-call round is the answer; run one
+        // final pass without tools so it uses the user's own temperature.
+        if (!finalAnswerPass && usedTool && tools.length) {
+          finalAnswerPass = true;
+          assistant.content = '';
+          assistant.reasoning = '';
+          updateTurn(el, assistant);
+          $('#hint').textContent = sk ? 'zaverecna odpoved…' : 'final answer…';
+          continue;
+        }
+        // finish=length with no valid call: the model wrote prose instead of
+        // calling a tool. Retry once with a direct instruction, then tell the
+        // user instead of pretending the write happened.
+        if (fin === 'length' && toolRound) {
+          if (!retried) {
+            retried = true;
+            if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
+            msgs.push({ role: 'user', content: sk
+              ? 'Predchadzajuca odpoved narazila na token limit pred zavolanim nastroja. Nevysvetluj a nevkladaj kod. Zavolaj potrebny nastroj hned s kompletnymi argumentmi. Ak uz mas vysledok, odpovedz jednym kratkym riadkom.'
+              : 'Your previous reply hit the token limit before calling a tool. Do not explain or paste code. Call the required tool immediately with complete arguments. If you already have the result, answer in one short line.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'skusam znovu zavolat nastroj…' : 'retrying the tool call…';
+            continue;
+          }
+          const msg = hasWs
+            ? (sk ? 'Model odpovedal textom a nic nezapisal: odpoved narazila na token limit bez platneho volania nastroja. Zvys max tokens alebo skus znova.'
+                  : 'The model answered in prose instead of calling a tool; nothing was written. The reply hit the token limit before a valid tool call. Raise max tokens or retry.')
+            : (sk ? 'Model odpovedal textom: odpoved narazila na token limit bez platneho volania nastroja.'
+                  : 'The model hit the token limit without making a valid tool call.');
+          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
+          updateTurn(el, assistant);
+        }
+        return;
+      }
+      usedTool = true;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
       for (const tc of tcs) {
         const tname = (tc.function && tc.function.name) || 'tool';

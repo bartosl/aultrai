@@ -384,10 +384,23 @@ bool parse_json_tool_call(const std::string& body, ToolCallOut& out) {
 }
 
 bool parse_tool_call(const std::string& body, ToolCallOut& out) {
+    out = ToolCallOut{};
     const std::string t = trim_ws(body);
-    if (!t.empty() && (t[0] == '{' || t[0] == '`')) return parse_json_tool_call(t, out);
-    if (parse_xml_tool_call(body, out)) return true;
-    return parse_json_tool_call(t, out);
+    bool ok = false;
+    if (!t.empty() && (t[0] == '{' || t[0] == '`'))
+        ok = parse_json_tool_call(t, out);
+    else
+        ok = parse_xml_tool_call(body, out) || parse_json_tool_call(t, out);
+    if (!ok) return false;
+    // A call with a missing/blank name is not a call: the XML parser used to
+    // return the raw quoted name, so <function name=" "> reached the client as
+    // an empty-name tool call and swallowed the rest of the answer.
+    out.name = trim_ws(out.name);
+    if (out.name.empty()) return false;
+    for (unsigned char c : out.name)
+        if (c <= ' ' || c == 0x7f) return false;
+    if (out.arguments.empty()) return false;
+    return true;
 }
 
 // Inkling: <|message_model|>{name}<|content_invoke_tool_json|>{"name":..,"args":{..}}.

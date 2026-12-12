@@ -176,6 +176,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                                 g.calls.push_back(tc);
                                 if (on_tool && !on_tool(tc)) g.aborted = true;
                             }
+                        } else {
+                            emit(buf.substr(kSL)); // unparsable: show the payload
                         }
                         buf.clear();
                     }
@@ -195,10 +197,14 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 }
             }
         }
-        auto push_call = [&](ToolCallOut& tc) {
+        auto push_call = [&](ToolCallOut& tc) -> bool {
+            // Never hand the client an empty-name/argument call: finish_reason
+            // becomes tool_calls and the tool result goes nowhere.
+            if (trim_ws(tc.name).empty() || tc.arguments.empty()) return false;
             tc.id = "call_" + std::to_string(++n_calls);
             g.calls.push_back(tc);
             if (on_tool && !on_tool(tc)) g.aborted = true;
+            return true;
         };
         for (;;) {
             size_t p = buf.find("<tool_call>");
@@ -228,16 +234,14 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                     if (!final) return; // wait for the closing tag
                     std::string body = buf;
                     ToolCallOut tc;
-                    if (parse_tool_call(body, tc)) push_call(tc);
-                    else emit(body);
+                    if (!(parse_tool_call(body, tc) && push_call(tc))) emit(body);
                     buf.clear();
                     return;
                 }
                 std::string body = buf.substr(0, q + 11);
                 buf.erase(0, q + 11);
                 ToolCallOut tc;
-                if (parse_tool_call(body, tc)) push_call(tc);
-                else emit(body);
+                if (!(parse_tool_call(body, tc) && push_call(tc))) emit(body);
                 continue;
             }
             size_t q = buf.find("</tool_call>");
@@ -248,7 +252,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                     // "</parameter></function></to ol_call>" in the chat).
                     std::string body = buf.substr(11);
                     ToolCallOut tc;
-                    if (parse_tool_call(body, tc)) push_call(tc);
+                    // A failed parse must not swallow the remaining text.
+                    if (!(parse_tool_call(body, tc) && push_call(tc))) emit(body);
                     buf.clear();
                 }
                 return;
@@ -256,8 +261,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             std::string body = buf.substr(11, q - 11);
             buf.erase(0, q + 12);
             ToolCallOut tc;
-            if (parse_tool_call(body, tc)) push_call(tc);
-            else emit("<tool_call>" + body + "</tool_call>");
+            if (!(parse_tool_call(body, tc) && push_call(tc)))
+                emit("<tool_call>" + body + "</tool_call>");
         }
     };
     auto on_token = [&](int32_t t, bool) {

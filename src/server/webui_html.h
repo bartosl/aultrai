@@ -917,6 +917,7 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
     <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
+    <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
 
     <div class="sheet-actions">
       <button class="ghost" id="resetSettings" data-i18n="reset">Obnoviť predvolené</button>
@@ -999,10 +1000,10 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
 
     <div class="models-dir-row ctx-row">
       <label class="field grow">
-        <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
-        <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
 )HTML"
-R"HTML(      </label>
+R"HTML(        <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
+        <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
+      </label>
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
     </div>
 
@@ -1148,12 +1149,12 @@ R"HTML(      </label>
   const BASH_KW = 'if then else elif fi for while until do done case esac function in select time coproc return local export readonly declare typeset unset shift source alias break continue exit true false';
   const GENERIC_KW = 'abstract and as async await bool break byte case catch char class const continue crate data def default defer delete do double dyn else elif end enum event except explicit export extends extern false final finally float fn for foreach from func function go goto if impl implements import in init inner instanceof int interface is lambda let local long loop match mod module move mut namespace native new next nil no none not null object of on open operator or override package params pass private protected pub public raise readonly record ref register return self select short signed sizeof static struct super switch synchronized template then this throw throws trait true try type typeof union unsafe until use using val var virtual void volatile where while with yield';
   const PY_KW = 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case';
-  const JS_KW = 'await break case catch class const continue debugger default delete do else export extends false finally for from function get if implements import in instanceof interface let new null of package private protected public return set static super switch this throw true try typeof undefined var void while with yield async';
+)HTML"
+R"HTML(  const JS_KW = 'await break case catch class const continue debugger default delete do else export extends false finally for from function get if implements import in instanceof interface let new null of package private protected public return set static super switch this throw true try typeof undefined var void while with yield async';
   const TS_KW = JS_KW + ' abstract any as boolean declare enum keyof namespace never number object readonly string symbol type unknown';
 
   const LANGS = {
-)HTML"
-R"HTML(    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', triple: true, at: true, backtick: false },
+    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', triple: true, at: true, backtick: false },
     javascript: { label: 'JavaScript', file: 'snippet.js', kw: JS_KW, line: '//', block: true, template: true },
     typescript: { label: 'TypeScript', file: 'snippet.ts', kw: TS_KW, line: '//', block: true, template: true },
     java: { label: 'Java', file: 'Main.java', kw: JAVA_KW, types: 'String Object Integer Long Double Float Boolean Byte Short Character List Map Set ArrayList HashMap HashSet Optional Stream System Math', line: '//', block: true, at: true },
@@ -1382,7 +1383,8 @@ R"HTML(    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', tr
     re.lastIndex = 0;
     let out = '', last = 0, m;
     while ((m = re.exec(src))) {
-      if (!m[0]) { re.lastIndex++; continue; }
+)HTML"
+R"HTML(      if (!m[0]) { re.lastIndex++; continue; }
       out += esc(src.slice(last, m.index));
       let cls = '';
       for (let i = 0; i < compiled.rules.length; i++) {
@@ -1395,8 +1397,7 @@ R"HTML(    python: { label: 'Python', file: 'snake.py', kw: PY_KW, line: '#', tr
     return out;
   }
 
-)HTML"
-R"HTML(  /* ----------------------------------------------------------- filenames */
+  /* ----------------------------------------------------------- filenames */
 
   function sanitizeFilename(name) {
     let n = String(name == null ? '' : name)
@@ -1687,7 +1688,8 @@ R"HTML(  /* ----------------------------------------------------------- filename
     sp.addEventListener('pointerup', endDrag);
     sp.addEventListener('pointercancel', endDrag);
     sp.addEventListener('dblclick', function () {
-      const pane = document.getElementById('previewPane');
+)HTML"
+R"HTML(      const pane = document.getElementById('previewPane');
       if (!pane) return;
       pane.style.flex = '';
       pane.style.width = '';
@@ -1702,8 +1704,7 @@ R"HTML(  /* ----------------------------------------------------------- filename
         bindPreviewUI();
       });
     } else {
-)HTML"
-R"HTML(      bindCodeActions(document);
+      bindCodeActions(document);
       bindPreviewUI();
     }
   }
@@ -1843,6 +1844,7 @@ R"HTML(      bindCodeActions(document);
       openLink: 'Open',
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
+      toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -1899,13 +1901,15 @@ R"HTML(      bindCodeActions(document);
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
+      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
       active: 'aktívny', unsupported: 'nepodporovaný',
       connectTitle: 'Použitie z editora',
-      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
+)HTML"
+R"HTML(      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
@@ -1916,8 +1920,7 @@ R"HTML(      bindCodeActions(document);
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
-)HTML"
-R"HTML(      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
+      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
       phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
       seconds: 's',
       loadingBanner: 'Načítavam'
@@ -2177,7 +2180,8 @@ R"HTML(      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam
   function traceHtml(list) {
     if (!list || !list.length) return '';
     return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
-      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
+)HTML"
+R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
         (t.result !== null && t.result !== undefined ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre>…</pre>') +
         '</div>').join('') + '</details>';
   }
@@ -2185,8 +2189,7 @@ R"HTML(      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-)HTML"
-R"HTML(    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -2434,7 +2437,8 @@ R"HTML(    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div 
     if (loader) loader.hidden = !on;
     if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
     if ($('#scanModels')) $('#scanModels').disabled = on;
-    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
+)HTML"
+R"HTML(    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
     if (pickPle) pickPle.disabled = on;
     if (plePathInput) plePathInput.disabled = on;
@@ -2444,8 +2448,7 @@ R"HTML(    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div 
     } else if (!loadInfo || loadInfo.state !== 'error') {
       updateLoadStrip(null);
     }
-)HTML"
-R"HTML(    if (on) {
+    if (on) {
       const t = L();
       const label = target || modelId || '';
       if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label;
@@ -2714,7 +2717,8 @@ R"HTML(    if (on) {
     p.style.display = 'flex';
     p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
-      '<span class="nm">' + esc(a.name) + '</span>' +
+)HTML"
+R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -2726,8 +2730,7 @@ R"HTML(    if (on) {
     });
   }
   function addFiles(files) {
-)HTML"
-R"HTML(    for (const f of files) {
+    for (const f of files) {
       if (!f) continue;
       const isImg = /^image\//.test(f.type || '');
       const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
@@ -2964,13 +2967,33 @@ R"HTML(    for (const f of files) {
     return out;
   }
 
-  function enabledTools() {
+  // TOOL-POLICY-BEGIN (pure helpers; tests/web/tool_policy_test.mjs extracts this block)
+  // Tool-carrying requests are capped: MiniCPM5 at >=0.5 writes a plan/code into
+  // the chat and never calls the tool. The user setting itself is not changed.
+  function requestTemperature(userTemp, hasTools) {
+    const t = Number(userTemp);
+    const base = Number.isFinite(t) ? t : 0.7;
+    return hasTools ? Math.min(base, 0.3) : base;
+  }
+  function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
+  function toolMaxTokens() { return 8192; } // routes_v1 hard clamp
+  function wantsWebTools(text) {
+    const s = String(text || '').toLowerCase();
+    if (/https?:\/\//.test(s) || /\bwww\./.test(s)) return true;
+    if (/(^|[^a-z])(search|find|lookup|latest|today|tonight|current|time|date|day|weather|news|price|release)([^a-z]|$)/.test(s)) return true;
+    return /(hľadaj|nájdi|vyhľadaj|dnes|teraz|aktuál|čas|dátum|počasie|správy)/.test(s);
+  }
+  // TOOL-POLICY-END
+
+  function enabledTools(lastUser) {
     const t = settings.tools || {};
+    const web = wantsWebTools(lastUser);
     return [
-      t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
-      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+      web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
+      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+)HTML"
+R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
@@ -2982,8 +3005,7 @@ R"HTML(    for (const f of files) {
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
-)HTML"
-R"HTML(      .replace(/&nbsp;/gi, ' ')
+      .replace(/&nbsp;/gi, ' ')
       .replace(/&amp;/gi, '&')
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>')
@@ -3122,19 +3144,28 @@ R"HTML(      .replace(/&nbsp;/gi, ' ')
   }
 
   async function toolLoop(c, assistant, el) {
-    const tools = enabledTools();
+    let lastUser = '';
+    for (const m of c.msgs) if (m !== assistant && m.role === 'user') lastUser = m.content || '';
+    const tools = enabledTools(lastUser);
     const sk = settings.lang === 'sk';
-    const sysText = (sk
+    const hasWs = tools.some(t => String(t.function.name).startsWith('ws_'));
+    const hasWeb = tools.some(t => t.function.name === 'fetch_url' || t.function.name === 'web_search');
+    const baseSys = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
-        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search. ' +
-        'Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.\n\n' +
-        'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-        'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
-      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
-        'If you need current information or internet access, call fetch_url / web_search. ' +
-        'If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.\n\n' +
-        'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
-        'Q: What is the capital of Slovakia?\nA: Bratislava.');
+        'Bud strucny a konkretny.'
+      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete.');
+    const webRule = sk
+      ? ' Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.'
+      : ' If you need current information or internet access, call fetch_url / web_search.';
+    const wsRule = sk
+      ? ' Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.'
+      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
+    const sysText = baseSys + (hasWeb ? webRule : '') + (hasWs ? wsRule : '') + '\n\n' +
+      (sk
+        ? 'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
+          'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
+        : 'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
+          'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
     for (const m of c.msgs) {
       if (m === assistant) continue;
@@ -3149,21 +3180,30 @@ R"HTML(      .replace(/&nbsp;/gi, ' ')
         el.querySelector('.meta-line').textContent = label + ' · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s';
     }, 500);
     const seenTools = new Set();
+    let retried = false;
+    let usedTool = false;
+    let finalAnswerPass = false;
     try {
     for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
       // With samplingAuto on, omit the sampling fields so the server applies
-      // the vendor defaults for the model and thinking mode. Any explicit
-      // temperature/top_p/top_k (or API field) still wins.
+      // the vendor defaults for the model and thinking mode. Tool-carrying
+      // requests always carry the capped temperature; the final answer is a
+      // request without tools and keeps the user's setting (the setting itself
+      // is never modified).
+      const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
-        model: 'x', messages: msgs, tools, tool_choice: 'auto',
-        max_tokens: settings.maxtok, stream: true,
+        model: 'x', messages: msgs,
+        max_tokens: toolRound ? toolMaxTokens() : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
+      if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
+      if (settings.samplingAuto === false || toolRound || finalAnswerPass)
+)HTML"
+R"HTML(        reqBody.temperature = requestTemperature(settings.temp, toolRound);
       if (settings.samplingAuto === false) {
-        reqBody.temperature = settings.temp;
         reqBody.top_p = settings.topp;
         reqBody.top_k = settings.topk;
       }
@@ -3213,9 +3253,45 @@ R"HTML(      .replace(/&nbsp;/gi, ' ')
           if (ch.finish_reason) fin = ch.finish_reason;
         }
       }
-)HTML"
-R"HTML(      tcs = tcs.filter(Boolean);
-      if (!tcs.length) return;
+      tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
+      if (!tcs.length) {
+        // After at least one tool ran, the no-call round is the answer; run one
+        // final pass without tools so it uses the user's own temperature.
+        if (!finalAnswerPass && usedTool && tools.length) {
+          finalAnswerPass = true;
+          assistant.content = '';
+          assistant.reasoning = '';
+          updateTurn(el, assistant);
+          $('#hint').textContent = sk ? 'zaverecna odpoved…' : 'final answer…';
+          continue;
+        }
+        // finish=length with no valid call: the model wrote prose instead of
+        // calling a tool. Retry once with a direct instruction, then tell the
+        // user instead of pretending the write happened.
+        if (fin === 'length' && toolRound) {
+          if (!retried) {
+            retried = true;
+            if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
+            msgs.push({ role: 'user', content: sk
+              ? 'Predchadzajuca odpoved narazila na token limit pred zavolanim nastroja. Nevysvetluj a nevkladaj kod. Zavolaj potrebny nastroj hned s kompletnymi argumentmi. Ak uz mas vysledok, odpovedz jednym kratkym riadkom.'
+              : 'Your previous reply hit the token limit before calling a tool. Do not explain or paste code. Call the required tool immediately with complete arguments. If you already have the result, answer in one short line.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'skusam znovu zavolat nastroj…' : 'retrying the tool call…';
+            continue;
+          }
+          const msg = hasWs
+            ? (sk ? 'Model odpovedal textom a nic nezapisal: odpoved narazila na token limit bez platneho volania nastroja. Zvys max tokens alebo skus znova.'
+                  : 'The model answered in prose instead of calling a tool; nothing was written. The reply hit the token limit before a valid tool call. Raise max tokens or retry.')
+            : (sk ? 'Model odpovedal textom: odpoved narazila na token limit bez platneho volania nastroja.'
+                  : 'The model hit the token limit without making a valid tool call.');
+          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
+          updateTurn(el, assistant);
+        }
+        return;
+      }
+      usedTool = true;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
       for (const tc of tcs) {
         const tname = (tc.function && tc.function.name) || 'tool';
@@ -3381,7 +3457,8 @@ R"HTML(      tcs = tcs.filter(Boolean);
       await resumeStop();
       ctrl = new AbortController();
       try {
-        if (settings.raw) await streamOnce(c, assistant, el);
+)HTML"
+R"HTML(        if (settings.raw) await streamOnce(c, assistant, el);
         else await toolLoop(c, assistant, el);
       } catch (e) {
         if (e.name !== 'AbortError') assistant.error = e.message || String(e);
@@ -3502,8 +3579,7 @@ R"HTML(      tcs = tcs.filter(Boolean);
       if (!r.ok || !j.ok) {
         const msg = j.error || ('HTTP ' + r.status);
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
-)HTML"
-R"HTML(        return;
+        return;
       }
       if (j.path && plePathInput) plePathInput.value = j.path;
     } catch (e) {
@@ -3679,7 +3755,8 @@ R"HTML(        return;
     toast(L().copied + ': ' + url);
   };
 
-  /* ---------------------------------------------------------------- misc */
+)HTML"
+R"HTML(  /* ---------------------------------------------------------------- misc */
   function autoGrow() {
     const t = $('#input');
     t.style.height = 'auto';
@@ -3792,8 +3869,7 @@ R"HTML(        return;
   }
   async function getJSON(path, opts) {
     const r = await req(path, Object.assign({ cache: 'no-store' }, opts || {}));
-)HTML"
-R"HTML(    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
     return r.json();
   }
   function toast(msg, bad) {
@@ -3905,7 +3981,8 @@ R"HTML(    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.stat
 .ext-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px} .ext-grow{flex:1}
 .ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
 .ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
-.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
+)HTML"
+R"HTML(.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
 .ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
@@ -3957,8 +4034,7 @@ R"HTML(    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.stat
       else openPanel('mcp');
     });
     if (models && models.parentNode) {
-)HTML"
-R"HTML(      models.parentNode.insertBefore(wsBtn, models.nextSibling);
+      models.parentNode.insertBefore(wsBtn, models.nextSibling);
       models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
     } else if (bar) { bar.appendChild(wsBtn); bar.appendChild(mcpBtn); }
     const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
@@ -4062,7 +4138,8 @@ R"HTML(      models.parentNode.insertBefore(wsBtn, models.nextSibling);
         return '<tr><td>' + (e.dir ? '📁' : '📄') + '</td><td><button class="ext-link" data-open="' + esc(e.path) + '" data-dir="' + (e.dir ? '1' : '0') + '">' + esc(rel) + '</button></td>' +
           '<td class="ext-size">' + (e.dir ? '—' : fmtBytes(e.size)) + '</td><td class="ext-ops"><button class="ext-link" data-del="' + esc(e.path) + '">Delete</button></td></tr>';
       }).join('') + '</tbody></table>';
-    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
+)HTML"
+R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
     t.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => wsDelete(b.dataset.del); });
   }
   async function wsMkdir() {
@@ -4154,8 +4231,7 @@ R"HTML(      models.parentNode.insertBefore(wsBtn, models.nextSibling);
   /* ----------------------------------------------------------------- MCP */
   function mcpNote(msg, bad, pre) {
     const n = $('#mcpNote'); if (!n) return;
-)HTML"
-R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad); n.classList.toggle('ext-pre', !!pre);
+    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad); n.classList.toggle('ext-pre', !!pre);
   }
   function formNote(msg, bad) {
     const n = $('#mcpFormNote'); if (!n) return;
@@ -4244,7 +4320,8 @@ R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad',
     } catch (e) { formNote(mcpError(e), true); }
   }
   async function deleteServer(id) {
-    if (!confirm('Delete MCP server "' + id + '"?')) return;
+)HTML"
+R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'DELETE' });
       if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
@@ -4342,8 +4419,7 @@ R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad',
       zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
       offline: 'Cannot reach the server', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
-)HTML"
-R"HTML(      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
+      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
@@ -4471,7 +4547,8 @@ R"HTML(      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at
     };
     $('#wsTrash').onclick = () => {
       if (trash) { trash = false; refresh(); }
-      else { trash = true; loadTrash(); }
+)HTML"
+R"HTML(      else { trash = true; loadTrash(); }
     };
     $('#wsFilter').oninput = (e) => { filter = e.target.value || ''; renderTree(); };
     $('#wsTabs').onclick = (e) => {
@@ -4606,8 +4683,7 @@ R"HTML(      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at
     if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
     const q = filter.trim().toLowerCase();
     const top = buildTree();
-)HTML"
-R"HTML(    const out = [];
+    const out = [];
     const walk = (node, depth) => {
       const kids = [...node.children.values()].sort((a, b) => a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name));
       for (const k of kids) {
@@ -4735,7 +4811,8 @@ R"HTML(    const out = [];
   async function newFolder() {
     if (!convId) return;
     const name = prompt(t('newFolderName'), 'folder');
-    if (!name || !name.trim()) return;
+)HTML"
+R"HTML(    if (!name || !name.trim()) return;
     let full;
     try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
     catch (e) { return toast(e.message, true); }

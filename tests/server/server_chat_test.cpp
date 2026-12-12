@@ -190,6 +190,24 @@ static void run_tool_unit_tests() {
               "{\"path\":\"a.txt\"}", tc2.arguments);
     }
 
+    // A missing/blank function name is not a tool call. Before this check the
+    // XML parser returned the quoted name verbatim, so <function name=" ">
+    // reached the client as an empty-name call and ate the rest of the answer.
+    {
+        ToolCallOut tc;
+        const bool bare = parse_tool_call("<function", tc);
+        check(!bare, "tool: bare <function rejected");
+        const bool blank = parse_tool_call(
+            "<function name=\" \"><param name=\"path\">a.txt</param></function>", tc);
+        check(!blank, "tool: blank function name rejected");
+        const bool empty = parse_tool_call(
+            "<function name=\"\"><param name=\"path\">a.txt</param></function>", tc);
+        check(!empty, "tool: empty function name rejected");
+        const bool valid = parse_tool_call(
+            "<function name=\"write_file\"><param name=\"path\">a.txt</param></function>", tc);
+        check(valid && tc.name == "write_file", "tool: valid call still parses", "write_file", tc.name);
+    }
+
     // Assistant history uses the same <function name=..><param> form.
     {
         std::vector<ChatMsg> msgs;
