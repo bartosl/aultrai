@@ -75,6 +75,7 @@ int real_main(int argc, char** argv) {
     int port = 8080;
     std::string host = "127.0.0.1";
     std::string models_dir = "models";
+    std::string workspace; // --workspace: sandboxed file root for the UI/tools
     bool model_set = false, native_q4k = true;
     float temp = 0.0f, top_p = 0.9f;
     bool no_think = false, validation = false, profile = false, nobarrier = false, debug_dump = false;
@@ -88,6 +89,8 @@ int real_main(int argc, char** argv) {
     int opt_weights_ram = 100;
     bool opt_open = false;
     bool opt_defer_load = false;
+    bool opt_allow_mcp = false;
+    bool opt_no_mcp = false;
     bool opt_auto_fit = false;
     bool ctx_set = false; // --ctx given explicitly (the plan must not override it)
     std::string dump_x_path;
@@ -123,6 +126,8 @@ int real_main(int argc, char** argv) {
         else if (a == "--open") opt_open = true;
         else if (a == "--no-open") opt_open = false;
         else if (a == "--defer-load" || a == "--no-auto-load") opt_defer_load = true;
+        else if (a == "--allow-mcp") opt_allow_mcp = true;
+        else if (a == "--no-mcp") opt_no_mcp = true;
         else if (a == "--auto-fit") opt_auto_fit = true;
         else if (a == "--list-models") cmd = "listmodels";
         else if (a == "--native-q4k") native_q4k = true;
@@ -130,6 +135,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--port" && i + 1 < argc) port = atoi(argv[++i]);
         else if (a == "--host" && i + 1 < argc) host = argv[++i];
         else if (a == "--models-dir" && i + 1 < argc) models_dir = argv[++i];
+        else if (a == "--workspace" && i + 1 < argc) workspace = argv[++i];
         else if (a == "--pp" && i + 1 < argc) pp_tokens = atoi(argv[++i]);
         else if (a == "--selftest") cmd = "selftest";
         else if (a == "--mtp") opt_mtp = true;
@@ -271,6 +277,7 @@ int real_main(int argc, char** argv) {
             so.host = host;
             so.port = port;
             so.models_dir = models_dir;
+            so.workspace = workspace;
             so.ctx = ctx;
             so.prefill_chunk = prefill_chunk;
             so.validation = validation;
@@ -282,6 +289,8 @@ int real_main(int argc, char** argv) {
             so.weights_ram_pct = opt_weights_ram;
             so.open_browser = opt_open;
             so.defer_load = opt_defer_load;
+            so.allow_mcp = opt_allow_mcp;
+            so.deny_mcp = opt_no_mcp;
             return serve(so);
         }
         if (cmd == "coopmatbench") {

@@ -124,6 +124,7 @@ downloader. Details: [docs/MODELS.md](docs/MODELS.md).
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | every measured number with command, ctx, build, date |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | the bandwidth model and where the remaining time goes |
 | [docs/UI.md](docs/UI.md) | web UI, HTTP API, screenshots |
+| [docs/MANUAL.md](docs/MANUAL.md) | the complete user manual of the UI |
 | [docs/LIMITS.md](docs/LIMITS.md) | what is not supported, and the known gaps |
 | [VALIDATION.md](VALIDATION.md) | model files, setup, reference runs |
 | [PERFORMANCE.md](PERFORMANCE.md) | older benchmark methodology |

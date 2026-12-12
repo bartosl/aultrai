@@ -17,6 +17,9 @@ WEB = ROOT / "web"
 html = (WEB / "index.html").read_text(encoding="utf-8")
 css = (WEB / "style.css").read_text(encoding="utf-8")
 js = (WEB / "app.js").read_text(encoding="utf-8")
+ws = (WEB / "ws_sandbox.js").read_text(encoding="utf-8")
+ext = (WEB / "ext.js").read_text(encoding="utf-8")
+panel = (WEB / "ws_panel.js").read_text(encoding="utf-8")
 hl = (WEB / "highlight.js").read_text(encoding="utf-8")
 svg = (WEB / "logo.svg").read_bytes()
 
@@ -36,8 +39,23 @@ html = re.sub(
     html,
 )
 html = re.sub(
+    r'<script src="ws_sandbox\.js[^"]*"></script>',
+    lambda m: "<script>\n" + ws + "\n</script>",
+    html,
+)
+html = re.sub(
     r'<script src="app\.js[^"]*"></script>',
     lambda m: "<script>\n" + js + "\n</script>",
+    html,
+)
+html = re.sub(
+    r'<script src="ext\.js[^"]*"></script>',
+    lambda m: "<script>\n" + ext + "\n</script>",
+    html,
+)
+html = re.sub(
+    r'<script src="ws_panel\.js[^"]*"></script>',
+    lambda m: "<script>\n" + panel + "\n</script>",
     html,
 )
 html = html.replace("logo.svg", logo)
@@ -48,8 +66,14 @@ if ")HTML\"" in html:
     raise SystemExit("web bundle contains the raw-string terminator )HTML\"")
 if "</script>" in js:
     raise SystemExit("app.js contains </script>, which would close the inline tag")
+if "</script>" in ws:
+    raise SystemExit("ws_sandbox.js contains </script>, which would close the inline tag")
 if "</script>" in hl:
     raise SystemExit("highlight.js contains </script>, which would close the inline tag")
+if "</script>" in ext:
+    raise SystemExit("ext.js contains </script>, which would close the inline tag")
+if "</script>" in panel:
+    raise SystemExit("ws_panel.js contains </script>, which would close the inline tag")
 
 
 def chunks(text: str, size: int = 12000):

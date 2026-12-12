@@ -61,7 +61,8 @@ layout(push_constant) uniform PC {
     uint cols;     // K
     uint out_off;  // float units
     uint rows;
-    uint accumulate;
+    uint accumulate; // bit0 add, bit1 gated add (act[gate_off[0]])
+    uint gate_off; // float units (AULTRAI_Q4_SHEXP_FUSE, accumulate bit1)
 } pc;
 
 void main() {
@@ -93,7 +94,13 @@ void main() {
     }
     acc = subgroupAdd(acc);
     if (lane == 0u) {
-        if (pc.accumulate != 0u) act[pc.out_off + row] += acc;
+        if ((pc.accumulate & 2u) != 0u) {
+            // AULTRAI_Q4_SHEXP_FUSE: fold the shared-expert gate into the down.
+            // Same expression/order as shexp_scale_b (plain add of sig*acc).
+            float g = act[pc.gate_off];
+            float sig = 1.0 / (1.0 + exp(-g));
+            act[pc.out_off + row] += sig * acc;
+        } else if ((pc.accumulate & 1u) != 0u) act[pc.out_off + row] += acc;
         else act[pc.out_off + row] = acc;
     }
 }

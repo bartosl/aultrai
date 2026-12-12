@@ -37,6 +37,8 @@ void usage() {
         "  --serve                    HTTP server + web UI (chat, SSE, /metrics)\n"
         "  --open / --no-open         open the UI in the browser when serving\n"
         "  --defer-load               serve with no model; load it from the UI picker\n"
+        "  --allow-mcp                enable MCP on a network bind (loopback is on by default)\n"
+        "  --no-mcp                   force MCP off even on loopback\n"
         "  --list-models              models/*.gguf s cislami (pre --model N)\n"
         "  --test-prefill \"text\"      compare batched prefill vs token-by-token decode\n"
         "  --logits \"msg\"             top-10 logits per generated step\n"
@@ -67,6 +69,7 @@ void usage() {
         "  --port N        port for --serve (default 8080)\n"
         "  --host ADDR     bind address for --serve (default 127.0.0.1)\n"
         "  --models-dir D  folder the UI model picker scans (default models)\n"
+        "  --workspace D   sandboxed file root for the UI/tools (default <config>/workspace)\n"
         "  --no-think      disable Qwen3 thinking prefill\n"
         "  --validation    enable Vulkan validation layers\n");
 }

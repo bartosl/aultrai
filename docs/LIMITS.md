@@ -22,8 +22,9 @@ is not empty.
 - **No built-in model downloader.** The engine is a runtime; you bring the file.
 - **MTP needs a `nextn` block** in the model file. Files without it decode
   normally and log one line.
-- **Qwen4 needs its PLE table** for the full path; with `--ple` omitted the
-  n-gram path is off (quality, not speed).
+- **Qwen4 needs its PLE table.** A file that carries
+  `per_layer_token_embd.weight` loads on its own; the split GGUFs keep it in the
+  separate engram file and fail to load without `--ple`.
 - **Premade chat templates** cover the supported families; an unknown template
   falls back to plain role formatting rather than failing.
 - **Tool calling** is implemented for the OpenAI shape; a model that does not

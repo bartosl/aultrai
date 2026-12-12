@@ -7,6 +7,7 @@ namespace aul {
 struct ServeOptions {
     std::string model;   // may be empty -> pick the best supported model in models/
     std::string models_dir = "models";
+    std::string workspace; // sandboxed file root (--workspace); empty = <config_dir>/workspace
     std::string host = "127.0.0.1";
     int port = 8080;
     int ctx = 16384; // 0 = auto: fit the memory budget (min 4k, cap 128k)
@@ -23,6 +24,8 @@ struct ServeOptions {
     bool no_think = false;       // --no-think server-wide default (requests can override)
     bool open_browser = false;   // open the web UI after the server starts
     bool defer_load = false;     // start with no model; the UI picker loads one
+    bool allow_mcp = false;      // --allow-mcp: enable MCP on a non-loopback bind
+    bool deny_mcp = false;       // --no-mcp: force MCP off even on loopback
 };
 
 // Blocks until the server is stopped (Ctrl+C).

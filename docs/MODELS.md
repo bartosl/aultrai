@@ -39,11 +39,11 @@ per tensor and is logged.
 
 | Flag / file | Applies to | What it does |
 |---|---|---|
-| `--ple <gguf>` | Qwen4 | n-gram / PLE lookup table; one row is read per token. Without it the model loads but the PLE path is off |
+| `--ple <gguf>` | Qwen4 | n-gram / PLE lookup table; one row is read per token. A file that carries `per_layer_token_embd.weight` needs nothing; the split Qwen4 GGUFs keep it in the separate engram file and fail to load without `--ple` |
 | MTP (automatic) | files with a `nextn` block (Qwen4) | speculative decoding, on by default; `--no-mtp` disables, `--mtp-n 1` is the recommended depth |
 | `--draft <gguf>` | MiniCPM5 | DSpark draft model, ~0.8 GB; measured 56 t/s vs 34.6 plain |
 | `--ctx N` | all | context length; memory grows linearly (KV + SSM state) |
-| `--stream` | any model larger than VRAM | keep the weight blob on disk and read it through the GPU |
+| `--stream-weights` | any model larger than VRAM | keep the weight blob on disk and read it through the GPU |
 
 ## Model files
 

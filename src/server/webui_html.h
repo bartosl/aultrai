@@ -345,6 +345,8 @@ body.dark .think-body{color:#9aa7b5}
 .trace pre{margin:4px 0 0;padding:0;white-space:pre-wrap;font:11.5px/1.45 var(--mono);color:var(--muted);max-height:160px;overflow:auto;border:0;background:transparent}
 .meta-line{margin-top:10px;font-size:11.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:var(--panel-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .meta-line:empty{display:none}
+.ws-note{margin-top:8px;font-size:12px;color:var(--muted)}
+.ws-note[hidden]{display:none}
 body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 .empty{height:100%;display:grid;place-items:center;text-align:center;color:var(--muted)}
 .empty .big{font-family:var(--serif);font-size:30px;font-weight:600;color:var(--ink);letter-spacing:-.01em;margin-bottom:6px}
@@ -361,10 +363,10 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .stop{border:0;background:#fff1f3;color:var(--danger);border-radius:10px;padding:8px 12px;font-weight:600;cursor:pointer}
 .stop:disabled{opacity:.45;cursor:default}
 .send{border:0;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-radius:11px;padding:9px 15px;font-weight:700;cursor:pointer;box-shadow:0 8px 18px rgba(31,111,235,.25)}
-.send:disabled{opacity:.5;cursor:default}
-.send .arrow{margin-left:4px}
 )HTML"
-R"HTML(.hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
+R"HTML(.send:disabled{opacity:.5;cursor:default}
+.send .arrow{margin-left:4px}
+.hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
 .attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -516,9 +518,9 @@ body.dark .list-empty{color:#7d8794}
 body.dark .chip{background:#12233d;color:#79b8ff}
 body.dark .chip.ghost{background:#161b22;color:#8b949e}
 body.dark .tool{background:#161b22;color:#c2ccd6}
-body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
 )HTML"
-R"HTML(body.dark .icon-btn{background:#161b22;color:#c2ccd6}
+R"HTML(body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
+body.dark .icon-btn{background:#161b22;color:#c2ccd6}
 body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
@@ -672,6 +674,66 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 
 .ctx-apply{margin-left:6px;flex:0 0 auto;font-size:12px;padding:6px 12px}
 
+/* ---------------- app bar tool icons ---------------- */
+.appbar .appbar-tool{background:rgba(255,255,255,.07);color:#d7e4ee;flex:0 0 auto}
+.appbar .appbar-tool:hover{background:rgba(255,255,255,.17)}
+.appbar .appbar-tool[aria-pressed="true"]{background:rgba(255,255,255,.28);box-shadow:inset 0 0 0 1px rgba(255,255,255,.38)}
+.appbar .appbar-tool:disabled{opacity:.38;pointer-events:none}
+
+/* ---------------- right workspace pane ---------------- */
+.ws-splitter{flex:0 0 6px;cursor:col-resize;position:relative;align-self:stretch;touch-action:none}
+.ws-splitter[hidden]{display:none}
+.ws-splitter::before{content:"";position:absolute;top:8px;bottom:8px;left:2px;right:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
+.ws-splitter:hover::before,.ws-splitter.drag::before{background:var(--accent);opacity:1}
+.ws-pane{flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
+.ws-pane[hidden]{display:none}
+.ws-head{display:flex;align-items:center;gap:8px;padding:10px 12px 5px}
+.ws-head-main{min-width:0;flex:1;display:flex;flex-direction:column}
+.ws-title{font:600 13px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
+.ws-folder{font:11px/1.45 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-head-actions{display:flex;gap:4px}
+.ws-actions{display:flex;gap:4px;padding:0 10px 8px;flex-wrap:wrap}
+.ws-btn{border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:11px;padding:4px 8px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.ws-btn:hover{border-color:var(--accent);color:var(--accent)}
+.ws-small{font-size:10px;padding:3px 7px;margin-left:auto}
+.ws-back{margin:6px 8px;display:inline-block}
+.ws-tabs{display:flex;align-items:flex-end;gap:2px;padding:0 8px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin;flex:0 0 auto}
+.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
+.ws-tab.active{background:var(--panel);border-color:var(--line);color:var(--ink);margin-bottom:-1px;padding-bottom:6px;font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
+.ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
+.ws-tab-x:hover{opacity:1;color:var(--danger)}
+)HTML"
+R"HTML(.ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:2px 8px 5px;flex:0 0 auto}
+.ws-tab-add:hover{color:var(--accent)}
+.ws-filter{display:flex;align-items:center;gap:7px;margin:8px 10px;padding:6px 9px;border:1px solid var(--line-2);border-radius:9px;background:var(--panel-2);color:var(--muted);flex:0 0 auto}
+.ws-filter input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:12px ui-sans-serif,system-ui,"Segoe UI",sans-serif;outline:none}
+.ws-tree{flex:0 1 36%;min-height:74px;max-height:46%;overflow:auto;padding:0 6px 8px;border-bottom:1px solid var(--line)}
+.ws-row{display:flex;align-items:center;gap:5px;padding:3px 6px;border-radius:6px;cursor:pointer;font-size:12px;color:var(--ink-2)}
+.ws-row:hover{background:rgba(127,127,127,.09)}
+.ws-row.dir{font-weight:600;color:var(--ink)}
+.ws-chev{width:11px;flex:0 0 11px;color:var(--muted);font-size:10px;text-align:center}
+.ws-glyph{width:16px;flex:0 0 16px;text-align:center;color:var(--accent);font:600 11px var(--mono)}
+.ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-size{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ws-empty,.ws-error{padding:14px 10px;color:var(--muted);font-size:12px}
+.ws-error{color:var(--danger)}
+.ws-sub{color:var(--muted);font-size:11px;margin-top:4px}
+.ws-preview{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.ws-pv-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--line);min-width:0;flex:0 0 auto}
+.ws-pv-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px var(--mono);color:var(--muted)}
+.ws-trunc{font-size:10px;color:var(--muted);flex:0 0 auto}
+.ws-frame{flex:1;width:100%;border:0;background:#fff;min-height:0}
+.ws-img-wrap{flex:1;min-height:0;display:grid;place-items:center;overflow:auto;background:var(--panel-2);padding:8px}
+.ws-img-wrap img{max-width:100%;max-height:100%}
+.ws-code{flex:1;min-height:0;margin:0;padding:8px 0;overflow:auto;white-space:pre;background:var(--code-bg);color:var(--code-ink);font:11.5px/1.55 var(--mono);tab-size:2}
+.ws-ln{display:inline-block;width:2.9em;margin-right:9px;padding-right:6px;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none}
+body.ws-resizing{cursor:col-resize;user-select:none}
+@media (max-width:1100px){
+  .ws-pane{position:fixed;top:76px;right:14px;bottom:14px;width:min(360px,92vw);max-width:92vw;min-width:0;z-index:65;box-shadow:0 24px 60px rgba(9,14,20,.35)}
+  .ws-splitter{display:none}
+}
+
 </style>
 </head>
 <body class="no-anim">
@@ -703,8 +765,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
           <circle cx="1.6" cy="1.7" r=".38"/><circle cx="4" cy="1.7" r=".38"/><circle cx="6.4" cy="1.7" r=".38"/>
           <circle cx="2.8" cy="3.3" r=".38"/><circle cx="5.2" cy="3.3" r=".38"/>
           <circle cx="1.6" cy="4.9" r=".38"/><circle cx="4" cy="4.9" r=".38"/><circle cx="6.4" cy="4.9" r=".38"/>
-)HTML"
-R"HTML(          <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
+          <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
         </g>
       </svg>
       <span>EN</span>
@@ -1669,6 +1730,63 @@ R"HTML(      bindCodeActions(document);
 
 </script>
 <script>
+/* Per-conversation workspace sandbox for model file tools.
+ *
+ * Every model path is relative to chats/<conversation id>/. The mapping is
+ * pure and side-effect free so it can be tested with node (tests/web).
+ * The server still validates the final relative path with ws_abs(); this
+ * module only decides *which* sandbox folder a tool call refers to.
+ */
+(function (root) {
+  'use strict';
+  const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+  function convDir(convId) {
+    const id = String(convId == null ? '' : convId);
+    if (!ID_RE.test(id)) throw new Error('invalid conversation id');
+    return 'chats/' + id;
+  }
+
+  // Preview routing for the workspace pane.
+  function kind(path) {
+    const m = String(path).match(/\.([A-Za-z0-9]+)$/);
+    const ext = m ? m[1].toLowerCase() : '';
+    if (ext === 'html' || ext === 'htm') return 'html';
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'].includes(ext)) return 'image';
+    if (['txt', 'md', 'markdown', 'json', 'js', 'mjs', 'css', 'xml', 'yaml', 'yml', 'toml',
+         'ini', 'cfg', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'rs', 'go', 'py', 'sh', 'bat',
+         'ps1', 'csv', 'sql', 'ts', 'tsx', 'jsx', 'vue', 'lua', 'rb', 'php', 'swift', 'kt',
+         'java', 'log'].includes(ext)) return 'text';
+    return 'binary';
+  }
+
+  // Resolve a model-supplied path inside the conversation folder.
+  // Accepts "./x", "sub/x" and a repeated "chats/<id>/x" prefix; rejects
+  // ".." segments and drive-absolute paths. Leading "/" is treated as
+  // relative (it can never escape the sandbox).
+  function resolve(convId, p) {
+    const base = convDir(convId);
+    let s = (p == null ? '' : String(p)).trim().replace(/\\/g, '/');
+    if (/^[A-Za-z]:/.test(s)) throw new Error('absolute paths are not allowed');
+    while (s.startsWith('./')) s = s.slice(2);
+    s = s.replace(/^\/+/, '');
+    const segs = [];
+    for (const seg of s.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') throw new Error('path traversal ("..") is not allowed');
+      segs.push(seg);
+    }
+    s = segs.join('/');
+    if (s === base) s = '';
+    else if (s.startsWith(base + '/')) s = s.slice(base.length + 1);
+    return s ? base + '/' + s : base;
+  }
+
+  root.AulWs = { convDir: convDir, resolve: resolve, kind: kind };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* aultrai web client — plain JS, no build step. */
 (() => {
   'use strict';
@@ -1688,7 +1806,7 @@ R"HTML(      bindCodeActions(document);
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
-    tools: { fetch: true, search: true, time: true }
+    tools: { fetch: true, search: true, time: true, files: true }
   };
 
   const I18N = {
@@ -1704,6 +1822,7 @@ R"HTML(      bindCodeActions(document);
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
+      workspace: 'Workspace', mcp: 'MCP',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
       modelPath: 'Absolute path (fallback)', loadPath: 'Load',
@@ -1759,6 +1878,7 @@ R"HTML(      bindCodeActions(document);
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
       modelsShort: 'Modely', modelsTitle: 'Modely',
+      workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
@@ -1796,7 +1916,8 @@ R"HTML(      bindCodeActions(document);
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
-      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
+)HTML"
+R"HTML(      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
       phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
       seconds: 's',
       loadingBanner: 'Načítavam'
@@ -1827,12 +1948,22 @@ R"HTML(      bindCodeActions(document);
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
     });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+      const k = el.dataset.i18nTitle;
+      if (t[k]) el.title = t[k];
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+      const k = el.dataset.i18nAria;
+      if (t[k]) el.setAttribute('aria-label', t[k]);
+    });
     const dn = $('#draftNote');
     if (dn) {
       const dp = $('#draftPath');
       dn.textContent = (dp && dp.value.trim()) ? t.draftAttached : t.draftHint;
     }
     renderApiChip();
+    // Panels built after boot (workspace pane, tools dialog) re-label live.
+    try { window.dispatchEvent(new CustomEvent('aultrai:lang-changed')); } catch {}
   }
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
@@ -1846,13 +1977,15 @@ R"HTML(      bindCodeActions(document);
   if ((storedSet.ver || 0) < SET_VER)
     storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
+  // Older settings have no tools.files flag: the workspace file tools default
+  // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
+  settings.tools = { ...DEFAULTS.tools, ...(settings.tools || {}) };
 
   // URL overrides for quick starts and screenshots:
   //   /?api=http://127.0.0.1:8080&lang=sk
   const qs = new URLSearchParams(location.search);
   if (qs.get('api')) settings.api = String(qs.get('api')).replace(/\/+$/, '');
-)HTML"
-R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang = qs.get('lang');
+  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang = qs.get('lang');
   let chats = safeParse(localStorage.getItem(LS_CHATS), []);
   // The old embedded UI (served at "/") used aultrai_chats_v2. Import it once
   // so switching to this UI does not lose the conversation list.
@@ -1887,6 +2020,13 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+  // The Tools dialog (ext.js) owns the "Files (workspace)" toggle. It writes
+  // the same settings key and fires this event; keep the live copy in sync
+  // without clobbering other settings the user has not saved yet.
+  window.addEventListener('aultrai:settings-changed', () => {
+    const s = safeParse(localStorage.getItem(LS_SET), null);
+    if (s && s.tools) settings.tools = { ...settings.tools, files: s.tools.files !== false };
+  });
 
   // Per-model reasoning preference (true = thinking on). The wire field stays
   // `nothink`; this map only remembers what the user chose for each model.
@@ -1927,6 +2067,9 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
     } catch {}
   }
   function current() { return chats.find(c => c.id === active) || null; }
+  // The workspace pane (ws_panel.js) needs the active conversation id without
+  // reaching into this closure.
+  window.AultraiConv = { id: () => active || '' };
 
   /* ---------------------------------------------------------------- markdown */
   // web/highlight.js owns escaping, fenced-code rendering, syntax highlighting
@@ -1936,6 +2079,7 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
 
   /* ---------------------------------------------------------------- chats */
   let chatQuery = '';
+  let convNotified = null;
 
   function titleOf(c) {
     const u = c.msgs.find(m => m.role === 'user');
@@ -2041,7 +2185,8 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+)HTML"
+R"HTML(    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -2057,6 +2202,10 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
   }
   function renderChat() {
     const c = current();
+    if (convNotified !== active) {
+      convNotified = active;
+      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
+    }
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
@@ -2103,9 +2252,10 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
         wrap.style.display = 'none';
       }
     }
-)HTML"
-R"HTML(    const tr = el.querySelector('.trace');
+    const tr = el.querySelector('.trace');
     if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
+    const wn = el.querySelector('.ws-note');
+    if (wn) { wn.hidden = !msg.wsNote; wn.textContent = msg.wsNote || ''; }
     const typing = el.querySelector('.typing');
     if (typing)
       typing.hidden = !(msg.role === 'assistant' && !msg.error && !msg.content && !msg.reasoning);
@@ -2208,6 +2358,7 @@ R"HTML(    const tr = el.querySelector('.trace');
     renderApiChip();
     if (!$('#modal').classList.contains('open')) applyReasoningForModel();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
+    try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: true } })); } catch {}
   }
 
   async function loadModels() {
@@ -2226,6 +2377,7 @@ R"HTML(    const tr = el.querySelector('.trace');
       const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
+      try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: false } })); } catch {}
     }
   }
 
@@ -2292,7 +2444,8 @@ R"HTML(    const tr = el.querySelector('.trace');
     } else if (!loadInfo || loadInfo.state !== 'error') {
       updateLoadStrip(null);
     }
-    if (on) {
+)HTML"
+R"HTML(    if (on) {
       const t = L();
       const label = target || modelId || '';
       if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label;
@@ -2414,8 +2567,7 @@ R"HTML(    const tr = el.querySelector('.trace');
       }
     } catch (e) {
       setLoading(false);
-)HTML"
-R"HTML(      toast(L().loadFailed + ' ' + e.message, true);
+      toast(L().loadFailed + ' ' + e.message, true);
       await loadModels();
       return false;
     }
@@ -2574,7 +2726,8 @@ R"HTML(      toast(L().loadFailed + ' ' + e.message, true);
     });
   }
   function addFiles(files) {
-    for (const f of files) {
+)HTML"
+R"HTML(    for (const f of files) {
       if (!f) continue;
       const isImg = /^image\//.test(f.type || '');
       const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
@@ -2686,8 +2839,7 @@ R"HTML(      toast(L().loadFailed + ' ' + e.message, true);
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
 
-)HTML"
-R"HTML(  // Context slider (Models modal): picking a value reloads the model with that
+  // Context slider (Models modal): picking a value reloads the model with that
   // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
@@ -2817,7 +2969,11 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     return [
       t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
+      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
     ].filter(Boolean);
   }
 
@@ -2826,7 +2982,8 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/gi, ' ')
+)HTML"
+R"HTML(      .replace(/&nbsp;/gi, ' ')
       .replace(/&amp;/gi, '&')
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>')
@@ -2835,7 +2992,26 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
       .trim();
   }
 
-  async function runTool(tc) {
+  function toolBytes(n) {
+    n = Number(n) || 0;
+    const u = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+
+  function convIdOf(c) {
+    if (!c.id) { c.id = uid(); saveChats(); renderList(); }
+    return c.id;
+  }
+
+  function wsResolve(c, p) { return AulWs.resolve(convIdOf(c), p); }
+
+  function notifyWsChanged(full) {
+    try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
+  }
+
+  async function runTool(tc, c, assistant) {
     const name = tc.function && tc.function.name;
     let args = {};
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
@@ -2851,6 +3027,62 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     if (name === 'web_search') {
       const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
       return stripHtml(await r.text()).slice(0, 12000);
+    }
+    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
+      // Server-side ws_abs() validates every path; this maps the call into the
+      // conversation sandbox chats/<id>/ and surfaces server errors to the model.
+      const call = async (method, url, body) => {
+        // The /api guard requires a JSON content type on body-bearing writes;
+        // the ws route itself stores the raw body, it does not parse JSON.
+        const opts = { method, signal: withTimeout(), cache: 'no-store' };
+        if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json' }; }
+        const r = await fetch(settings.api + url, opts);
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          throw new Error(msg);
+        }
+        return r;
+      };
+      if (name === 'ws_list') {
+        const full = wsResolve(c, args.path || '');
+        const j = await (await call('GET', '/api/ws/list?path=' + encodeURIComponent(full))).json();
+        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
+        const head = 'folder ' + full + ' (' + entries.length + ' entries)';
+        if (!entries.length) return head + '\n(empty)';
+        return head + '\n' + entries.map(e => {
+          const rel = String(e.path).startsWith(full + '/') ? e.path.slice(full.length + 1) : e.path;
+          return rel + (e.dir ? '/ [dir]' : '  ' + toolBytes(e.size));
+        }).join('\n');
+      }
+      if (name === 'ws_read') {
+        const full = wsResolve(c, args.path || '');
+        const r = await call('GET', '/api/ws/file?path=' + encodeURIComponent(full));
+        const text = await r.text();
+        if (r.headers.get('X-Aultrai-Binary') === '1')
+          return 'binary file ' + full + ' (' + text.length + ' bytes); not shown as text';
+        const MAX = 16 * 1024;
+        return text.length > MAX ? text.slice(0, MAX) + '\n\n...truncated (' + MAX + ' of ' + text.length + ' characters)' : text;
+      }
+      if (name === 'ws_write') {
+        const full = wsResolve(c, args.path || '');
+        if (!args.path) throw new Error('path is required');
+        const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
+        const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
+        const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
+        if (assistant) {
+          assistant.wsWrites = (assistant.wsWrites || 0) + 1;
+          assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
+                             ' written to chats/' + convIdOf(c) + '/';
+        }
+        notifyWsChanged(full);
+        return 'wrote ' + full + ' (' + n + ' bytes)';
+      }
+      const full = wsResolve(c, args.path || '');
+      if (!args.path) throw new Error('path is required');
+      await call('POST', '/api/ws/mkdir?path=' + encodeURIComponent(full));
+      notifyWsChanged(full);
+      return 'created folder ' + full;
     }
     return 'unknown tool';
   }
@@ -2894,11 +3126,13 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     const sk = settings.lang === 'sk';
     const sysText = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
-        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.\n\n' +
+        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search. ' +
+        'Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.\n\n' +
         'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
         'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
-        'If you need current information or internet access, call fetch_url / web_search.\n\n' +
+        'If you need current information or internet access, call fetch_url / web_search. ' +
+        'If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
         'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
@@ -2916,7 +3150,7 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     }, 500);
     const seenTools = new Set();
     try {
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
@@ -2951,8 +3185,7 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
           let data = '';
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
-)HTML"
-R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
+          let j; try { j = JSON.parse(data); } catch { continue; }
           // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
@@ -2980,7 +3213,8 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
           if (ch.finish_reason) fin = ch.finish_reason;
         }
       }
-      tcs = tcs.filter(Boolean);
+)HTML"
+R"HTML(      tcs = tcs.filter(Boolean);
       if (!tcs.length) return;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
       for (const tc of tcs) {
@@ -2999,7 +3233,7 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
         let out;
-        try { out = await runTool(tc); } catch (e) {
+        try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
         }
@@ -3201,7 +3435,7 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
-      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
+      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
@@ -3228,8 +3462,7 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
     };
   });
 
-)HTML"
-R"HTML(  /* ---------------------------------------------------------------- models UI */
+  /* ---------------------------------------------------------------- models UI */
   $('#openModels').onclick = openModels;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
@@ -3269,7 +3502,8 @@ R"HTML(  /* ---------------------------------------------------------------- mod
       if (!r.ok || !j.ok) {
         const msg = j.error || ('HTTP ' + r.status);
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
-        return;
+)HTML"
+R"HTML(        return;
       }
       if (j.path && plePathInput) plePathInput.value = j.path;
     } catch (e) {
@@ -3508,6 +3742,1079 @@ R"HTML(  /* ---------------------------------------------------------------- mod
   pollMetrics(); setInterval(pollMetrics, 2500);
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
+})();
+
+</script>
+<script>
+/* Aultrai tools panel: server profile sync, workspace files and MCP servers.
+ * Loaded after app.js. Vanilla JS; all UI is built here so no CSS/HTML edits
+ * are needed beyond the single script tag.
+ */
+(() => {
+  'use strict';
+  const PROFILE_KEYS = ['aultrai_web_chats_v1', 'aultrai_web_settings_v1', 'aultrai_web_paths_v1', 'aultrai_reason_v1', 'aultrai_side_collapsed_v1'];
+  const APPLIED = 'aultrai_profile_applied';
+  const TEXT_EXT = /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|xml|svg|ya?ml|toml|ini|cfg|conf|c|cc|cpp|cxx|h|hpp|cs|rs|go|py|sh|bash|bat|ps1|log|csv|sql|vue|lua|rb|php|swift|kt)$/i;
+  const $ = (s, r) => (r || document).querySelector(s);
+  const esc = (window.AulRender && window.AulRender.esc) || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const enc = encodeURIComponent;
+  let profile = null, profileBad = false, lastPushed = null, chain = Promise.resolve();
+  let wsPath = '', wsRoot = '', wsUsage = 0, wsTrash = false;
+  let mcpTools = [], editingId = null;
+
+  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
+  function unsupported(e) { return !!(e && e.unsupported); }
+  function mcpError(e) {
+    if (e && e.status === 403) return 'MCP is disabled for this bind; restart with --allow-mcp or use localhost';
+    return unsupported(e) ? 'server build does not support this yet' : ((e && e.message) || String(e));
+  }
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function apiRoot() {
+    let s = {};
+    try { s = JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch (e) {}
+    let raw = s.api || ((location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : 'http://127.0.0.1:8080');
+    raw = String(raw).replace(/\/+$/, '');
+    if (/\/v1$/.test(raw)) raw = raw.slice(0, -3);
+    return raw;
+  }
+  async function req(path, opts) {
+    let r;
+    try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Cannot reach the server'); }
+    if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
+    return r;
+  }
+  async function errText(r) {
+    try {
+      const t = await r.text();
+      try { const j = JSON.parse(t); if (j && j.error) return j.error; } catch (e) {}
+      return t || ('HTTP ' + r.status);
+    } catch (e) { return 'HTTP ' + r.status; }
+  }
+  async function getJSON(path, opts) {
+    const r = await req(path, Object.assign({ cache: 'no-store' }, opts || {}));
+)HTML"
+R"HTML(    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+    return r.json();
+  }
+  function toast(msg, bad) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = msg; el.classList.toggle('bad', !!bad); el.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  /* ------------------------------------------------------------- profile */
+  function status(mode, note) {
+    const el = $('#extProfile');
+    if (!el) return;
+    const labels = { saved: 'Profile: saved', syncing: 'Profile: syncing…', offline: 'Profile: offline', off: 'Profile: not available' };
+    el.textContent = labels[mode] || ('Profile: ' + mode); el.dataset.mode = mode; el.title = note || '';
+  }
+  function snapshot() {
+    const o = {};
+    for (const k of PROFILE_KEYS) {
+      const raw = localStorage.getItem(k);
+      if (raw == null) continue;
+      try { o[k] = JSON.parse(raw); } catch (e) {}
+    }
+    return o;
+  }
+  function subset(j) { const p = {}; for (const k of PROFILE_KEYS) if (has(j, k)) p[k] = j[k]; return p; }
+  function applyProfile(j) {
+    let changed = false;
+    for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
+    if (!changed) return false;
+    for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
+    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+    return false;
+  }
+  async function ensureProfile(force) {
+    if (profile && !force) return profile;
+    const r = await req('/api/profile', { cache: 'no-store' });
+    if (!r.ok) throw new Error(await errText(r));
+    const j = await r.json();
+    if (!j || typeof j !== 'object') throw new Error('bad profile');
+    profile = j; profileBad = false;
+    return j;
+  }
+  async function initProfile() {
+    try {
+      const j = await ensureProfile();
+      if (applyProfile(j)) return;
+      lastPushed = JSON.stringify(subset(j)); status('saved');
+      if (JSON.stringify(snapshot()) !== lastPushed) push();
+    } catch (e) { status(unsupported(e) ? 'off' : 'offline', e.message); }
+    setInterval(() => push(), 5000);
+    document.addEventListener('visibilitychange', () => push());
+    window.addEventListener('beforeunload', () => push(true));
+  }
+  async function push(keepalive) {
+    if (profileBad) return;
+    const snap = snapshot(), str = JSON.stringify(snap);
+    if (str === lastPushed) return;
+    status('syncing');
+    try {
+      await enqueue(async () => {
+        if (!profile) await ensureProfile();
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const doc = Object.assign({}, profile, snap);
+          const r = await req('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc), keepalive: !!keepalive });
+          if (r.status === 409) { await ensureProfile(true); continue; }
+          if (!r.ok) throw new Error(await errText(r));
+          const j = await r.json().catch(() => ({}));
+          doc.rev = (j && j.rev != null) ? j.rev : ((Number(doc.rev) || 0) + 1);
+          profile = doc; lastPushed = str; status('saved'); return;
+        }
+        throw new Error('profile revision conflict');
+      });
+    } catch (e) {
+      if (unsupported(e)) { profileBad = true; status('off', e.message); } else status('offline', e.message);
+    }
+  }
+  function mutateProfile(fn) {
+    return enqueue(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await ensureProfile(true);
+        const doc = JSON.parse(JSON.stringify(profile));
+        fn(doc);
+        const r = await req('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc) });
+        if (r.status === 409) continue;
+        if (!r.ok) throw new Error(await errText(r));
+        const j = await r.json().catch(() => ({}));
+        doc.rev = (j && j.rev != null) ? j.rev : ((Number(doc.rev) || 0) + 1);
+        profile = doc;
+        return doc;
+      }
+      throw new Error('profile revision conflict — try again');
+    });
+  }
+
+  /* ----------------------------------------------------------------- CSS */
+  function injectCSS() {
+    if ($('#extStyle')) return;
+    const s = document.createElement('style');
+    s.id = 'extStyle';
+    s.textContent = `
+#toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
+.ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px} .ext-modal.open{display:grid} .ext-on-top{z-index:80}
+.ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden}
+.ext-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px} .ext-head h2{margin:0;font-size:19px;letter-spacing:-.02em} .ext-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
+.ext-head-right{display:flex;align-items:center;gap:10px;flex:none} .ext-x{border:0;background:transparent;color:var(--muted);font-size:24px;line-height:1;cursor:pointer;padding:0 4px}
+.ext-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px} .ext-tab{border:0;background:transparent;color:var(--muted);font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px} .ext-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.ext-body{overflow:auto;min-height:0} .ext-profile{font-size:11.5px;font-weight:700;color:var(--muted);white-space:nowrap} .ext-profile[data-mode=saved]{color:var(--ok)} .ext-profile[data-mode=offline],.ext-profile[data-mode=off]{color:var(--danger)}
+.ext-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px} .ext-grow{flex:1}
+.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
+.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
+.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
+.ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
+.ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
+.ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
+.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)} .ext-field input,.ext-field textarea,.ext-field select{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--panel);color:var(--ink);font:12.5px var(--mono)} .ext-field textarea{resize:vertical;min-height:38px}
+.ext-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);padding:7px 0} .ext-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.ext-section{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:12px} .ext-section-head{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:8px}
+.ext-tool{font-size:12px;padding:5px 0;border-bottom:1px solid var(--line)} .ext-tool:last-child{border-bottom:0} .ext-tool details{margin-top:2px} .ext-tool summary{cursor:pointer;color:var(--muted);font-size:11px}
+.ext-pre{margin:6px 0 0;padding:8px;border-radius:8px;background:var(--code-bg);border:1px solid var(--code-border);font:11px/1.45 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:34vh;overflow:auto}
+.ext-call-form{margin-top:10px;display:flex;flex-direction:column;gap:8px} .ext-file{height:86vh} .ext-file textarea{flex:1;width:100%;margin-top:6px;border:1px solid var(--line-2);border-radius:10px;padding:10px;background:var(--panel-2);color:var(--ink);font:12.5px/1.5 var(--mono);resize:none;min-height:0}
+`;
+    document.head.appendChild(s);
+  }
+
+  /* ------------------------------------------------------------- shell UI */
+  function toolButton(id, labelKey, en, sk, svg, onClick) {
+    const b = document.createElement('button');
+    b.id = id; b.type = 'button'; b.className = 'icon-btn appbar-tool';
+    b.setAttribute('aria-pressed', 'false');
+    const label = readSettings().lang === 'sk' ? sk : en;
+    b.title = label; b.setAttribute('aria-label', label);
+    b.dataset.i18nTitle = labelKey; b.dataset.i18nAria = labelKey;
+    b.innerHTML = svg;
+    b.onclick = onClick;
+    return b;
+  }
+  const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3.5 7.5h5.8l1.7 2h9.5v9.1a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>';
+  const MCP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
+    '<rect x="4" y="17" width="16" height="3.5" rx="1.6"/><path d="M7.2 6.5h.01M7.2 13h.01"/></svg>';
+  function syncMcpPressed() {
+    const b = document.getElementById('mcpBtn'); if (!b) return;
+    const m = $('#extModal');
+    const tab = document.querySelector('#extModal .ext-tab.active');
+    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
+  }
+  function buildUI() {
+    if ($('#toolsBtn') || $('#wsBtn')) return;
+    injectCSS();
+    const bar = $('.appbar');
+    const models = document.getElementById('modelsBtn');
+    const wsBtn = toolButton('wsBtn', 'workspace', 'Workspace', 'Pracovný priestor', FOLDER_SVG,
+      () => { try { window.dispatchEvent(new CustomEvent('aultrai:ws-toggle')); } catch (e) {} });
+    const mcpBtn = toolButton('mcpBtn', 'mcp', 'MCP', 'MCP', MCP_SVG, () => {
+      const m = $('#extModal');
+      const tab = document.querySelector('#extModal .ext-tab.active');
+      if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
+      else openPanel('mcp');
+    });
+    if (models && models.parentNode) {
+)HTML"
+R"HTML(      models.parentNode.insertBefore(wsBtn, models.nextSibling);
+      models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+    } else if (bar) { bar.appendChild(wsBtn); bar.appendChild(mcpBtn); }
+    const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
+    modal.innerHTML =
+      '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
+      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
+      '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
+      '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
+      '<div class="ext-body" id="extBody"></div></div>';
+    document.body.appendChild(modal);
+    $('#extClose').onclick = closePanel;
+    modal.addEventListener('click', (e) => { if (e.target === modal) closePanel(); });
+    modal.querySelectorAll('.ext-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const file = $('#extFileModal');
+      if (file && file.classList.contains('open')) { closeFile(); return; }
+      if (modal.classList.contains('open')) closePanel();
+    });
+  }
+  function openPanel(tab) { $('#extModal').classList.add('open'); setTab(tab || 'workspace'); }
+  function closePanel() { const m = $('#extModal'); if (m) m.classList.remove('open'); syncMcpPressed(); }
+  function setTab(name) {
+    document.querySelectorAll('#extModal .ext-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    if (name === 'mcp') renderMcp(); else renderWorkspace();
+    syncMcpPressed();
+  }
+
+  /* ------------------------------------------------------------ workspace */
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+  function wsJoin(p, name) { return p ? p + '/' + name : name; }
+  function baseName(p) { return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop(); }
+  function wsNote(msg, bad) {
+    const n = $('#wsNote'); if (!n) return;
+    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
+  }
+  function readSettings() {
+    try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function setFilesTool(on) {
+    // Same key app.js saves; the event keeps the in-memory settings live.
+    const s = readSettings();
+    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
+    localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
+    try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
+    toast(on ? 'Model file tools on' : 'Model file tools off');
+  }
+  function renderWorkspace() {
+    const b = $('#extBody');
+    const st = readSettings();
+    const filesOn = !(st.tools && st.tools.files === false);
+    b.innerHTML =
+      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
+      '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
+      '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
+      '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +
+      '<input type="file" id="wsFile" hidden></div>' +
+      '<div class="ext-crumbs" id="wsCrumbs"></div><div class="ext-note" id="wsNote" hidden></div>' +
+      '<div class="ext-table-wrap" id="wsTable"></div>';
+    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
+    $('#wsMkdir').onclick = wsMkdir; $('#wsUploadBtn').onclick = () => $('#wsFile').click();
+    $('#wsFile').onchange = (e) => wsUpload(e.target.files && e.target.files[0]);
+    $('#wsZip').onclick = wsZip;
+    $('#wsTrash').onclick = () => { wsTrash = !wsTrash; if (wsTrash) loadTrash(); else wsLoad(wsPath); };
+    wsTrash = false; wsLoad(wsPath || '');
+  }
+  async function wsLoad(path) {
+    wsNote('');
+    try {
+      const j = await getJSON('/api/ws/list?path=' + enc(path || ''));
+      wsPath = path || ''; wsRoot = j.root || wsRoot; wsUsage = j.usage || 0; wsTrash = false;
+      const u = $('#wsUsage'); if (u) u.textContent = 'Usage: ' + fmtBytes(wsUsage);
+      renderCrumbs(); renderEntries(j.entries || []);
+    } catch (e) {
+      wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true);
+      const t = $('#wsTable'); if (t) t.innerHTML = '';
+    }
+  }
+  function renderCrumbs() {
+    const c = $('#wsCrumbs'); if (!c) return;
+    const parts = (wsPath || '').split('/').filter(Boolean);
+    let html = '<button data-p="">' + esc(baseName(wsRoot) || 'workspace') + '</button>', acc = '';
+    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>/</span><button data-p="' + esc(acc) + '">' + esc(p) + '</button>'; });
+    c.innerHTML = html;
+    c.querySelectorAll('button').forEach((b) => { b.onclick = () => wsLoad(b.dataset.p || ''); });
+  }
+  function renderEntries(entries) {
+    const t = $('#wsTable'); if (!t) return;
+    if (!entries.length) { t.innerHTML = '<div class="ext-empty">This folder is empty.</div>'; return; }
+    const rows = entries.slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
+    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path</th><th>Size</th><th></th></tr></thead><tbody>' +
+      rows.map((e) => {
+        const rel = wsPath && String(e.path).startsWith(wsPath + '/') ? e.path.slice(wsPath.length + 1) : e.path;
+        return '<tr><td>' + (e.dir ? '📁' : '📄') + '</td><td><button class="ext-link" data-open="' + esc(e.path) + '" data-dir="' + (e.dir ? '1' : '0') + '">' + esc(rel) + '</button></td>' +
+          '<td class="ext-size">' + (e.dir ? '—' : fmtBytes(e.size)) + '</td><td class="ext-ops"><button class="ext-link" data-del="' + esc(e.path) + '">Delete</button></td></tr>';
+      }).join('') + '</tbody></table>';
+    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
+    t.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => wsDelete(b.dataset.del); });
+  }
+  async function wsMkdir() {
+    const name = prompt('New folder name:', 'folder');
+    if (!name || !name.trim()) return;
+    try {
+      const r = await req('/api/ws/mkdir?path=' + enc(wsJoin(wsPath, name.trim())), { method: 'POST' });
+      if (!r.ok) throw new Error(await errText(r));
+      toast('Folder created'); wsLoad(wsPath);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function wsDelete(path) {
+    if (!confirm('Delete "' + path + '"? It moves to Trash.')) return;
+    try {
+      const r = await req('/api/ws/entry?path=' + enc(path), { method: 'DELETE' });
+      if (!r.ok) throw new Error(await errText(r));
+      toast('Moved to Trash'); wsLoad(wsPath);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function wsUpload(file) {
+    if (!file) return;
+    try {
+      const text = TEXT_EXT.test(file.name), body = text ? await file.text() : await file.arrayBuffer();
+      const r = await req('/api/ws/file?path=' + enc(wsJoin(wsPath, file.name)), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body });
+      if (!r.ok) throw new Error(await errText(r));
+      toast('Uploaded ' + file.name); wsLoad(wsPath);
+    } catch (e) { toast(e.message, true); }
+    const inp = $('#wsFile'); if (inp) inp.value = '';
+  }
+  function wsZip() {
+    const a = document.createElement('a');
+    a.href = apiRoot() + '/api/ws/zip?path=' + enc(wsPath || ''); a.download = 'workspace.zip'; a.rel = 'noopener'; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  async function loadTrash() {
+    wsTrash = true; wsNote('');
+    const u = $('#wsUsage'); if (u) u.textContent = 'Trash';
+    const c = $('#wsCrumbs');
+    if (c) { c.innerHTML = '<button type="button">← Files</button>'; c.querySelector('button').onclick = () => { wsTrash = false; wsLoad(wsPath); }; }
+    const t = $('#wsTable');
+    try {
+      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
+      if (!parts.length) { t.innerHTML = '<div class="ext-empty">Trash is empty.</div>'; return; }
+      t.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Type</th><th></th></tr></thead><tbody>' +
+        parts.map((e) => '<tr><td>' + (e.dir ? '📁 ' : '📄 ') + esc(e.path) + '</td><td class="ext-size">' + (e.dir ? 'folder' : 'file') + '</td>' +
+          '<td class="ext-ops"><button class="ext-link" data-restore="' + esc(e.path) + '">Restore</button></td></tr>').join('') + '</tbody></table>';
+      t.querySelectorAll('[data-restore]').forEach((b) => { b.onclick = () => restore(b.dataset.restore); });
+    } catch (e) { t.innerHTML = ''; wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
+  }
+  async function restore(name) {
+    try {
+      const r = await req('/api/ws/restore?name=' + enc(name), { method: 'POST' });
+      if (!r.ok) throw new Error(await errText(r));
+      toast('Restored ' + name); loadTrash();
+    } catch (e) { toast(e.message, true); }
+  }
+  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.classList.remove('open'); m.innerHTML = ''; }
+  async function openFile(path) {
+    try {
+      const r = await req('/api/ws/file?path=' + enc(path), { cache: 'no-store' });
+      if (!r.ok) throw new Error(await errText(r));
+      if (r.headers.get('X-Aultrai-Binary') === '1') { toast('Binary file — open it locally or download the ZIP.', true); return; }
+      showEditor(path, await r.text());
+    } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
+  }
+  function showEditor(path, text) {
+    let m = $('#extFileModal');
+    if (!m) {
+      m = document.createElement('div'); m.id = 'extFileModal'; m.className = 'ext-modal ext-on-top';
+      document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target === m) closeFile(); });
+    }
+    m.innerHTML = '<div class="ext-sheet ext-file"><div class="ext-head"><div><h2>' + esc(path) + '</h2><p>' +
+      fmtBytes(text.length) + ' · saved to the workspace</p></div><button type="button" class="ext-x" id="extFileX" aria-label="Close">×</button></div>' +
+      '<textarea id="extFileText" spellcheck="false"></textarea>' +
+      '<div class="ext-actions"><button class="ext-btn" id="extFileClose">Close</button><button class="ext-btn ext-primary" id="extFileSave">Save</button></div></div>';
+    m.classList.add('open');
+    const ta = $('#extFileText'); ta.value = text;
+    $('#extFileX').onclick = closeFile; $('#extFileClose').onclick = closeFile;
+    $('#extFileSave').onclick = async () => {
+      try {
+        const r = await req('/api/ws/file?path=' + enc(path), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: ta.value });
+        if (!r.ok) throw new Error(await errText(r));
+        toast('Saved ' + path); closeFile();
+      } catch (e) { toast(e.message, true); }
+    };
+    ta.focus();
+  }
+
+  /* ----------------------------------------------------------------- MCP */
+  function mcpNote(msg, bad, pre) {
+    const n = $('#mcpNote'); if (!n) return;
+)HTML"
+R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad); n.classList.toggle('ext-pre', !!pre);
+  }
+  function formNote(msg, bad) {
+    const n = $('#mcpFormNote'); if (!n) return;
+    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
+  }
+  function renderMcp() {
+    const b = $('#extBody');
+    b.innerHTML = '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
+      '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
+      '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
+      '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
+      '<div class="ext-note" id="mcpNote" hidden></div>';
+    $('#mcpAdd').onclick = () => mcpForm(null); $('#mcpDiscover').onclick = discover; mcpNote(''); loadMcp();
+  }
+  async function loadMcp() {
+    const table = $('#mcpTable'); if (!table) return;
+    let cfg = [], live = {};
+    try {
+      const j = await getJSON('/api/mcp/servers');
+      cfg = Array.isArray(j.servers) ? j.servers : [];
+      cfg.forEach((s) => { live[s.id] = s; });
+    } catch (e) {
+      mcpNote(mcpError(e), true);
+      if (!cfg.length) { table.innerHTML = '<div class="ext-empty">MCP is not available.</div>'; return; }
+    }
+    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
+    table.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Command</th><th>Enabled</th><th>Status</th><th>Tools</th><th></th></tr></thead><tbody>' +
+      cfg.map((s) => {
+        const l = (live && live[s.id]) || {}, args = Array.isArray(s.args) ? s.args.join(' ') : '';
+        return '<tr><td>' + esc(s.name || s.id) + '<div class="ext-sub">' + esc(s.id) + '</div></td><td class="ext-mono">' + esc(s.command || '') + (args ? ' ' + esc(args) : '') + '</td>' +
+          '<td>' + (s.enabled ? 'yes' : 'no') + '</td><td>' + esc(l.status || '—') + (l.error ? '<div class="ext-err">' + esc(l.error) + '</div>' : '') + '</td>' +
+          '<td>' + (l.tools != null ? l.tools : '—') + '</td><td class="ext-ops"><button class="ext-link" data-test="' + esc(s.id) + '">Test</button>' +
+          '<button class="ext-link" data-edit="' + esc(s.id) + '">Edit</button><button class="ext-link" data-del="' + esc(s.id) + '">Delete</button></td></tr>';
+      }).join('') + '</tbody></table>';
+    table.querySelectorAll('[data-test]').forEach((b) => { b.onclick = () => testServer(b.dataset.test); });
+    table.querySelectorAll('[data-edit]').forEach((b) => { b.onclick = () => mcpForm(cfg.find((x) => x && x.id === b.dataset.edit)); });
+    table.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => deleteServer(b.dataset.del); });
+  }
+  function mcpForm(s) {
+    editingId = s ? s.id : null;
+    const f = $('#mcpForm'); if (!f) return;
+    const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
+    const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
+    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
+      '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
+      '<label class="ext-field"><span>name</span><input id="mcpName" spellcheck="false" value="' + esc(s ? (s.name || '') : '') + '"></label>' +
+      '<label class="ext-field"><span>command</span><input id="mcpCommand" spellcheck="false" value="' + esc(s ? (s.command || '') : '') + '"></label>' +
+      '<label class="ext-field"><span>enabled</span><span class="ext-switch"><input type="checkbox" id="mcpEnabled"' + (s && s.enabled ? ' checked' : '') + '> enabled</span></label>' +
+      '<label class="ext-field"><span>args (JSON array)</span><input id="mcpArgs" spellcheck="false" value="' + esc(args) + '"></label>' +
+      '<label class="ext-field"><span>env ({"NAME":{"from_env":"ENV_VAR"}})</span><input id="mcpEnv" spellcheck="false" value="' + esc(env) + '"></label>' +
+      '</div><div class="ext-note">Env values are references only: {"NAME":{"from_env":"ENV_VAR"}}. Literal values are rejected by the server.</div>' +
+      '<div class="ext-actions"><button class="ext-btn" id="mcpCancel">Cancel</button>' +
+      '<button class="ext-btn ext-primary" id="mcpSave">Save</button></div><div class="ext-note" id="mcpFormNote" hidden></div></div>';
+    f.scrollIntoView({ block: 'nearest' });
+    $('#mcpCancel').onclick = () => { f.innerHTML = ''; editingId = null; }; $('#mcpSave').onclick = saveServer;
+  }
+  function envRefError(env) {
+    for (const k of Object.keys(env)) {
+      const v = env[k];
+      if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== 1 ||
+          typeof v.from_env !== 'string' || !v.from_env)
+        return k;
+    }
+    return null;
+  }
+  async function saveServer() {
+    const id = ($('#mcpId').value || '').trim(), name = ($('#mcpName').value || '').trim() || id, command = ($('#mcpCommand').value || '').trim();
+    if (!id || !command) { formNote('id and command are required', true); return; }
+    let args, env;
+    try { args = JSON.parse($('#mcpArgs').value || '[]'); if (!Array.isArray(args)) throw new Error('must be a JSON array'); }
+    catch (e) { formNote('args: ' + e.message, true); return; }
+    try { env = JSON.parse($('#mcpEnv').value || '{}'); if (!env || typeof env !== 'object' || Array.isArray(env)) throw new Error('must be a JSON object'); }
+    catch (e) { formNote('env: ' + e.message, true); return; }
+    const bad = envRefError(env);
+    if (bad) { formNote('env.' + bad + ' must be {"from_env":"ENV_VAR"}; literal values are not allowed', true); return; }
+    const entry = { id: id, name: name, command: command, args: args, env: env, enabled: $('#mcpEnabled').checked };
+    const old = editingId;
+    try {
+      if (old && old !== id) {
+        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
+        if (!r.ok && r.status !== 404) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+      }
+      const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry) });
+      if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+      toast('MCP server saved'); const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; loadMcp();
+    } catch (e) { formNote(mcpError(e), true); }
+  }
+  async function deleteServer(id) {
+    if (!confirm('Delete MCP server "' + id + '"?')) return;
+    try {
+      const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'DELETE' });
+      if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+      toast('MCP server deleted');
+      if (editingId === id) { const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; }
+      loadMcp();
+    } catch (e) { mcpNote(mcpError(e), true); }
+  }
+  async function testServer(id) {
+    mcpNote('Testing ' + id + '…', false, true);
+    try {
+      const j = await getJSON('/api/mcp/test?id=' + enc(id), { method: 'POST' });
+      mcpNote(JSON.stringify(j, null, 2), false, true);
+      const n = (j.tools || []).length;
+      toast('MCP test ok · ' + n + ' tool' + (n === 1 ? '' : 's')); loadMcp();
+    } catch (e) { mcpNote(mcpError(e), true, true); }
+  }
+  async function discover() {
+    const box = $('#mcpToolsBox'); if (!box) return;
+    box.innerHTML = '<div class="ext-note">Discovering…</div>';
+    try {
+      const j = await getJSON('/api/mcp/tools');
+      mcpTools = Array.isArray(j.tools) ? j.tools : [];
+      const list = mcpTools.length ? mcpTools.map((t) => {
+        let schema = 'null';
+        try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
+        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
+      }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
+      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
+      box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
+        '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
+        '<label class="ext-field"><span>Arguments (JSON object)</span><textarea id="mcpCallArgs" rows="3" spellcheck="false">{}</textarea></label>' +
+        '<button class="ext-btn ext-primary" id="mcpCallBtn"' + (mcpTools.length ? '' : ' disabled') + '>Call</button><pre class="ext-pre" id="mcpCallOut" hidden></pre></div>';
+      $('#mcpCallBtn').onclick = callTool;
+    } catch (e) {
+      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
+    }
+  }
+  async function callTool() {
+    const sel = $('#mcpToolSel'), out = $('#mcpCallOut');
+    if (!sel || !out) return;
+    const t = mcpTools[Number(sel.value)]; if (!t) return;
+    let args;
+    try { args = JSON.parse($('#mcpCallArgs').value || '{}'); if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('must be a JSON object'); }
+    catch (e) { out.hidden = false; out.textContent = 'Arguments: ' + e.message; return; }
+    out.hidden = false; out.textContent = 'Calling ' + t.server + ' · ' + t.name + '…';
+    try {
+      const j = await getJSON('/api/mcp/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server: t.server, tool: t.name, arguments: args }) });
+      out.textContent = JSON.stringify(j, null, 2);
+    } catch (e) { out.textContent = mcpError(e); }
+  }
+
+  function init() {
+    buildUI(); initProfile();
+    // A model ws_write/ws_mkdir refreshes the open workspace listing.
+    window.addEventListener('aultrai:ws-changed', () => {
+      const m = $('#extModal');
+      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
+      wsLoad(wsPath);
+    });
+    // Both app bar entry points need the local server; disable them while it
+    // is unreachable (the status dot already shows the same state).
+    window.addEventListener('aultrai:server-state', (e) => {
+      const on = !!(e.detail && e.detail.online);
+      const w = $('#wsBtn'), m = $('#mcpBtn');
+      if (w) w.disabled = !on;
+      if (m) m.disabled = !on;
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+
+</script>
+<script>
+/* Right-hand workspace pane: file tree, tabs and a sandboxed preview.
+ *
+ * One responsibility: browsing chats/<conversation>/ and previewing files.
+ * Paths are resolved with AulWs (web/ws_sandbox.js); the server validates with
+ * ws_abs() and serves HTML under a CSP sandbox. The iframe here never gets
+ * allow-same-origin, so a generated page cannot touch the UI or /api/*.
+ */
+(() => {
+  'use strict';
+  const $ = (s, r) => (r || document).querySelector(s);
+  const esc = (window.AulRender && window.AulRender.esc) ||
+    ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const enc = encodeURIComponent;
+  const LS = 'aultrai_ws_ui_v1';
+  const MINW = 280, MAXW = 620, CHAT_MIN = 480;
+
+  const TEXT = {
+    en: {
+      workspace: 'Workspace', newFile: '+ File', newFolder: '+ Folder', upload: 'Upload',
+      zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
+      selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
+      offline: 'Cannot reach the server', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
+)HTML"
+R"HTML(      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
+      restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
+      newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
+    },
+    sk: {
+      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
+      zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
+      selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
+      offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
+      close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
+      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia',
+      newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
+    }
+  };
+
+  let lang = 'en', convId = '', state = null, entries = [], filter = '', trash = false;
+  let online = true, dragging = false, dragX = 0, dragW = 0, pvSeq = 0;
+  let pane = null, splitter = null;
+
+  const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
+  const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
+  const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
+  const root = () => 'chats/' + convId;
+  const joinRoot = (rel) => root() + '/' + rel;
+  const relOf = (full) => full.startsWith(root() + '/') ? full.slice(root().length + 1) : '';
+  const isOverlay = () => window.matchMedia('(max-width:1100px)').matches;
+
+  function toast(msg, bad) {
+    const el = $('#toast'); if (!el) return;
+    el.textContent = msg; el.classList.toggle('bad', !!bad); el.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+  async function errText(r) {
+    try {
+      const s = await r.text();
+      try { const j = JSON.parse(s); if (j && j.error) return j.error; } catch {}
+      return s || ('HTTP ' + r.status);
+    } catch { return 'HTTP ' + r.status; }
+  }
+  function req(path, opts) {
+    return fetch(apiRoot() + path, Object.assign({ cache: 'no-store' }, opts || {}));
+  }
+  function notifyChanged(full) {
+    try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
+  }
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    const u = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+
+  /* --------------------------------------------------------------- state */
+  function loadStates() {
+    try { const j = JSON.parse(localStorage.getItem(LS) || '{}'); return j && typeof j === 'object' ? j : {}; }
+    catch { return {}; }
+  }
+  function stateFor(id, create) {
+    const all = loadStates();
+    let s = all[id];
+    if ((!s || typeof s !== 'object') && create) {
+      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
+      all[id] = s;
+      try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
+    }
+    if (!s) return null;
+    s.tabs = Array.isArray(s.tabs) ? s.tabs : [];
+    s.expanded = Array.isArray(s.expanded) ? s.expanded : [];
+    s.width = Number(s.width) || 340;
+    s.active = typeof s.active === 'string' ? s.active : '';
+    s.folder = typeof s.folder === 'string' ? s.folder : '';
+    return s;
+  }
+  function saveState() {
+    if (!convId || !state) return;
+    const all = loadStates(); all[convId] = state;
+    try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
+  }
+  function pressed(on) {
+    const b = document.getElementById('wsBtn');
+    if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  /* ----------------------------------------------------------------- UI */
+  function build() {
+    if ($('#wsPane')) return;
+    const app = $('.app'); if (!app) return;
+    splitter = document.createElement('div');
+    splitter.id = 'wsSplitter'; splitter.className = 'ws-splitter'; splitter.hidden = true;
+    pane = document.createElement('aside');
+    pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
+    pane.setAttribute('aria-label', t('workspace'));
+    pane.innerHTML =
+      '<div class="ws-head"><div class="ws-head-main"><span class="ws-title" data-ws-label="workspace">Workspace</span>' +
+      '<span class="ws-folder" id="wsFolder"></span></div>' +
+      '<div class="ws-head-actions">' +
+      '<button type="button" class="ws-btn" id="wsRefresh" data-ws-title="refresh">↻</button>' +
+      '</div></div>' +
+      '<div class="ws-actions">' +
+      '<button type="button" class="ws-btn" id="wsNewFile" data-ws-label="newFile">+ File</button>' +
+      '<button type="button" class="ws-btn" id="wsNewFolder" data-ws-label="newFolder">+ Folder</button>' +
+      '<button type="button" class="ws-btn" id="wsUploadBtn" data-ws-label="upload">Upload</button>' +
+      '<button type="button" class="ws-btn" id="wsZip" data-ws-label="zip">ZIP</button>' +
+      '<button type="button" class="ws-btn" id="wsTrash" data-ws-label="trash">Trash</button>' +
+      '<input type="file" id="wsUpload" hidden></div>' +
+      '<div class="ws-tabs" id="wsTabs"></div>' +
+      '<div class="ws-filter"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>' +
+      '<input id="wsFilter" type="search" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="ws-tree" id="wsTree"></div>' +
+      '<div class="ws-preview" id="wsPreview"></div>';
+    app.appendChild(splitter);
+    app.appendChild(pane);
+
+    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+    $('#wsNewFile').onclick = newFile;
+    $('#wsNewFolder').onclick = newFolder;
+    $('#wsUploadBtn').onclick = () => $('#wsUpload').click();
+    $('#wsUpload').onchange = (e) => upload(e.target.files && e.target.files[0]);
+    $('#wsZip').onclick = () => {
+      if (!convId) return;
+      const a = document.createElement('a');
+      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download = 'workspace.zip';
+      a.rel = 'noopener'; a.style.display = 'none';
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+    $('#wsTrash').onclick = () => {
+      if (trash) { trash = false; refresh(); }
+      else { trash = true; loadTrash(); }
+    };
+    $('#wsFilter').oninput = (e) => { filter = e.target.value || ''; renderTree(); };
+    $('#wsTabs').onclick = (e) => {
+      const tab = e.target.closest('[data-tab]');
+      const add = e.target.closest('#wsTabAdd');
+      if (add) return newFile();
+      if (!tab) return;
+      if (e.target.closest('[data-close]')) return closeTab(tab.dataset.tab);
+      openTab(tab.dataset.tab);
+    };
+    splitter.addEventListener('pointerdown', (e) => {
+      if (!state || !state.open || isOverlay()) return;
+      dragging = true; dragX = e.clientX; dragW = pane.getBoundingClientRect().width;
+      splitter.classList.add('drag'); splitter.setPointerCapture(e.pointerId);
+      document.body.classList.add('ws-resizing');
+    });
+    splitter.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const w = Math.max(MINW, Math.min(MAXW, dragW + dragX - e.clientX));
+      state.width = w; applyWidth();
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false; splitter.classList.remove('drag');
+      document.body.classList.remove('ws-resizing'); saveState();
+    };
+    splitter.addEventListener('pointerup', endDrag);
+    splitter.addEventListener('pointercancel', endDrag);
+    applyLabels();
+  }
+
+  function applyLabels() {
+    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
+    document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
+    const f = $('#wsFilter');
+    if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
+  }
+
+  function applyWidth() {
+    if (!pane || !state) return;
+    if (isOverlay()) { pane.style.flex = ''; splitter.hidden = true; return; }
+    const sideW = ($('.side') && $('.side').getBoundingClientRect().width) || 260;
+    const avail = window.innerWidth - sideW - CHAT_MIN - 70;
+    if (avail < MINW) { setOpen(false); return; }
+    state.width = Math.max(MINW, Math.min(MAXW, Math.min(state.width || 340, avail)));
+    pane.style.flex = '0 0 ' + state.width + 'px';
+    splitter.hidden = !state.open || isOverlay();
+  }
+
+  function setOpen(on) {
+    if (!convId || !state) return;
+    state.open = !!on; saveState();
+    pane.hidden = !on;
+    splitter.hidden = !on || isOverlay();
+    pressed(on);
+    if (on) { applyWidth(); refresh(); renderTabs(); renderPreview(); }
+  }
+
+  function onConv(id) {
+    if (id === convId) return;
+    saveState();
+    convId = id || '';
+    state = convId ? stateFor(convId, true) : null;
+    trash = false; entries = []; filter = '';
+    const f = $('#wsFilter'); if (f) f.value = '';
+    if (!convId || !state) { if (pane) pane.hidden = true; if (splitter) splitter.hidden = true; pressed(false); return; }
+    $('#wsFolder').textContent = root() + '/';
+    if (state.open) setOpen(true); else { pane.hidden = true; splitter.hidden = true; pressed(false); }
+  }
+
+  /* ---------------------------------------------------------------- tree */
+  function refresh() {
+    if (!convId) return Promise.resolve();
+    trash = false;
+    return req('/api/ws/list?path=' + enc(root()))
+      .then(async (r) => {
+        if (!r.ok) {
+          const msg = await errText(r);
+          if (/not a directory/.test(msg)) { entries = []; online = true; renderTree(); return; }
+          throw new Error(msg);
+        }
+        const j = await r.json();
+        entries = Array.isArray(j.entries) ? j.entries : [];
+        online = true;
+        renderTree();
+      })
+      .catch((e) => {
+        if (e && e.name === 'TypeError') { online = false; renderError(''); }
+        else {
+          const box = $('#wsTree');
+          if (box) box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>';
+        }
+      });
+  }
+
+  function buildTree() {
+    const top = { name: '', rel: '', dir: true, children: new Map() };
+    for (const e of entries) {
+      let rel = String(e.path || '');
+      const base = root();
+      if (rel === base) continue;
+      if (!rel.startsWith(base + '/')) continue;
+      rel = rel.slice(base.length + 1);
+      const segs = rel.split('/').filter(Boolean);
+      let node = top, acc = '';
+      for (let i = 0; i < segs.length; i++) {
+        acc = acc ? acc + '/' + segs[i] : segs[i];
+        const last = i === segs.length - 1;
+        let child = node.children.get(segs[i]);
+        if (!child) {
+          child = { name: segs[i], rel: acc, dir: last ? !!e.dir : true, children: new Map(), size: e.size || 0 };
+          node.children.set(segs[i], child);
+        }
+        node = child;
+      }
+    }
+    return top;
+  }
+  function glyph(name) {
+    const k = AulWs.kind(name);
+    return k === 'html' ? '<>' : k === 'text' ? '#' : k === 'image' ? '◫' : '·';
+  }
+  function hasMatch(node, q) {
+    if (node.rel.toLowerCase().includes(q)) return true;
+    for (const c of node.children.values()) if (hasMatch(c, q)) return true;
+    return false;
+  }
+  function renderTree() {
+    const box = $('#wsTree'); if (!box) return;
+    if (trash) return;
+    if (!convId) { box.innerHTML = '<div class="ws-empty">' + esc(t('noConv')) + '</div>'; return; }
+    if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
+    const q = filter.trim().toLowerCase();
+    const top = buildTree();
+)HTML"
+R"HTML(    const out = [];
+    const walk = (node, depth) => {
+      const kids = [...node.children.values()].sort((a, b) => a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name));
+      for (const k of kids) {
+        if (q && !hasMatch(k, q)) continue;
+        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
+        out.push('<div class="ws-row' + (k.dir ? ' dir' : ' file') + '" data-rel="' + esc(k.rel) + '" data-dir="' + (k.dir ? '1' : '0') + '"' +
+          ' style="padding-left:' + (7 + depth * 13) + 'px">' +
+          '<span class="ws-chev">' + (k.dir ? (open ? '▾' : '▸') : '') + '</span>' +
+          '<span class="ws-glyph">' + (k.dir ? '▭' : glyph(k.name)) + '</span>' +
+          '<span class="ws-name">' + esc(k.name) + '</span>' +
+          (k.dir ? '' : '<span class="ws-size">' + fmtBytes(k.size) + '</span>') + '</div>');
+        if (open) walk(k, depth + 1);
+      }
+    };
+    walk(top, 0);
+    box.innerHTML = out.length ? out.join('') :
+      '<div class="ws-empty">' + esc(t(q ? 'noMatch' : 'emptyFolder')) + '</div>';
+    box.querySelectorAll('.ws-row').forEach((row) => {
+      row.onclick = () => {
+        const rel = row.dataset.rel;
+        if (row.dataset.dir === '1') {
+          const i = state.expanded.indexOf(rel);
+          if (i >= 0) state.expanded.splice(i, 1); else state.expanded.push(rel);
+          state.folder = rel; saveState(); renderTree();
+        } else openTab(rel);
+      };
+    });
+  }
+
+  function renderError(msg) {
+    const box = $('#wsTree'); if (box) box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>';
+    const pv = $('#wsPreview'); if (pv) pv.innerHTML = '<div class="ws-error">' + esc(t('offline')) + (msg ? '<div class="ws-sub">' + esc(msg) + '</div>' : '') + '</div>';
+  }
+
+  /* ---------------------------------------------------------------- tabs */
+  function renderTabs() {
+    const box = $('#wsTabs'); if (!box || !state) return;
+    box.innerHTML = state.tabs.map((rel) => {
+      const name = rel.split('/').pop();
+      return '<div class="ws-tab' + (rel === state.active ? ' active' : '') + '" data-tab="' + esc(rel) + '" title="' + esc(rel) + '">' +
+        '<span class="ws-tab-name">' + esc(name) + '</span>' +
+        '<button type="button" class="ws-tab-x" data-close="1" aria-label="' + esc(t('close')) + '">×</button></div>';
+    }).join('') + '<button type="button" class="ws-tab-add" id="wsTabAdd" title="' + esc(t('newFile')) + '" aria-label="' + esc(t('newFile')) + '">+</button>';
+  }
+  function openTab(rel) {
+    if (!state || !rel) return;
+    if (!state.tabs.includes(rel)) state.tabs.push(rel);
+    state.active = rel; saveState();
+    renderTabs(); renderPreview();
+  }
+  function closeTab(rel) {
+    if (!state) return;
+    const i = state.tabs.indexOf(rel);
+    if (i < 0) return;
+    state.tabs.splice(i, 1);
+    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1)] || state.tabs[0] || '';
+    saveState(); renderTabs(); renderPreview();
+  }
+
+  /* ------------------------------------------------------------- preview */
+  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('/').map(enc).join('/'); }
+  async function renderPreview() {
+    const box = $('#wsPreview'); if (!box) return;
+    const seq = ++pvSeq;
+    const rel = state && state.active;
+    if (!rel) { box.innerHTML = '<div class="ws-empty">' + esc(t('selectFile')) + '</div>'; return; }
+    if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
+    const kind = AulWs.kind(rel);
+    const name = esc(rel.split('/').pop());
+    if (kind === 'html') {
+      box.innerHTML = '<div class="ws-pv-bar"><button type="button" class="ws-btn" id="wsRun">' + esc(t('run')) + '</button>' +
+        '<a class="ws-btn" id="wsOpen" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a>' +
+        '<span class="ws-pv-name">' + name + '</span></div>' +
+        '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
+      $('#wsRun').onclick = () => { $('#wsFrame').src = wsUrl(rel) + '?r=' + Date.now(); };
+      return;
+    }
+    if (kind === 'image') {
+      box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
+        '<a class="ws-btn" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a></div>' +
+        '<div class="ws-img-wrap"><img alt="' + name + '" src="' + esc(wsUrl(rel)) + '"></div>';
+      return;
+    }
+    box.innerHTML = '<div class="ws-empty">…</div>';
+    try {
+      const r = await req('/api/ws/file?path=' + enc(joinRoot(rel)));
+      if (seq !== pvSeq) return;
+      if (!r.ok) throw new Error(await errText(r));
+      if (r.headers.get('X-Aultrai-Binary') === '1') {
+        box.innerHTML = '<div class="ws-empty">' + esc(t('binary')) + ' · <a href="' + esc(wsUrl(rel)) + '" download>' + esc(name) + '</a></div>';
+        return;
+      }
+      let text = await r.text();
+      if (seq !== pvSeq) return;
+      const cut = text.length > 65536;
+      if (cut) text = text.slice(0, 65536);
+      const lines = text.split('\n');
+      box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
+        (cut ? '<span class="ws-trunc">' + esc(t('truncated')) + '</span>' : '') + '</div>' +
+        '<pre class="ws-code">' + lines.map((l, i) => '<span class="ws-ln">' + (i + 1) + '</span>' + (esc(l) || ' ')).join('\n') + '</pre>';
+    } catch (e) {
+      if (seq === pvSeq) box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>';
+    }
+  }
+
+  /* -------------------------------------------------------------- actions */
+  async function writeFile(full, body) {
+    const r = await req('/api/ws/file?path=' + enc(full), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
+    });
+    if (!r.ok) throw new Error(await errText(r));
+  }
+  async function newFile() {
+    if (!convId) return;
+    const name = prompt(t('newFileName'), 'index.html');
+    if (!name || !name.trim()) return;
+    let full;
+    try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
+    catch (e) { return toast(e.message, true); }
+    try { await writeFile(full, ''); }
+    catch (e) { return toast(e.message, true); }
+    const rel = relOf(full);
+    await refresh(); notifyChanged(full); openTab(rel);
+  }
+  async function newFolder() {
+    if (!convId) return;
+    const name = prompt(t('newFolderName'), 'folder');
+    if (!name || !name.trim()) return;
+    let full;
+    try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
+    catch (e) { return toast(e.message, true); }
+    try {
+      const r = await req('/api/ws/mkdir?path=' + enc(full), { method: 'POST' });
+      if (!r.ok) throw new Error(await errText(r));
+      state.folder = relOf(full); saveState();
+      await refresh(); notifyChanged(full);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function upload(file) {
+    if (!file || !convId) return;
+    const full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + file.name);
+    try { await writeFile(full, await file.arrayBuffer()); await refresh(); notifyChanged(full); }
+    catch (e) { toast(e.message, true); }
+    const inp = $('#wsUpload'); if (inp) inp.value = '';
+  }
+  async function loadTrash() {
+    const box = $('#wsTree'); if (!box) return;
+    try {
+      const r = await req('/api/ws/trash');
+      if (!r.ok) throw new Error(await errText(r));
+      const j = await r.json();
+      const items = Array.isArray(j.entries) ? j.entries : [];
+      box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
+        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+          '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
+          '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
+      $('#wsBack').onclick = () => { trash = false; refresh(); };
+      box.querySelectorAll('[data-restore]').forEach((b) => {
+        b.onclick = async () => {
+          try {
+            const rr = await req('/api/ws/restore?name=' + enc(b.dataset.restore), { method: 'POST' });
+            if (!rr.ok) throw new Error(await errText(rr));
+            loadTrash(); refresh();
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+    } catch (e) { box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>'; }
+  }
+
+  /* ----------------------------------------------------------------- wire */
+  function init() {
+    build();
+    if (!pane) return;
+    lang = settings().lang === 'sk' ? 'sk' : 'en';
+    convId = (window.AultraiConv && window.AultraiConv.id()) || '';
+    state = convId ? stateFor(convId, true) : null;
+    if (state && convId) { $('#wsFolder').textContent = root() + '/'; }
+    if (state && state.open && convId) setOpen(true);
+    else pressed(false);
+
+    window.addEventListener('aultrai:ws-toggle', () => {
+      if (!state) return;
+      setOpen(!state.open);
+    });
+    window.addEventListener('aultrai:conv-changed', (e) => onConv(e.detail && e.detail.id));
+    window.addEventListener('aultrai:lang-changed', () => {
+      lang = settings().lang === 'sk' ? 'sk' : 'en';
+      pane.setAttribute('aria-label', t('workspace'));
+      applyLabels(); renderTabs(); renderTree(); renderPreview();
+    });
+    window.addEventListener('aultrai:server-state', (e) => {
+      const was = online;
+      online = !!(e.detail && e.detail.online);
+      if (!state || !state.open) return;
+      if (!online) renderError('');
+      else if (!was) refresh();
+    });
+    window.addEventListener('aultrai:ws-changed', (e) => {
+      if (!state || !state.open || !convId) return;
+      const rel = relOf((e.detail && e.detail.path) || '');
+      refresh().then(() => { if (rel && state.tabs.includes(rel) && state.active === rel) renderPreview(); });
+    });
+    window.addEventListener('resize', () => { if (state && state.open) applyWidth(); });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 
 </script>

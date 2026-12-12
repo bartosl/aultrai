@@ -413,6 +413,7 @@ void VkCtx::shutdown() {
         if (descpool) vkDestroyDescriptorPool(dev, descpool, nullptr);
         if (pl) vkDestroyPipelineLayout(dev, pl, nullptr);
         if (dsl) vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+        fence_in_flight = false;
         if (fence) vkDestroyFence(dev, fence, nullptr);
         if (cmdpool) vkDestroyCommandPool(dev, cmdpool, nullptr);
         vkDestroyDevice(dev, nullptr);
@@ -749,14 +750,33 @@ VkCommandBuffer VkCtx::begin(bool one_time) {
 void VkCtx::end(VkCommandBuffer cb) { VKCHK(vkEndCommandBuffer(cb)); }
 
 void VkCtx::submit(VkCommandBuffer cb) {
+    if (fence_in_flight) fail("VkCtx::submit called while fence is still in-flight (missing wait)");
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
     VKCHK(vkResetFences(dev, 1, &fence));
     VKCHK(vkQueueSubmit(queue, 1, &si, fence));
+    fence_in_flight = true;
 }
 
-void VkCtx::wait() { VKCHK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX)); }
+// Two command buffers in one queue submit, ordered by the barrier the second
+// command buffer records at its start. One fence wait for the pair.
+void VkCtx::submit2(VkCommandBuffer cb0, VkCommandBuffer cb1) {
+    if (fence_in_flight) fail("VkCtx::submit2 called while fence is still in-flight (missing wait)");
+    VkCommandBuffer cbs[2] = {cb0, cb1};
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 2;
+    si.pCommandBuffers = cbs;
+    VKCHK(vkResetFences(dev, 1, &fence));
+    VKCHK(vkQueueSubmit(queue, 1, &si, fence));
+    fence_in_flight = true;
+}
+
+void VkCtx::wait() {
+    if (!fence_in_flight) return;
+    VKCHK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+    fence_in_flight = false;
+}
 
 void VkCtx::flush(GpuBuffer& b) {
     if (b.coherent || !b.mem) return;

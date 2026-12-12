@@ -21,7 +21,7 @@ layout(push_constant) uniform PC {
     uint hc;
     uint rows;
     uint flags; // bit0: also Q8_0-quantize out into aq/asc/asum at offset 0
-    uint _c;
+    uint dup_blk; // flags mode: mirror the Q8 block at this 32-value block offset
 } pc;
 
 shared int sb[256];
@@ -78,14 +78,24 @@ void main() {
     float id = (d > 0.0) ? (1.0 / d) : 0.0;
     int q = int(round(clamp(x * id, -127.0, 127.0)));
     sb[tid] = q;
-    if (li == 0u && live) asc[blk_lin] = float16_t(d);
+    if (li == 0u && live) {
+        float16_t df = float16_t(d);
+        asc[blk_lin] = df;
+        // AULTRAI_Q4_SHEXP_FUSE: keep a second copy of the same Q8 block for
+        // the fused shared-expert GU (it reads the mirror, then overwrites
+        // aq/asc/asum at offset 0 with its own output).
+        if (pc.dup_blk != 0u) asc[pc.dup_blk + blk_lin] = df;
+    }
 
     int s16 = q;
     s16 += int(subgroupShuffleXor(s16, 1u));
     s16 += int(subgroupShuffleXor(s16, 2u));
     s16 += int(subgroupShuffleXor(s16, 4u));
     s16 += int(subgroupShuffleXor(s16, 8u));
-    if ((li & 15u) == 0u && live) asum[i >> 4u] = s16;
+    if ((li & 15u) == 0u && live) {
+        asum[i >> 4u] = s16;
+        if (pc.dup_blk != 0u) asum[pc.dup_blk * 2u + (i >> 4u)] = s16;
+    }
     barrier();
 
     if (li < 8u) {
@@ -98,7 +108,8 @@ void main() {
 
     if (li < 2u && live) {
         uint wbase = half_ * 8u + li * 4u;
-        aq[blk_lin * 2u + li] =
-            uvec4(words[wbase], words[wbase + 1u], words[wbase + 2u], words[wbase + 3u]);
+        uvec4 w = uvec4(words[wbase], words[wbase + 1u], words[wbase + 2u], words[wbase + 3u]);
+        aq[blk_lin * 2u + li] = w;
+        if (pc.dup_blk != 0u) aq[(pc.dup_blk + blk_lin) * 2u + li] = w;
     }
 }

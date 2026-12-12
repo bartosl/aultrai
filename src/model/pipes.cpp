@@ -198,6 +198,7 @@ void Engine::create_pipelines() {
     // blob without the shader keeps the old path. AULTRAI_NO_SHEXP_FUSE reverts.
     if (getenv("AULTRAI_NO_SHEXP_FUSE") == nullptr)
         p_shexp_gu_swiglu_ = vk.make_pipeline_optional("shexp_gu_swiglu", 32);
+    p_shexp_gu_swiglu_q8_ = vk.make_pipeline_optional("shexp_gu_swiglu_q8", 48);
     p_gemv_iq3_ = vk.make_pipeline("gemv_iq3_s", 32);
     p_gemm_iq3_ = vk.make_pipeline("gemm_iq3_s", 32);
     p_gemv_iq4xs_ = vk.make_pipeline("gemv_iq4xs", 32);
