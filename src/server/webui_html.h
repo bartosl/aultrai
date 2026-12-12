@@ -901,8 +901,9 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       <label class="field"><span>temperature</span><input id="temp" type="number" step="0.05" value="0.7"></label>
       <label class="field"><span>top-k</span><input id="topk" type="number" value="40"></label>
       <label class="field"><span>top-p</span><input id="topp" type="number" step="0.05" value="0.9"></label>
-      <label class="field"><span>max tokens</span><input id="maxtok" type="number" value="5120"></label>
+      <label class="field"><span>max tokens</span><input id="maxtok" type="number" min="1" max="100000" value="50000"></label>
     </div>
+    <p class="muted-note" id="maxtokHint" hidden></p>
 
     <label class="switch"><input type="checkbox" id="samplingAuto"><span data-i18n="samplingAuto">Use model sampling defaults</span></label>
     <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>
@@ -991,17 +992,17 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
 
     <div class="models-dir-row ctx-row">
       <label class="field grow">
-        <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">16k</b></span>
-        <input id="ctxSlider" type="range" min="4096" max="1048576" step="4096" value="16384">
+        <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">64k</b></span>
+        <input id="ctxSlider" type="range" min="4096" max="262144" step="4096" value="65536">
       </label>
       <button class="ghost ctx-apply" id="ctxApply" data-i18n="apply" hidden>Apply</button>
       <span class="muted-note ctx-note" data-i18n="ctxNote">Move the slider, then Apply to reload with the new KV cache.</span>
     </div>
 
     <div class="models-dir-row ctx-row">
-      <label class="field grow">
 )HTML"
-R"HTML(        <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
+R"HTML(      <label class="field grow">
+        <span><span data-i18n="weightsRam">Weights in RAM</span> · <b id="weightsSliderVal">100%</b></span>
         <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
       </label>
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
@@ -1802,7 +1803,7 @@ R"HTML(      const pane = document.getElementById('previewPane');
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
       : 'http://127.0.0.1:8080',
-    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    temp: 0.7, topk: 40, topp: 0.9, maxtok: 50000, ctx: 65536,
     weightsRam: 100,
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
@@ -1845,6 +1846,7 @@ R"HTML(      const pane = document.getElementById('previewPane');
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
+      maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -1902,14 +1904,15 @@ R"HTML(      const pane = document.getElementById('previewPane');
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
+      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
-      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
+)HTML"
+R"HTML(      noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
       active: 'aktívny', unsupported: 'nepodporovaný',
       connectTitle: 'Použitie z editora',
-)HTML"
-R"HTML(      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
+      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
@@ -1975,10 +1978,10 @@ R"HTML(      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebn�
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
   // v8: 16k default context; v9: weights-in-RAM slider.
-  const SET_VER = 12;
+  const SET_VER = 13;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -2179,9 +2182,9 @@ R"HTML(      connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebn�
 
   function traceHtml(list) {
     if (!list || !list.length) return '';
-    return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
 )HTML"
-R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
+R"HTML(    return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
+      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
         (t.result !== null && t.result !== undefined ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre>…</pre>') +
         '</div>').join('') + '</details>';
   }
@@ -2328,6 +2331,7 @@ R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> 
     if (j.ctx) ctxLimit = j.ctx;
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
+    updateMaxtokHint();
     syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
     {
       const ld = j.load;
@@ -2434,11 +2438,11 @@ R"HTML(      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> 
     loading = !!on;
     const banner = $('#loadBanner'), loader = $('#loader');
     if (banner) banner.hidden = !on;
-    if (loader) loader.hidden = !on;
+)HTML"
+R"HTML(    if (loader) loader.hidden = !on;
     if ($('#loadModel')) $('#loadModel').disabled = on || !selectedPath;
     if ($('#scanModels')) $('#scanModels').disabled = on;
-)HTML"
-R"HTML(    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
+    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
     if (pickPle) pickPle.disabled = on;
     if (plePathInput) plePathInput.disabled = on;
@@ -2530,7 +2534,7 @@ R"HTML(    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: path,
-          ctx: wantCtx || settings.ctx || 16384,
+          ctx: wantCtx || settings.ctx || 65536,
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
@@ -2715,10 +2719,10 @@ R"HTML(    if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     const p = $('#attachPreview');
     if (!attached.length) { p.style.display = 'none'; p.innerHTML = ''; return; }
     p.style.display = 'flex';
-    p.innerHTML = attached.map((a, i) =>
-      '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
 )HTML"
-R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
+R"HTML(    p.innerHTML = attached.map((a, i) =>
+      '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
+      '<span class="nm">' + esc(a.name) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -2976,7 +2980,11 @@ R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
     return hasTools ? Math.min(base, 0.3) : base;
   }
   function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
-  function toolMaxTokens() { return 8192; } // routes_v1 hard clamp
+  function toolMaxTokens(maxtok) {
+    const n = Number(maxtok);
+    const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
+    return Math.min(100000, Math.max(1, base));
+  }
   function wantsWebTools(text) {
     const s = String(text || '').toLowerCase();
     if (/https?:\/\//.test(s) || /\bwww\./.test(s)) return true;
@@ -2991,9 +2999,9 @@ R"HTML(      '<span class="nm">' + esc(a.name) + '</span>' +
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
 )HTML"
-R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+R"HTML(      web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
@@ -3196,13 +3204,13 @@ R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', descrip
       const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
         model: 'x', messages: msgs,
-        max_tokens: toolRound ? toolMaxTokens() : settings.maxtok, stream: true,
-        no_think: !!settings.nothink
+        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
+)HTML"
+R"HTML(        no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
       if (settings.samplingAuto === false || toolRound || finalAnswerPass)
-)HTML"
-R"HTML(        reqBody.temperature = requestTemperature(settings.temp, toolRound);
+        reqBody.temperature = requestTemperature(settings.temp, toolRound);
       if (settings.samplingAuto === false) {
         reqBody.top_p = settings.topp;
         reqBody.top_k = settings.topk;
@@ -3451,14 +3459,14 @@ R"HTML(        reqBody.temperature = requestTemperature(settings.temp, toolRound
     assistant.error = '';
     delete assistant.metrics;
     updateTurn(el, assistant);
-    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+)HTML"
+R"HTML(    busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     if (el) el.classList.add('streaming');
     (async () => {
       await resumeStop();
       ctrl = new AbortController();
       try {
-)HTML"
-R"HTML(        if (settings.raw) await streamOnce(c, assistant, el);
+        if (settings.raw) await streamOnce(c, assistant, el);
         else await toolLoop(c, assistant, el);
       } catch (e) {
         if (e.name !== 'AbortError') assistant.error = e.message || String(e);
@@ -3475,12 +3483,24 @@ R"HTML(        if (settings.raw) await streamOnce(c, assistant, el);
   }
 
   /* ---------------------------------------------------------------- settings */
+  function updateMaxtokHint() {
+    const h = $('#maxtokHint'), inp = $('#maxtok');
+    if (!h || !inp) return;
+    const want = Number(inp.value);
+    const serverCtx = ctxLimit || settings.ctx || 0;
+    const over = Number.isFinite(want) && serverCtx > 0 && want > serverCtx;
+    h.hidden = !over;
+    if (over) h.textContent = L().maxtokGtCtx + ' (' + want + ' > ' + serverCtx + ')';
+  }
+  const _maxtokEl = $('#maxtok');
+  if (_maxtokEl) _maxtokEl.addEventListener('input', updateMaxtokHint);
   function openSettings() {
     $('#api').value = settings.api;
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
     $('#maxtok').value = settings.maxtok;
+    updateMaxtokHint();
     // The switch is labelled "Reasoning": checked = thinking ON.
     $('#nothink').checked = !settings.nothink;
     $('#samplingAuto').checked = settings.samplingAuto !== false;
@@ -3503,7 +3523,7 @@ R"HTML(        if (settings.raw) await streamOnce(c, assistant, el);
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
-      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
+      topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
       raw: $('#raw').checked,
       lang: settings.lang,
@@ -3731,7 +3751,8 @@ R"HTML(        if (settings.raw) await streamOnce(c, assistant, el);
     if (!input) return;
     const text = input.value;
     try { await navigator.clipboard.writeText(text); }
-    catch {
+)HTML"
+R"HTML(    catch {
       input.select();
       try { document.execCommand('copy'); } catch {}
     }
@@ -3755,8 +3776,7 @@ R"HTML(        if (settings.raw) await streamOnce(c, assistant, el);
     toast(L().copied + ': ' + url);
   };
 
-)HTML"
-R"HTML(  /* ---------------------------------------------------------------- misc */
+  /* ---------------------------------------------------------------- misc */
   function autoGrow() {
     const t = $('#input');
     t.style.height = 'auto';
@@ -3979,10 +3999,10 @@ R"HTML(  /* ---------------------------------------------------------------- mis
 .ext-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px} .ext-tab{border:0;background:transparent;color:var(--muted);font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px} .ext-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
 .ext-body{overflow:auto;min-height:0} .ext-profile{font-size:11.5px;font-weight:700;color:var(--muted);white-space:nowrap} .ext-profile[data-mode=saved]{color:var(--ok)} .ext-profile[data-mode=offline],.ext-profile[data-mode=off]{color:var(--danger)}
 .ext-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px} .ext-grow{flex:1}
-.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
-.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
 )HTML"
-R"HTML(.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
+R"HTML(.ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
+.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
+.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
 .ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
@@ -4132,14 +4152,14 @@ R"HTML(.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:
     const t = $('#wsTable'); if (!t) return;
     if (!entries.length) { t.innerHTML = '<div class="ext-empty">This folder is empty.</div>'; return; }
     const rows = entries.slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
-    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path</th><th>Size</th><th></th></tr></thead><tbody>' +
+)HTML"
+R"HTML(    t.innerHTML = '<table class="ext-table"><thead><tr><th></th><th>Path</th><th>Size</th><th></th></tr></thead><tbody>' +
       rows.map((e) => {
         const rel = wsPath && String(e.path).startsWith(wsPath + '/') ? e.path.slice(wsPath.length + 1) : e.path;
         return '<tr><td>' + (e.dir ? '📁' : '📄') + '</td><td><button class="ext-link" data-open="' + esc(e.path) + '" data-dir="' + (e.dir ? '1' : '0') + '">' + esc(rel) + '</button></td>' +
           '<td class="ext-size">' + (e.dir ? '—' : fmtBytes(e.size)) + '</td><td class="ext-ops"><button class="ext-link" data-del="' + esc(e.path) + '">Delete</button></td></tr>';
       }).join('') + '</tbody></table>';
-)HTML"
-R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
+    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
     t.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => wsDelete(b.dataset.del); });
   }
   async function wsMkdir() {
@@ -4311,7 +4331,8 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
     const old = editingId;
     try {
       if (old && old !== id) {
-        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
+)HTML"
+R"HTML(        const r = await req('/api/mcp/servers?id=' + enc(old), { method: 'DELETE' });
         if (!r.ok && r.status !== 404) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       }
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry) });
@@ -4320,8 +4341,7 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
     } catch (e) { formNote(mcpError(e), true); }
   }
   async function deleteServer(id) {
-)HTML"
-R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
+    if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'DELETE' });
       if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
@@ -4533,7 +4553,8 @@ R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
     app.appendChild(splitter);
     app.appendChild(pane);
 
-    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+)HTML"
+R"HTML(    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
     $('#wsNewFile').onclick = newFile;
     $('#wsNewFolder').onclick = newFolder;
     $('#wsUploadBtn').onclick = () => $('#wsUpload').click();
@@ -4547,8 +4568,7 @@ R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
     };
     $('#wsTrash').onclick = () => {
       if (trash) { trash = false; refresh(); }
-)HTML"
-R"HTML(      else { trash = true; loadTrash(); }
+      else { trash = true; loadTrash(); }
     };
     $('#wsFilter').oninput = (e) => { filter = e.target.value || ''; renderTree(); };
     $('#wsTabs').onclick = (e) => {
@@ -4792,7 +4812,8 @@ R"HTML(      else { trash = true; loadTrash(); }
   /* -------------------------------------------------------------- actions */
   async function writeFile(full, body) {
     const r = await req('/api/ws/file?path=' + enc(full), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
+)HTML"
+R"HTML(      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
     });
     if (!r.ok) throw new Error(await errText(r));
   }
@@ -4811,8 +4832,7 @@ R"HTML(      else { trash = true; loadTrash(); }
   async function newFolder() {
     if (!convId) return;
     const name = prompt(t('newFolderName'), 'folder');
-)HTML"
-R"HTML(    if (!name || !name.trim()) return;
+    if (!name || !name.trim()) return;
     let full;
     try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
     catch (e) { return toast(e.message, true); }

@@ -28,11 +28,13 @@ function ok(cond, name, detail) {
 const toolBody = {
   tools: [{ type: 'function', function: { name: 'ws_write' } }],
   temperature: p.requestTemperature(0.7, true),
-  max_tokens: p.toolMaxTokens()
+  max_tokens: p.toolMaxTokens(50000)
 };
 ok(toolBody.temperature <= 0.3, 'tool request temperature <= 0.3', String(toolBody.temperature));
 ok(toolBody.temperature === 0.3, 'tool request clamps 0.7 to 0.3', String(toolBody.temperature));
-ok(toolBody.max_tokens === 8192, 'tool request max_tokens is the 8192 clamp', String(toolBody.max_tokens));
+ok(toolBody.max_tokens === 50000, 'tool request max_tokens uses the user setting (server clamps to ctx)', String(toolBody.max_tokens));
+ok(p.toolMaxTokens() === 50000, 'toolMaxTokens defaults to 50000');
+ok(p.toolMaxTokens(250000) === 100000, 'toolMaxTokens caps at 100000');
 ok(p.requestTemperature(0.2, true) === 0.2, 'tool request keeps a lower user temperature');
 
 // The final answer (request without tools) uses the user's own setting.

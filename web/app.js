@@ -12,7 +12,7 @@
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
       : 'http://127.0.0.1:8080',
-    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    temp: 0.7, topk: 40, topp: 0.9, maxtok: 50000, ctx: 65536,
     weightsRam: 100,
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
@@ -55,6 +55,7 @@
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
+      maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -112,6 +113,7 @@
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
+      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
@@ -184,10 +186,10 @@
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
   // v8: 16k default context; v9: weights-in-RAM slider.
-  const SET_VER = 12;
+  const SET_VER = 13;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -536,6 +538,7 @@
     if (j.ctx) ctxLimit = j.ctx;
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
+    updateMaxtokHint();
     syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
     {
       const ld = j.load;
@@ -737,7 +740,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: path,
-          ctx: wantCtx || settings.ctx || 16384,
+          ctx: wantCtx || settings.ctx || 65536,
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
@@ -1182,7 +1185,11 @@
     return hasTools ? Math.min(base, 0.3) : base;
   }
   function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
-  function toolMaxTokens() { return 8192; } // routes_v1 hard clamp
+  function toolMaxTokens(maxtok) {
+    const n = Number(maxtok);
+    const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
+    return Math.min(100000, Math.max(1, base));
+  }
   function wantsWebTools(text) {
     const s = String(text || '').toLowerCase();
     if (/https?:\/\//.test(s) || /\bwww\./.test(s)) return true;
@@ -1401,7 +1408,7 @@
       const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
         model: 'x', messages: msgs,
-        max_tokens: toolRound ? toolMaxTokens() : settings.maxtok, stream: true,
+        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
@@ -1678,12 +1685,24 @@
   }
 
   /* ---------------------------------------------------------------- settings */
+  function updateMaxtokHint() {
+    const h = $('#maxtokHint'), inp = $('#maxtok');
+    if (!h || !inp) return;
+    const want = Number(inp.value);
+    const serverCtx = ctxLimit || settings.ctx || 0;
+    const over = Number.isFinite(want) && serverCtx > 0 && want > serverCtx;
+    h.hidden = !over;
+    if (over) h.textContent = L().maxtokGtCtx + ' (' + want + ' > ' + serverCtx + ')';
+  }
+  const _maxtokEl = $('#maxtok');
+  if (_maxtokEl) _maxtokEl.addEventListener('input', updateMaxtokHint);
   function openSettings() {
     $('#api').value = settings.api;
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
     $('#maxtok').value = settings.maxtok;
+    updateMaxtokHint();
     // The switch is labelled "Reasoning": checked = thinking ON.
     $('#nothink').checked = !settings.nothink;
     $('#samplingAuto').checked = settings.samplingAuto !== false;
@@ -1706,7 +1725,7 @@
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
-      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
+      topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
       raw: $('#raw').checked,
       lang: settings.lang,
