@@ -3984,7 +3984,7 @@ R"HTML(  /* ---------------------------------------------------------------- mis
 )HTML"
 R"HTML(.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
-.ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
+.ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-badge{display:inline-block;font-size:10px;padding:2px 6px;border-radius:10px;background:var(--danger);color:#fff;margin-left:4px} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
 .ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
 .ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)} .ext-field input,.ext-field textarea,.ext-field select{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--panel);color:var(--ink);font:12.5px var(--mono)} .ext-field textarea{resize:vertical;min-height:38px}
@@ -4137,9 +4137,9 @@ R"HTML(.ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:
         const rel = wsPath && String(e.path).startsWith(wsPath + '/') ? e.path.slice(wsPath.length + 1) : e.path;
         return '<tr><td>' + (e.dir ? '📁' : '📄') + '</td><td><button class="ext-link" data-open="' + esc(e.path) + '" data-dir="' + (e.dir ? '1' : '0') + '">' + esc(rel) + '</button></td>' +
           '<td class="ext-size">' + (e.dir ? '—' : fmtBytes(e.size)) + '</td><td class="ext-ops"><button class="ext-link" data-del="' + esc(e.path) + '">Delete</button></td></tr>';
-      }).join('') + '</tbody></table>';
 )HTML"
-R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
+R"HTML(      }).join('') + '</tbody></table>';
+    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => (b.dataset.dir === '1' ? wsLoad(b.dataset.open) : openFile(b.dataset.open)); });
     t.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => wsDelete(b.dataset.del); });
   }
   async function wsMkdir() {
@@ -4239,8 +4239,13 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
   }
   function renderMcp() {
     const b = $('#extBody');
-    b.innerHTML = '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
+    b.innerHTML =
+      '<div class="ext-bad" id="mcpWarningBanner">' +
+      'MCP servers run outside the workspace sandbox with your user permissions. A server can read and write any file you can, use the network, and run commands.' +
+      '</div>' +
+      '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
+      '<div id="mcpCatalog"></div>' +
       '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
       '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
       '<div class="ext-note" id="mcpNote" hidden></div>';
@@ -4248,6 +4253,7 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
   }
   async function loadMcp() {
     const table = $('#mcpTable'); if (!table) return;
+    const cat = $('#mcpCatalog'); if (cat) cat.innerHTML = '';
     let cfg = [], live = {};
     try {
       const j = await getJSON('/api/mcp/servers');
@@ -4257,7 +4263,46 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
       mcpNote(mcpError(e), true);
       if (!cfg.length) { table.innerHTML = '<div class="ext-empty">MCP is not available.</div>'; return; }
     }
-    if (!cfg.length) { table.innerHTML = '<div class="ext-empty">No MCP servers configured yet.</div>'; return; }
+    // Load catalog (always attempt, even when cfg is empty — that's the point of discovery)
+    let catalog = [];
+    try {
+      const j = await getJSON('/api/mcp/catalog');
+      catalog = Array.isArray(j) ? j : [];
+    } catch (e) {
+      // catalog optional; continue without it, show note below
+      catalog = [];
+    }
+    // Render catalog cards (always render, even if cfg empty)
+    if (catalog && catalog.length) {
+      const cardHtml = catalog.map((s) => {
+        const isNew = !cfg.some((c) => c.id === s.id);
+        const badge = isNew ? ' <span class="ext-badge">full</span>' : '';
+        return '<div class="ext-tool"><div>' + (isNew ? '<b>[new]</b> ' : '') + '</div>' +
+          '<span>' + esc(s.name || s.id) + '</span>' +
+          '<div class="ext-sub">' + esc(s.command || '') + '</div>' +
+          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
+          badge +
+          '<button class="ext-btn ext-small ext-primary" data-id="' + esc(s.id) + '">Add</button>' +
+          '</div>';
+      }).join(' ');
+      cat.innerHTML = '<div class="ext-section-head"><b>MCP Catalog</b> <span class="ext-sub" id="mcpCatalogLabel">runs outside the sandbox</span></div>' + cardHtml;
+      // Add click handlers for Add buttons
+      cat.querySelectorAll('[data-id]').forEach((b) => {
+        b.onclick = () => {
+          const id = b.dataset.id;
+          if (!confirm('Add MCP server "' + id + '" from catalog?')) return;
+          const entry = catalog.find((c) => c.id === id);
+          if (entry) mcpForm(entry);
+        };
+      });
+    } else if (!cfg.length) {
+      // No servers configured AND no catalog entries: modest note, not a silent empty section
+      cat.innerHTML = '<div class="ext-note">Add servers from the catalog to enable MCP tools.</div>';
+    } else {
+      // Servers configured but no catalog entries matching: note
+      cat.innerHTML = '<div class="ext-note">Catalog has no entries matching your current servers.</div>';
+    }
+    // Render server table
     table.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Command</th><th>Enabled</th><th>Status</th><th>Tools</th><th></th></tr></thead><tbody>' +
       cfg.map((s) => {
         const l = (live && live[s.id]) || {}, args = Array.isArray(s.args) ? s.args.join(' ') : '';
@@ -4284,7 +4329,8 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
       '<label class="ext-field"><span>env ({"NAME":{"from_env":"ENV_VAR"}})</span><input id="mcpEnv" spellcheck="false" value="' + esc(env) + '"></label>' +
       '</div><div class="ext-note">Env values are references only: {"NAME":{"from_env":"ENV_VAR"}}. Literal values are rejected by the server.</div>' +
       '<div class="ext-actions"><button class="ext-btn" id="mcpCancel">Cancel</button>' +
-      '<button class="ext-btn ext-primary" id="mcpSave">Save</button></div><div class="ext-note" id="mcpFormNote" hidden></div></div>';
+)HTML"
+R"HTML(      '<button class="ext-btn ext-primary" id="mcpSave">Save</button></div><div class="ext-note" id="mcpFormNote" hidden></div></div>';
     f.scrollIntoView({ block: 'nearest' });
     $('#mcpCancel').onclick = () => { f.innerHTML = ''; editingId = null; }; $('#mcpSave').onclick = saveServer;
   }
@@ -4320,8 +4366,7 @@ R"HTML(    t.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => 
     } catch (e) { formNote(mcpError(e), true); }
   }
   async function deleteServer(id) {
-)HTML"
-R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
+    if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
       const r = await req('/api/mcp/servers?id=' + enc(id), { method: 'DELETE' });
       if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
@@ -4511,7 +4556,8 @@ R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
     splitter.id = 'wsSplitter'; splitter.className = 'ws-splitter'; splitter.hidden = true;
     pane = document.createElement('aside');
     pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
-    pane.setAttribute('aria-label', t('workspace'));
+)HTML"
+R"HTML(    pane.setAttribute('aria-label', t('workspace'));
     pane.innerHTML =
       '<div class="ws-head"><div class="ws-head-main"><span class="ws-title" data-ws-label="workspace">Workspace</span>' +
       '<span class="ws-folder" id="wsFolder"></span></div>' +
@@ -4547,8 +4593,7 @@ R"HTML(    if (!confirm('Delete MCP server "' + id + '"?')) return;
     };
     $('#wsTrash').onclick = () => {
       if (trash) { trash = false; refresh(); }
-)HTML"
-R"HTML(      else { trash = true; loadTrash(); }
+      else { trash = true; loadTrash(); }
     };
     $('#wsFilter').oninput = (e) => { filter = e.target.value || ''; renderTree(); };
     $('#wsTabs').onclick = (e) => {
@@ -4762,7 +4807,8 @@ R"HTML(      else { trash = true; loadTrash(); }
       return;
     }
     if (kind === 'image') {
-      box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
+)HTML"
+R"HTML(      box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
         '<a class="ws-btn" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a></div>' +
         '<div class="ws-img-wrap"><img alt="' + name + '" src="' + esc(wsUrl(rel)) + '"></div>';
       return;
@@ -4811,8 +4857,7 @@ R"HTML(      else { trash = true; loadTrash(); }
   async function newFolder() {
     if (!convId) return;
     const name = prompt(t('newFolderName'), 'folder');
-)HTML"
-R"HTML(    if (!name || !name.trim()) return;
+    if (!name || !name.trim()) return;
     let full;
     try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
     catch (e) { return toast(e.message, true); }

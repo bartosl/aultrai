@@ -755,6 +755,30 @@ int serve(const ServeOptions& opt_in) {
         if (!mcp_test(id, out, &err)) { ws_error(res, 400, err); return; }
         res.set_content(out, "application/json");
     });
+
+    // MCP catalog (popular servers, opt-in behind AULTRAI_MCP_CATALOG flag).
+    svr.Get("/api/mcp/catalog", [&](const httplib::Request&, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        if (deny_mcp(res)) return;
+        const char* flag = getenv("AULTRAI_MCP_CATALOG");
+        if (flag == nullptr || std::string(flag) != "1") {
+          res.status = 404;
+          res.set_content("{\"error\":\"MCP catalog disabled. Set AULTRAI_MCP_CATALOG=1\"}", "application/json");
+          return;
+        }
+        // Read catalog from web/mcp-catalog.json
+        std::string path = std::string(PLATFORM_CONFIG_DIR) + "/web/mcp-catalog.json";
+        // Try user dir first, then fallback to bundled
+        std::ifstream t(path);
+        if (!t.good()) {
+          // bundled under src/web/
+          path = "web/mcp-catalog.json";
+          t.open(path);
+        }
+        if (!t.good()) { res.status = 500; res.set_content("{\"error\":\"catalog not found\"}", "application/json"); return; }
+        std::stringstream buffer; buffer << t.rdbuf();
+        res.set_content(buffer.str(), "application/json");
+    });
     svr.Get("/api/mcp/tools", [&](const httplib::Request&, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }
         if (deny_mcp(res)) return;
@@ -773,8 +797,6 @@ int serve(const ServeOptions& opt_in) {
         if (!mcp_call(server, tool, args, out, &err)) { ws_error(res, 400, err); return; }
         res.set_content(out, "application/json");
     });
-
-
     // Tools for the standalone UI: internet access through the server.
     svr.Get("/api/fetch", [](const httplib::Request& req, httplib::Response& res) {
         std::string url = req.get_param_value("url");
