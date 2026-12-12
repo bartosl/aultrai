@@ -88,6 +88,13 @@ ModelInfo inspect_model(const std::string& path) {
         return mi;
     }
     int hd = (int)g.get<int64_t>(mi.arch + ".attention.key_length", 0);
+    if (!hd) { // qwen2 files may omit key_length: derive it like the loader
+               // (attn_q rows = head_count * head_dim)
+        const int heads = (int)g.get<int64_t>(mi.arch + ".attention.head_count", 0);
+        if (const GGUFTensor* tq = g.find("blk.0.attn_q.weight"); tq && heads > 0 &&
+            tq->ne.size() > 1)
+            hd = (int)(tq->ne[1] / (uint64_t)heads);
+    }
     if (hd != 128 && hd != 256) {
         mi.reason = "head_dim " + std::to_string(hd) + " (engine needs 128 or 256)";
         return mi;

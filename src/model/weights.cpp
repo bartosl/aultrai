@@ -1119,8 +1119,11 @@ void Engine::alloc_buffers() {
                 wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
             else if (kind_[(size_t)i] == LayerKind::CONV)
                 wf_floats += 3ull * (uint64_t)E; // shortconv.conv
-            else
+            else {
                 wf_floats += (uint64_t)(2 * HD);
+                if (caps_.qkv_bias) // fused [q|k|v bias] copied by repack.cpp
+                    wf_floats += (uint64_t)(cfg.n_heads + 2 * cfg.n_kv_heads) * (uint64_t)HD;
+            }
             if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
                 wf_floats += (uint64_t)cfg.n_heads;
             if (i < (int)moe_.size() && moe_[(size_t)i]) {
