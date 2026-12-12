@@ -12,11 +12,12 @@
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
       : 'http://127.0.0.1:8080',
-    temp: 0.7, topk: 40, topp: 0.9, maxtok: 5120, ctx: 16384,
+    temp: 0.7, topk: 40, topp: 0.9, maxtok: 50000, ctx: 65536,
     weightsRam: 100,
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
+    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
     tools: { fetch: true, search: true, time: true, files: true }
   };
 
@@ -28,7 +29,7 @@
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
-      attachNote: 'text model – only the file name is sent', noReq: 'no requests yet',
+      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
@@ -55,6 +56,9 @@
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
+      maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
+      searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
+      screenshot: 'screenshot', screenshotNote: 'Captures your screen. The model receives only the file path, not the image.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -85,7 +89,7 @@
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
-      attachNote: 'textový model – odošle sa len názov', noReq: 'zatiaľ 0 požiadaviek',
+      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
@@ -112,6 +116,9 @@
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
+      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
+      searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
+      screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
@@ -184,10 +191,10 @@
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
   // v8: 16k default context; v9: weights-in-RAM slider.
-  const SET_VER = 12;
+  const SET_VER = 13;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -214,6 +221,7 @@
   if (!Array.isArray(chats)) chats = [];
   let active = chats[0] ? chats[0].id : null;
   let attached = [], busy = false, ctrl = null;
+  let visionKnown = null; // null = unknown yet; resolved from /v1/models capabilities.vision
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
@@ -402,9 +410,13 @@
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
-      wrap.innerHTML = msg.attach.map(a => a.thumb
-        ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">'
-        : '<span class="file">' + esc(a.name) + '</span>').join('');
+      wrap.innerHTML = msg.attach.map(a => {
+        const st = attachStatusText(a.status);
+        const label = '<span class="file">' + esc(a.name) + (st ? ' — ' + esc(st) : '') + '</span>';
+        return a.thumb
+          ? '<img src="' + a.thumb + '" alt="" title="' + esc(a.name) + '">' + (st ? label : '')
+          : label;
+      }).join('');
       const bub = turn.querySelector('.bubble');
       bub.insertBefore(wrap, turn.querySelector('.body'));
     }
@@ -536,6 +548,7 @@
     if (j.ctx) ctxLimit = j.ctx;
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
+    updateMaxtokHint();
     syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
     {
       const ld = j.load;
@@ -576,6 +589,7 @@
     try {
       const info = await getInfo();
       applyInfo(info);
+      refreshVision().then(() => renderAttach());
       if (!firstRunChecked) {
         firstRunChecked = true;
         const idle = !info.load || info.load.state === 'idle' || info.load.state === 'error';
@@ -737,7 +751,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: path,
-          ctx: wantCtx || settings.ctx || 16384,
+          ctx: wantCtx || settings.ctx || 65536,
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
@@ -916,8 +930,119 @@
 
   /* ---------------------------------------------------------------- attachment */
   // Files come from three places: the attach button, drag & drop anywhere in the
-  // window, and Ctrl+V from the clipboard. They are kept in memory only (the
-  // model is text-only, so just the file names go into the prompt).
+  // window, and Ctrl+V from the clipboard. Attach is never disabled. Text files
+  // are read in-browser and actually sent (fenced, capped); images are sent only
+  // when the model advertises vision; other files go as name+size only.
+  // ATTACH-BEGIN (pure helpers; tests/web/attach_test.mjs extracts this block)
+  const ATTACH_MAX_FILE = 128 * 1024;
+  const ATTACH_MAX_TOTAL = 256 * 1024;
+  const ATTACH_TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'json', 'jsonc', 'yaml', 'yml',
+    'xml', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'toml', 'js', 'mjs', 'cjs', 'ts', 'tsx',
+    'jsx', 'vue', 'css', 'scss', 'sass', 'less', 'html', 'htm', 'c', 'cc', 'cpp', 'cxx', 'h',
+    'hpp', 'cs', 'java', 'py', 'rb', 'go', 'rs', 'php', 'sh', 'bash', 'ps1', 'bat', 'cmd',
+    'lua', 'sql', 'r', 'jl', 'swift', 'kt', 'kts', 'scala', 'pl', 'pm', 'tex', 'text']);
+  const ATTACH_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
+  function attachExt(name) {
+    const m = String(name || '').match(/\.([A-Za-z0-9]+)$/);
+    return m ? m[1].toLowerCase() : '';
+  }
+  function classifyAttach(name, type) {
+    const t = String(type || '').toLowerCase();
+    const ext = attachExt(name);
+    const base = String(name || '').toLowerCase().split(/[\\/]/).pop();
+    if (t.startsWith('image/') || ATTACH_IMAGE_EXTS.has(ext)) return 'image';
+    if (['dockerfile', 'makefile', 'makefile', 'cmakelists.txt'].includes(base)) return 'text';
+    if (t.startsWith('text/') || t === 'application/json' || t === 'application/xml' ||
+        t.endsWith('+json') || t.endsWith('+xml') || ATTACH_TEXT_EXTS.has(ext)) return 'text';
+    return 'other';
+  }
+  function attachFmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+  // items: [{name,type,size,text,dataUrl}] -> {blocks, imageParts, statuses}
+  function planAttachments(items, vision) {
+    const blocks = [], imageParts = [], statuses = [];
+    let remaining = ATTACH_MAX_TOTAL;
+    for (const it of items || []) {
+      const name = String(it.name || 'file');
+      const kind = classifyAttach(name, it.type);
+      const size = attachFmtSize(it.size);
+      if (kind === 'text' && typeof it.text === 'string') {
+        const full = it.text;
+        if (remaining <= 0) {
+          blocks.push('[attached file: ' + name + ' — truncated: total attach limit (256 KB) reached, content not included]');
+          statuses.push('text-truncated');
+          continue;
+        }
+        const cap = Math.min(ATTACH_MAX_FILE, remaining);
+        const slice = full.slice(0, cap);
+        const truncated = full.length > cap;
+        remaining -= slice.length;
+        blocks.push('[attached file: ' + name + (truncated
+          ? ' — truncated to first ' + slice.length + ' of ' + full.length + ' characters]' : ']') +
+          '\n```\n' + slice + '\n```');
+        statuses.push(truncated ? 'text-truncated' : 'text');
+      } else if (kind === 'image') {
+        if (vision && it.dataUrl) {
+          imageParts.push({ type: 'image_url', image_url: { url: it.dataUrl } });
+          statuses.push('image');
+        } else {
+          blocks.push('[attached image: ' + name + ' (' + size + ') — not sent - no vision tower (mmproj)]');
+          statuses.push('image-not-sent');
+        }
+      } else {
+        blocks.push('[attached file: ' + name + ' (' + size + ') — name and size only; content not sent]');
+        statuses.push('other');
+      }
+    }
+    return { blocks, imageParts, statuses };
+  }
+  // ATTACH-END
+  function attachStatusText(status) {
+    return ({
+      'text': 'text sent',
+      'text-truncated': 'text truncated',
+      'image': 'image sent',
+      'image-not-sent': 'not sent - no vision tower (mmproj)',
+      'other': 'name + size only'
+    })[status] || '';
+  }
+  function attachProvisionalStatus(a) {
+    if (a.status) return a.status;
+    if (a.kind === 'text') return (a.text != null && a.text.length > ATTACH_MAX_FILE) ? 'text-truncated' : 'text';
+    if (a.kind === 'image') return visionKnown === false ? 'image-not-sent' : (visionKnown ? 'image' : 'other');
+    return 'other';
+  }
+  async function refreshVision() {
+    try {
+      const r = await fetch(settings.api + '/v1/models', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const list = (j && (j.data || j.models)) || [];
+      const cur = list.find(m => m && m.id === 'aultrai') || list.find(m => m && m.id === modelId) || list[0];
+      visionKnown = !!(cur && cur.capabilities && cur.capabilities.vision === true);
+    } catch { visionKnown = false; }
+    return visionKnown;
+  }
+  function readAttachText(f) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result || ''));
+      r.onerror = () => rej(r.error || new Error('read failed'));
+      r.readAsText(f, 'UTF-8');
+    });
+  }
+  function readAttachDataUrl(f) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result || ''));
+      r.onerror = () => rej(r.error || new Error('read failed'));
+      r.readAsDataURL(f);
+    });
+  }
   function renderAttach() {
     const p = $('#attachPreview');
     if (!attached.length) { p.style.display = 'none'; p.innerHTML = ''; return; }
@@ -925,6 +1050,7 @@
     p.innerHTML = attached.map((a, i) =>
       '<div class="attach-chip">' + (a.url ? '<img src="' + a.url + '" alt="">' : '<span class="doc"></span>') +
       '<span class="nm">' + esc(a.name) + '</span>' +
+      '<span class="st">' + esc(attachStatusText(attachProvisionalStatus(a))) + '</span>' +
       '<button class="x" data-i="' + i + '" title="Odobrat">×</button></div>').join('');
     p.querySelectorAll('button.x').forEach(b => {
       b.onclick = () => {
@@ -938,9 +1064,19 @@
   function addFiles(files) {
     for (const f of files) {
       if (!f) continue;
-      const isImg = /^image\//.test(f.type || '');
       const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
-      attached.push({ name, url: isImg ? URL.createObjectURL(f) : null });
+      const kind = classifyAttach(name, f.type || '');
+      const a = {
+        name, type: f.type || '', kind, size: f.size || 0,
+        url: kind === 'image' ? URL.createObjectURL(f) : null,
+        file: f, text: null, _ready: null
+      };
+      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
+        a._ready = readAttachText(f)
+          .then(t => { a.text = t; renderAttach(); })
+          .catch(() => { a.text = null; renderAttach(); });
+      }
+      attached.push(a);
     }
     renderAttach();
   }
@@ -1168,7 +1304,7 @@
     for (const m of c.msgs) {
       if (m === skip) continue;
       if (m.role === 'assistant' && m.reasoning) out.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
-      else out.push({ role: m.role, content: m.content });
+      else out.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     return out;
   }
@@ -1182,7 +1318,20 @@
     return hasTools ? Math.min(base, 0.3) : base;
   }
   function answerTemperature(userTemp) { return requestTemperature(userTemp, false); }
-  function toolMaxTokens() { return 8192; } // routes_v1 hard clamp
+  // Per-turn totals accumulate across tool rounds: each round's server metrics
+  // (prompt/prefill + gen/decode tokens) are summed, never overwritten.
+  function accumulateTurnMetrics(agg, met) {
+    const a = agg || { prompt_tokens: 0, gen_tokens: 0, rounds: 0 };
+    a.prompt_tokens += Number(met && met.prompt_tokens) || 0;
+    a.gen_tokens += Number(met && met.gen_tokens) || 0;
+    a.rounds += 1;
+    return a;
+  }
+  function toolMaxTokens(maxtok) {
+    const n = Number(maxtok);
+    const base = Number.isFinite(n) && n > 0 ? Math.round(n) : 50000;
+    return Math.min(100000, Math.max(1, base));
+  }
   function wantsWebTools(text) {
     const s = String(text || '').toLowerCase();
     if (/https?:\/\//.test(s) || /\bwww\./.test(s)) return true;
@@ -1196,12 +1345,13 @@
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
-      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
+      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
 
@@ -1228,7 +1378,9 @@
   }
 
   function convIdOf(c) {
-    if (!c.id) { c.id = uid(); saveChats(); renderList(); }
+    let ok = false;
+    if (c.id) { try { AulWs.convDir(c.id); ok = true; } catch {} }
+    if (!ok) { c.id = uid(); saveChats(); renderList(); }
     return c.id;
   }
 
@@ -1252,8 +1404,65 @@
       return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
-      const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
-      return stripHtml(await r.text()).slice(0, 12000);
+      const allowed = ['ddg', 'mojeek', 'searxng', 'custom'];
+      const engine = allowed.includes(args.engine) ? args.engine
+        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
+      let u = settings.api + '/api/search?q=' + encodeURIComponent(args.query || '') + '&engine=' + encodeURIComponent(engine);
+      if (engine === 'searxng') u += '&searxng_url=' + encodeURIComponent(settings.searxngUrl || '');
+      if (engine === 'custom') u += '&custom_url=' + encodeURIComponent(settings.searchCustomUrl || '');
+      const r = await fetch(u, { signal: withTimeout() });
+      const txt = await r.text();
+      if (!r.ok) return 'search error (HTTP ' + r.status + '): ' + stripHtml(txt).slice(0, 2000);
+      return stripHtml(txt).slice(0, 12000);
+    }
+    if (name === 'screenshot') {
+      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
+      // the same ws upload path; the model receives only path + size as text.
+      if (settings.screenshot !== true) return 'screenshot error: screenshot tool is disabled in Settings';
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function')
+        return 'screenshot error: screen capture (getDisplayMedia) is not available in this browser or context';
+      let stream = null;
+      try {
+        try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); }
+        catch (e) { return 'screenshot error: permission denied or capture cancelled (' + ((e && e.name) || 'Error') + ')'; }
+        const track = stream.getVideoTracks()[0];
+        if (!track) return 'screenshot error: captured stream has no video track';
+        const video = document.createElement('video');
+        video.srcObject = stream; video.muted = true;
+        await new Promise((res, rej) => {
+          video.onloadedmetadata = () => res();
+          video.onerror = () => rej(new Error('video load failed'));
+        });
+        try { await video.play(); } catch {}
+        await new Promise(r => setTimeout(r, 250));
+        let w = video.videoWidth || 0, h = video.videoHeight || 0;
+        if (!w || !h) { try { const s = track.getSettings() || {}; w = s.width || 0; h = s.height || 0; } catch {} }
+        if (!w || !h) return 'screenshot error: captured stream has no video frame';
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+        if (!blob) return 'screenshot error: PNG encoding failed';
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const full = wsResolve(c, 'shots/screenshot-' + stamp + '.png');
+        // The /api guard requires a JSON content type on body-bearing writes;
+        // the ws route itself stores the raw body bytes.
+        const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: blob, signal: withTimeout()
+        });
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          return 'screenshot error: upload failed (' + msg + ')';
+        }
+        notifyWsChanged(full);
+        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        return 'screenshot error: ' + ((e && e.message) || String(e));
+      } finally {
+        if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
+      }
     }
     if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
       // Server-side ws_abs() validates every path; this maps the call into the
@@ -1292,8 +1501,8 @@
         return text.length > MAX ? text.slice(0, MAX) + '\n\n...truncated (' + MAX + ' of ' + text.length + ' characters)' : text;
       }
       if (name === 'ws_write') {
-        const full = wsResolve(c, args.path || '');
-        if (!args.path) throw new Error('path is required');
+        if (!args.path) throw new Error('path is required: ws_write needs a relative path (e.g. "index.html") and the full file content');
+        const full = wsResolve(c, args.path);
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
@@ -1375,9 +1584,10 @@
     for (const m of c.msgs) {
       if (m === assistant) continue;
       if (m.role === 'assistant' && m.reasoning) msgs.push({ role: 'assistant', content: m.reasoning + '</think>\n\n' + m.content });
-      else msgs.push({ role: m.role, content: m.content });
+      else msgs.push({ role: m.role, content: m.parts ? m.parts : m.content });
     }
     const t0 = performance.now();
+    if (!assistant.metrics) delete assistant.metricsAgg;
     let ntok = 0;
     let label = 'preparing…';
     const timer = setInterval(() => {
@@ -1387,6 +1597,7 @@
     const seenTools = new Set();
     let retried = false;
     let usedTool = false;
+    let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
     for (let round = 0; round < 6; round++) {
@@ -1401,7 +1612,7 @@
       const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
         model: 'x', messages: msgs,
-        max_tokens: toolRound ? toolMaxTokens() : settings.maxtok, stream: true,
+        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
@@ -1435,10 +1646,17 @@
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
           const ch = j.choices && j.choices[0];
           const met = j.aultrai || (ch && ch.delta && ch.delta.aultrai);
-          if (met) { assistant.metrics = met; el.querySelector('.meta-line').textContent = metricsLine(met); updateCtx(met); }
+          if (met) {
+            const agg = accumulateTurnMetrics(assistant.metricsAgg, met);
+            assistant.metricsAgg = agg;
+            assistant.metrics = { ...met, prompt_tokens: agg.prompt_tokens, gen_tokens: agg.gen_tokens };
+            ntok = agg.gen_tokens;
+            el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
+            updateCtx(met);
+          }
           if (!ch) continue;
           const d = ch.delta || {};
-          if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; updateTurn(el, assistant); }
+          if (d.reasoning_content) { assistant.reasoning += d.reasoning_content; ntok++; updateTurn(el, assistant); }
           if (d.content) {
             assistant.content += d.content; ntok++;
             const dt = (performance.now() - t0) / 1000;
@@ -1446,6 +1664,7 @@
             updateTurn(el, assistant);
           }
           if (d.tool_calls) for (const tc of d.tool_calls) {
+            ntok++;
             const k = tc.index || 0;
             const cur = tcs[k] || (tcs[k] = { id: '', type: 'function', function: { name: '', arguments: '' } });
             if (tc.id) cur.id = tc.id;
@@ -1459,6 +1678,27 @@
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       if (!tcs.length) {
+        // A failed ws_write (nothing written) gets exactly one explicit retry
+        // with the error spelled out; if that also fails, say so in the chat
+        // instead of letting prose pretend a file was written.
+        if (!finalAnswerPass && usedTool && hasWs && writeFailed && !(assistant.wsWrites > 0)) {
+          if (!writeRetried) {
+            writeRetried = true; writeFailed = false;
+            msgs.push({ role: 'user', content: sk
+              ? 'Volanie ws_write zlyhalo: ' + lastWriteError + '. Nic sa nezapisalo. Zavolaj ws_write znovu s platnou relativnou cestou a uplnym obsahom suboru. Ak uz nemas obsah, odpovedz jednym kratkym riadkom, ze sa nic nezapisalo.'
+              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'opakujem zapis suboru…' : 'retrying the file write…';
+            continue;
+          }
+          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+            ? 'Zapis do pracovneho priestoru zlyhal (' + lastWriteError + ') a nic sa nezapisalo. Zvys max tokens alebo skus znova.'
+            : 'The workspace write failed (' + lastWriteError + ') and nothing was written. Raise max tokens or retry.');
+          updateTurn(el, assistant);
+          return;
+        }
         // After at least one tool ran, the no-call round is the answer; run one
         // final pass without tools so it uses the user's own temperature.
         if (!finalAnswerPass && usedTool && tools.length) {
@@ -1516,6 +1756,7 @@
         try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
+          if (tname === 'ws_write') { writeFailed = true; lastWriteError = e.message; }
         }
         if (!ctrl || ctrl.signal.aborted) return;
         entry.result = out.slice(0, 4000);
@@ -1603,10 +1844,27 @@
     if (loading) { toast(L().modelBusy, true); return; }
     if ((!raw && !attached.length) || busy || !c) return;
 
-    const names = attached.map(a => a.name);
-    const text = raw + (names.length ? (raw ? '\n\n' : '') + '[prilozene subory: ' + names.join(', ') + ']' : '');
+    await Promise.all(attached.map(a => a._ready).filter(Boolean));
+    const vision = await refreshVision();
+    const items = [];
+    for (const a of attached) {
+      let dataUrl = null;
+      if (a.kind === 'image' && vision && a.file) {
+        try { dataUrl = await readAttachDataUrl(a.file); } catch { dataUrl = null; }
+      }
+      items.push({
+        name: a.name, type: a.type || '', size: a.size || 0,
+        text: a.kind === 'text' ? a.text : null, dataUrl
+      });
+    }
+    const plan = planAttachments(items, !!vision);
+    const suffix = plan.blocks.join('\n\n');
+    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const atts = [];
-    for (const a of attached) atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null });
+    for (let i = 0; i < attached.length; i++) {
+      const a = attached[i];
+      atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null, status: plan.statuses[i] || '' });
+    }
     $('#input').value = '';
     autoGrow();
     for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
@@ -1614,6 +1872,13 @@
     renderAttach();
 
     const user = { role: 'user', content: text, display: raw, attach: atts, reasoning: '' };
+    if (plan.imageParts.length) {
+      // Non-enumerable: carried to the request builders in this session but
+      // never persisted into localStorage (base64 can exceed its quota).
+      Object.defineProperty(user, 'parts', {
+        value: [{ type: 'text', text }, ...plan.imageParts], enumerable: false
+      });
+    }
     c.msgs.push(user);
     c.title = titleOf(c);
     c.updated = Date.now();
@@ -1654,6 +1919,7 @@
     assistant.reasoning = '';
     assistant.error = '';
     delete assistant.metrics;
+    delete assistant.metricsAgg;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
     if (el) el.classList.add('streaming');
@@ -1678,12 +1944,24 @@
   }
 
   /* ---------------------------------------------------------------- settings */
+  function updateMaxtokHint() {
+    const h = $('#maxtokHint'), inp = $('#maxtok');
+    if (!h || !inp) return;
+    const want = Number(inp.value);
+    const serverCtx = ctxLimit || settings.ctx || 0;
+    const over = Number.isFinite(want) && serverCtx > 0 && want > serverCtx;
+    h.hidden = !over;
+    if (over) h.textContent = L().maxtokGtCtx + ' (' + want + ' > ' + serverCtx + ')';
+  }
+  const _maxtokEl = $('#maxtok');
+  if (_maxtokEl) _maxtokEl.addEventListener('input', updateMaxtokHint);
   function openSettings() {
     $('#api').value = settings.api;
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
     $('#maxtok').value = settings.maxtok;
+    updateMaxtokHint();
     // The switch is labelled "Reasoning": checked = thinking ON.
     $('#nothink').checked = !settings.nothink;
     $('#samplingAuto').checked = settings.samplingAuto !== false;
@@ -1693,6 +1971,10 @@
     $('#toolFetch').checked = !!tl.fetch;
     $('#toolSearch').checked = !!tl.search;
     $('#toolTime').checked = !!tl.time;
+    if ($('#searchEngine')) $('#searchEngine').value = ['ddg', 'mojeek', 'searxng', 'custom'].includes(settings.searchEngine) ? settings.searchEngine : 'ddg';
+    if ($('#searxngUrl')) $('#searxngUrl').value = settings.searxngUrl || '';
+    if ($('#searchCustomUrl')) $('#searchCustomUrl').value = settings.searchCustomUrl || '';
+    if ($('#toolScreenshot')) $('#toolScreenshot').checked = settings.screenshot === true;
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
@@ -1706,7 +1988,7 @@
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
       temp: +$('#temp').value, topk: +$('#topk').value,
-      topp: +$('#topp').value, maxtok: +$('#maxtok').value,
+      topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
       raw: $('#raw').checked,
       lang: settings.lang,
@@ -1715,6 +1997,10 @@
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
+      searchEngine: ($('#searchEngine') && ['ddg', 'mojeek', 'searxng', 'custom'].includes($('#searchEngine').value)) ? $('#searchEngine').value : 'ddg',
+      searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
+      searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
+      screenshot: $('#toolScreenshot') ? $('#toolScreenshot').checked : settings.screenshot === true,
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);

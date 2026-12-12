@@ -84,6 +84,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             // Stable alias for OpenAI-compatible clients (OpenCode/Continue):
             // the loaded model is advertised as "aultrai" as well as its file name.
             out += std::string("{\"id\":\"aultrai\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"") +
+                   ",\"capabilities\":{\"vision\":false}" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
                    ",\"supported\":true,\"reason\":\"alias for the loaded model\"" +
@@ -97,6 +98,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             snprintf(gb, sizeof(gb), "%.2f", m.gb);
             out += "{\"id\":" + jstr(m.name) +
                    ",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"" +
+                   ",\"capabilities\":{\"vision\":false}" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
@@ -203,7 +205,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
-        max_tokens = std::max(1, std::min(8192, max_tokens));
+        { const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000;
+          max_tokens = std::max(1, std::min(cap, max_tokens)); }
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
         // Thinking is ON by default; the server-wide --no-think (app.opt) is the
@@ -542,7 +545,8 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         int max_tokens = 512;
         if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("n_predict")) max_tokens = (int)v->n(512);
-        max_tokens = std::max(1, std::min(8192, max_tokens));
+        { const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000;
+          max_tokens = std::max(1, std::min(cap, max_tokens)); }
         std::string arch;
         VendorSampling vs; // GGUF general.sampling.* (granite only)
         {

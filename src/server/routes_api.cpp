@@ -46,7 +46,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                                           : !cm.content.empty();
                 if (keep) rq.msgs.push_back(std::move(cm));
             }
-            if (auto* v = j.get("n_predict")) rq.n_predict = std::max(1, std::min(8192, (int)v->n(512)));
+            if (auto* v = j.get("n_predict")) { const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000; rq.n_predict = std::max(1, std::min(cap, (int)v->n(512))); }
             if (auto* v = j.get("temp")) { rq.temp = (float)v->n(0.7); rq.temp_set = true; }
             if (auto* v = j.get("top_k")) { rq.top_k = (int)v->n(40); rq.top_k_set = true; }
             if (auto* v = j.get("top_p")) { rq.top_p = (float)v->n(0.9); rq.top_p_set = true; }
