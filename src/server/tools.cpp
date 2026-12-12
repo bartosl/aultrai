@@ -543,6 +543,17 @@ std::string system_block_qwen35moe(const std::string& sys, const std::vector<Too
         "call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, "
         "answer the question like normal with your current knowledge and do not tell the user about function calls\n"
         "</IMPORTANT>";
+    // Workspace file tools: Qwen4 otherwise happily pastes whole files into
+    // the chat ("snake.js:" + code) and nothing is ever written. Make the
+    // ws_write path mandatory for file-creation requests in the same block.
+    for (const auto& t : tools) {
+        if (t.name == "ws_write") {
+            o += "\n\nIf the user asks you to create or build files, a game, an app or a website, you MUST "
+                 "create each file by calling ws_write right away with its relative path and full content. "
+                 "Do not paste file contents into the chat and do not merely describe the files.";
+            break;
+        }
+    }
     if (!sys.empty()) o += "\n\n" + trim_ws(sys);
     return o + "<|im_end|>\n";
 }

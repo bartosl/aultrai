@@ -82,11 +82,14 @@
     const all = loadStates();
     let s = all[id];
     if ((!s || typeof s !== 'object') && create) {
-      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
+      // New conversations start with the workspace pane OPEN; a stored state
+      // (user closed it there) is never overwritten by this default.
+      s = { open: true, width: 340, tabs: [], active: '', expanded: [], folder: '' };
       all[id] = s;
       try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
     }
     if (!s) return null;
+    if (typeof s.open !== 'boolean') s.open = true;
     s.tabs = Array.isArray(s.tabs) ? s.tabs : [];
     s.expanded = Array.isArray(s.expanded) ? s.expanded : [];
     s.width = Number(s.width) || 340;

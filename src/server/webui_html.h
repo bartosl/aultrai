@@ -1836,7 +1836,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
-      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet',
+      attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet', generating: 'generating…',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
@@ -1896,7 +1896,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
-      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek',
+      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
@@ -1908,9 +1908,9 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
-      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
 )HTML"
-R"HTML(      browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
+R"HTML(      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
+      browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
       browseError: 'Prehliadanie zlyhalo:',
       draftPath: 'Draft model (voliteľné)',
       draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
@@ -2141,12 +2141,12 @@ R"HTML(      browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadn
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
     });
-    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
+)HTML"
+R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
 
     if (!shown.length) {
       if (q) {
-)HTML"
-R"HTML(        const empty = document.createElement('div');
+        const empty = document.createElement('div');
         empty.className = 'list-empty';
         empty.textContent = L().noResults;
         box.appendChild(empty);
@@ -2438,10 +2438,10 @@ R"HTML(        const empty = document.createElement('div');
       el.hidden = false;
       if (spin) spin.hidden = false;
       if (retry) retry.hidden = true;
-      const name = st.target || '';
-      if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
 )HTML"
-R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+R"HTML(      const name = st.target || '';
+      if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
+      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
       let extra = secs + ' s';
       if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
       if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
@@ -2728,11 +2728,16 @@ R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
 
   async function pollMetrics() {
     try {
-      const j = await (await fetch(settings.api + '/metrics')).json();
-      const last = j.last, tot = j.total;
 )HTML"
-R"HTML(      const tr = I18N[settings.lang] || I18N.en;
-      if (!tot || !tot.requests) { $('#metrics').textContent = tr.noReq; return; }
+R"HTML(      const j = await (await fetch(settings.api + '/metrics')).json();
+      const last = j.last, tot = j.total;
+      const tr = I18N[settings.lang] || I18N.en;
+      if (!tot || !tot.requests) {
+        // The server counts a request only when it finishes, so during the
+        // first-ever generation the header must not claim "no requests yet".
+        $('#metrics').textContent = busy ? (tr.generating || tr.noReq) : tr.noReq;
+        return;
+      }
       const pt = last.prompt_tokens || 0;
       const prefill = pt >= 128 ? ` · prefill ${last.prefill_tps.toFixed(0)} t/s` : '';
       $('#metrics').textContent = `ttft ${last.ttft_ms.toFixed(0)} ms${prefill} · decode ${last.decode_tps.toFixed(1)} t/s  ·  ${tot.requests} req / ${tot.tokens_out} tok`;
@@ -2986,7 +2991,8 @@ R"HTML(      const tr = I18N[settings.lang] || I18N.en;
         ];
         saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
-        showCtxBar(false);
+)HTML"
+R"HTML(        showCtxBar(false);
       }
     } catch (e) { /* ignore */ }
     btn.disabled = false;
@@ -2996,8 +3002,7 @@ R"HTML(      const tr = I18N[settings.lang] || I18N.en;
   $('#ctxCompact').onclick = compactChat;
 
   // Context slider (Models modal): picking a value reloads the model with that
-)HTML"
-R"HTML(  // KV size; the choice is persisted so restarts keep it.
+  // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
   const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
@@ -3150,6 +3155,16 @@ R"HTML(  // KV size; the choice is persisted so restarts keep it.
     if (/(^|[^a-z])(search|find|lookup|latest|today|tonight|current|time|date|day|weather|news|price|release)([^a-z]|$)/.test(s)) return true;
     return /(hľadaj|nájdi|vyhľadaj|dnes|teraz|aktuál|čas|dátum|počasie|správy)/.test(s);
   }
+  // A file-creation request (creation verb + file/app artifact). Used to
+  // retry once when the model answers such a request in prose instead of
+  // calling ws_write; plain questions must not trigger the retry.
+  function wantsFiles(text) {
+    const s = String(text || '').toLowerCase();
+    const verb = /\b(create|build|make|write|generate|develop|implement|vytvor|urob|napis|napíš|postav|vyrob|vyrob)\b/.test(s);
+    if (!verb) return false;
+    return /\b(files?|html|games?|apps?|applications?|websites?|webpages?|pages?|scripts?|programs?|projects?|subory?|suboroch|stranky?|stranku|aplikacie|aplikaciu|hru|hier)\b/.test(s)
+      || /(súbor|stránku|aplikáci|hru)/.test(s);
+  }
   // TOOL-POLICY-END
 
   function enabledTools(lastUser) {
@@ -3212,7 +3227,8 @@ R"HTML(  // KV size; the choice is persisted so restarts keep it.
       : sig;
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
-      const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
+)HTML"
+R"HTML(      const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
       return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
@@ -3228,8 +3244,7 @@ R"HTML(  // KV size; the choice is persisted so restarts keep it.
       return stripHtml(txt).slice(0, 12000);
     }
     if (name === 'screenshot') {
-)HTML"
-R"HTML(      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
+      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
       // the same ws upload path; the model receives only path + size as text.
       if (settings.screenshot !== true) return 'screenshot error: screenshot tool is disabled in Settings';
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function')
@@ -3385,8 +3400,8 @@ R"HTML(      // Opt-in only (Settings, default OFF). The PNG goes to the workspa
       ? ' Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.'
       : ' If you need current information or internet access, call fetch_url / web_search.';
     const wsRule = sk
-      ? ' Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.'
-      : ' If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.';
+      ? ' Ked pouzivatel poziada o vytvorenie suborov, hry, aplikacie alebo webstranky, MUSIS kazdy subor vytvorit nastrojom ws_write hned po kratkom uvode. Nevkladaj obsah suborov do chatu, neopisuj ich len slovami a na konci jednym riadkom vymenuj zapisane subory.'
+      : ' When the user asks you to create files, a game, an app or a website, you MUST create each file with the ws_write tool right away (after a brief intro). Do not paste file contents into the chat and do not merely describe the files; call ws_write with the path and the full content of every file, then end with a one-line list of the files written.';
     const sysText = baseSys + (hasWeb ? webRule : '') + (hasWs ? wsRule : '') + '\n\n' +
       (sk
         ? 'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
@@ -3409,8 +3424,10 @@ R"HTML(      // Opt-in only (Settings, default OFF). The PNG goes to the workspa
     }, 500);
     const seenTools = new Set();
     let retried = false;
+    let proseRetried = false;
     let usedTool = false;
-    let writeFailed = false, writeRetried = false, lastWriteError = '';
+)HTML"
+R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
     for (let round = 0; round < 6; round++) {
@@ -3436,8 +3453,7 @@ R"HTML(      // Opt-in only (Settings, default OFF). The PNG goes to the workspa
         reqBody.top_k = settings.topk;
       }
       const res = await fetch(settings.api + '/v1/chat/completions', {
-)HTML"
-R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
         signal: ctrl ? ctrl.signal : undefined
       });
@@ -3467,6 +3483,7 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
             ntok = agg.gen_tokens;
             el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
             updateCtx(met);
+            pollMetrics(); // refresh the app-bar stats as soon as a round lands
           }
           if (!ch) continue;
           const d = ch.delta || {};
@@ -3547,6 +3564,30 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
           assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
           updateTurn(el, assistant);
         }
+        // finish=stop with prose for a file-creation request: the model
+        // answered in chat instead of calling ws_write. Retry once with a
+        // direct instruction; if it still answers in prose, say plainly
+        // that nothing was written instead of letting the prose pretend.
+        if (toolRound && hasWs && !usedTool && wantsFiles(lastUser) && !(assistant.wsWrites > 0)) {
+          if (!proseRetried && !retried && fin !== 'length') {
+            proseRetried = true;
+            if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
+            msgs.push({ role: 'user', content: sk
+              ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
+              : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'skusam zapisat subory nastrojom…' : 'retrying with ws_write…';
+            continue;
+          }
+          if (proseRetried) {
+            assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+              ? 'Model odpovedal textom namiesto volania ws_write; nic sa nezapisalo. Skus znova alebo napis kratku poziadavku na jeden subor.'
+              : 'The model answered in prose instead of calling ws_write; nothing was written. Retry, or ask for a single file in a short message.');
+            updateTurn(el, assistant);
+          }
+        }
         return;
       }
       usedTool = true;
@@ -3585,7 +3626,8 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
       updateTurn(el, assistant);
     }
     if (!assistant.content.trim() && !assistant.reasoning.trim())
-      assistant.error = 'The model kept calling tools without answering. Turn tools off or retry.';
+)HTML"
+R"HTML(      assistant.error = 'The model kept calling tools without answering. Turn tools off or retry.';
     } finally {
       clearInterval(timer);
       el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
@@ -3672,8 +3714,7 @@ R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
       });
     }
     const plan = planAttachments(items, !!vision);
-)HTML"
-R"HTML(    const suffix = plan.blocks.join('\n\n');
+    const suffix = plan.blocks.join('\n\n');
     const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const atts = [];
     for (let i = 0; i < attached.length; i++) {
@@ -3863,7 +3904,8 @@ R"HTML(    const suffix = plan.blocks.join('\n\n');
       if (j.path) {
         $('#modelPathInput').value = j.path;
         const af = $('#addFilePath');
-        if (af) af.value = j.path;
+)HTML"
+R"HTML(        if (af) af.value = j.path;
         startLoad(j.path, ctxLimit);
       }
     } catch (e) {
@@ -3955,8 +3997,7 @@ R"HTML(    const suffix = plan.blocks.join('\n\n');
     }
     for (const d of dirs) {
       const b = document.createElement('button');
-)HTML"
-R"HTML(      b.type = 'button';
+      b.type = 'button';
       b.className = 'model-card browse-entry';
       b.innerHTML = '<div class="mc-main"><div class="mc-name">📁 ' +
         esc(d.split(/[\\/]/).filter(Boolean).pop() || d) + '</div></div>';
@@ -4158,7 +4199,8 @@ R"HTML(      b.type = 'button';
     if (/\/v1$/.test(raw)) raw = raw.slice(0, -3);
     return raw;
   }
-  async function req(path, opts) {
+)HTML"
+R"HTML(  async function req(path, opts) {
     let r;
     try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Cannot reach the server'); }
     if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
@@ -4238,8 +4280,7 @@ R"HTML(      b.type = 'button';
         if (!profile) await ensureProfile();
         for (let attempt = 0; attempt < 2; attempt++) {
           const doc = Object.assign({}, profile, snap);
-)HTML"
-R"HTML(          const r = await req('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc), keepalive: !!keepalive });
+          const r = await req('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc), keepalive: !!keepalive });
           if (r.status === 409) { await ensureProfile(true); continue; }
           if (!r.ok) throw new Error(await errText(r));
           const j = await r.json().catch(() => ({}));
@@ -4322,7 +4363,8 @@ R"HTML(          const r = await req('/api/profile', { method: 'PUT', headers: {
     const b = document.getElementById('mcpBtn'); if (!b) return;
     const m = $('#extModal');
     const tab = document.querySelector('#extModal .ext-tab.active');
-    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
+)HTML"
+R"HTML(    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
   }
   function buildUI() {
     if ($('#toolsBtn') || $('#wsBtn')) return;
@@ -4337,7 +4379,20 @@ R"HTML(          const r = await req('/api/profile', { method: 'PUT', headers: {
       if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
       else openPanel('mcp');
     });
-    if (models && models.parentNode) {
+    // Far right of the app bar, after the language switch (owner request):
+    // ... language, folder (workspace), MCP -- not next to Models. Move the
+    // language switch into the right-hand cluster (before the flex spacer)
+    // so the whole group sits at the edge; its buttons keep their handlers.
+    const lang = document.getElementById('lang');
+    const spacer = bar ? bar.querySelector('.spacer') : null;
+    if (lang && spacer && lang.parentNode === bar) {
+      bar.insertBefore(lang, spacer);
+      bar.insertBefore(wsBtn, spacer);
+      bar.insertBefore(mcpBtn, spacer);
+    } else if (lang && lang.parentNode) {
+      lang.parentNode.insertBefore(wsBtn, lang.nextSibling);
+      lang.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+    } else if (models && models.parentNode) {
       models.parentNode.insertBefore(wsBtn, models.nextSibling);
       models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
     } else if (bar) { bar.appendChild(wsBtn); bar.appendChild(mcpBtn); }
@@ -4379,8 +4434,7 @@ R"HTML(          const r = await req('/api/profile', { method: 'PUT', headers: {
   function baseName(p) { return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop(); }
   function wsNote(msg, bad) {
     const n = $('#wsNote'); if (!n) return;
-)HTML"
-R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
+    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
   }
   function readSettings() {
     try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; }
@@ -4507,7 +4561,8 @@ R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad',
       if (!r.ok) throw new Error(await errText(r));
       if (r.headers.get('X-Aultrai-Binary') === '1') { toast('Binary file — open it locally or download the ZIP.', true); return; }
       showEditor(path, await r.text());
-    } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
+)HTML"
+R"HTML(    } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
   }
   function showEditor(path, text) {
     let m = $('#extFileModal');
@@ -4584,8 +4639,7 @@ R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad',
         return '<div class="ext-tool"><div>' + (isNew ? '<b>[new]</b> ' : '') + '</div>' +
           '<span>' + esc(s.name || s.id) + '</span>' +
           '<div class="ext-sub">' + esc(s.command || '') + '</div>' +
-)HTML"
-R"HTML(          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
+          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
           badge +
           '<button class="ext-btn ext-small ext-primary" data-id="' + esc(s.id) + '">Add</button>' +
           '</div>';
@@ -4698,7 +4752,8 @@ R"HTML(          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
         let schema = 'null';
         try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
         return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
-      }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
+)HTML"
+R"HTML(      }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
       const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
         '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
@@ -4773,8 +4828,7 @@ R"HTML(          '<div>' + esc(s.args?.join(' ') || '') + '</div>' +
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
     sk: {
-)HTML"
-R"HTML(      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
+      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
       zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
       offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
@@ -4831,11 +4885,14 @@ R"HTML(      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+
     const all = loadStates();
     let s = all[id];
     if ((!s || typeof s !== 'object') && create) {
-      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
+      // New conversations start with the workspace pane OPEN; a stored state
+      // (user closed it there) is never overwritten by this default.
+      s = { open: true, width: 340, tabs: [], active: '', expanded: [], folder: '' };
       all[id] = s;
       try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
     }
     if (!s) return null;
+    if (typeof s.open !== 'boolean') s.open = true;
     s.tabs = Array.isArray(s.tabs) ? s.tabs : [];
     s.expanded = Array.isArray(s.expanded) ? s.expanded : [];
     s.width = Number(s.width) || 340;
@@ -4926,7 +4983,8 @@ R"HTML(      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+
     };
     splitter.addEventListener('pointerup', endDrag);
     splitter.addEventListener('pointercancel', endDrag);
-    applyLabels();
+)HTML"
+R"HTML(    applyLabels();
   }
 
   function applyLabels() {
@@ -5037,8 +5095,7 @@ R"HTML(      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+
       const kids = [...node.children.values()].sort((a, b) => a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name));
       for (const k of kids) {
         if (q && !hasMatch(k, q)) continue;
-)HTML"
-R"HTML(        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
+        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
         out.push('<div class="ws-row' + (k.dir ? ' dir' : ' file') + '" data-rel="' + esc(k.rel) + '" data-dir="' + (k.dir ? '1' : '0') + '"' +
           ' style="padding-left:' + (7 + depth * 13) + 'px">' +
           '<span class="ws-chev">' + (k.dir ? (open ? '▾' : '▸') : '') + '</span>' +
@@ -5187,7 +5244,8 @@ R"HTML(        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];
       box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
-        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+)HTML"
+R"HTML(        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };

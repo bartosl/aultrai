@@ -140,6 +140,26 @@ static void run_tool_unit_tests() {
               "minicpm5: fallback tool shape (no raw)");
     }
 
+    // (a2) Qwen35moe/Qwen4 system block: with ws_write offered, the block must
+    // tell the model to create files through ws_write instead of pasting
+    // file contents into the chat (the Qwen4 snake-game regression).
+    {
+        ToolSpec ws;
+        ws.name = "ws_write";
+        ws.desc = "Write a whole text file in the conversation workspace";
+        ws.raw = R"({"type": "function", "function": {"name": "ws_write", "description": "Write a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}}}})";
+        const std::string sb = system_block_qwen35moe("Be concise.", {ws});
+        check(sb.find("you MUST create each file by calling ws_write right away") != std::string::npos,
+              "qwen35moe: ws_write MUST instruction present with ws_write tool");
+        check(sb.find("Do not paste file contents into the chat") != std::string::npos,
+              "qwen35moe: no-paste-into-chat instruction");
+        ToolSpec other;
+        other.name = "get_time";
+        const std::string sb2 = system_block_qwen35moe("", {other});
+        check(sb2.find("calling ws_write right away") == std::string::npos,
+              "qwen35moe: no ws_write instruction without ws_write tool");
+    }
+
     // (b) <function name=..><param name=..> form.
     {
         ToolCallOut tc;

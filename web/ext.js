@@ -207,7 +207,20 @@
       if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
       else openPanel('mcp');
     });
-    if (models && models.parentNode) {
+    // Far right of the app bar, after the language switch (owner request):
+    // ... language, folder (workspace), MCP -- not next to Models. Move the
+    // language switch into the right-hand cluster (before the flex spacer)
+    // so the whole group sits at the edge; its buttons keep their handlers.
+    const lang = document.getElementById('lang');
+    const spacer = bar ? bar.querySelector('.spacer') : null;
+    if (lang && spacer && lang.parentNode === bar) {
+      bar.insertBefore(lang, spacer);
+      bar.insertBefore(wsBtn, spacer);
+      bar.insertBefore(mcpBtn, spacer);
+    } else if (lang && lang.parentNode) {
+      lang.parentNode.insertBefore(wsBtn, lang.nextSibling);
+      lang.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+    } else if (models && models.parentNode) {
       models.parentNode.insertBefore(wsBtn, models.nextSibling);
       models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
     } else if (bar) { bar.appendChild(wsBtn); bar.appendChild(mcpBtn); }
