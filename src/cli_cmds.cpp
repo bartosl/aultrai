@@ -24,6 +24,7 @@ void usage() {
         "  --version                  build version, number and date\n"
         "  --info                     model + tokenizer info\n"
         "  --draft-info PATH          inspect a DSpark draft GGUF (read-only)\n"
+        "  --mmproj-info PATH         inspect a vision projector GGUF (read-only)\n"
         "  --dump-tensors             list GGUF tensors\n"
         "  --tokenize \"text\"          token ids\n"
         "  --tokenize-file PATH       token ids of a UTF-8 file\n"

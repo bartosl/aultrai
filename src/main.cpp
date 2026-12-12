@@ -5,6 +5,7 @@
 #include "model/autofit.h"
 #include "model/dspark.h"
 #include "cli_cmds.h"
+#include "mmproj_info.h"
 #include "server.h"
 #include "platform.h"
 
@@ -67,7 +68,7 @@ static bool cli_autofit_plan(const std::string& path, int ctx, bool validation,
 int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
-    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path, opt_draft;
+    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path, opt_draft, mmproj_info_path;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
     int prefill_kv_span = 2048;
@@ -114,6 +115,15 @@ int real_main(int argc, char** argv) {
             draft_path = argv[++i];
         }
         else if (a == "--draft" && i + 1 < argc) opt_draft = argv[++i];
+        else if (a == "--mmproj-info") {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--mmproj-info requires a GGUF path\n");
+                cli::usage();
+                return 1;
+            }
+            cmd = "mmprojinfo";
+            mmproj_info_path = argv[++i];
+        }
         else if (a == "--dump-tensors") cmd = "dump";
         else if (a == "--tokenize") { cmd = "tokenize"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--tokenize-file") { cmd = "tokenize-file"; if (i + 1 < argc) text = argv[++i]; }
@@ -244,6 +254,7 @@ int real_main(int argc, char** argv) {
     }
 
     try {
+        if (cmd == "mmprojinfo") return mmproj_info(mmproj_info_path);
         if (cmd == "draftinfo") {
             dspark::DraftInfo di;
             std::string err;
