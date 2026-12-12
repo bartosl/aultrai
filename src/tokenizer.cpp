@@ -268,6 +268,22 @@ void Tokenizer::load(const GGUF& g) {
         lfm2 = (pre_type == "lfm2");
         flint = (pre_type == "flint");
         minicpm5 = (pre_type == "minicpm5");
+        llama_bpe = (pre_type == "llama-bpe" || pre_type == "llama3" || pre_type == "llama-v3");
+        // Chat-template selection for generic llama files is by the GGUF's own
+        // tokenizer.chat_template signature, not by pre alone: llama-bpe files
+        // exist with both the DeepSeek <|User|> template (R1 distills) and the
+        // llama3 header template (Llama 3.x instruct). The bos_token prefix of
+        // both templates is supplied by encode() (add_bos_token), as elsewhere.
+        if (llama_bpe && g.get<std::string>("general.architecture", "") == "llama") {
+            const std::string tmpl = g.get<std::string>("tokenizer.chat_template", "");
+            const std::string ds_user = "<\xEF\xBD\x9C" "User" "\xEF\xBD\x9C" ">";
+            if (tmpl.find(ds_user) != std::string::npos)
+                ds_chat = true;
+            else if (tmpl.find("<|start_header_id|>") != std::string::npos)
+                llama3_chat = true;
+            else
+                llama3_chat = true; // no/foreign template: canonical llama3 header
+        }
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
         granite = (arch == "granite");
         granite_docling = (pre_type == "granite-docling");
@@ -290,6 +306,16 @@ void Tokenizer::load(const GGUF& g) {
     if (minicpm5 && im_end_id >= 0 &&
         std::find(eog_ids_.begin(), eog_ids_.end(), im_end_id) == eog_ids_.end())
         eog_ids_.push_back(im_end_id);
+    if (llama_bpe) {
+        // DeepSeek-R1-Distill-Llama's template ends turns with eos
+        // (<｜end▁of▁sentence｜>, 128001 in this file); <|eot_id|> (128009) is
+        // the other llama3 turn end, so generation must also stop on it
+        // (same extra-eog situation as MiniCPM5's <|im_end|> above).
+        const int32_t eot_id = token_id("<|eot_id|>");
+        if (eot_id >= 0 &&
+            std::find(eog_ids_.begin(), eog_ids_.end(), eot_id) == eog_ids_.end())
+            eog_ids_.push_back(eot_id);
+    }
 
     for (int32_t i = 0; i < n_vocab; i++) {
         uint8_t t = token_type_[(size_t)i];
@@ -555,10 +581,10 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
             }
         }
 
-        // 3) \p{N}{1,3} (llama3 / LFM2 / MiniCPM5) or a single digit (Qwen2)
+        // 3) \p{N}{1,3} (llama3 / llama-bpe / LFM2 / MiniCPM5) or a single digit (Qwen2)
         if (!matched && is_number(c0)) {
             i++;
-            if (lfm2 || minicpm5) {
+            if (lfm2 || minicpm5 || llama_bpe) {
                 int take = 1;
                 while (take < 3 && i < n && is_number(cps[i].c)) {
                     i++;
@@ -912,6 +938,108 @@ static std::string chat_prompt_flint(const std::vector<ChatMsg>& msgs, bool gen,
     return out;
 }
 
+// ---- DeepSeek-R1-Distill-Llama (`llama-bpe`) chat template ----
+// Hardcoded port of this file's GGUF `tokenizer.chat_template` (the DeepSeek
+// <|User|>/<|Assistant|> template, not the llama3 header template):
+//   bos_token + system_prompt (LAST system message, raw, no separator), then
+//   per message: user -> <|User|>content; assistant -> <|Assistant|>content
+//   <|end_of_sentence|> with any <think>...</think> prefix stripped (content
+//   after the last </think>); tool -> <|tool_outputs_begin|><|tool_output_begin|>
+//   content<|tool_output_end|> (later outputs newline-joined), closed by
+//   <|tool_outputs_end|> after the loop or before a following assistant turn.
+// Generation prompt is just <|Assistant|>: the template appends no <think>
+// (the model emits its own think block), so enable_thinking has no switch to
+// flip here. The bos_token prefix is NOT emitted: encode() prepends it (this
+// GGUF sets add_bos_token=true), which yields the identical token stream.
+// Markers are spelled with hex escapes: ｜ = U+FF5C, ▁ = U+2581.
+static const char kDsUser[] = "<\xEF\xBD\x9C" "User" "\xEF\xBD\x9C" ">";
+static const char kDsAssistant[] = "<\xEF\xBD\x9C" "Assistant" "\xEF\xBD\x9C" ">";
+static const char kDsEndSentence[] =
+    "<\xEF\xBD\x9C" "end" "\xE2\x96\x81" "of" "\xE2\x96\x81" "sentence" "\xEF\xBD\x9C" ">";
+static const char kDsToolOutputsBegin[] =
+    "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "outputs" "\xE2\x96\x81" "begin" "\xEF\xBD\x9C" ">";
+static const char kDsToolOutputBegin[] =
+    "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "output" "\xE2\x96\x81" "begin" "\xEF\xBD\x9C" ">";
+static const char kDsToolOutputEnd[] =
+    "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "output" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
+static const char kDsToolOutputsEnd[] =
+    "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "outputs" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
+
+static std::string chat_prompt_llama_bpe(const std::vector<ChatMsg>& msgs, bool gen) {
+    std::string out;
+    // The template scans every message for the system prompt first; the last
+    // system message wins and is emitted raw right after the (encode-side) BOS.
+    for (const ChatMsg& m : msgs)
+        if (m.role == "system" || m.role == "developer") out = m.content;
+    bool is_tool = false, output_first = true;
+    for (const ChatMsg& m : msgs) {
+        if (m.role == "user") {
+            is_tool = false;
+            out += kDsUser;
+            out += m.content;
+        } else if (m.role == "assistant") {
+            if (m.content.empty() && !m.tool_calls.empty()) {
+                // Template tool-call branch. This engine hands us the calls
+                // pre-rendered by the caller (m.tool_calls), so they are
+                // inserted verbatim after the Assistant header.
+                is_tool = false;
+                out += kDsAssistant;
+                out += m.tool_calls;
+                out += kDsEndSentence;
+            } else {
+                std::string content = m.content;
+                const size_t p = content.rfind("</think>");
+                if (p != std::string::npos) content = content.substr(p + 8);
+                if (is_tool) out += kDsToolOutputsEnd;
+                else out += kDsAssistant;
+                is_tool = false;
+                out += content;
+                out += m.tool_calls;
+                out += kDsEndSentence;
+            }
+        } else if (m.role == "tool") {
+            is_tool = true;
+            if (output_first) {
+                out += kDsToolOutputsBegin;
+                out += kDsToolOutputBegin;
+                output_first = false;
+            } else {
+                out += "\n";
+                out += kDsToolOutputBegin;
+            }
+            out += m.content;
+            out += kDsToolOutputEnd;
+        }
+        // system/developer were handled above; unknown roles render nothing,
+        // matching the template (which has no branch for them).
+    }
+    if (is_tool) out += kDsToolOutputsEnd;
+    if (gen && !is_tool) out += kDsAssistant;
+    return out;
+}
+
+// ---- Llama 3.x header chat template (`llama` arch, by GGUF signature) ----
+// Canonical core of the llama3 instruct template: every message renders as
+// <|start_header_id|>role<|end_header_id|>\n\n{trimmed content}<|eot_id|>, and
+// the generation prompt is the assistant header. (File-specific extras some
+// GGUF templates add - date/tool blocks inside the system turn - are the
+// caller's system_block, which this renderer deliberately does not splice in
+// ChatML form.) The bos_token prefix comes from encode(), as for DeepSeek.
+static std::string chat_prompt_llama3(const std::vector<ChatMsg>& msgs, bool gen) {
+    std::string out;
+    for (const ChatMsg& m : msgs) {
+        std::string role = (m.role == "developer") ? "system" : m.role;
+        if (role != "system" && role != "user" && role != "assistant" && role != "tool")
+            role = "user";
+        out += "<|start_header_id|>" + role + "<|end_header_id|>\n\n";
+        out += trim_ws_tok(m.content);
+        out += m.tool_calls;
+        out += "<|eot_id|>";
+    }
+    if (gen) out += "<|start_header_id|>assistant<|end_header_id|>\n\n";
+    return out;
+}
+
 // ---- Inkling (`inkling2_loop`) chat template ----
 // Hardcoded port of the GGUF `tokenizer.chat_template` (design Q7: no Jinja).
 // Keys in tool declarations are sorted recursively and separators are compact,
@@ -1130,6 +1258,10 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
                                bos_id >= 0 ? token_str(bos_id) : std::string());
     if (qwen35moe)
         return chat_prompt_qwen35moe(msgs, add_generation_prompt, enable_thinking, system_block);
+    if (ds_chat) // DeepSeek template: no tools/system block, no think switch
+        return chat_prompt_llama_bpe(msgs, add_generation_prompt);
+    if (llama3_chat)
+        return chat_prompt_llama3(msgs, add_generation_prompt);
     std::string out;
     size_t start = 0;
     // NOTE: the GGUF chat template has no reasoning-effort block. Injecting an

@@ -88,6 +88,13 @@ public:
                                 // and the llama3 tokenizer pre-rules (\p{N}{1,3})
     bool flint = false;           // Recursive Flint: gpt2 BPE with the "flint" pre-rules
     bool minicpm5 = false;        // MiniCPM5: gpt2 BPE with \p{N}{1,3} number groups
+    bool llama_bpe = false;       // llama3 BPE pre-rules (\p{N}{1,3}) for pres
+                                  // llama-bpe/llama3/llama-v3; <|eot_id|> is also eog
+    bool ds_chat = false;         // GGUF template is the DeepSeek <｜User｜>/<｜Assistant｜>
+                                  // one (DeepSeek-R1-Distill-Llama), by signature
+    bool llama3_chat = false;     // GGUF template is the llama3 header one
+                                  // (<|start_header_id|>...<|eot_id|>), by signature
+                                  // (or canonical fallback for the pre family)
     bool gpt4o = false;           // Inkling (`inkling2`): GPT4O pre-rules (case split,
                                 // \p{N}{1,3}) + the ignore_merges whole-word shortcut
     bool granite = false;         // IBM Granite 4.x: ChatML turns, no  thinking

@@ -10,6 +10,8 @@ set(AULTRAI_TEST_MINICPM5 "" CACHE FILEPATH
     "Optional MiniCPM5-15B-A2.5B Q4_K_M GGUF for the pre-tokenizer parity test")
 set(AULTRAI_TEST_GRANITE "" CACHE FILEPATH
     "Optional Granite 4.x GGUF for the pre-tokenizer parity test")
+set(AULTRAI_TEST_LLAMA_BPE "" CACHE FILEPATH
+    "Optional DeepSeek-R1-Distill-Llama GGUF for the llama-bpe tokenizer test")
 set(AULTRAI_TEST_DSPARK "" CACHE FILEPATH
     "Optional MiniCPM5 DSpark draft GGUF for the draft loader test")
 
@@ -70,6 +72,13 @@ aul_add_test_target(aultrai_minicpm5_tok
 # --- Granite pre-tokenizer / chat-template parity (needs a Granite GGUF) ----
 aul_add_test_target(aultrai_granite_tok
     "${CMAKE_SOURCE_DIR}/tests/chat/granite_tokenizer_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+
+# --- llama-bpe tokenizer / DeepSeek chat template (needs the DeepSeek GGUF) -
+aul_add_test_target(aultrai_llama_bpe_tok
+    "${CMAKE_SOURCE_DIR}/tests/chat/llama_bpe_tokenizer_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
@@ -329,6 +338,15 @@ if(AULTRAI_TEST_GRANITE)
     add_test(NAME granite_tokenizer
         COMMAND aultrai_granite_tok "${AULTRAI_TEST_GRANITE}")
     set_tests_properties(granite_tokenizer PROPERTIES
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2)
+endif()
+
+# --- llama-bpe tokenizer (own cache var: the test model is a specific file) -
+if(AULTRAI_TEST_LLAMA_BPE)
+    add_test(NAME llama_bpe_tokenizer
+        COMMAND aultrai_llama_bpe_tok "${AULTRAI_TEST_LLAMA_BPE}")
+    set_tests_properties(llama_bpe_tokenizer PROPERTIES
         LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 endif()
