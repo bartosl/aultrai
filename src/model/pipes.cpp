@@ -120,6 +120,10 @@ void Engine::create_pipelines() {
     p_moe_q8_m8_ = vk.make_pipeline("moe_gemm_q8_m8", 32);
     p_rms_ = vk.make_pipeline("rmsnorm", 32);
     p_rope_ = vk.make_pipeline("rope", 32);
+    // qwen4 + projector: same math as rope/rope_batch in mode 0, mRoPE positions
+    // for prompts that contain image tokens.
+    p_rope_md_ = vk.make_pipeline("rope_mrope_dec", 32);
+    p_rope_m_ = vk.make_pipeline("rope_mrope_batch", 48);
     p_kvstore_ = vk.make_pipeline("kv_store", 32);
     p_attn_ = vk.make_pipeline("attn_decode", 32);
     p_swiglu_ = vk.make_pipeline("swiglu", 32);

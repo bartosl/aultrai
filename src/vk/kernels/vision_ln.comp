@@ -1,0 +1,72 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// LayerNorm (bias + eps) over one row of F32 activations, written as F16.
+// Supports the merger layout: row/row_div, column offset (row % col_mod)*n.
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) readonly buffer ACT { float act[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;
+    uint in_stride;
+    uint n;
+    uint w_off;
+    uint b_off;
+    uint out16_off;
+    uint out16_stride;
+    uint row_div;
+    uint col_mod;    // 0 = no column offset
+    uint eps_bits;
+    uint rows;
+    uint _pad;
+} pc;
+
+shared float red[256];
+shared float sh_mean;
+shared float sh_inv;
+
+void main() {
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    const uint lid = gl_LocalInvocationID.x;
+    float sum = 0.0;
+    float sq = 0.0;
+    for (uint i = lid; i < pc.n; i += 256u) {
+        const float x = act[pc.in_off + row * pc.in_stride + i];
+        sum += x;
+        sq += x * x;
+    }
+    red[lid] = sum;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) red[lid] += red[lid + s];
+        barrier();
+    }
+    sum = red[0];
+    barrier();
+    red[lid] = sq;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) red[lid] += red[lid + s];
+        barrier();
+    }
+    sq = red[0];
+    if (lid == 0u) {
+        const float mean = sum / float(pc.n);
+        const float var = max(sq / float(pc.n) - mean * mean, 0.0);
+        sh_mean = mean;
+        sh_inv = inversesqrt(var + uintBitsToFloat(pc.eps_bits));
+    }
+    barrier();
+    const float mean = sh_mean;
+    const float inv = sh_inv;
+    uint orow = row / pc.row_div;
+    uint ocol = pc.col_mod == 0u ? 0u : (row % pc.col_mod) * pc.n;
+    for (uint i = lid; i < pc.n; i += 256u) {
+        const float x = act[pc.in_off + row * pc.in_stride + i];
+        const float y = (x - mean) * inv * wf[pc.w_off + i] + wf[pc.b_off + i];
+        af[pc.out16_off + orow * pc.out16_stride + ocol + i] = float16_t(y);
+    }
+}

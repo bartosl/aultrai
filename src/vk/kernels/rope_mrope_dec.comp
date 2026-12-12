@@ -1,0 +1,50 @@
+#version 450
+// Decode RoPE with optional Qwen4 multimodal positions. Mode 0 is the plain
+// text path; mode 2 uses dyn[10] (the text position that lags the KV slot after
+// an image) with the [11,11,10] mRoPE section frequencies.
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint k_off;
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;
+    uint invfreq_off;
+    uint n_rot;
+    uint theta_bits;
+} pc;
+
+void main() {
+    const uint gid = gl_WorkGroupID.x;
+    const bool is_q = gid < pc.n_heads;
+    const uint head = is_q ? gid : (gid - pc.n_heads);
+    const uint base = (is_q ? pc.q_off : pc.k_off) + head * pc.head_dim;
+    const uint halfd = pc.n_rot / 2u;
+    const uint mode = dyn[11] == 2u ? 2u : 0u; // only mode 2 (decode after an image) is special
+    const uint pos = mode == 0u ? dyn[0] : dyn[10];
+    const float theta = uintBitsToFloat(pc.theta_bits);
+    const uint lane = gl_LocalInvocationID.x;
+    for (uint j = lane; j < halfd; j += 64u) {
+        float freq;
+        if (mode == 0u) {
+            freq = wf[pc.invfreq_off + j];
+        } else if (j < 11u) {
+            freq = pow(theta, -2.0 * float(j) / float(pc.n_rot));
+        } else if (j < 22u) {
+            freq = pow(theta, -2.0 * float(j - 11u) / float(pc.n_rot));
+        } else {
+            freq = pow(theta, -2.0 * float(j - 22u) / float(pc.n_rot));
+        }
+        const float angle = float(pos) * freq;
+        const float c = cos(angle);
+        const float s = sin(angle);
+        const float x0 = act[base + j];
+        const float x1 = act[base + j + halfd];
+        act[base + j] = x0 * c - x1 * s;
+        act[base + j + halfd] = x1 * c + x0 * s;
+    }
+}

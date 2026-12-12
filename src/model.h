@@ -6,6 +6,7 @@
 #include "model/dspark_ctx.h"
 #include "model/dspark_graph.h"
 #include "model/sampling_defaults.h"
+#include "model/vision.h"
 #include "tokenizer.h"
 #include "vk/vk_ctx.h"
 #include "platform.h"
@@ -36,6 +37,12 @@ std::string engine_arch_list(); // "qwen3, qwen35, qwen3moe, qwen3next, qwen35mo
 
 class NodeSampler; // NODE-SAMPLES capture (model/node_samples.cpp)
 
+// One decoded image for /v1/chat/completions (RGB, 8 bit, interleaved).
+struct ImageInput {
+    int width = 0, height = 0;
+    std::vector<uint8_t> rgb;
+};
+
 class Engine {
 public:
     struct Options {
@@ -59,6 +66,9 @@ public:
         // second shard; mmap it and read the touched rows per token instead of
         // merging it into the main file.
         std::string ple_path;
+        // Vision projector sidecar (--mmproj). Empty = auto-discover mmproj-*.gguf
+        // next to the text model (qwen4exp only; AULTRAI_NO_AUTO_MMPROJ disables).
+        std::string mmproj;
         // MTP (nextn) speculative decoding, reference style: the model's own MTP
         // block drafts mtp_n tokens and one batched trunk pass verifies them.
         // Greedy output is token-for-token identical to the non-MTP path (verified
@@ -121,6 +131,20 @@ public:
     bool draft_active() const { return dspark_ != nullptr; }
     // Architecture name from the GGUF metadata (e.g. "minicpm5_moe").
     const std::string& arch() const { return arch_; }
+    // True when a vision projector sidecar loaded successfully.
+    bool vision_ready() const { return vision_ && vision_->ready(); }
+    // Advertised capability: projector loaded AND its graph actually ran.
+    bool vision_capable() const {
+        return vision_ && vision_->ready() && vision_->graph_ready() && vision_->ran_ok();
+    }
+    int vision_tokens() const { return vision_ ? vision_->config().tokens : 0; }
+    Vision* vision() { return vision_.get(); }
+    // Expand one <|image_pad|> per image into 576 decoder tokens, encode the
+    // images now (prefill-time cost) and remember the per-token mRoPE positions.
+    bool prepare_image_prompt(std::vector<int32_t>& ids, const std::vector<ImageInput>& images,
+                              std::string& err);
+    void clear_image_prompt();
+    bool image_prompt_active() const { return prompt_mrope_; }
     // Draft logits of the most recent mtp_draft() step (diagnostics: rank of the real token)
     const float* mtp_draft_logits() const { return (const float*)act_.ptr + act_off_.MTP_LOGITS; }
 
@@ -382,6 +406,16 @@ private:
     // file-backed weights: the blob lives in an mmap'd cache file and is imported
     // into Vulkan as host memory, so the driver never commits it as VRAM
     std::string model_path_;
+    std::unique_ptr<Vision> vision_; // mmproj sidecar (null when none / unsupported)
+    bool mrope_ = false;             // qwen4 + projector: use the mRoPE rope kernels
+    bool prompt_mrope_ = false;      // current prompt contains image positions
+    bool image_pending_ = false;     // prepare_image_prompt() ran, reset() must keep it
+    uint32_t rope_pos_ = 0;          // text position (lags pos_ after an image)
+    uint32_t imgpos_off_ = 0;        // dyn[] base of the t/h/w position table
+    std::vector<uint32_t> tok_t_, tok_h_, tok_w_; // per expanded prompt token
+    std::vector<int32_t> tok_img_, tok_img_i_;    // image index / index within image
+    std::vector<float> img_emb_;     // [n_images][576][2048]
+    std::vector<GpuBuffer*> bind_list_; // engine descriptor set order (restore after vision)
     std::string wq_cache_path_;
     uint8_t* wq_map_ = nullptr;   // base of the q blob inside the mapping
     void* wq_view_ = nullptr;
@@ -540,7 +574,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemm_n2_[16] = {};
     bool narrow_gemm_ = false;
     VkPipeline p_gemm_ = VK_NULL_HANDLE, p_rms_heads_ = VK_NULL_HANDLE, p_rms_last_ = VK_NULL_HANDLE,
-               p_rope_b_ = VK_NULL_HANDLE, p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
+               p_rope_b_ = VK_NULL_HANDLE, p_rope_m_ = VK_NULL_HANDLE, p_rope_md_ = VK_NULL_HANDLE,
+               p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
     p_attn_combine_ = VK_NULL_HANDLE,
                p_attn_pre2_ = VK_NULL_HANDLE, p_attn_pre3_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
                p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE;

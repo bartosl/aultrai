@@ -27,7 +27,7 @@ void inkling_args(const JV* args, std::vector<ChatToolArg>& out) {
 } // namespace
 
 void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool xml, bool inkling,
-                         bool minicpm5) {
+                         bool minicpm5, bool vision) {
     const JV* ms = j.type == JV::ARR ? &j : j.get("messages");
     if (!ms || ms->type != JV::ARR) return;
     for (const JV& m : ms->arr) {
@@ -52,8 +52,25 @@ void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool 
                         cm.parts.push_back(std::move(p));
                     }
                 } else {
-                    for (const JV& part : c->arr)
+                    for (const JV& part : c->arr) {
                         if (auto* t = part.get("text")) cm.content += t->s();
+                        // Qwen4 media: keep the ordered parts so the template can
+                        // emit vision_start/image_pad/vision_end placeholders.
+                        if (vision) {
+                            ChatPart p;
+                            if (auto* t = part.get("type")) p.type = t->s();
+                            if (auto* t = part.get("text")) p.text = t->s();
+                            const JV* iu = part.get("image_url");
+                            if (!iu) iu = part.get("image");
+                            if (iu) {
+                                if (iu->type == JV::STR) p.image_url = iu->str;
+                                else if (auto* u = iu->get("url")) p.image_url = u->s();
+                                if (p.type.empty()) p.type = "image_url";
+                            }
+                            if (p.type.empty()) p.type = "text";
+                            cm.parts.push_back(std::move(p));
+                        }
+                    }
                 }
             }
         }

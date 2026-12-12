@@ -878,6 +878,11 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
     dyn[3] = (uint32_t)(vm - 1);
     dyn[4] = (uint32_t)vm;
     dyn[9] = p0;
+    // The verify graph is a prefill graph: with a projector loaded its rope
+    // kernels are the mRoPE ones, which read dyn[10]/dyn[11] as pos/mode.
+    // dyn[11] otherwise still holds the draft argmax from mtp_draft().
+    dyn[10] = p0;
+    dyn[11] = 0;
     vk.flush(dyn_);
     const double tv0 = now_ms();
     static const bool single_submit = [] {

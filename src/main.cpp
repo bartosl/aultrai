@@ -5,6 +5,7 @@
 #include "model/autofit.h"
 #include "model/dspark.h"
 #include "cli_cmds.h"
+#include "mmproj_info.h"
 #include "server.h"
 #include "platform.h"
 
@@ -67,7 +68,8 @@ static bool cli_autofit_plan(const std::string& path, int ctx, bool validation,
 int real_main(int argc, char** argv) {
     namespace fs = std::filesystem;
     std::string model_path = (fs::path("models") / "Qwen3-0.6B-Q8_0.gguf").string();
-    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path, opt_draft;
+    std::string cmd, text, lz4_path, lz4_raw, ple_path, draft_path, opt_draft, mmproj_info_path,
+        opt_mmproj;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
     int prefill_kv_span = 2048;
@@ -114,10 +116,39 @@ int real_main(int argc, char** argv) {
             draft_path = argv[++i];
         }
         else if (a == "--draft" && i + 1 < argc) opt_draft = argv[++i];
+        else if (a == "--mmproj-info") {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--mmproj-info requires a GGUF path\n");
+                cli::usage();
+                return 1;
+            }
+            cmd = "mmprojinfo";
+            mmproj_info_path = argv[++i];
+        }
+        else if (a == "--vision-bench") {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--vision-bench requires an mmproj GGUF path\n");
+                cli::usage();
+                return 1;
+            }
+            cmd = "visionbench";
+            mmproj_info_path = argv[++i];
+        }
+        else if (a == "--mmproj-load-test") {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--mmproj-load-test requires a GGUF path\n");
+                cli::usage();
+                return 1;
+            }
+            cmd = "mmprojloadtest";
+            mmproj_info_path = argv[++i];
+        }
+        else if (a == "--mmproj" && i + 1 < argc) opt_mmproj = argv[++i];
         else if (a == "--dump-tensors") cmd = "dump";
         else if (a == "--tokenize") { cmd = "tokenize"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--tokenize-file") { cmd = "tokenize-file"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--chat") { cmd = "chat"; if (i + 1 < argc) text = argv[++i]; }
+        else if (a == "--chat-image") { cmd = "chatimage"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--gen") { cmd = "gen"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--gen-raw") { cmd = "gen-raw"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--bench") cmd = "bench";
@@ -200,6 +231,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--dump-x" && i + 1 < argc) dump_x_path = argv[++i];
         else if (a == "--version" || a == "-v") {
             printf("aultrai %s (build %d, %s)\n", AULTRAI_VERSION, AULTRAI_BUILD_NO, AULTRAI_BUILD_STAMP);
+            printf("vision      : mmproj (clip / qwen3vl_merger)\n");
             return 0;
         }
         else if (a == "--help" || a == "-h") { cli::usage(); return 0; }
@@ -244,6 +276,9 @@ int real_main(int argc, char** argv) {
     }
 
     try {
+        if (cmd == "mmprojinfo") return mmproj_info(mmproj_info_path);
+        if (cmd == "mmprojloadtest") return vision_load_test(mmproj_info_path);
+        if (cmd == "visionbench") return vision_bench(mmproj_info_path, validation);
         if (cmd == "draftinfo") {
             dspark::DraftInfo di;
             std::string err;
@@ -272,6 +307,7 @@ int real_main(int argc, char** argv) {
             ServeOptions so;
             if (model_set) so.model = model_path;
             so.ple_path = ple_path;
+            so.mmproj = opt_mmproj;
             so.draft = opt_draft; // --draft now reaches the server's engine load
             so.no_think = no_think; // --no-think remains an explicit override
             so.host = host;
@@ -468,7 +504,8 @@ int real_main(int argc, char** argv) {
             vk.shutdown();
             return bad ? 1 : 0;
         }
-        if (cmd == "info" || cmd == "dump" || cmd == "tokenize" || cmd == "tokenize-file" || cmd == "chat") {
+        if (cmd == "info" || cmd == "dump" || cmd == "tokenize" || cmd == "tokenize-file" ||
+            cmd == "chat" || cmd == "chatimage") {
             GGUF g;
             g.open(model_path, false, !ple_path.empty());
             Tokenizer tok;
@@ -572,6 +609,13 @@ int real_main(int argc, char** argv) {
                 uint64_t total = 0;
                 for (auto& t : g.tensors) total += t.nbytes;
                 printf("weight bytes: %s\n", cli::fmt_bytes(total).c_str());
+                std::string mp = opt_mmproj;
+                if (mp.empty() && arch == "qwen4exp" && !getenv("AULTRAI_NO_AUTO_MMPROJ"))
+                    mp = Vision::discover(model_path);
+                if (!mp.empty())
+                    printf("vision      : available (%s), 576 tokens/image\n", mp.c_str());
+                else
+                    printf("vision      : not available (no mmproj sidecar)\n");
             } else if (cmd == "dump") {
                 for (auto& t : g.tensors) {
                     printf("%-40s type=%-6s nbytes=%-12s dims=[", t.name.c_str(), gguf_type_name(t.type),
@@ -611,8 +655,21 @@ int real_main(int argc, char** argv) {
                     }
                     printf("  %6d  '%s'\n", id, vis.c_str());
                 }
-            } else if (cmd == "chat") {
-                std::vector<ChatMsg> msgs{{"user", text}};
+            } else if (cmd == "chat" || cmd == "chatimage") {
+                std::vector<ChatMsg> msgs;
+                ChatMsg msg;
+                msg.role = "user";
+                msg.content = text;
+                if (cmd == "chatimage") {
+                    ChatPart tp;
+                    tp.type = "text";
+                    tp.text = text;
+                    ChatPart ip;
+                    ip.type = "image_url";
+                    ip.image_url = "data:image/png;base64,AA==";
+                    msg.parts = {tp, ip};
+                }
+                msgs.push_back(std::move(msg));
                 std::string prompt = tok.chat_prompt(msgs, true, !no_think);
                 auto ids = tok.encode(prompt);
                 printf("%s", prompt.c_str());
@@ -640,6 +697,7 @@ int real_main(int argc, char** argv) {
         opt.model = model_path;
         opt.ctx = ctx;
         opt.ple_path = ple_path;
+        opt.mmproj = opt_mmproj;
         opt.validation = validation;
         opt.profile = profile;
         opt.nobarrier = nobarrier;

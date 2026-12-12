@@ -156,6 +156,8 @@ void Engine::run_token(int32_t token, bool need_logits) {
     dyn[3] = 0;
     dyn[4] = 1;
     dyn[9] = pos_;
+    dyn[10] = rope_pos_;
+    dyn[11] = prompt_mrope_ ? 2u : 0u;
     vk.flush(dyn_);
     double t2 = now_ms();
     // Decode runs through the M=1 batched graph: bit-consistent with prefill,
@@ -196,13 +198,14 @@ void Engine::run_token(int32_t token, bool need_logits) {
                          ? (need_logits ? cmd_dec_ : cmd_dec_nohead_)
                          : (need_logits ? cmd_ : cmd_nohead_));
     }
-    if (has_mtp_) mtp_ingest(std::vector<int32_t>{token}, pos_);
+    if (has_mtp_ && !prompt_mrope_) mtp_ingest(std::vector<int32_t>{token}, pos_);
     if (const char* de = getenv("AULTRAI_DUMP_EACH")) {
         vk.invalidate(dyn_);
         FILE* f = fopen(de, "ab");
         if (f) { dump_row_state(f, pos_); fclose(f); }
     }
     pos_++;
+    rope_pos_++;
 }
 
 void Engine::ingest(int32_t token, bool need_logits) { run_token(token, need_logits); }
@@ -279,7 +282,10 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
     // PREFILL-1A-RESULTS.md). The prime graph does the same KV work for a whole
     // chunk in one batched pass. AULTRAI_MTP_PREFILL_OLD=1 restores the old
     // per-token ingest; AULTRAI_MTP_NO_PREFILL=1 skips priming entirely (diag).
-    const bool mtp_prime = has_mtp_ && cmd_mtp_prime_ != VK_NULL_HANDLE &&
+    // Image prompts use mRoPE text positions that lag the KV slots, so the MTP
+    // block's KV (which keys off dyn[0]) is not primed; speculation is skipped
+    // for that generation in sampling.cpp.
+    const bool mtp_prime = has_mtp_ && !prompt_mrope_ && cmd_mtp_prime_ != VK_NULL_HANDLE &&
                            getenv("AULTRAI_MTP_PREFILL_OLD") == nullptr &&
                            getenv("AULTRAI_MTP_NO_PREFILL") == nullptr;
     size_t off = 0;
@@ -310,6 +316,22 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         const bool last = (off + (size_t)m == use.size());
         double tA = ph ? now_ms() : 0.0;
         for (int r = 0; r < m; r++) embed_row(use[off + (size_t)r], r);
+        if (prompt_mrope_) {
+            // Overwrite the decoder input embeddings of the 576 image tokens
+            // with the projector output (the token id itself is image_pad).
+            const size_t per_img = (size_t)vision_->config().tokens *
+                                   (size_t)vision_->config().proj_dim;
+            for (int r = 0; r < m; r++) {
+                const size_t gi = off + (size_t)r;
+                if (gi >= tok_img_.size()) break;
+                const int32_t im = tok_img_[gi];
+                if (im < 0) continue;
+                const size_t src = (size_t)im * per_img +
+                                   (size_t)tok_img_i_[gi] * (size_t)cfg.n_embd;
+                memcpy((float*)act_.ptr + act_off_.X + (uint32_t)r * cfg.n_embd,
+                       img_emb_.data() + src, (size_t)cfg.n_embd * sizeof(float));
+            }
+        }
         if (mtp_prime) {
             // keep the chunk's token embeddings for the MTP eh_proj activations
             const uint32_t E = (uint32_t)cfg.n_embd;
@@ -340,6 +362,25 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         dyn[2] = 0;
         dyn[3] = (uint32_t)(m - 1); // row of the last token in the chunk
         dyn[4] = (uint32_t)m;       // token rows actually valid in this chunk
+        dyn[10] = rope_pos_;        // text position of the first row
+        dyn[11] = prompt_mrope_ ? 1u : 0u;
+        if (prompt_mrope_) {
+            const uint32_t cap = 65536u;
+            for (int r = 0; r < m; r++) {
+                const size_t gi = off + (size_t)r;
+                uint32_t t, h, w;
+                if (gi < tok_t_.size()) {
+                    t = tok_t_[gi];
+                    h = tok_h_[gi];
+                    w = tok_w_[gi];
+                } else {
+                    t = h = w = rope_pos_ + (uint32_t)r;
+                }
+                dyn[imgpos_off_ + (uint32_t)r] = t;
+                dyn[imgpos_off_ + cap + (uint32_t)r] = h;
+                dyn[imgpos_off_ + 2u * cap + (uint32_t)r] = w;
+            }
+        }
         vk.flush(dyn_);
         const bool head = need_logits && tail < 0 && last;
         prefill_head_ran = prefill_head_ran || head;
@@ -354,7 +395,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         if (ph) logi("[phases] chunk m=%d embed=%.1f flushAct=%.1f dynFlush=%.1f submit+wait=%.1f ms",
                      m, tB - tA, tC - tB, tD - tC, now_ms() - tD);
 
-        if (has_mtp_) {
+        if (has_mtp_ && !prompt_mrope_) {
             if (mtp_prime) {
                 // One batched pass over this chunk: writes the MTP block's K/V
                 // for positions pos_..pos_+m-1 and the pending h. dyn[0]/[1]/[3]
@@ -377,6 +418,12 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
             }
         }
         pos_ += (uint32_t)m;
+        if (prompt_mrope_ && off + (size_t)m <= tok_t_.size()) {
+            const size_t last = off + (size_t)m - 1;
+            rope_pos_ = std::max(tok_t_[last], std::max(tok_h_[last], tok_w_[last])) + 1u;
+        } else {
+            rope_pos_ += (uint32_t)m;
+        }
         off += (size_t)m;
         chunk_no++;
         if (head) {
@@ -404,6 +451,8 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
 
 void Engine::reset() {
     pos_ = 0; // KV reads restart at 0; stale entries past n_kv are never read (§4)
+    rope_pos_ = 0;
+    if (!image_pending_) prompt_mrope_ = false;
     if (caps_.qwen4) {
         const uint32_t hist_n = (uint32_t)((cfg.ple_conv - 1) * cfg.ple_ngram) *
                                 (uint32_t)cfg.hc_count * (uint32_t)cfg.n_embd;

@@ -13,6 +13,7 @@ struct ChatPart {
     // GGUF Inkling template; anything else is a hard error.
     std::string type;
     std::string text;
+    std::string image_url; // data: URL for image/image_url parts
 };
 
 struct ChatToolArg {
@@ -80,6 +81,7 @@ public:
     int32_t n_vocab = 0;
     std::string pre_type;
     bool qwen35_template = false; // Qwen3.5/3.8 chat template (reasoning effort system prompt)
+    bool vision_chat = false;     // Qwen4: render image parts as vision_start/image_pad/vision_end
     bool xml_tools = false;       // Qwen3-Coder-Next tool syntax (<function=x><parameter=y>)
     bool qwen35moe = false;       // Ornith / Qwen3.5-MoE: native GGUF chat template
     bool lfm2 = false;            // LiquidAI LFM2/LFM2.5: ChatML + <|tool_call_start|>

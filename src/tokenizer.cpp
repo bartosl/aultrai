@@ -256,6 +256,8 @@ void Tokenizer::load(const GGUF& g) {
 
     qwen35_template = (g.get<std::string>("general.architecture", "") == "qwen35" ||
                        g.get<std::string>("general.architecture", "") == "qwen4exp");
+    // Qwen4 image parts: the GGUF template renders vision_start/image_pad/vision_end.
+    vision_chat = g.get<std::string>("general.architecture", "") == "qwen4exp";
     {
         const std::string arch = g.get<std::string>("general.architecture", "");
         // Qwen3-Coder-Next (and Qwen3.5) emit <tool_call><function=..><parameter=..>,
@@ -1156,6 +1158,19 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
             if (i == start || msgs[i - 1].role != "tool") out += "<|im_start|>user";
             out += "\n<tool_response>\n" + m.content + "\n</tool_response>";
             if (i + 1 >= msgs.size() || msgs[i + 1].role != "tool") out += "<|im_end|>\n";
+        } else if (vision_chat && !m.parts.empty()) {
+            // Qwen4 render_content: text and media stay in request order.
+            out += "<|im_start|>" + m.role + "\n";
+            for (const ChatPart& p : m.parts) {
+                if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+                    out += p.text;
+                } else if (p.type == "image" || p.type == "input_image" || p.type == "image_url") {
+                    out += "<|vision_start|><|image_pad|><|vision_end|>";
+                } else {
+                    fail("Unsupported content part type: %s", p.type.c_str());
+                }
+            }
+            out += "<|im_end|>\n";
         } else {
             out += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
         }

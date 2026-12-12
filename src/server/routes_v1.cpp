@@ -2,6 +2,7 @@
 #include "server/routes.h"
 #include "server/app.h"
 #include "server/gen.h"
+#include "server/image_input.h"
 #include "server/json.h"
 #include "server/models.h"
 #include "model/sampling_defaults.h"
@@ -78,6 +79,12 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             cur_state = app.load_state.load();
         }
         auto models = list_models(app.models_dir_get());
+        bool vision = false;
+        {
+            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine)
+                vision = app.engine->vision_capable();
+        }
         std::string out = "{\"object\":\"list\",\"data\":[";
         bool first = true, have_current = false;
         if (!cur_name.empty() && cur_state == 0) {
@@ -88,6 +95,7 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
                    ",\"supported\":true,\"reason\":\"alias for the loaded model\"" +
+                   ",\"capabilities\":{\"vision\":" + (vision ? "true" : "false") + "}" +
                    ",\"loaded\":true}";
             first = false;
         }
@@ -103,6 +111,8 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
                    ",\"reason\":" + jstr(m.reason) +
+                   ",\"capabilities\":{\"vision\":" +
+                   ((vision && m.name == cur_name) ? "true" : "false") + "}" +
                    ",\"loaded\":" + (m.name == cur_name ? "true" : "false") + "}";
             have_current = have_current || m.name == cur_name;
         };
@@ -125,11 +135,13 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
 
 void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
         auto models = list_models(app.models_dir_get());
-        bool reasoning = false;
+        bool reasoning = false, vision = false;
         {
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
-            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine)
+            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) {
                 reasoning = app.engine->tok.qwen35_template;
+                vision = app.engine->vision_capable();
+            }
         }
         std::string out = "{\"models\":[";
         bool first = true;
@@ -150,7 +162,8 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
             else
                 out += "[]";
             out += ",\"max_context_length\":" + std::to_string(app.opt.ctx) +
-                   ",\"format\":\"gguf\",\"capabilities\":{\"vision\":false,"
+                   ",\"format\":\"gguf\",\"capabilities\":{\"vision\":" +
+                   ((vision && loaded) ? "true" : "false") + ","
                    "\"trained_for_tool_use\":true";
             if (reasoning)
                 out += ",\"reasoning\":{\"allowed_options\":[\"off\",\"on\"],\"default\":\"on\"}";
@@ -177,7 +190,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         }
         std::vector<ChatMsg> msgs;
         bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
-             qwen35_template = false, minicpm5 = false;
+             qwen35_template = false, minicpm5 = false, vision = false;
         std::string arch;
         VendorSampling vs; // GGUF general.sampling.* (granite only)
         {
@@ -198,10 +211,11 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             qwen35moe = app.engine->tok.qwen35moe;
             qwen35_template = app.engine->tok.qwen35_template;
             minicpm5 = app.engine->tok.minicpm5;
+            vision = app.engine->tok.vision_chat; // keep image parts for Qwen4
             arch = app.engine->arch();
             if (arch == "granite") vs = read_vendor_sampling(app.engine->gguf);
         }
-        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5);
+        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5, vision);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
@@ -317,6 +331,30 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", prompt.c_str());
             v1_trace_request(req.body, prompt);  // no-op unless AULTRAI_V1_TRACE
             std::vector<int32_t> ids = e.tok.encode(prompt);
+            std::vector<ImageInput> images;
+            std::string ierr;
+            bool want_images = false;
+            for (const auto& cm : msgs)
+                for (const auto& cp : cm.parts)
+                    if (cp.type == "image" || cp.type == "input_image" || cp.type == "image_url")
+                        want_images = true;
+            if (want_images && !e.vision_ready()) {
+                res.status = 400;
+                res.set_content(
+                    "{\"error\":{\"message\":\"this model has no vision projector loaded\"}}",
+                    "application/json");
+                return;
+            }
+            if (want_images && !collect_images(msgs, images, ierr)) {
+                res.status = 400;
+                res.set_content("{\"error\":{\"message\":" + jstr(ierr) + "}}", "application/json");
+                return;
+            }
+            if (!images.empty() && !e.prepare_image_prompt(ids, images, ierr)) {
+                res.status = 400;
+                res.set_content("{\"error\":{\"message\":" + jstr(ierr) + "}}", "application/json");
+                return;
+            }
             if (ids.empty()) {
                 res.status = 400;
                 res.set_content("{\"error\":{\"message\":\"empty prompt\"}}", "application/json");
@@ -434,6 +472,25 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                             : e.tok.chat_prompt(*st, true, !no_think, system_block);
                 if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", pr.c_str());
                 std::vector<int32_t> ids = e.tok.encode(pr);
+                std::vector<ImageInput> images;
+                std::string ierr;
+                bool want_images = false;
+                for (const auto& cm : *st)
+                    for (const auto& cp : cm.parts)
+                        if (cp.type == "image" || cp.type == "input_image" || cp.type == "image_url")
+                            want_images = true;
+                if (want_images && !e.vision_ready()) {
+                    chunk(R"({"content":"this model has no vision projector loaded"})", "stop");
+                    return finish_stream(sink);
+                }
+                if (want_images && !collect_images(*st, images, ierr)) {
+                    chunk(std::string("{\"content\":") + jstr(ierr) + "}", "stop");
+                    return finish_stream(sink);
+                }
+                if (!images.empty() && !e.prepare_image_prompt(ids, images, ierr)) {
+                    chunk(std::string("{\"content\":") + jstr(ierr) + "}", "stop");
+                    return finish_stream(sink);
+                }
                 if (ids.empty()) {
                     chunk("{\"content\":\"empty prompt\"}", "stop");
                     return finish_stream(sink);

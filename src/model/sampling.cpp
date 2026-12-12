@@ -163,7 +163,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
     out.reserve((size_t)n_predict);
     double gpu_sum = 0;
     double td0 = now_ms();
-    if (has_mtp_ && !prompt.empty()) {
+    if (has_mtp_ && !prompt_mrope_ && !prompt.empty()) {
         // MTP speculative decoding. Unlike the reference default (--spec-type none) this
         // runs at any temperature: the drafts are greedy guesses from the nextn block,
         // but every row of the verify pass is decided by the target's own sampler, so
@@ -427,6 +427,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         printf("\n");
     }
     repeat_penalty_ = saved_repeat;
+    clear_image_prompt();
     return out;
 }
 

@@ -1261,7 +1261,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[5] = invfreq_off_;
                 pc.u[6] = qstride;
                 pc.u[7] = (uint32_t)cfg.n_rot;
-                dispatch(p_rope_b_, (uint32_t)M * cfg.n_heads, pc, "pre rope q");
+                if (mrope_) {
+                    pc.u[8] = imgpos_off_;
+                    pc.u[9] = 65536u;
+                    memcpy(&pc.u[10], &cfg.rope_theta, 4);
+                }
+                dispatch(mrope_ ? p_rope_m_ : p_rope_b_, (uint32_t)M * cfg.n_heads, pc,
+                         "pre rope q");
             }
             if (hold_barrier) hold_barrier = false;
             {
@@ -1274,7 +1280,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 pc.u[5] = invfreq_off_;
                 pc.u[6] = (uint32_t)qkv_rows;
                 pc.u[7] = (uint32_t)cfg.n_rot;
-                dispatch(p_rope_b_, (uint32_t)M * cfg.n_kv_heads, pc, "pre rope k");
+                if (mrope_) {
+                    pc.u[8] = imgpos_off_;
+                    pc.u[9] = 65536u;
+                    memcpy(&pc.u[10], &cfg.rope_theta, 4);
+                }
+                dispatch(mrope_ ? p_rope_m_ : p_rope_b_, (uint32_t)M * cfg.n_kv_heads, pc,
+                         "pre rope k");
             }
             } // L.has_rope (flint's full-attention layers are NoPE)
             {

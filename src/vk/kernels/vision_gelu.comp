@@ -1,0 +1,28 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Tanh-approximated GELU (the GGML FFN_GELU definition), F32 in -> F16 out.
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) readonly buffer ACT { float act[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;
+    uint in_stride;
+    uint out16_off;
+    uint out16_stride;
+    uint n;
+    uint rows;
+} pc;
+
+void main() {
+    const uint per_row = (pc.n + 255u) / 256u;
+    const uint wg = gl_WorkGroupID.x;
+    const uint row = wg / per_row;
+    const uint i = (wg - row * per_row) * 256u + gl_LocalInvocationID.x;
+    if (row >= pc.rows || i >= pc.n) return;
+    const float x = act[pc.in_off + row * pc.in_stride + i];
+    const float y = 0.5 * x * (1.0 + tanh(0.7978845608028654 *
+                                         (x + 0.044715 * x * x * x)));
+    af[pc.out16_off + row * pc.out16_stride + i] = float16_t(y);
+}

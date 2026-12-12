@@ -198,6 +198,7 @@ struct App {
         Engine::Options eo;
         eo.model = path;
         eo.ple_path = ple.empty() ? opt.ple_path : ple;
+        eo.mmproj = opt.mmproj;
         eo.draft = draft;
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;

@@ -1,0 +1,55 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Patch embedding for the vision encoder: im2col conv over the 768px RGB image
+// (two convolutions are pre-summed by the loader), + bias, + learned position,
+// written in 2x2-block-major token order. One workgroup per output token.
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
+layout(std430, binding = 31) readonly buffer W16 { float16_t w[]; };
+
+layout(push_constant) uniform PC {
+    uint img_off;    // f32 image [h][w][rgb]
+    uint out16_off;  // f16 token rows
+    uint out32_off;  // f32 token rows (residual copy)
+    uint pos_off;    // f32 position grid [grid*grid][hidden]
+    uint bias_off;   // f32 conv bias
+    uint w_off;      // f16 conv weights [hidden][3*16*16]
+    uint grid;       // 48
+    uint hidden;     // 1152
+    uint psize;      // 16
+    uint img_w;      // 768
+    uint img_h;      // 768
+    uint _pad;
+} pc;
+
+void main() {
+    const uint tok = gl_WorkGroupID.x;
+    const uint b = tok >> 2;
+    const uint dy = (tok >> 1) & 1u;
+    const uint dx = tok & 1u;
+    const uint g2 = pc.grid >> 1;
+    const uint ty = b / g2;
+    const uint tx = b - ty * g2;
+    const uint x0 = (tx * 2u + dx) * pc.psize;
+    const uint y0 = (ty * 2u + dy) * pc.psize;
+    const uint pos = (ty * 2u + dy) * pc.grid + (tx * 2u + dx);
+    const uint ksz = pc.psize * pc.psize * 3u;
+    for (uint co = gl_LocalInvocationID.x; co < pc.hidden; co += 256u) {
+        float acc = 0.0;
+        for (uint ci = 0; ci < 3u; ci++) {
+            for (uint kh = 0; kh < pc.psize; kh++) {
+                for (uint kw = 0; kw < pc.psize; kw++) {
+                    const uint k = (ci * pc.psize + kh) * pc.psize + kw;
+                    const uint px = pc.img_off + ((y0 + kh) * pc.img_w + (x0 + kw)) * 3u + ci;
+                    acc += act[px] * float(w[pc.w_off + co * ksz + k]);
+                }
+            }
+        }
+        acc += wf[pc.pos_off + pos * pc.hidden + co] + wf[pc.bias_off + co];
+        af[pc.out16_off + tok * pc.hidden + co] = float16_t(acc);
+        act[pc.out32_off + tok * pc.hidden + co] = acc;
+    }
+}
