@@ -78,8 +78,12 @@ ModelInfo inspect_model(const std::string& path) {
         }
     }
 
-    // archs the engine can load: ask the engine, so the picker can never drift
-    if (!engine_supports_arch(mi.arch)) {
+    // archs the engine can load: ask the engine, so the picker can never drift.
+    // Pre-aware form: `llama` counts only with the minicpm5 tokenizer pre
+    // (MiniCPM5-2B dense loads as internal arch minicpm5_dense); a plain
+    // llama GGUF stays unsupported, exactly as the loader treats it.
+    const std::string pre = g.get<std::string>("tokenizer.ggml.pre", "");
+    if (!engine_supports_arch(mi.arch, pre)) {
         mi.reason = "arch '" + mi.arch + "' not supported (engine runs " + engine_arch_list() + ")";
         return mi;
     }
