@@ -137,31 +137,56 @@ void main() {
             uint wurow = pc.wqu_off + row * (pc.cols / 16u);
             uint sgrow = pc.wsg_off + row * (pc.cols / 32u);
             uint surow = pc.wsu_off + row * (pc.cols / 32u);
+            // Gate and up are separate loops on purpose. With both
+            // accumulators in one loop the Windows driver contracted one
+            // mul+add (gate) but not the other (up), which put the fused gu
+            // 1 ulp off gemm_q8_0 and flipped a token on the code prompt.
+            // Separate loops reproduce the single-accumulator codegen of the
+            // production gemm_q8_0 / gemv_q8_0.
             float accg = 0.0;
-            float accu = 0.0;
             for (uint base = 0u; base < pc.cols; base += 1024u) {
                 if (base + lane * 16u >= pc.cols) break;
                 uint i = base / 16u + lane;
                 uvec4 wgv = wq_load(wgrow + i);
-                uvec4 wuv = wq_load(wurow + i);
                 uvec4 a = aq[pc.aq_in_off + i];
                 ivec4 ai = ivec4(a);
                 ivec4 gi = ivec4(wgv);
-                ivec4 ui = ivec4(wuv);
                 int sg_ = dotPacked4x8EXT(gi.x, ai.x) + dotPacked4x8EXT(gi.y, ai.y) +
                           dotPacked4x8EXT(gi.z, ai.z) + dotPacked4x8EXT(gi.w, ai.w);
+                uint blk = base / 32u + lane / 2u;
+                float dwg = float(ws[sgrow + blk]);
+                float da = float(asc[pc.asc_in_off + blk]);
+                accg += float(sg_) * dwg * da;
+            }
+            float accu = 0.0;
+            for (uint base = 0u; base < pc.cols; base += 1024u) {
+                if (base + lane * 16u >= pc.cols) break;
+                uint i = base / 16u + lane;
+                uvec4 wuv = wq_load(wurow + i);
+                uvec4 a = aq[pc.aq_in_off + i];
+                ivec4 ai = ivec4(a);
+                ivec4 ui = ivec4(wuv);
                 int su_ = dotPacked4x8EXT(ui.x, ai.x) + dotPacked4x8EXT(ui.y, ai.y) +
                           dotPacked4x8EXT(ui.z, ai.z) + dotPacked4x8EXT(ui.w, ai.w);
                 uint blk = base / 32u + lane / 2u;
-                float dwg = float(ws[sgrow + blk]);
                 float dwu = float(ws[surow + blk]);
                 float da = float(asc[pc.asc_in_off + blk]);
-                accg += float(sg_) * dwg * da;
                 accu += float(su_) * dwu * da;
             }
             float g = subgroupAdd(accg);
             float u = subgroupAdd(accu);
-            if (lane == 0u) sy[rl] = (g / (1.0 + exp(-g))) * u;
+            if (lane == 0u) {
+                float y = (g / (1.0 + exp(-g))) * u;
+                sy[rl] = y;
+                // Test hook: out_off != 0xFFFFFFFF writes y, g and u so the vk
+                // case can assert exact float equality with the production
+                // gemm_q8_0 + swiglu_batch chain. Production passes 0xFFFFFFFF.
+                if (pc.out_off != 0xFFFFFFFFu) {
+                    act[pc.out_off + row] = y;
+                    act[pc.out_off + pc.rows + row] = g;
+                    act[pc.out_off + 2u * pc.rows + row] = u;
+                }
+            }
         }
     }
     barrier();

@@ -1073,6 +1073,40 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     gu.u[11] = 0xFFFFFFFFu;              // out (unused)
                     dispatch(p_shexp_gu_swiglu_q8_, nfs / 32u + 1u, gu,
                              "pre shexp gu_swiglu_q8");
+                    // DIAG (default off): keep the fused gu (mirror + inline
+                    // Q8) but route the down through the classic int8 GEMM +
+                    // shexp_scale_b, to bisect gu vs down/fold.
+                    if (getenv("AULTRAI_Q4_SHEXP_FUSE_NODOWN")) {
+                        const bool force_i8 = !caps_.shexp_add;
+                        gemm(L.shd_q, L.shd_s, (uint32_t)E, nfs, act_off_.MOE_SHD,
+                             (uint32_t)E, "pre shexp down", L.fmt_shd, force_i8);
+                        if (caps_.shexp_add) {
+                            PC pc{};
+                            pc.u[0] = act_off_.X;
+                            pc.u[1] = act_off_.MOE_SHD;
+                            pc.u[2] = (uint32_t)E;
+                            pc.u[3] = (uint32_t)E;
+                            pc.u[4] = (uint32_t)E;
+                            dispatch(p_add_b_, (uint32_t)M * (((uint32_t)E + 255) / 256), pc,
+                                     "pre shexp add");
+                        } else {
+                            PC pc{};
+                            pc.u[0] = act_off_.X;
+                            pc.u[1] = act_off_.MOE_SHD;
+                            pc.u[2] = act_off_.MOE_SH;
+                            pc.u[3] = (uint32_t)E;
+                            pc.u[4] = (uint32_t)E;
+                            pc.u[5] = (uint32_t)E;
+                            pc.u[6] = 1;
+                            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p_shexp_b_);
+                            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1,
+                                                    &vk.ds, 0, nullptr);
+                            vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                               (uint32_t)sizeof(PC), pc.u);
+                            vkCmdDispatch(cb, ((uint32_t)E + 255) / 256, (uint32_t)M, 1);
+                            if (!nobarrier_) vk.barrier(cb);
+                        }
+                    } else {
                     PC dn{};
                     dn.u[0] = (uint32_t)(L.shd_q / 16u); // down weight (uvec4)
                     dn.u[1] = (uint32_t)(L.shd_s / 2u);  // down scales (f16)
@@ -1084,6 +1118,7 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                     dn.u[7] = 2u;                        // gated accumulate
                     dn.u[8] = act_off_.MOE_SH;           // gate
                     dispatch(p_gemv_, ((uint32_t)E + 3u) / 4u, dn, "pre shexp down");
+                    } // !AULTRAI_Q4_SHEXP_FUSE_NODOWN
                 } else {
                 if (q4_shexp_fuse) {
                     static bool fallback_logged = false;
