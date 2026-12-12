@@ -217,10 +217,22 @@ told to answer in Slovak. It is not a translation of the answer.
 ### Attachments
 
 📎, drag and drop anywhere in the window, or `Ctrl+V` with a file on the
-clipboard. Images get a thumbnail; other files show a name chip. The engine is a
-text model, so only the **file names** are added to the message (`[prilozene
-subory: …]`); file contents are not read. Attachments live in memory and are
-cleared once the message is sent.
+clipboard. The attach button is never disabled. What happens to a file depends
+on its kind (the chip shows the outcome):
+
+- **Text files** are read in the browser and sent as message content, fenced
+  with the file name: up to 128 KB per file and 256 KB in total. Truncation is
+  labelled in the message (`truncated to first …` / `total attach limit
+  (256 KB) reached`), and the chip reads `text sent` or `text truncated`.
+- **Images** get a thumbnail and are sent as images only when the loaded model
+  advertises vision (`capabilities.vision=true` in `/v1/models` — see
+  [Vision](#vision-qwen4-only)). Without a vision tower the image is **not
+  sent**: the chip shows `not sent - no vision tower (mmproj)` and the message
+  carries only that note with the file name and size.
+- **Other files** are sent as name and size only (`name and size only; content
+  not sent`); their content is never read into the message.
+
+Attachments live in memory and are cleared once the message is sent.
 
 ### Context bar
 
@@ -251,6 +263,7 @@ right-hand pane.
 | "context length exceeded: prompt N tokens >= ctx M…" | History plus answer budget does not fit; grow or compact the context |
 | "The model tried to call a tool, but no tool was executed." | The model printed a raw tool-call tag instead of a structured call; turn Tools off for code tasks |
 | "The model kept calling tools without answering. Turn tools off or retry." | Six tool rounds produced no final text |
+| "this model has no vision projector loaded" | An image was sent to a model with no loaded mmproj (HTTP API; in the UI the chip shows `not sent - no vision tower (mmproj)` instead) |
 | "server offline" (side panel) / red dot | `/api/info` did not answer — see [Troubleshooting](#cannot-reach-the-server) |
 | "Cannot reach the server" (Workspace pane, Tools sheet) | The same failure, shown in the 2.0 panels |
 | "server build does not support this yet" | The route answered 404/405: a 1.0 build without the 2.0 panels |
@@ -301,10 +314,13 @@ building graphs → warm-up), not a measurement of the work left.
 
 ### Context slider
 
-Range 4096 – 1048576, step 4096. The value is saved and used by the next load.
+Range 4096 – 262144, step 4096. The value is saved and used by the next load.
 With a model already loaded the slider shows **Apply** once you move it away
 from the current value; Apply reloads the model with a new KV cache (the
-conversation is kept, the model is reloaded). The default is 16384.
+conversation is kept, the model is reloaded). The UI default is 65536. The
+server's `--ctx` (or the `ctx` of the load that is running) is the authority
+for the loaded model: the slider is synced to the context the server reports,
+and the server clamps generated output to the room that context leaves.
 
 Context memory grows with the window, so a larger value can fail on a small GPU
 — the engine reports the allocation error instead of silently shrinking.
@@ -347,6 +363,46 @@ draft next to the model file and attaches it if it fits; failures there are
 logged and skipped rather than fatal (`AULTRAI_NO_AUTO_DRAFT` disables the
 search).
 
+### Vision (Qwen4 only)
+
+Vision exists only for Qwen4 (`qwen4exp`) with a vision projector sidecar.
+**MiniCPM5 has no vision** — there is no mmproj for `minicpm5_moe`, so images
+attached under MiniCPM5 are not sent (see [Attachments](#attachments)).
+
+- `--mmproj <file>` loads a projector GGUF explicitly. Without it, the loader
+  auto-discovers the first `mmproj-*.gguf` next to the text model
+  (`AULTRAI_NO_AUTO_MMPROJ=1` disables the search). An explicit `--mmproj` on
+  a non-Qwen4 model fails the load; an auto-discovered one is skipped there.
+- `--mmproj-info PATH` prints a projector's metadata and tensor table
+  (read-only, no model load).
+- Each image becomes **576 vision tokens** of context. Images are resized to a
+  fixed 768×768 — aspect ratio is stretched, not letterboxed. Encoding happens
+  at prefill time and is slow: roughly 5–6 s per image on a Radeon 780M, and
+  the projector takes roughly 1 GB extra RAM (Qwen4 vision measurement,
+  build `ef54da0`, 2026-12-12; reproduce the encoder timing with
+  `aultrai.exe --vision-bench <mmproj>`).
+- Image decoding to RGB is Windows-only for now; there is no POSIX decoder
+  yet, so image requests fail there with "image decoding is not implemented
+  on this platform".
+- `/v1/models` (and `/api/v1/models`) report `capabilities.vision=true` for
+  the loaded model only after the projector graph has actually run: at load
+  time the engine encodes one synthetic warmup image, and if that warmup
+  fails, vision is disabled and the text model still loads. The UI reads this
+  flag to decide whether attached images are sent.
+
+Send an image either by attaching it in the UI, or through the API as an
+OpenAI-style `image_url` content part holding a base64 `data:` URL:
+
+```json
+{"role":"user","content":[
+  {"type":"text","text":"What is in this picture?"},
+  {"type":"image_url","image_url":{"url":"data:image/png;base64,…"}}
+]}
+```
+
+Without a loaded projector the server answers 400 "this model has no vision
+projector loaded".
+
 ### Editor connection panel
 
 Bottom of the Models dialog: the base URL, model id, API key (`not-needed`)
@@ -369,18 +425,22 @@ this browser; **Save** applies, **Reset defaults** restores the defaults below.
 |---|---|---|
 | **API server** | the page's own origin (`http://127.0.0.1:8080` when opened from `file://`) | Base URL the UI talks to. A trailing `/v1` is stripped. Use the LAN IP of the machine to drive the UI from another device. |
 | **Manage models** | — | Opens the Models dialog |
-| **temperature** | 0.7 | Sampling temperature for the manual sampling path |
+| **temperature** | 0.7 | Sampling temperature for the manual sampling path. Tool-carrying rounds are capped at 0.3 (the setting itself is unchanged; the final answer pass keeps your value) — see [Tools](#tools) |
 | **top-k** | 40 | Top-k cut |
 | **top-p** | 0.9 | Nucleus cut |
-| **max tokens** | 5120 | Answer budget per turn (`n_predict` / `max_tokens`). The server clamps to 1 – 8192; a bigger number is silently reduced. |
+| **max tokens** | 50000 | Answer budget per turn (`n_predict` / `max_tokens`). The field accepts 1 – 100000. The server is the authority: it clamps the budget to its context — first to `ctx`, then to the room left after the prompt — so a bigger number than the context is silently reduced (Settings shows a hint when the value exceeds the server context). This default is the UI's; an API request that omits `max_tokens` still defaults to 512 |
 | **Use model sampling defaults** | on | When on, temperature/top-k/top-p are **not sent** and the server uses the model's own defaults for the current thinking mode. The three inputs are disabled. Turn it off to send your values. |
 | **Reasoning** | on | Checked = thinking on (`no_think` false). Remembered per model. Models without a thinking channel ignore it. |
 | **raw (no chat template)** | off | Sends the conversation as raw text through `/api/chat` with `raw: true`: no chat template, no system prompt, **no tools**. Use it to see exactly what the model does with plain text. |
 | **Animated background** | on | Background animation; off adds the `no-anim` class |
 | **Dark theme** | off | Light/dark palette |
 | **fetch_url** | on | Lets the model fetch a URL through the server |
-| **web_search** | on | Lets the model search DuckDuckGo through the server |
+| **web_search** | on | Lets the model search through the server, using the engine preset below |
+| **search engine** | ddg | Preset for `web_search`: `ddg` (DuckDuckGo), `mojeek`, `searxng` (self-hosted, needs the base URL below) or `custom` (URL template below). Google, Bing and Startpage are intentionally not offered. The server validates the choice and answers 400 for anything else |
+| **SearXNG base URL** | — | Base URL of your SearXNG instance (e.g. `http://127.0.0.1:8888`); required by the `searxng` preset and must start with `http://` or `https://` |
+| **Custom search URL template ({query})** | — | URL template for the `custom` preset (e.g. `https://example.com/search?q={query}`); required there, must start with `http://` or `https://` and contain `{query}`, which the server replaces with the encoded query |
 | **get_time** | on | Lets the model read the current time (computed in the browser) |
+| **screenshot** | off | Opt-in `screenshot` tool. Settings carries the warning "Captures your screen. The model receives only the file path, not the image." — see [Tools](#tools) |
 
 Not in this dialog, on purpose:
 
@@ -408,8 +468,9 @@ server and feeds the result back.
 | Tool | Toggle | What it does | Result goes to |
 |---|---|---|---|
 | `fetch_url` | fetch_url | `GET /api/fetch?url=…` — server-side HTTP fetch, cached, 200 KB download cap, HTML stripped and trimmed to 12 000 characters | Tool result in the request; the call and a truncated output in the **tool-call trace** under the answer |
-| `web_search` | web_search | `GET /api/search?q=…` — DuckDuckGo HTML endpoint, converted to text (12 KB), cached | Same |
+| `web_search` | web_search | `GET /api/search?q=…&engine=…` — the Settings preset (`ddg` by default, or `mojeek` / `searxng` / `custom`; the model may pass `engine` per call), converted to text (12 KB), cached. The server validates the preset, the SearXNG base URL and the custom template, and answers 400 listing the allowed engines (`ddg, mojeek, searxng, custom`) | Same |
 | `get_time` | get_time | `new Date().toString()` in the browser | Same |
+| `screenshot` | screenshot (Settings, **off** by default) | Asks the browser to capture the screen or window you pick (screen picker), encodes a PNG and saves it to `chats/<id>/shots/`. The model receives only the saved path and size as text — it does not see the image, even with a vision model loaded | Same |
 | `ws_list` | Files (workspace) (2.0) | Lists the conversation's folder in the workspace | Same |
 | `ws_read` | Files (workspace) (2.0) | Reads a text file, truncated at 16 KB | Same |
 | `ws_write` | Files (workspace) (2.0) | Writes a whole file, creates parents | Same, plus a "N files written to chats/<id>/" note under the answer |
@@ -424,6 +485,15 @@ Behaviour worth knowing:
 - **Rounds.** Up to six tool rounds per answer. The trace panel under the
   answer lists every call with its arguments and the first 4000 characters of
   the result.
+- **Tool-round limits.** A request that carries tools runs at temperature
+  capped at 0.3, whatever the temperature setting says (Settings is not
+  rewritten; the final answer pass uses your setting again). Its `max_tokens`
+  comes from Settings (UI-capped at 100000, default 50000) instead of a fixed
+  8192; the server then clamps it to the context room left after the prompt.
+- **Screenshot is opt-in.** With the Settings switch off (the default) the
+  tool is not offered to the model at all. When on, the browser screen picker
+  decides what is captured; cancelling it, or a browser without screen
+  capture, comes back to the model as a `screenshot error: …` result.
 - **Duplicate guard.** An identical call (same tool, same arguments) is not
   executed twice; the model is told the call was already made.
 - **Condensing.** Tool output longer than 1200 characters is first summarised by
@@ -612,6 +682,24 @@ array and `env` a JSON object; both are validated before saving. Changing the
 writes `mcp.json` atomically; a running server with an unchanged command, args
 and env keeps its process.
 
+### MCP catalog (opt-in)
+
+On top of hand-written entries the MCP tab can show a catalog of eight
+verified servers (`web/mcp-catalog.json`, every entry `verified: true`). It
+is behind a server flag: start the engine with `AULTRAI_MCP_CATALOG=1` and
+`GET /api/mcp/catalog` serves it. With the flag unset (the default) the
+endpoint answers 404 `{"error":"MCP catalog disabled. Set
+AULTRAI_MCP_CATALOG=1"}` and the panel simply shows no catalog cards. The
+usual MCP bind rules still apply first (a non-loopback bind without
+`--allow-mcp`, or `--no-mcp`, answers 403 instead).
+
+The panel carries the warning above as a persistent banner at the top of the
+MCP tab, and the catalog section is labelled **runs outside the sandbox**.
+Clicking **Add** on a catalog card first asks for confirmation (`Add MCP
+server "<id>" from catalog?`); only then does it open the form prefilled with
+the catalog entry, which you review and save yourself — nothing is spawned
+by the click.
+
 ### Test, discover, call
 
 - **Test** starts the server once and lists its tools.
@@ -673,7 +761,15 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 - `model` is advisory: the single loaded model answers. `aultrai` is always a
   valid id, and so is the file name.
-- `max_tokens` / `max_completion_tokens`: 1 – 8192, default 512.
+- `max_tokens` / `max_completion_tokens`: default 512 when omitted. Values are
+  clamped to 1 – `ctx` (100000 when `ctx` is 0/auto-sized), then to the room
+  left after the prompt — never rejected for size alone. The UI's 50000
+  default is a UI setting, not an API default.
+- Images (Qwen4 with a projector loaded): a content part
+  `{"type":"image_url","image_url":{"url":"data:image/png;base64,…"}}` — the
+  URL must be a base64 `data:` URL. Each image spends 576 context tokens; see
+  [Vision](#vision-qwen4-only). Without a projector the request answers 400
+  "this model has no vision projector loaded".
 - `no_think`, or `chat_template_kwargs.enable_thinking: false`, turns thinking
   off for that request.
 - `temperature`, `top_p`, `top_k`, `seed`, `stop`, `presence_penalty`,
@@ -712,7 +808,11 @@ UTF-8 is clean across token boundaries. A comment `: ping` line is sent every
 
 ### Limits
 
-- `max_tokens` 1 – 8192; larger values are clamped, not rejected.
+- `max_tokens`: clamped to 1 – `ctx` (100000 when `ctx` is 0/auto-sized) and
+  then to the room left after the prompt; larger values are clamped, not
+  rejected. The server context (`--ctx` at startup, or the `ctx` of the load
+  in `/api/load`) is the authority — the UI's 50000 max-tokens default and its
+  65536 context default do not raise it.
 - `prompt_tokens + max_tokens` must fit the context. If the prompt alone does
   not fit you get HTTP 400 `context length exceeded: prompt N tokens >= ctx M…`
   (non-stream) or an error event (stream). If only the answer budget would
@@ -724,7 +824,9 @@ UTF-8 is clean across token boundaries. A comment `: ping` line is sent every
 `/v1/models` lists the loaded model first (also under the id `aultrai`), then
 every GGUF in the models folder with architecture, quantization, size and a
 `loaded` flag. `/api/v1/models` is the same inventory in a compact discovery
-shape (`key`, `display_name`, `max_context_length`, `capabilities`).
+shape (`key`, `display_name`, `max_context_length`, `capabilities`). In both,
+`capabilities.vision` is `true` only for the loaded model and only after its
+projector passed the warmup encode at load (see [Vision](#vision-qwen4-only)).
 
 ### The same-origin `/api/*` surface
 
@@ -750,6 +852,7 @@ static files keep the permissive CORS header.
 | `GET /ws/<path>` | read a workspace file for the pane's preview (local only, HTML under a CSP sandbox) |
 | `GET /api/ws/list|file|zip|trash`, `PUT /api/ws/file`, `POST /api/ws/mkdir|restore`, `DELETE /api/ws/entry` | workspace (2.0) |
 | `GET/POST/DELETE /api/mcp/*` | MCP registry, test, tools, call (2.0) |
+| `GET /api/mcp/catalog` | verified-server catalog; 404 unless the server runs with `AULTRAI_MCP_CATALOG=1` (2.0) |
 | `GET /api/extension/version`, `POST /api/extension/update` | browser-extension self-update |
 
 ---
@@ -774,6 +877,8 @@ last one wins if you pass two.
 | `--tokenize`, `--tokenize-file`, `--detok` | tokenizer round trips |
 | `--dump-tensors`, `--dump-tensor NAME` | tensor list / one tensor |
 | `--draft-info PATH` | inspect a DSpark draft |
+| `--mmproj-info PATH` | inspect a vision projector GGUF (read-only) |
+| `--vision-bench PATH` | run the vision encoder on a test image (no text model, no server) |
 | `--selftest` | kernels versus the CPU reference |
 | `--test-prefill "text"` | batched prefill versus token-by-token |
 | `--logits "text"` | top-10 logits per step |
@@ -800,6 +905,7 @@ last one wins if you pass two.
 | `--top-k N` / `--top-p F` | 40 / 0.9 | CLI sampling |
 | `--no-think` | off | disable the thinking prefill server-wide |
 | `--ple PATH` | — | external n-gram/PLE shard for split GGUFs |
+| `--mmproj PATH` | auto-discovered | vision projector GGUF (Qwen4 only); default: first `mmproj-*.gguf` next to the model — see [Vision](#vision-qwen4-only) |
 | `--draft PATH` | — | DSpark draft GGUF |
 | `--mtp` / `--no-mtp` | on | speculative decoding; `--no-mtp` forces the plain path |
 | `--mtp-n N` | 1 | draft tokens per round, 1–4 |
@@ -822,7 +928,8 @@ last one wins if you pass two.
 
 `AULTRAI_*` variables are **diagnostics and test hooks** unless a page says
 otherwise. The ones that change product behaviour are documented above
-(`AULTRAI_ALLOW_REMOTE_TOOLS`, `AULTRAI_MCP_CONFIG`, `AULTRAI_STREAM_WEIGHTS`,
+(`AULTRAI_ALLOW_REMOTE_TOOLS`, `AULTRAI_MCP_CONFIG`, `AULTRAI_MCP_CATALOG`,
+`AULTRAI_NO_AUTO_MMPROJ`, `AULTRAI_STREAM_WEIGHTS`,
 `AULTRAI_AUTO_MEMORY`, `AULTRAI_MAX_DEVICE_MB`). The rest (`AULTRAI_DBG_PROMPT`,
 `AULTRAI_V1_TRACE`, `AULTRAI_DSPARK_DUMP`, `AULTRAI_WS_QUOTA_BYTES`,
 `AULTRAI_REPEAT_PENALTY`, the kernel toggles) are for measurement and debugging;

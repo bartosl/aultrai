@@ -26,6 +26,11 @@ the browser.
 - Model settings: context length, temperature, top-k / top-p, thinking on/off,
   MTP depth, draft model.
 - Load and switch models without restarting the process where memory allows.
+- Attach files (text files are sent as text; images only to a model reporting
+  vision), pick a web-search engine preset, and optionally enable the
+  screenshot tool (off by default; the model receives only the saved PNG
+  path under `chats/<id>/shots/`). Qwen4 vision via an mmproj projector is
+  covered in [MANUAL.md](MANUAL.md).
 - Server status: time to first token, prefill and decode rate, request and token
   totals.
 - Copy-ready API snippets for the current model and settings.
@@ -56,7 +61,11 @@ Workspace and MCP surfaces ship. Two icons in the app bar, right after
   the box when the server listens on localhost; a network bind needs
   `--allow-mcp`, and `--no-mcp` forces it off everywhere (every `/api/mcp/*`
   route then returns 403 and the UI cannot turn spawning on). MCP tools are not
-  added to the chat model's tool list in this build: the panel calls them.
+  added to the chat model's tool list in this build: the panel calls them. The
+  panel shows a persistent "runs outside the workspace sandbox" warning, and
+  behind `AULTRAI_MCP_CATALOG=1` on the server (otherwise the catalog endpoint
+  answers 404) it also lists a catalog of verified servers; **Add** asks for
+  confirmation before opening the prefilled form.
 
 The full walkthrough of both is in [MANUAL.md](MANUAL.md).
 
