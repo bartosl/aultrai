@@ -932,6 +932,8 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       <input id="searchCustomUrl" type="text" placeholder="https://example.com/search?q={query}">
     </label>
     <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
+    <label class="switch"><input type="checkbox" id="toolScreenshot"><span data-i18n="screenshot">screenshot</span></label>
+    <p class="muted-note" data-i18n="screenshotNote">Captures your screen. The model receives only the file path, not the image.</p>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
 
     <div class="sheet-actions">
@@ -993,13 +995,13 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       </label>
       <button class="ghost" id="draftBrowse" data-i18n="browse">Browse</button>
     </div>
-    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
+)HTML"
+R"HTML(    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
 
     <div id="browsePanel" hidden>
       <div class="models-dir-row browse-head">
         <button class="ghost" id="browseUp" data-i18n="browseUp">Up</button>
-)HTML"
-R"HTML(        <span class="muted-note grow" id="browsePath"></span>
+        <span class="muted-note grow" id="browsePath"></span>
         <button class="ghost" id="browseClose" data-i18n="browseClose">Close</button>
       </div>
       <div class="model-list browse-list" id="browseList"></div>
@@ -1822,7 +1824,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
-    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '',
+    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
     tools: { fetch: true, search: true, time: true, files: true }
   };
 
@@ -1863,6 +1865,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
+      screenshot: 'screenshot', screenshotNote: 'Captures your screen. The model receives only the file path, not the image.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -1906,10 +1909,10 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
       addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
-      browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
-      browseError: 'Prehliadanie zlyhalo:',
 )HTML"
-R"HTML(      draftPath: 'Draft model (voliteľné)',
+R"HTML(      browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
+      browseError: 'Prehliadanie zlyhalo:',
+      draftPath: 'Draft model (voliteľné)',
       draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
       draftAttached: 'priložený; použije sa pri špekulatívnom dekódovaní, keď je zapnuté',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
@@ -1923,6 +1926,7 @@ R"HTML(      draftPath: 'Draft model (voliteľné)',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
+      screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
@@ -2141,7 +2145,8 @@ R"HTML(      draftPath: 'Draft model (voliteľné)',
 
     if (!shown.length) {
       if (q) {
-        const empty = document.createElement('div');
+)HTML"
+R"HTML(        const empty = document.createElement('div');
         empty.className = 'list-empty';
         empty.textContent = L().noResults;
         box.appendChild(empty);
@@ -2151,8 +2156,7 @@ R"HTML(      draftPath: 'Draft model (voliteľné)',
 
     for (const c of shown) {
       const row = document.createElement('div');
-)HTML"
-R"HTML(      row.className = 'item' + (c.id === active ? ' active' : '') + (c.pinned ? ' pinned' : '');
+      row.className = 'item' + (c.id === active ? ' active' : '') + (c.pinned ? ' pinned' : '');
 
       // Pin on the LEFT (deliberately away from the delete button).
       const pin = document.createElement('button');
@@ -2404,15 +2408,15 @@ R"HTML(      row.className = 'item' + (c.id === active ? ' active' : '') + (c.pi
       }
     } catch (e) {
       $('#dot').classList.add('bad');
-      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
+)HTML"
+R"HTML(      const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
       try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: false } })); } catch {}
     }
   }
 
-)HTML"
-R"HTML(  function applyChatGate(on) {
+  function applyChatGate(on) {
     const inp = $('#input'), btn = $('#send');
     const was = document.body.classList.contains('model-loading');
     if (inp) {
@@ -2699,12 +2703,12 @@ R"HTML(  function applyChatGate(on) {
     if ($('#snipContinue')) $('#snipContinue').textContent =
       'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
       '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
-      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
+)HTML"
+R"HTML(      '    apiBase: ' + base + '\n    apiKey: not-needed\n' +
       '    roles: [chat, edit, apply]\n    defaultCompletionOptions:\n      contextLength: ' + (ctx || 32768);
     if ($('#snipCline')) $('#snipCline').textContent =
       'Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: not-needed\nModel ID: ' + model;
-)HTML"
-R"HTML(    if ($('#snipCurl')) $('#snipCurl').textContent =
+    if ($('#snipCurl')) $('#snipCurl').textContent =
       'curl ' + base + '/chat/completions \\\n  -H "Content-Type: application/json" \\\n' +
       '  -d \'{"model":"' + model + '","messages":[{"role":"user","content":"Hello"}]}\'';
   }
@@ -2964,13 +2968,13 @@ R"HTML(    if ($('#snipCurl')) $('#snipCurl').textContent =
     btn.textContent = 'zhrnujem…';
     try {
       const res = await fetch(settings.api + '/v1/chat/completions', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+)HTML"
+R"HTML(        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
           messages: [
             { role: 'system', content: 'Zhrn obsah rozhovoru v slovencine. Zachovaj fakty, mena, cisla, rozhodnutia a otvorene ulohy. Max 12 odrazok.' },
-)HTML"
-R"HTML(            { role: 'user', content: txt }
+            { role: 'user', content: txt }
           ]
         })
       });
@@ -3149,7 +3153,8 @@ R"HTML(            { role: 'user', content: txt }
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
-      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
+      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
 
@@ -3202,7 +3207,8 @@ R"HTML(            { role: 'user', content: txt }
     if (name === 'web_search') {
       const allowed = ['ddg', 'mojeek', 'searxng', 'custom'];
       const engine = allowed.includes(args.engine) ? args.engine
-        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
+)HTML"
+R"HTML(        : (allowed.includes(settings.searchEngine) ? settings.searchEngine : 'ddg');
       let u = settings.api + '/api/search?q=' + encodeURIComponent(args.query || '') + '&engine=' + encodeURIComponent(engine);
       if (engine === 'searxng') u += '&searxng_url=' + encodeURIComponent(settings.searxngUrl || '');
       if (engine === 'custom') u += '&custom_url=' + encodeURIComponent(settings.searchCustomUrl || '');
@@ -3211,8 +3217,56 @@ R"HTML(            { role: 'user', content: txt }
       if (!r.ok) return 'search error (HTTP ' + r.status + '): ' + stripHtml(txt).slice(0, 2000);
       return stripHtml(txt).slice(0, 12000);
     }
-)HTML"
-R"HTML(    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
+    if (name === 'screenshot') {
+      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
+      // the same ws upload path; the model receives only path + size as text.
+      if (settings.screenshot !== true) return 'screenshot error: screenshot tool is disabled in Settings';
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function')
+        return 'screenshot error: screen capture (getDisplayMedia) is not available in this browser or context';
+      let stream = null;
+      try {
+        try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); }
+        catch (e) { return 'screenshot error: permission denied or capture cancelled (' + ((e && e.name) || 'Error') + ')'; }
+        const track = stream.getVideoTracks()[0];
+        if (!track) return 'screenshot error: captured stream has no video track';
+        const video = document.createElement('video');
+        video.srcObject = stream; video.muted = true;
+        await new Promise((res, rej) => {
+          video.onloadedmetadata = () => res();
+          video.onerror = () => rej(new Error('video load failed'));
+        });
+        try { await video.play(); } catch {}
+        await new Promise(r => setTimeout(r, 250));
+        let w = video.videoWidth || 0, h = video.videoHeight || 0;
+        if (!w || !h) { try { const s = track.getSettings() || {}; w = s.width || 0; h = s.height || 0; } catch {} }
+        if (!w || !h) return 'screenshot error: captured stream has no video frame';
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+        if (!blob) return 'screenshot error: PNG encoding failed';
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const full = wsResolve(c, 'shots/screenshot-' + stamp + '.png');
+        // The /api guard requires a JSON content type on body-bearing writes;
+        // the ws route itself stores the raw body bytes.
+        const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: blob, signal: withTimeout()
+        });
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          return 'screenshot error: upload failed (' + msg + ')';
+        }
+        notifyWsChanged(full);
+        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        return 'screenshot error: ' + ((e && e.message) || String(e));
+      } finally {
+        if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
+      }
+    }
+    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
       // Server-side ws_abs() validates every path; this maps the call into the
       // conversation sandbox chats/<id>/ and surfaces server errors to the model.
       const call = async (method, url, body) => {
@@ -3358,7 +3412,8 @@ R"HTML(    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' |
       const toolRound = tools.length > 0 && !finalAnswerPass;
       const reqBody = {
         model: 'x', messages: msgs,
-        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
+)HTML"
+R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
@@ -3429,8 +3484,7 @@ R"HTML(    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' |
         // finish=length with no valid call: the model wrote prose instead of
         // calling a tool. Retry once with a direct instruction, then tell the
         // user instead of pretending the write happened.
-)HTML"
-R"HTML(        if (fin === 'length' && toolRound) {
+        if (fin === 'length' && toolRound) {
           if (!retried) {
             retried = true;
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
@@ -3611,7 +3665,8 @@ R"HTML(        if (fin === 'length' && toolRound) {
 
     try {
       if (settings.raw) await streamOnce(c, assistant, el);
-      else await toolLoop(c, assistant, el);
+)HTML"
+R"HTML(      else await toolLoop(c, assistant, el);
     } catch (e) {
       if (e.name !== 'AbortError') assistant.error = e.message || String(e);
     } finally {
@@ -3690,6 +3745,7 @@ R"HTML(        if (fin === 'length' && toolRound) {
     if ($('#searchEngine')) $('#searchEngine').value = ['ddg', 'mojeek', 'searxng', 'custom'].includes(settings.searchEngine) ? settings.searchEngine : 'ddg';
     if ($('#searxngUrl')) $('#searxngUrl').value = settings.searxngUrl || '';
     if ($('#searchCustomUrl')) $('#searchCustomUrl').value = settings.searchCustomUrl || '';
+    if ($('#toolScreenshot')) $('#toolScreenshot').checked = settings.screenshot === true;
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
@@ -3697,8 +3753,7 @@ R"HTML(        if (fin === 'length' && toolRound) {
     $('#modal').classList.add('open');
   }
   $('#settings').onclick = openSettings;
-)HTML"
-R"HTML(  $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
+  $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
   $('#saveSettings').onclick = () => {
     settings = {
@@ -3716,6 +3771,7 @@ R"HTML(  $('#closeSettings').onclick = () => $('#modal').classList.remove('open'
       searchEngine: ($('#searchEngine') && ['ddg', 'mojeek', 'searxng', 'custom'].includes($('#searchEngine').value)) ? $('#searchEngine').value : 'ddg',
       searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
       searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
+      screenshot: $('#toolScreenshot') ? $('#toolScreenshot').checked : settings.screenshot === true,
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
@@ -3890,7 +3946,8 @@ R"HTML(  $('#closeSettings').onclick = () => $('#modal').classList.remove('open'
     const start = (el && el.value.trim()) || browseDir || settings.modelsDir || modelsDir || '';
     const panel = $('#browsePanel');
     if (panel) panel.hidden = false;
-    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
+)HTML"
+R"HTML(    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
   }
   function restorePaths() {
     const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
@@ -3995,8 +4052,7 @@ R"HTML(  $('#closeSettings').onclick = () => $('#modal').classList.remove('open'
     sideEl.classList.toggle('collapsed', on);
     const t = $('#sideToggle');
     if (t) {
-)HTML"
-R"HTML(      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
+      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
       t.setAttribute('aria-expanded', on ? 'false' : 'true');
     }
     try { localStorage.setItem(SIDE_KEY, on ? '1' : '0'); } catch {}
@@ -4169,7 +4225,8 @@ R"HTML(      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
     });
   }
 
-  /* ----------------------------------------------------------------- CSS */
+)HTML"
+R"HTML(  /* ----------------------------------------------------------------- CSS */
   function injectCSS() {
     if ($('#extStyle')) return;
     const s = document.createElement('style');
@@ -4189,8 +4246,7 @@ R"HTML(      t.title = on ? 'Rozbaliť panel' : 'Zbaliť panel';
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
 .ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
-)HTML"
-R"HTML(.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)} .ext-field input,.ext-field textarea,.ext-field select{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--panel);color:var(--ink);font:12.5px var(--mono)} .ext-field textarea{resize:vertical;min-height:38px}
 .ext-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);padding:7px 0} .ext-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 .ext-section{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:12px} .ext-section-head{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:8px}
@@ -4305,7 +4361,8 @@ R"HTML(.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;ma
       '<input type="file" id="wsFile" hidden></div>' +
       '<div class="ext-crumbs" id="wsCrumbs"></div><div class="ext-note" id="wsNote" hidden></div>' +
       '<div class="ext-table-wrap" id="wsTable"></div>';
-    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
+)HTML"
+R"HTML(    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
     $('#wsMkdir').onclick = wsMkdir; $('#wsUploadBtn').onclick = () => $('#wsFile').click();
     $('#wsFile').onchange = (e) => wsUpload(e.target.files && e.target.files[0]);
     $('#wsZip').onclick = wsZip;
@@ -4367,8 +4424,7 @@ R"HTML(.ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;ma
     try {
       const text = TEXT_EXT.test(file.name), body = text ? await file.text() : await file.arrayBuffer();
       const r = await req('/api/ws/file?path=' + enc(wsJoin(wsPath, file.name)), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body });
-)HTML"
-R"HTML(      if (!r.ok) throw new Error(await errText(r));
+      if (!r.ok) throw new Error(await errText(r));
       toast('Uploaded ' + file.name); wsLoad(wsPath);
     } catch (e) { toast(e.message, true); }
     const inp = $('#wsFile'); if (inp) inp.value = '';
@@ -4486,7 +4542,8 @@ R"HTML(      if (!r.ok) throw new Error(await errText(r));
       '<label class="ext-field"><span>enabled</span><span class="ext-switch"><input type="checkbox" id="mcpEnabled"' + (s && s.enabled ? ' checked' : '') + '> enabled</span></label>' +
       '<label class="ext-field"><span>args (JSON array)</span><input id="mcpArgs" spellcheck="false" value="' + esc(args) + '"></label>' +
       '<label class="ext-field"><span>env ({"NAME":{"from_env":"ENV_VAR"}})</span><input id="mcpEnv" spellcheck="false" value="' + esc(env) + '"></label>' +
-      '</div><div class="ext-note">Env values are references only: {"NAME":{"from_env":"ENV_VAR"}}. Literal values are rejected by the server.</div>' +
+)HTML"
+R"HTML(      '</div><div class="ext-note">Env values are references only: {"NAME":{"from_env":"ENV_VAR"}}. Literal values are rejected by the server.</div>' +
       '<div class="ext-actions"><button class="ext-btn" id="mcpCancel">Cancel</button>' +
       '<button class="ext-btn ext-primary" id="mcpSave">Save</button></div><div class="ext-note" id="mcpFormNote" hidden></div></div>';
     f.scrollIntoView({ block: 'nearest' });
@@ -4551,8 +4608,7 @@ R"HTML(      if (!r.ok) throw new Error(await errText(r));
       const list = mcpTools.length ? mcpTools.map((t) => {
         let schema = 'null';
         try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
-)HTML"
-R"HTML(        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
+        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
       }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
       const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
@@ -4711,7 +4767,8 @@ R"HTML(        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' +
   function build() {
     if ($('#wsPane')) return;
     const app = $('.app'); if (!app) return;
-    splitter = document.createElement('div');
+)HTML"
+R"HTML(    splitter = document.createElement('div');
     splitter.id = 'wsSplitter'; splitter.className = 'ws-splitter'; splitter.hidden = true;
     pane = document.createElement('aside');
     pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
@@ -4781,8 +4838,7 @@ R"HTML(        return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' +
     splitter.addEventListener('pointerup', endDrag);
     splitter.addEventListener('pointercancel', endDrag);
     applyLabels();
-)HTML"
-R"HTML(  }
+  }
 
   function applyLabels() {
     document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
@@ -4961,7 +5017,8 @@ R"HTML(  }
       box.innerHTML = '<div class="ws-pv-bar"><button type="button" class="ws-btn" id="wsRun">' + esc(t('run')) + '</button>' +
         '<a class="ws-btn" id="wsOpen" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a>' +
         '<span class="ws-pv-name">' + name + '</span></div>' +
-        '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
+)HTML"
+R"HTML(        '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
       $('#wsRun').onclick = () => { $('#wsFrame').src = wsUrl(rel) + '?r=' + Date.now(); };
       return;
     }
@@ -5041,8 +5098,7 @@ R"HTML(  }
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];
       box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
-)HTML"
-R"HTML(        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };

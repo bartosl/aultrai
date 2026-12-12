@@ -17,7 +17,7 @@
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
-    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '',
+    searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
     tools: { fetch: true, search: true, time: true, files: true }
   };
 
@@ -58,6 +58,7 @@
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
+      screenshot: 'screenshot', screenshotNote: 'Captures your screen. The model receives only the file path, not the image.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
       modelBusy: 'Model is loading — chat unlocks when it is ready.',
       retry: 'Retry', emptyResponse: 'The model returned an empty answer. Please retry.',
@@ -117,6 +118,7 @@
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
+      screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
@@ -1339,7 +1341,8 @@
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
-      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
+      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
 
@@ -1400,6 +1403,55 @@
       const txt = await r.text();
       if (!r.ok) return 'search error (HTTP ' + r.status + '): ' + stripHtml(txt).slice(0, 2000);
       return stripHtml(txt).slice(0, 12000);
+    }
+    if (name === 'screenshot') {
+      // Opt-in only (Settings, default OFF). The PNG goes to the workspace via
+      // the same ws upload path; the model receives only path + size as text.
+      if (settings.screenshot !== true) return 'screenshot error: screenshot tool is disabled in Settings';
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function')
+        return 'screenshot error: screen capture (getDisplayMedia) is not available in this browser or context';
+      let stream = null;
+      try {
+        try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); }
+        catch (e) { return 'screenshot error: permission denied or capture cancelled (' + ((e && e.name) || 'Error') + ')'; }
+        const track = stream.getVideoTracks()[0];
+        if (!track) return 'screenshot error: captured stream has no video track';
+        const video = document.createElement('video');
+        video.srcObject = stream; video.muted = true;
+        await new Promise((res, rej) => {
+          video.onloadedmetadata = () => res();
+          video.onerror = () => rej(new Error('video load failed'));
+        });
+        try { await video.play(); } catch {}
+        await new Promise(r => setTimeout(r, 250));
+        let w = video.videoWidth || 0, h = video.videoHeight || 0;
+        if (!w || !h) { try { const s = track.getSettings() || {}; w = s.width || 0; h = s.height || 0; } catch {} }
+        if (!w || !h) return 'screenshot error: captured stream has no video frame';
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+        if (!blob) return 'screenshot error: PNG encoding failed';
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const full = wsResolve(c, 'shots/screenshot-' + stamp + '.png');
+        // The /api guard requires a JSON content type on body-bearing writes;
+        // the ws route itself stores the raw body bytes.
+        const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: blob, signal: withTimeout()
+        });
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          return 'screenshot error: upload failed (' + msg + ')';
+        }
+        notifyWsChanged(full);
+        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        return 'screenshot error: ' + ((e && e.message) || String(e));
+      } finally {
+        if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
+      }
     }
     if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
       // Server-side ws_abs() validates every path; this maps the call into the
@@ -1878,6 +1930,7 @@
     if ($('#searchEngine')) $('#searchEngine').value = ['ddg', 'mojeek', 'searxng', 'custom'].includes(settings.searchEngine) ? settings.searchEngine : 'ddg';
     if ($('#searxngUrl')) $('#searxngUrl').value = settings.searxngUrl || '';
     if ($('#searchCustomUrl')) $('#searchCustomUrl').value = settings.searchCustomUrl || '';
+    if ($('#toolScreenshot')) $('#toolScreenshot').checked = settings.screenshot === true;
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     $('#dark').checked = settings.theme !== 'light';
@@ -1903,6 +1956,7 @@
       searchEngine: ($('#searchEngine') && ['ddg', 'mojeek', 'searxng', 'custom'].includes($('#searchEngine').value)) ? $('#searchEngine').value : 'ddg',
       searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
       searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
+      screenshot: $('#toolScreenshot') ? $('#toolScreenshot').checked : settings.screenshot === true,
       tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
