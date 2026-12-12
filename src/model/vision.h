@@ -48,8 +48,22 @@ public:
     void upload(VkCtx& vk);
     void release_host();
     void release(VkCtx& vk);
+    // Build the F16 activation buffers, pipelines and the two fixed command
+    // buffers (encoder M=2304, merger M=576). Needs the weights uploaded.
+    bool init_graph(VkCtx& vk, GpuBuffer& dyn);
+    void release_graph(VkCtx& vk);
+    // Full image path: RGB bytes (any size) -> bicubic 768px -> 576 x 2048.
+    bool encode(const uint8_t* rgb, int w, int h, std::vector<float>& out, std::string& err);
+    double last_ms() const { return last_ms_; }
+    // Vision activation offsets in the F32/F16 buffers (diagnostics/tests).
+    uint32_t image_off() const { return a_.img; }
+    uint32_t output_off() const { return a_.mm; }
 
     bool ready() const { return ready_; }
+    bool graph_ready() const { return graph_ready_; }
+    // True only after the encoder graph completed at least one image. The
+    // server advertises capabilities.vision from this, never from load alone.
+    bool ran_ok() const { return ran_ok_; }
     const std::string& path() const { return path_; }
     const Cfg& config() const { return cfg_; }
     const Off& offsets() const { return off_; }
@@ -63,6 +77,15 @@ public:
     static std::string discover(const std::string& model_path);
 
 private:
+    struct AOff {
+        uint32_t img = 0, x = 0, qkv = 0, attn = 0, up = 0, mm = 0, total = 0;
+    };
+    struct A16Off {
+        uint32_t qkv = 0, hid = 0, up = 0, merge = 0, total = 0;
+    };
+    void record_encoder(VkCtx& vk, VkCommandBuffer cb);
+    void record_merger(VkCtx& vk, VkCommandBuffer cb);
+
     Cfg cfg_;
     Off off_;
     FOff foff_;
@@ -70,10 +93,25 @@ private:
     std::vector<uint16_t> hw16_;
     std::vector<float> hwf_;
     GpuBuffer w16_, wf_;
+    GpuBuffer vact_, vaf_;
+    GpuBuffer* dyn_ = nullptr;
+    VkCtx* vk_ = nullptr;
+    std::vector<GpuBuffer*> bind_;
+    VkCommandBuffer cmd_enc_ = VK_NULL_HANDLE, cmd_merger_ = VK_NULL_HANDLE;
+    VkPipeline p_patch_ = VK_NULL_HANDLE, p_ln_ = VK_NULL_HANDLE, p_bias_ = VK_NULL_HANDLE,
+               p_gelu_ = VK_NULL_HANDLE, p_rope_ = VK_NULL_HANDLE, p_attn_ = VK_NULL_HANDLE,
+               p_add_ = VK_NULL_HANDLE, p_gemm_ = VK_NULL_HANDLE;
+    AOff a_;
+    A16Off a16_;
+    double last_ms_ = 0;
+    bool ran_ok_ = false;
+    bool graph_ready_ = false;
     bool ready_ = false;
 };
 
 // --mmproj-load-test: run the host loader and print the validated layout.
 int vision_load_test(const std::string& path);
+// --vision-bench PATH: standalone GPU probe (no text model / server).
+int vision_bench(const std::string& mmproj_path, bool validation);
 
 } // namespace aul

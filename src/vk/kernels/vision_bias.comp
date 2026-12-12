@@ -1,0 +1,33 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Row-wise bias add. Writes F16 and/or F32 (in place when the offsets match).
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
+
+layout(push_constant) uniform PC {
+    uint in_off;
+    uint in_stride;
+    uint out32_off;   // 0xFFFFFFFF = skip
+    uint out32_stride;
+    uint out16_off;   // 0xFFFFFFFF = skip
+    uint out16_stride;
+    uint bias_off;
+    uint n;
+    uint rows;
+    uint _pad[3];
+} pc;
+
+void main() {
+    const uint per_row = (pc.n + 255u) / 256u;
+    const uint wg = gl_WorkGroupID.x;
+    const uint row = wg / per_row;
+    const uint i = (wg - row * per_row) * 256u + gl_LocalInvocationID.x;
+    if (row >= pc.rows || i >= pc.n) return;
+    const uint src = pc.in_off + row * pc.in_stride + i;
+    const float y = act[src] + wf[pc.bias_off + i];
+    if (pc.out32_off != 0xFFFFFFFFu) act[pc.out32_off + row * pc.out32_stride + i] = y;
+    if (pc.out16_off != 0xFFFFFFFFu) af[pc.out16_off + row * pc.out16_stride + i] = float16_t(y);
+}

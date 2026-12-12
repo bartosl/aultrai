@@ -234,9 +234,15 @@ bool Vision::load(const std::string& path, std::string& err) {
         if (!copy_f32("v.post_ln.bias", foff_.post_b, H)) return false;
         if (!copy_f32("mm.0.bias", foff_.mm0_b, M4)) return false;
         if (!copy_f32("mm.2.bias", foff_.mm2_b, (uint64_t)c.proj_dim)) return false;
-        for (int k = 0; k < c.head_dim / 2; k++)
+        // Vision rotary table: 18 frequencies per axis (head_dim/4 pairs use the
+        // row position, the next 18 the column position, each restarting the
+        // exponent). Stored with the restart already applied: entry k uses
+        // exponent (k % 18) over a 36-wide pair space.
+        for (int k = 0; k < c.head_dim / 2; k++) {
+            const int kk = k % (c.head_dim / 4);
             hwf_[foff_.rope_inv + (uint32_t)k] =
-                1.0f / powf(c.rope_theta, (float)(2 * k) / (float)c.head_dim);
+                1.0f / powf(c.rope_theta, (float)(2 * kk) / (float)(c.head_dim / 2));
+        }
         (void)per_layer_f;
 
         path_ = path;
@@ -266,6 +272,7 @@ void Vision::release_host() {
 }
 
 void Vision::release(VkCtx& vk) {
+    if (graph_ready_) release_graph(vk);
     if (w16_.buf) vk.release(w16_);
     if (wf_.buf) vk.release(wf_);
     ready_ = false;

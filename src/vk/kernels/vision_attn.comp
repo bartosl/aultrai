@@ -1,0 +1,71 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Full self-attention for one vision head, one query per workgroup.
+// Lane l owns dims l and l+64: Q/K/V segment loads are coalesced (consecutive
+// lanes read consecutive dims of one key row) and the dot product is a
+// subgroup shuffle reduction, so every lane holds the same online-softmax
+// state. Head dim is 72 for the supported projector (<=128 also works).
+layout(local_size_x = 64) in;
+layout(std430, binding = 30) buffer AF { float16_t af[]; };
+
+layout(push_constant) uniform PC {
+    uint qkv_off;
+    uint out_off;
+    uint row_stride; // 3*hidden
+    uint out_stride; // hidden
+    uint n_heads;
+    uint head_dim;   // 72
+    uint tokens;     // 2304
+    uint k_col;      // hidden
+    uint v_col;      // 2*hidden
+    uint scale_bits;
+    uint _pad;
+} pc;
+
+void main() {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint gid = gl_WorkGroupID.x;
+    const uint tok = gid / pc.n_heads;
+    const uint head = gid - tok * pc.n_heads;
+    const uint d = pc.head_dim;
+    const float scale = uintBitsToFloat(pc.scale_bits);
+    const uint qbase = pc.qkv_off + tok * pc.row_stride + head * d;
+    const float q0 = lid < d ? float(af[qbase + lid]) : 0.0;
+    const float q1 = (lid + 64u < d) ? float(af[qbase + lid + 64u]) : 0.0;
+
+    float m = -3.0e38;
+    float s = 0.0;
+    float a0 = 0.0; // dim lid
+    float a1 = 0.0; // dim lid+64
+    for (uint key = 0u; key < pc.tokens; key++) {
+        const uint kbase = pc.qkv_off + key * pc.row_stride + pc.k_col + head * d;
+        float dot = q0 * (lid < d ? float(af[kbase + lid]) : 0.0) +
+                    q1 * ((lid + 64u < d) ? float(af[kbase + lid + 64u]) : 0.0);
+        dot += subgroupShuffleXor(dot, 32u);
+        dot += subgroupShuffleXor(dot, 16u);
+        dot += subgroupShuffleXor(dot, 8u);
+        dot += subgroupShuffleXor(dot, 4u);
+        dot += subgroupShuffleXor(dot, 2u);
+        dot += subgroupShuffleXor(dot, 1u);
+        const float score = dot * scale;
+        if (score > m) {
+            const float corr = exp(m - score);
+            a0 *= corr;
+            a1 *= corr;
+            s *= corr;
+            m = score;
+        }
+        const float e = exp(score - m);
+        s += e;
+        const uint vbase = pc.qkv_off + key * pc.row_stride + pc.v_col + head * d;
+        a0 += e * (lid < d ? float(af[vbase + lid]) : 0.0);
+        a1 += e * ((lid + 64u < d) ? float(af[vbase + lid + 64u]) : 0.0);
+    }
+    const float inv_s = 1.0 / s;
+    if (lid < d) af[pc.out_off + tok * pc.out_stride + head * d + lid] = float16_t(a0 * inv_s);
+    if (lid + 64u < d)
+        af[pc.out_off + tok * pc.out_stride + head * d + lid + 64u] = float16_t(a1 * inv_s);
+}

@@ -1,0 +1,52 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// 2D vision RoPE. Head dim 72 = 36 pairs (k, k+36); k<18 uses the patch row,
+// k>=18 the patch column. Each half restarts the frequency exponent (the
+// loader's table already carries the restart). Q and K share one pass.
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 30) buffer AF { float16_t af[]; };
+
+layout(push_constant) uniform PC {
+    uint qkv_off;    // f16 [tokens][3*hidden]
+    uint row_stride; // 3*hidden
+    uint n_heads;
+    uint head_dim;   // 72
+    uint n_pairs;    // 36
+    uint inv_off;    // f32 inv_freq[n_pairs]
+    uint q_col;      // 0
+    uint k_col;      // hidden
+    uint grid2;      // grid/2 = 24
+    uint _pad[3];
+} pc;
+
+void main() {
+    const uint gid = gl_WorkGroupID.x;
+    const uint tok = gid / pc.n_heads;
+    const uint head = gid - tok * pc.n_heads;
+    const uint lid = gl_LocalInvocationID.x;
+    if (lid >= pc.n_pairs) return;
+    const uint b = tok >> 2;
+    const uint dy = (tok >> 1) & 1u;
+    const uint dx = tok & 1u;
+    const uint ty = b / pc.grid2;
+    const uint tx = b - ty * pc.grid2;
+    const uint y = ty * 2u + dy;
+    const uint x = tx * 2u + dx;
+    const float pos = float(lid < (pc.n_pairs / 2u) ? y : x);
+    const float ang = pos * wf[pc.inv_off + lid]; // table entries restart at n_pairs/2
+    const float c = cos(ang);
+    const float s = sin(ang);
+    const uint hbase = pc.qkv_off + tok * pc.row_stride + head * pc.head_dim;
+    uint bases[2];
+    bases[0] = hbase + pc.q_col;
+    bases[1] = hbase + pc.k_col;
+    for (uint qk = 0; qk < 2u; qk++) {
+        const uint base = bases[qk];
+        const float x0 = float(af[base + lid]);
+        const float x1 = float(af[base + lid + pc.n_pairs]);
+        af[base + lid] = float16_t(x0 * c - x1 * s);
+        af[base + lid + pc.n_pairs] = float16_t(x1 * c + x0 * s);
+    }
+}
