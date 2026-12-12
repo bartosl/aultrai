@@ -95,6 +95,7 @@ void Engine::init(const Options& opt) {
                 vision_ = std::move(v);
             }
         }
+        mrope_ = vision_ != nullptr && arch_ == "qwen4exp";
     }
     // DSpark draft: --draft wins; otherwise auto-discover a compatible file
     // next to the model (AULTRAI_NO_AUTO_DRAFT disables the search). Discovery
@@ -283,9 +284,31 @@ void Engine::init(const Options& opt) {
         bl.push_back(&af16_);                                // binding 30 (fp16 activations, coopmat)
         bl.push_back(dspark_ ? &dspark_w_ : &wscratch_);     // binding 31 (fp16 weights/scratch)
         while ((int)bl.size() < kBindingCount) bl.push_back(&dyn_); // unused slots
+        bind_list_ = bl;
         vk.bind_all(bl);
     }
     create_pipelines();
+    if (vision_) {
+        // Eager warmup: build the encoder graph and run one synthetic image so
+        // capabilities.vision is only ever advertised after a real graph run.
+        // The projector's bind swaps vk.ds; restore the engine's afterwards.
+        std::string werr;
+        std::vector<uint8_t> warm(32u * 32u * 3u, 128);
+        std::vector<float> warm_out;
+        const bool wok = vision_->init_graph(vk, dyn_) &&
+                         vision_->encode(warm.data(), 32, 32, warm_out, werr);
+        vk.bind_all(bind_list_);
+        if (wok) {
+            logi("[mmproj] vision graph ready (warmup %.1f ms, %zu values)", vision_->last_ms(),
+                 warm_out.size());
+        } else {
+            logi("[mmproj] vision graph warmup failed (%s); vision disabled, text unaffected",
+                 werr.c_str());
+            vision_->release(vk);
+            vision_.reset();
+            mrope_ = false;
+        }
+    }
     autotune_load(); // PERF-AUTOTUNE: measure/cache the dense tile per device
     if (caps_.inkling) {
         // M1: one M=1 emitter; prefill() falls back to token-by-token ingest().

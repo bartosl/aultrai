@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace aul::plat {
 
@@ -78,5 +79,10 @@ void release_single_instance_lock();
 // GET `url`, capped at `max_bytes`. Empty string on failure. The POSIX
 // implementation is an intentional stub until LIN-005 adds libcurl.
 std::string http_get(const std::string& url, size_t max_bytes);
+
+// Decode a PNG/JPEG/BMP byte stream to interleaved 8-bit RGB. Windows uses the
+// OS imaging component; POSIX has no decoder yet and returns false.
+bool decode_image_rgb(const uint8_t* data, size_t size, std::vector<uint8_t>& rgb, int& w,
+                      int& h, std::string& err);
 
 } // namespace aul::plat

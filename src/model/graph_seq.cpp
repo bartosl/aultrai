@@ -102,8 +102,14 @@ void Engine::build_graph(bool with_head) {
         pc.u[3] = (uint32_t)cfg.n_kv_heads;
         pc.u[4] = (uint32_t)HD;
         pc.u[5] = invfreq_off_;
-        pc.u[6] = (uint32_t)cfg.n_rot;
-        dispatch(p_rope_, (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc, "rope");
+        if (mrope_) {
+            pc.u[6] = (uint32_t)cfg.n_rot;
+            memcpy(&pc.u[7], &cfg.rope_theta, 4);
+            dispatch(p_rope_md_, (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc, "rope mrope");
+        } else {
+            pc.u[6] = (uint32_t)cfg.n_rot;
+            dispatch(p_rope_, (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc, "rope");
+        }
     };
     auto split_qg = [&](uint32_t src, uint32_t q, uint32_t g, uint32_t ntok, uint32_t src_stride) {
         PC pc{};

@@ -1,0 +1,72 @@
+#version 450
+// Prefill RoPE with optional Qwen4 multimodal positions. Mode 0 is the plain
+// text path (bit-identical math to rope_batch). Mode 1 reads per-row t/h/w from
+// the dyn table and uses the [11,11,10] mRoPE section frequencies.
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint k_off;
+    uint n_heads;
+    uint n_kv_heads;
+    uint head_dim;
+    uint invfreq_off;
+    uint row_stride;
+    uint n_rot;
+    uint imgpos_off;
+    uint cap;
+    uint theta_bits;
+    uint _pad;
+} pc;
+
+void main() {
+    const uint per_row = pc.n_heads + pc.n_kv_heads;
+    const uint gid = gl_WorkGroupID.x;
+    const uint row = gid / per_row;
+    const uint hidx = gid - row * per_row;
+    const uint mode = dyn[11] <= 2u ? dyn[11] : 0u; // stray dyn[11] writers fall back to plain
+    if (mode == 0u && row >= dyn[4]) return;
+    const bool is_q = hidx < pc.n_heads;
+    const uint head = is_q ? hidx : (hidx - pc.n_heads);
+    const uint base = (is_q ? pc.q_off : pc.k_off) + row * pc.row_stride + head * pc.head_dim;
+    const uint halfd = pc.n_rot / 2u;
+    uint t, h, w;
+    if (mode == 0u) {
+        t = h = w = dyn[0] + row;
+    } else if (mode == 1u) {
+        t = dyn[pc.imgpos_off + row];
+        h = dyn[pc.imgpos_off + pc.cap + row];
+        w = dyn[pc.imgpos_off + 2u * pc.cap + row];
+    } else {
+        t = h = w = dyn[10];
+    }
+    const float theta = uintBitsToFloat(pc.theta_bits);
+    const uint lane = gl_LocalInvocationID.x;
+    for (uint j = lane; j < halfd; j += 64u) {
+        float pos;
+        float freq;
+        if (mode == 0u) {
+            pos = float(t);
+            freq = wf[pc.invfreq_off + j];
+        } else if (j < 11u) {
+            pos = float(t);
+            freq = pow(theta, -2.0 * float(j) / float(pc.n_rot));
+        } else if (j < 22u) {
+            pos = float(h);
+            freq = pow(theta, -2.0 * float(j - 11u) / float(pc.n_rot));
+        } else {
+            pos = float(w);
+            freq = pow(theta, -2.0 * float(j - 22u) / float(pc.n_rot));
+        }
+        const float angle = pos * freq;
+        const float c = cos(angle);
+        const float s = sin(angle);
+        const float x0 = act[base + j];
+        const float x1 = act[base + j + halfd];
+        act[base + j] = x0 * c - x1 * s;
+        act[base + j + halfd] = x1 * c + x0 * s;
+    }
+}

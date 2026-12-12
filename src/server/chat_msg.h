@@ -11,6 +11,6 @@ namespace aul {
 // call ids and structured assistant tool calls; the Qwen/LFM paths keep the old
 // flattened text + pre-rendered `tool_calls` blocks byte-for-byte.
 void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool xml, bool inkling,
-                         bool minicpm5 = false);
+                         bool minicpm5 = false, bool vision = false);
 
 } // namespace aul

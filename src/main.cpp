@@ -125,6 +125,15 @@ int real_main(int argc, char** argv) {
             cmd = "mmprojinfo";
             mmproj_info_path = argv[++i];
         }
+        else if (a == "--vision-bench") {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--vision-bench requires an mmproj GGUF path\n");
+                cli::usage();
+                return 1;
+            }
+            cmd = "visionbench";
+            mmproj_info_path = argv[++i];
+        }
         else if (a == "--mmproj-load-test") {
             if (i + 1 >= argc) {
                 fprintf(stderr, "--mmproj-load-test requires a GGUF path\n");
@@ -139,6 +148,7 @@ int real_main(int argc, char** argv) {
         else if (a == "--tokenize") { cmd = "tokenize"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--tokenize-file") { cmd = "tokenize-file"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--chat") { cmd = "chat"; if (i + 1 < argc) text = argv[++i]; }
+        else if (a == "--chat-image") { cmd = "chatimage"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--gen") { cmd = "gen"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--gen-raw") { cmd = "gen-raw"; if (i + 1 < argc) text = argv[++i]; }
         else if (a == "--bench") cmd = "bench";
@@ -268,6 +278,7 @@ int real_main(int argc, char** argv) {
     try {
         if (cmd == "mmprojinfo") return mmproj_info(mmproj_info_path);
         if (cmd == "mmprojloadtest") return vision_load_test(mmproj_info_path);
+        if (cmd == "visionbench") return vision_bench(mmproj_info_path, validation);
         if (cmd == "draftinfo") {
             dspark::DraftInfo di;
             std::string err;
@@ -493,7 +504,8 @@ int real_main(int argc, char** argv) {
             vk.shutdown();
             return bad ? 1 : 0;
         }
-        if (cmd == "info" || cmd == "dump" || cmd == "tokenize" || cmd == "tokenize-file" || cmd == "chat") {
+        if (cmd == "info" || cmd == "dump" || cmd == "tokenize" || cmd == "tokenize-file" ||
+            cmd == "chat" || cmd == "chatimage") {
             GGUF g;
             g.open(model_path, false, !ple_path.empty());
             Tokenizer tok;
@@ -643,8 +655,21 @@ int real_main(int argc, char** argv) {
                     }
                     printf("  %6d  '%s'\n", id, vis.c_str());
                 }
-            } else if (cmd == "chat") {
-                std::vector<ChatMsg> msgs{{"user", text}};
+            } else if (cmd == "chat" || cmd == "chatimage") {
+                std::vector<ChatMsg> msgs;
+                ChatMsg msg;
+                msg.role = "user";
+                msg.content = text;
+                if (cmd == "chatimage") {
+                    ChatPart tp;
+                    tp.type = "text";
+                    tp.text = text;
+                    ChatPart ip;
+                    ip.type = "image_url";
+                    ip.image_url = "data:image/png;base64,AA==";
+                    msg.parts = {tp, ip};
+                }
+                msgs.push_back(std::move(msg));
                 std::string prompt = tok.chat_prompt(msgs, true, !no_think);
                 auto ids = tok.encode(prompt);
                 printf("%s", prompt.c_str());

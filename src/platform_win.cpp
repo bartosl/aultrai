@@ -18,6 +18,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <winhttp.h>
+#include <wincodec.h>
 
 #include "platform.h"
 
@@ -697,6 +698,72 @@ std::string http_get(const std::string& raw_url, size_t max_bytes) {
     ::WinHttpCloseHandle(ses);
     if (out.size() > max_bytes) out.resize(max_bytes);
     return out;
+}
+
+bool decode_image_rgb(const uint8_t* data, size_t size, std::vector<uint8_t>& rgb, int& w,
+                      int& h, std::string& err) {
+    rgb.clear();
+    w = h = 0;
+    if (!data || !size || size > 0xFFFFFFFFull) {
+        err = "empty or oversized image";
+        return false;
+    }
+    const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    (void)co;
+    IWICImagingFactory* factory = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    bool ok = false;
+    do {
+        if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(&factory)))) {
+            err = "WIC factory unavailable";
+            break;
+        }
+        if (FAILED(factory->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(data), (DWORD)size))) {
+            err = "WIC stream init failed";
+            break;
+        }
+        if (FAILED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad,
+                                                    &decoder))) {
+            err = "unsupported image format";
+            break;
+        }
+        if (FAILED(decoder->GetFrame(0, &frame))) {
+            err = "image has no frame";
+            break;
+        }
+        if (FAILED(factory->CreateFormatConverter(&conv)) ||
+            FAILED(conv->Initialize(frame, GUID_WICPixelFormat24bppRGB, WICBitmapDitherTypeNone,
+                                    nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+            err = "image conversion failed";
+            break;
+        }
+        UINT ww = 0, hh = 0;
+        if (FAILED(conv->GetSize(&ww, &hh)) || !ww || !hh || (uint64_t)ww * hh > (1ull << 28)) {
+            err = "invalid image size";
+            break;
+        }
+        rgb.resize((size_t)ww * hh * 3);
+        const UINT stride = ww * 3;
+        if (FAILED(conv->CopyPixels(nullptr, stride, (UINT)rgb.size(), rgb.data()))) {
+            err = "image pixel copy failed";
+            break;
+        }
+        w = (int)ww;
+        h = (int)hh;
+        ok = true;
+    } while (false);
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (stream) stream->Release();
+    if (factory) factory->Release();
+    if (!ok) rgb.clear();
+    return ok;
 }
 
 } // namespace aul::plat

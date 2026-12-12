@@ -1463,6 +1463,12 @@ void Engine::alloc_buffers() {
         moe_flat_logged = true;
     }
     dyn_u32 += 513u + moe_flat_cap;
+    // Per-token mRoPE table for vision prompts: three axis positions per token.
+    // 65536 image-pad rows is ~113 images in one prompt; the text-only path
+    // never writes these slots.
+    const size_t imgpos_cap = 65536u;
+    imgpos_off_ = (uint32_t)dyn_u32;
+    dyn_u32 += 3u * imgpos_cap;
     dyn_ = vk.alloc((uint64_t)dyn_u32 * 4u, "dyn", true);
     memset(dyn_.ptr, 0, dyn_u32 * 4);
     ((uint32_t*)dyn_.ptr)[5] = (uint32_t)moe_co;  // grouped kernels read this

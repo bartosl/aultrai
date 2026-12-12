@@ -577,5 +577,13 @@ void release_single_instance_lock() {
     g_lock_fd = -1;
 }
 
+bool decode_image_rgb(const uint8_t*, size_t, std::vector<uint8_t>& rgb, int& w, int& h,
+                      std::string& err) {
+    rgb.clear();
+    w = h = 0;
+    err = "image decoding is not implemented on this platform";
+    return false;
+}
+
 } // namespace aul::plat
 #endif // !defined(_WIN32)
