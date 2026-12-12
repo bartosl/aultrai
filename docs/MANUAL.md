@@ -574,8 +574,8 @@ available` (2.0).
 > Only install servers you trust, and read the launch command before you save
 > it.
 
-The MCP tab carries the same warning, and the first connection to a new server
-asks you to confirm it.
+The MCP tab is where servers are configured and started; treat every entry
+there as a program you are choosing to run yourself.
 
 ### `mcp.json`: location and shape
 
