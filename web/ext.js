@@ -172,17 +172,45 @@
   }
 
   /* ------------------------------------------------------------- shell UI */
+  function toolButton(id, labelKey, en, sk, svg, onClick) {
+    const b = document.createElement('button');
+    b.id = id; b.type = 'button'; b.className = 'icon-btn appbar-tool';
+    b.setAttribute('aria-pressed', 'false');
+    const label = readSettings().lang === 'sk' ? sk : en;
+    b.title = label; b.setAttribute('aria-label', label);
+    b.dataset.i18nTitle = labelKey; b.dataset.i18nAria = labelKey;
+    b.innerHTML = svg;
+    b.onclick = onClick;
+    return b;
+  }
+  const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3.5 7.5h5.8l1.7 2h9.5v9.1a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>';
+  const MCP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
+    '<rect x="4" y="17" width="16" height="3.5" rx="1.6"/><path d="M7.2 6.5h.01M7.2 13h.01"/></svg>';
+  function syncMcpPressed() {
+    const b = document.getElementById('mcpBtn'); if (!b) return;
+    const m = $('#extModal');
+    const tab = document.querySelector('#extModal .ext-tab.active');
+    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
+  }
   function buildUI() {
-    if ($('#toolsBtn')) return;
+    if ($('#toolsBtn') || $('#wsBtn')) return;
     injectCSS();
-    const bar = $('.appbar'), btn = document.createElement('button');
-    btn.id = 'toolsBtn'; btn.type = 'button'; btn.className = 'chip ghost'; btn.title = 'Workspace and MCP tools';
-    btn.setAttribute('aria-label', btn.title);
-    btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="9" x2="10" y2="5.5"/><line x1="14" y1="9" x2="14" y2="5.5"/><line x1="12" y1="16" x2="12" y2="19.5"/></svg>';
-    btn.onclick = openPanel;
+    const bar = $('.appbar');
     const models = document.getElementById('modelsBtn');
-    if (models && models.parentNode) models.parentNode.insertBefore(btn, models.nextSibling); else if (bar) bar.appendChild(btn);
+    const wsBtn = toolButton('wsBtn', 'workspace', 'Workspace', 'Pracovný priestor', FOLDER_SVG,
+      () => { try { window.dispatchEvent(new CustomEvent('aultrai:ws-toggle')); } catch (e) {} });
+    const mcpBtn = toolButton('mcpBtn', 'mcp', 'MCP', 'MCP', MCP_SVG, () => {
+      const m = $('#extModal');
+      const tab = document.querySelector('#extModal .ext-tab.active');
+      if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
+      else openPanel('mcp');
+    });
+    if (models && models.parentNode) {
+      models.parentNode.insertBefore(wsBtn, models.nextSibling);
+      models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+    } else if (bar) { bar.appendChild(wsBtn); bar.appendChild(mcpBtn); }
     const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
@@ -201,11 +229,12 @@
       if (modal.classList.contains('open')) closePanel();
     });
   }
-  function openPanel() { $('#extModal').classList.add('open'); setTab('workspace'); }
-  function closePanel() { const m = $('#extModal'); if (m) m.classList.remove('open'); }
+  function openPanel(tab) { $('#extModal').classList.add('open'); setTab(tab || 'workspace'); }
+  function closePanel() { const m = $('#extModal'); if (m) m.classList.remove('open'); syncMcpPressed(); }
   function setTab(name) {
     document.querySelectorAll('#extModal .ext-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
     if (name === 'mcp') renderMcp(); else renderWorkspace();
+    syncMcpPressed();
   }
 
   /* ------------------------------------------------------------ workspace */
@@ -524,6 +553,14 @@
       const m = $('#extModal');
       if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
       wsLoad(wsPath);
+    });
+    // Both app bar entry points need the local server; disable them while it
+    // is unreachable (the status dot already shows the same state).
+    window.addEventListener('aultrai:server-state', (e) => {
+      const on = !!(e.detail && e.detail.online);
+      const w = $('#wsBtn'), m = $('#mcpBtn');
+      if (w) w.disabled = !on;
+      if (m) m.disabled = !on;
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

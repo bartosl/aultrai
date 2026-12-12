@@ -125,6 +125,7 @@ aul_add_test_target(aultrai_ext
     "${CMAKE_SOURCE_DIR}/tests/server/ext_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/profile.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/workspace.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/ws_static.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 
 # --- MCP stdio client + fixture server (no engine, no GPU) ------------------

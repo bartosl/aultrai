@@ -6,6 +6,7 @@
 // Run:   build/<preset>/tests/aultrai_ext
 #include "server/profile.h"
 #include "server/workspace.h"
+#include "server/ws_static.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -178,6 +179,30 @@ void run_ext_tests(int& pass, int& fail) {
         check(contains(json, "mcpEnabled") && !contains(json, "evil") && !contains(json, "servers"),
               "profile keeps only mcpEnabled", pass, fail);
         unset_env("AULTRAI_PROFILE_PATH");
+    }
+
+    // ---- static /ws/<path> content types -----------------------------------
+    {
+        std::string t; bool at = true;
+        auto mime = [&](const char* p) { at = false; return ws_mime_type(p, t, at); };
+        check(mime("chats/a/index.html") && t.rfind("text/html", 0) == 0 && !at,
+              "mime html", pass, fail);
+        check(mime("a/game.js") && t.rfind("text/javascript", 0) == 0, "mime js", pass, fail);
+        check(mime("a/game.mjs") && t.rfind("text/javascript", 0) == 0, "mime mjs", pass, fail);
+        check(mime("a/style.css") && t.rfind("text/css", 0) == 0, "mime css", pass, fail);
+        check(mime("a/data.json") && t.rfind("application/json", 0) == 0, "mime json", pass, fail);
+        check(mime("a/logo.svg") && t == "image/svg+xml", "mime svg", pass, fail);
+        check(mime("a/pic.png") && t == "image/png", "mime png", pass, fail);
+        check(mime("a/pic.jpeg") && t == "image/jpeg", "mime jpeg", pass, fail);
+        check(mime("a/pic.webp") && t == "image/webp", "mime webp", pass, fail);
+        check(mime("a/pic.ico") && t == "image/x-icon", "mime ico", pass, fail);
+        check(mime("a/note.md") && t.rfind("text/plain", 0) == 0, "mime markdown", pass, fail);
+        check(mime("a/mod.wasm") && t == "application/wasm", "mime wasm", pass, fail);
+        check(mime("a/PAGE.HTML") && t.rfind("text/html", 0) == 0, "mime extension is case-insensitive", pass, fail);
+        check(!mime("a/blob.bin") && t == "application/octet-stream" && at,
+              "mime unknown is an attachment", pass, fail);
+        check(!mime("a/noext") && t == "application/octet-stream" && at,
+              "mime missing extension is an attachment", pass, fail);
     }
 
     fs::remove_all(root, ec);

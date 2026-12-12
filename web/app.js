@@ -33,6 +33,7 @@
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
+      workspace: 'Workspace', mcp: 'MCP',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
       modelPath: 'Absolute path (fallback)', loadPath: 'Load',
@@ -88,6 +89,7 @@
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
       modelsShort: 'Modely', modelsTitle: 'Modely',
+      workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
@@ -156,12 +158,22 @@
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
     });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+      const k = el.dataset.i18nTitle;
+      if (t[k]) el.title = t[k];
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+      const k = el.dataset.i18nAria;
+      if (t[k]) el.setAttribute('aria-label', t[k]);
+    });
     const dn = $('#draftNote');
     if (dn) {
       const dp = $('#draftPath');
       dn.textContent = (dp && dp.value.trim()) ? t.draftAttached : t.draftHint;
     }
     renderApiChip();
+    // Panels built after boot (workspace pane, tools dialog) re-label live.
+    try { window.dispatchEvent(new CustomEvent('aultrai:lang-changed')); } catch {}
   }
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
@@ -265,6 +277,9 @@
     } catch {}
   }
   function current() { return chats.find(c => c.id === active) || null; }
+  // The workspace pane (ws_panel.js) needs the active conversation id without
+  // reaching into this closure.
+  window.AultraiConv = { id: () => active || '' };
 
   /* ---------------------------------------------------------------- markdown */
   // web/highlight.js owns escaping, fenced-code rendering, syntax highlighting
@@ -274,6 +289,7 @@
 
   /* ---------------------------------------------------------------- chats */
   let chatQuery = '';
+  let convNotified = null;
 
   function titleOf(c) {
     const u = c.msgs.find(m => m.role === 'user');
@@ -395,6 +411,10 @@
   }
   function renderChat() {
     const c = current();
+    if (convNotified !== active) {
+      convNotified = active;
+      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
+    }
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
@@ -547,6 +567,7 @@
     renderApiChip();
     if (!$('#modal').classList.contains('open')) applyReasoningForModel();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
+    try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: true } })); } catch {}
   }
 
   async function loadModels() {
@@ -565,6 +586,7 @@
       const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
+      try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: false } })); } catch {}
     }
   }
 

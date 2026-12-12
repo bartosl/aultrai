@@ -14,6 +14,7 @@
 #include "server/webui_html.h"
 #include "server/profile.h"
 #include "server/workspace.h"
+#include "server/ws_static.h"
 #include "server/mcp.h"
 #include "platform.h"
 #include "platform.h"
@@ -502,6 +503,45 @@ int serve(const ServeOptions& opt_in) {
             return;
         res.set_content(kIndexHtml, "text/html; charset=utf-8");
     });
+    // ---- static workspace files: /ws/<path> (local only) ------------------
+    // Registered before the generic web/ static handler: a file such as
+    // chats/<id>/index.html must be read from the workspace, not from web/.
+    // The HTML response carries a CSP sandbox so a generated page can never
+    // reach the UI origin or /api/* even when opened directly in a tab.
+    const bool tools_local = opt_in.host == "127.0.0.1" || opt_in.host == "localhost" ||
+                             opt_in.host == "::1" || getenv("AULTRAI_ALLOW_REMOTE_TOOLS") != nullptr;
+    svr.Get(R"(/ws/(.+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto fail = [&](int code, const std::string& e) {
+            res.status = code;
+            res.set_content("{\"error\":" + jstr(e) + "}", "application/json");
+        };
+        if (!tools_local) {
+            fail(403, "local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to override");
+            return;
+        }
+        const std::string rel = httplib::decode_path_component(req.matches[1].str());
+        std::string data, err;
+        bool binary = false;
+        if (!ws_read(rel, data, binary, &err)) {
+            fail(err == "not a file" ? 404 : 400, err);
+            return;
+        }
+        std::string type;
+        bool attach = false;
+        ws_mime_type(rel, type, attach);
+        res.set_header("Cache-Control", "no-store");
+        res.set_header("X-Content-Type-Options", "nosniff");
+        if (type.rfind("text/html", 0) == 0)
+            res.set_header("Content-Security-Policy",
+                           "sandbox allow-scripts allow-forms allow-modals");
+        if (attach) {
+            const size_t slash = rel.find_last_of('/');
+            const std::string name = slash == std::string::npos ? rel : rel.substr(slash + 1);
+            res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+        }
+        res.set_content(data, type);
+    });
+
     // Generic static handler for web/ (includes the new ext.js). Only the
     // whitelisted extensions are served; no traversal.
     svr.Get(R"(/.*\.(html|js|css|svg|png|woff2|json|map))",
@@ -585,8 +625,6 @@ int serve(const ServeOptions& opt_in) {
     });
 
     // ---- sandboxed workspace (local only) ----
-    const bool tools_local = opt_in.host == "127.0.0.1" || opt_in.host == "localhost" ||
-                             opt_in.host == "::1" || getenv("AULTRAI_ALLOW_REMOTE_TOOLS") != nullptr;
     auto deny_remote = [](httplib::Response& res) {
         res.status = 403;
         res.set_content("{\"error\":\"local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to "

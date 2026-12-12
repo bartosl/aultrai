@@ -674,6 +674,66 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 
 .ctx-apply{margin-left:6px;flex:0 0 auto;font-size:12px;padding:6px 12px}
 
+/* ---------------- app bar tool icons ---------------- */
+.appbar .appbar-tool{background:rgba(255,255,255,.07);color:#d7e4ee;flex:0 0 auto}
+.appbar .appbar-tool:hover{background:rgba(255,255,255,.17)}
+.appbar .appbar-tool[aria-pressed="true"]{background:rgba(255,255,255,.28);box-shadow:inset 0 0 0 1px rgba(255,255,255,.38)}
+.appbar .appbar-tool:disabled{opacity:.38;pointer-events:none}
+
+/* ---------------- right workspace pane ---------------- */
+.ws-splitter{flex:0 0 6px;cursor:col-resize;position:relative;align-self:stretch;touch-action:none}
+.ws-splitter[hidden]{display:none}
+.ws-splitter::before{content:"";position:absolute;top:8px;bottom:8px;left:2px;right:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
+.ws-splitter:hover::before,.ws-splitter.drag::before{background:var(--accent);opacity:1}
+.ws-pane{flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
+.ws-pane[hidden]{display:none}
+.ws-head{display:flex;align-items:center;gap:8px;padding:10px 12px 5px}
+.ws-head-main{min-width:0;flex:1;display:flex;flex-direction:column}
+.ws-title{font:600 13px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
+.ws-folder{font:11px/1.45 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-head-actions{display:flex;gap:4px}
+.ws-actions{display:flex;gap:4px;padding:0 10px 8px;flex-wrap:wrap}
+.ws-btn{border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:11px;padding:4px 8px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.ws-btn:hover{border-color:var(--accent);color:var(--accent)}
+.ws-small{font-size:10px;padding:3px 7px;margin-left:auto}
+.ws-back{margin:6px 8px;display:inline-block}
+.ws-tabs{display:flex;align-items:flex-end;gap:2px;padding:0 8px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin;flex:0 0 auto}
+.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
+.ws-tab.active{background:var(--panel);border-color:var(--line);color:var(--ink);margin-bottom:-1px;padding-bottom:6px;font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
+.ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
+.ws-tab-x:hover{opacity:1;color:var(--danger)}
+)HTML"
+R"HTML(.ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:2px 8px 5px;flex:0 0 auto}
+.ws-tab-add:hover{color:var(--accent)}
+.ws-filter{display:flex;align-items:center;gap:7px;margin:8px 10px;padding:6px 9px;border:1px solid var(--line-2);border-radius:9px;background:var(--panel-2);color:var(--muted);flex:0 0 auto}
+.ws-filter input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:12px ui-sans-serif,system-ui,"Segoe UI",sans-serif;outline:none}
+.ws-tree{flex:0 1 36%;min-height:74px;max-height:46%;overflow:auto;padding:0 6px 8px;border-bottom:1px solid var(--line)}
+.ws-row{display:flex;align-items:center;gap:5px;padding:3px 6px;border-radius:6px;cursor:pointer;font-size:12px;color:var(--ink-2)}
+.ws-row:hover{background:rgba(127,127,127,.09)}
+.ws-row.dir{font-weight:600;color:var(--ink)}
+.ws-chev{width:11px;flex:0 0 11px;color:var(--muted);font-size:10px;text-align:center}
+.ws-glyph{width:16px;flex:0 0 16px;text-align:center;color:var(--accent);font:600 11px var(--mono)}
+.ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-size{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ws-empty,.ws-error{padding:14px 10px;color:var(--muted);font-size:12px}
+.ws-error{color:var(--danger)}
+.ws-sub{color:var(--muted);font-size:11px;margin-top:4px}
+.ws-preview{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.ws-pv-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--line);min-width:0;flex:0 0 auto}
+.ws-pv-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px var(--mono);color:var(--muted)}
+.ws-trunc{font-size:10px;color:var(--muted);flex:0 0 auto}
+.ws-frame{flex:1;width:100%;border:0;background:#fff;min-height:0}
+.ws-img-wrap{flex:1;min-height:0;display:grid;place-items:center;overflow:auto;background:var(--panel-2);padding:8px}
+.ws-img-wrap img{max-width:100%;max-height:100%}
+.ws-code{flex:1;min-height:0;margin:0;padding:8px 0;overflow:auto;white-space:pre;background:var(--code-bg);color:var(--code-ink);font:11.5px/1.55 var(--mono);tab-size:2}
+.ws-ln{display:inline-block;width:2.9em;margin-right:9px;padding-right:6px;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none}
+body.ws-resizing{cursor:col-resize;user-select:none}
+@media (max-width:1100px){
+  .ws-pane{position:fixed;top:76px;right:14px;bottom:14px;width:min(360px,92vw);max-width:92vw;min-width:0;z-index:65;box-shadow:0 24px 60px rgba(9,14,20,.35)}
+  .ws-splitter{display:none}
+}
+
 </style>
 </head>
 <body class="no-anim">
@@ -704,8 +764,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
         <g fill="#fff">
           <circle cx="1.6" cy="1.7" r=".38"/><circle cx="4" cy="1.7" r=".38"/><circle cx="6.4" cy="1.7" r=".38"/>
           <circle cx="2.8" cy="3.3" r=".38"/><circle cx="5.2" cy="3.3" r=".38"/>
-)HTML"
-R"HTML(          <circle cx="1.6" cy="4.9" r=".38"/><circle cx="4" cy="4.9" r=".38"/><circle cx="6.4" cy="4.9" r=".38"/>
+          <circle cx="1.6" cy="4.9" r=".38"/><circle cx="4" cy="4.9" r=".38"/><circle cx="6.4" cy="4.9" r=".38"/>
           <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
         </g>
       </svg>
@@ -1688,6 +1747,19 @@ R"HTML(      bindCodeActions(document);
     return 'chats/' + id;
   }
 
+  // Preview routing for the workspace pane.
+  function kind(path) {
+    const m = String(path).match(/\.([A-Za-z0-9]+)$/);
+    const ext = m ? m[1].toLowerCase() : '';
+    if (ext === 'html' || ext === 'htm') return 'html';
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'].includes(ext)) return 'image';
+    if (['txt', 'md', 'markdown', 'json', 'js', 'mjs', 'css', 'xml', 'yaml', 'yml', 'toml',
+         'ini', 'cfg', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'rs', 'go', 'py', 'sh', 'bat',
+         'ps1', 'csv', 'sql', 'ts', 'tsx', 'jsx', 'vue', 'lua', 'rb', 'php', 'swift', 'kt',
+         'java', 'log'].includes(ext)) return 'text';
+    return 'binary';
+  }
+
   // Resolve a model-supplied path inside the conversation folder.
   // Accepts "./x", "sub/x" and a repeated "chats/<id>/x" prefix; rejects
   // ".." segments and drive-absolute paths. Leading "/" is treated as
@@ -1710,7 +1782,7 @@ R"HTML(      bindCodeActions(document);
     return s ? base + '/' + s : base;
   }
 
-  root.AulWs = { convDir: convDir, resolve: resolve };
+  root.AulWs = { convDir: convDir, resolve: resolve, kind: kind };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -1750,6 +1822,7 @@ R"HTML(      bindCodeActions(document);
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
+      workspace: 'Workspace', mcp: 'MCP',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
       modelPath: 'Absolute path (fallback)', loadPath: 'Load',
@@ -1805,6 +1878,7 @@ R"HTML(      bindCodeActions(document);
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
       modelsShort: 'Modely', modelsTitle: 'Modely',
+      workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
@@ -1842,7 +1916,8 @@ R"HTML(      bindCodeActions(document);
       snippetContinue: 'Continue (VS Code / JetBrains)',
       snippetCline: 'Cline / Roo Code / OpenAI-kompatibilné',
       snippetCurl: 'cURL / OpenAI SDK',
-      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
+)HTML"
+R"HTML(      phaseRead: 'Čítam GGUF hlavičku...', phaseWeights: 'Prepackávam váhy do GPU layoutu...',
       phaseGraphs: 'Staviam Vulkan grafy...', phaseWarm: 'Zahrievam...', phaseAlmost: 'Už to bude...',
       seconds: 's',
       loadingBanner: 'Načítavam'
@@ -1861,8 +1936,7 @@ R"HTML(      bindCodeActions(document);
       const on = b.dataset.lang === settings.lang;
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-)HTML"
-R"HTML(    });
+    });
     const search = $('#chatSearch');
     if (search) {
       search.placeholder = t.search;
@@ -1874,12 +1948,22 @@ R"HTML(    });
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
     });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+      const k = el.dataset.i18nTitle;
+      if (t[k]) el.title = t[k];
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+      const k = el.dataset.i18nAria;
+      if (t[k]) el.setAttribute('aria-label', t[k]);
+    });
     const dn = $('#draftNote');
     if (dn) {
       const dp = $('#draftPath');
       dn.textContent = (dp && dp.value.trim()) ? t.draftAttached : t.draftHint;
     }
     renderApiChip();
+    // Panels built after boot (workspace pane, tools dialog) re-label live.
+    try { window.dispatchEvent(new CustomEvent('aultrai:lang-changed')); } catch {}
   }
 
   // Settings migration: v6 gives the thinking model a 5k-token default output
@@ -1983,6 +2067,9 @@ R"HTML(    });
     } catch {}
   }
   function current() { return chats.find(c => c.id === active) || null; }
+  // The workspace pane (ws_panel.js) needs the active conversation id without
+  // reaching into this closure.
+  window.AultraiConv = { id: () => active || '' };
 
   /* ---------------------------------------------------------------- markdown */
   // web/highlight.js owns escaping, fenced-code rendering, syntax highlighting
@@ -1992,6 +2079,7 @@ R"HTML(    });
 
   /* ---------------------------------------------------------------- chats */
   let chatQuery = '';
+  let convNotified = null;
 
   function titleOf(c) {
     const u = c.msgs.find(m => m.role === 'user');
@@ -2097,7 +2185,8 @@ R"HTML(    });
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+)HTML"
+R"HTML(    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -2113,11 +2202,14 @@ R"HTML(    });
   }
   function renderChat() {
     const c = current();
+    if (convNotified !== active) {
+      convNotified = active;
+      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
+    }
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-)HTML"
-R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -2266,6 +2358,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     renderApiChip();
     if (!$('#modal').classList.contains('open')) applyReasoningForModel();
     if ($('#modelsModal').classList.contains('open')) syncConn(j);
+    try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: true } })); } catch {}
   }
 
   async function loadModels() {
@@ -2284,6 +2377,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
       const rd = $('#railDot'); if (rd) rd.classList.add('bad');
       $('#sideModel').textContent = L().serverDown;
       $('#modelName').textContent = '-';
+      try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: false } })); } catch {}
     }
   }
 
@@ -2350,7 +2444,8 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
     } else if (!loadInfo || loadInfo.state !== 'error') {
       updateLoadStrip(null);
     }
-    if (on) {
+)HTML"
+R"HTML(    if (on) {
       const t = L();
       const label = target || modelId || '';
       if ($('#loadBannerText')) $('#loadBannerText').textContent = t.loadingModel + ' ' + label;
@@ -2397,8 +2492,7 @@ R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src=
       return;
     }
     loading = true;
-)HTML"
-R"HTML(    applyChatGate(true);
+    applyChatGate(true);
     const t = L();
     const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
     const label = st.target || '';
@@ -2632,7 +2726,8 @@ R"HTML(    applyChatGate(true);
     });
   }
   function addFiles(files) {
-    for (const f of files) {
+)HTML"
+R"HTML(    for (const f of files) {
       if (!f) continue;
       const isImg = /^image\//.test(f.type || '');
       const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
@@ -2663,8 +2758,7 @@ R"HTML(    applyChatGate(true);
   /* ---------------------------------------------------------------- context */
   function showCtxBar(on) {
     const b = $('#ctxBar');
-)HTML"
-R"HTML(    if (b) b.style.display = on ? 'flex' : 'none';
+    if (b) b.style.display = on ? 'flex' : 'none';
   }
   function updateCtx(m) {
     if (!m) return;
@@ -2888,7 +2982,8 @@ R"HTML(    if (b) b.style.display = on ? 'flex' : 'none';
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/gi, ' ')
+)HTML"
+R"HTML(      .replace(/&nbsp;/gi, ' ')
       .replace(/&amp;/gi, '&')
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>')
@@ -2927,8 +3022,7 @@ R"HTML(    if (b) b.style.display = on ? 'flex' : 'none';
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
       const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
-)HTML"
-R"HTML(      return stripHtml(await r.text()).slice(0, 12000);
+      return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
       const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
@@ -3119,7 +3213,8 @@ R"HTML(      return stripHtml(await r.text()).slice(0, 12000);
           if (ch.finish_reason) fin = ch.finish_reason;
         }
       }
-      tcs = tcs.filter(Boolean);
+)HTML"
+R"HTML(      tcs = tcs.filter(Boolean);
       if (!tcs.length) return;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
       for (const tc of tcs) {
@@ -3149,8 +3244,7 @@ R"HTML(      return stripHtml(await r.text()).slice(0, 12000);
         if (!ctrl || ctrl.signal.aborted) return;
         msgs.push({ role: 'tool', tool_call_id: tc.id, content: forModel });
       }
-)HTML"
-R"HTML(      // next tool round streams a fresh answer into the same bubble
+      // next tool round streams a fresh answer into the same bubble
       assistant.content = '';
       assistant.reasoning = '';
       updateTurn(el, assistant);
@@ -3408,7 +3502,8 @@ R"HTML(      // next tool round streams a fresh answer into the same bubble
       if (!r.ok || !j.ok) {
         const msg = j.error || ('HTTP ' + r.status);
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
-        return;
+)HTML"
+R"HTML(        return;
       }
       if (j.path && plePathInput) plePathInput.value = j.path;
     } catch (e) {
@@ -3443,8 +3538,7 @@ R"HTML(      // next tool round streams a fresh answer into the same bubble
     if (!p) { toast(L().pathRequired, true); return; }
     if (!loading) startLoad(p, ctxLimit);
   };
-)HTML"
-R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
+  $('#modelPathInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
   });
 
@@ -3698,7 +3792,8 @@ R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
   }
   async function getJSON(path, opts) {
     const r = await req(path, Object.assign({ cache: 'no-store' }, opts || {}));
-    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+)HTML"
+R"HTML(    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
     return r.json();
   }
   function toast(msg, bad) {
@@ -3730,8 +3825,7 @@ R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
     for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
     if (!changed) return false;
     for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
-)HTML"
-R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
     return false;
   }
   async function ensureProfile(force) {
@@ -3827,17 +3921,46 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
   }
 
   /* ------------------------------------------------------------- shell UI */
+  function toolButton(id, labelKey, en, sk, svg, onClick) {
+    const b = document.createElement('button');
+    b.id = id; b.type = 'button'; b.className = 'icon-btn appbar-tool';
+    b.setAttribute('aria-pressed', 'false');
+    const label = readSettings().lang === 'sk' ? sk : en;
+    b.title = label; b.setAttribute('aria-label', label);
+    b.dataset.i18nTitle = labelKey; b.dataset.i18nAria = labelKey;
+    b.innerHTML = svg;
+    b.onclick = onClick;
+    return b;
+  }
+  const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3.5 7.5h5.8l1.7 2h9.5v9.1a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>';
+  const MCP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
+    '<rect x="4" y="17" width="16" height="3.5" rx="1.6"/><path d="M7.2 6.5h.01M7.2 13h.01"/></svg>';
+  function syncMcpPressed() {
+    const b = document.getElementById('mcpBtn'); if (!b) return;
+    const m = $('#extModal');
+    const tab = document.querySelector('#extModal .ext-tab.active');
+    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
+  }
   function buildUI() {
-    if ($('#toolsBtn')) return;
+    if ($('#toolsBtn') || $('#wsBtn')) return;
     injectCSS();
-    const bar = $('.appbar'), btn = document.createElement('button');
-    btn.id = 'toolsBtn'; btn.type = 'button'; btn.className = 'chip ghost'; btn.title = 'Workspace and MCP tools';
-    btn.setAttribute('aria-label', btn.title);
-    btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="9" x2="10" y2="5.5"/><line x1="14" y1="9" x2="14" y2="5.5"/><line x1="12" y1="16" x2="12" y2="19.5"/></svg>';
-    btn.onclick = openPanel;
+    const bar = $('.appbar');
     const models = document.getElementById('modelsBtn');
-    if (models && models.parentNode) models.parentNode.insertBefore(btn, models.nextSibling); else if (bar) bar.appendChild(btn);
+    const wsBtn = toolButton('wsBtn', 'workspace', 'Workspace', 'Pracovný priestor', FOLDER_SVG,
+      () => { try { window.dispatchEvent(new CustomEvent('aultrai:ws-toggle')); } catch (e) {} });
+    const mcpBtn = toolButton('mcpBtn', 'mcp', 'MCP', 'MCP', MCP_SVG, () => {
+      const m = $('#extModal');
+      const tab = document.querySelector('#extModal .ext-tab.active');
+      if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
+      else openPanel('mcp');
+    });
+    if (models && models.parentNode) {
+)HTML"
+R"HTML(      models.parentNode.insertBefore(wsBtn, models.nextSibling);
+      models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+    } else if (bar) { bar.appendChild(wsBtn); bar.appendChild(mcpBtn); }
     const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
@@ -3856,11 +3979,12 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
       if (modal.classList.contains('open')) closePanel();
     });
   }
-  function openPanel() { $('#extModal').classList.add('open'); setTab('workspace'); }
-  function closePanel() { const m = $('#extModal'); if (m) m.classList.remove('open'); }
+  function openPanel(tab) { $('#extModal').classList.add('open'); setTab(tab || 'workspace'); }
+  function closePanel() { const m = $('#extModal'); if (m) m.classList.remove('open'); syncMcpPressed(); }
   function setTab(name) {
     document.querySelectorAll('#extModal .ext-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
     if (name === 'mcp') renderMcp(); else renderWorkspace();
+    syncMcpPressed();
   }
 
   /* ------------------------------------------------------------ workspace */
@@ -3884,8 +4008,7 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
   function setFilesTool(on) {
     // Same key app.js saves; the event keeps the in-memory settings live.
     const s = readSettings();
-)HTML"
-R"HTML(    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
+    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
     localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
     try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
     toast(on ? 'Model file tools on' : 'Model file tools off');
@@ -4031,7 +4154,8 @@ R"HTML(    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
   /* ----------------------------------------------------------------- MCP */
   function mcpNote(msg, bad, pre) {
     const n = $('#mcpNote'); if (!n) return;
-    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad); n.classList.toggle('ext-pre', !!pre);
+)HTML"
+R"HTML(    n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad); n.classList.toggle('ext-pre', !!pre);
   }
   function formNote(msg, bad) {
     const n = $('#mcpFormNote'); if (!n) return;
@@ -4073,8 +4197,7 @@ R"HTML(    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
   function mcpForm(s) {
     editingId = s ? s.id : null;
     const f = $('#mcpForm'); if (!f) return;
-)HTML"
-R"HTML(    const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
+    const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
     const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
     f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
@@ -4182,7 +4305,514 @@ R"HTML(    const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[
       if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
       wsLoad(wsPath);
     });
+    // Both app bar entry points need the local server; disable them while it
+    // is unreachable (the status dot already shows the same state).
+    window.addEventListener('aultrai:server-state', (e) => {
+      const on = !!(e.detail && e.detail.online);
+      const w = $('#wsBtn'), m = $('#mcpBtn');
+      if (w) w.disabled = !on;
+      if (m) m.disabled = !on;
+    });
   }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+
+</script>
+<script>
+/* Right-hand workspace pane: file tree, tabs and a sandboxed preview.
+ *
+ * One responsibility: browsing chats/<conversation>/ and previewing files.
+ * Paths are resolved with AulWs (web/ws_sandbox.js); the server validates with
+ * ws_abs() and serves HTML under a CSP sandbox. The iframe here never gets
+ * allow-same-origin, so a generated page cannot touch the UI or /api/*.
+ */
+(() => {
+  'use strict';
+  const $ = (s, r) => (r || document).querySelector(s);
+  const esc = (window.AulRender && window.AulRender.esc) ||
+    ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const enc = encodeURIComponent;
+  const LS = 'aultrai_ws_ui_v1';
+  const MINW = 280, MAXW = 620, CHAT_MIN = 480;
+
+  const TEXT = {
+    en: {
+      workspace: 'Workspace', newFile: '+ File', newFolder: '+ Folder', upload: 'Upload',
+      zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
+      selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
+      offline: 'Cannot reach the server', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
+)HTML"
+R"HTML(      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
+      restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
+      newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
+    },
+    sk: {
+      workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
+      zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
+      selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
+      offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
+      close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
+      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia',
+      newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
+    }
+  };
+
+  let lang = 'en', convId = '', state = null, entries = [], filter = '', trash = false;
+  let online = true, dragging = false, dragX = 0, dragW = 0, pvSeq = 0;
+  let pane = null, splitter = null;
+
+  const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
+  const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
+  const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
+  const root = () => 'chats/' + convId;
+  const joinRoot = (rel) => root() + '/' + rel;
+  const relOf = (full) => full.startsWith(root() + '/') ? full.slice(root().length + 1) : '';
+  const isOverlay = () => window.matchMedia('(max-width:1100px)').matches;
+
+  function toast(msg, bad) {
+    const el = $('#toast'); if (!el) return;
+    el.textContent = msg; el.classList.toggle('bad', !!bad); el.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+  async function errText(r) {
+    try {
+      const s = await r.text();
+      try { const j = JSON.parse(s); if (j && j.error) return j.error; } catch {}
+      return s || ('HTTP ' + r.status);
+    } catch { return 'HTTP ' + r.status; }
+  }
+  function req(path, opts) {
+    return fetch(apiRoot() + path, Object.assign({ cache: 'no-store' }, opts || {}));
+  }
+  function notifyChanged(full) {
+    try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
+  }
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    const u = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+
+  /* --------------------------------------------------------------- state */
+  function loadStates() {
+    try { const j = JSON.parse(localStorage.getItem(LS) || '{}'); return j && typeof j === 'object' ? j : {}; }
+    catch { return {}; }
+  }
+  function stateFor(id, create) {
+    const all = loadStates();
+    let s = all[id];
+    if ((!s || typeof s !== 'object') && create) {
+      s = { open: false, width: 340, tabs: [], active: '', expanded: [], folder: '' };
+      all[id] = s;
+      try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
+    }
+    if (!s) return null;
+    s.tabs = Array.isArray(s.tabs) ? s.tabs : [];
+    s.expanded = Array.isArray(s.expanded) ? s.expanded : [];
+    s.width = Number(s.width) || 340;
+    s.active = typeof s.active === 'string' ? s.active : '';
+    s.folder = typeof s.folder === 'string' ? s.folder : '';
+    return s;
+  }
+  function saveState() {
+    if (!convId || !state) return;
+    const all = loadStates(); all[convId] = state;
+    try { localStorage.setItem(LS, JSON.stringify(all)); } catch {}
+  }
+  function pressed(on) {
+    const b = document.getElementById('wsBtn');
+    if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  /* ----------------------------------------------------------------- UI */
+  function build() {
+    if ($('#wsPane')) return;
+    const app = $('.app'); if (!app) return;
+    splitter = document.createElement('div');
+    splitter.id = 'wsSplitter'; splitter.className = 'ws-splitter'; splitter.hidden = true;
+    pane = document.createElement('aside');
+    pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
+    pane.setAttribute('aria-label', t('workspace'));
+    pane.innerHTML =
+      '<div class="ws-head"><div class="ws-head-main"><span class="ws-title" data-ws-label="workspace">Workspace</span>' +
+      '<span class="ws-folder" id="wsFolder"></span></div>' +
+      '<div class="ws-head-actions">' +
+      '<button type="button" class="ws-btn" id="wsRefresh" data-ws-title="refresh">↻</button>' +
+      '</div></div>' +
+      '<div class="ws-actions">' +
+      '<button type="button" class="ws-btn" id="wsNewFile" data-ws-label="newFile">+ File</button>' +
+      '<button type="button" class="ws-btn" id="wsNewFolder" data-ws-label="newFolder">+ Folder</button>' +
+      '<button type="button" class="ws-btn" id="wsUploadBtn" data-ws-label="upload">Upload</button>' +
+      '<button type="button" class="ws-btn" id="wsZip" data-ws-label="zip">ZIP</button>' +
+      '<button type="button" class="ws-btn" id="wsTrash" data-ws-label="trash">Trash</button>' +
+      '<input type="file" id="wsUpload" hidden></div>' +
+      '<div class="ws-tabs" id="wsTabs"></div>' +
+      '<div class="ws-filter"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>' +
+      '<input id="wsFilter" type="search" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="ws-tree" id="wsTree"></div>' +
+      '<div class="ws-preview" id="wsPreview"></div>';
+    app.appendChild(splitter);
+    app.appendChild(pane);
+
+    $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+    $('#wsNewFile').onclick = newFile;
+    $('#wsNewFolder').onclick = newFolder;
+    $('#wsUploadBtn').onclick = () => $('#wsUpload').click();
+    $('#wsUpload').onchange = (e) => upload(e.target.files && e.target.files[0]);
+    $('#wsZip').onclick = () => {
+      if (!convId) return;
+      const a = document.createElement('a');
+      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download = 'workspace.zip';
+      a.rel = 'noopener'; a.style.display = 'none';
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+    $('#wsTrash').onclick = () => {
+      if (trash) { trash = false; refresh(); }
+      else { trash = true; loadTrash(); }
+    };
+    $('#wsFilter').oninput = (e) => { filter = e.target.value || ''; renderTree(); };
+    $('#wsTabs').onclick = (e) => {
+      const tab = e.target.closest('[data-tab]');
+      const add = e.target.closest('#wsTabAdd');
+      if (add) return newFile();
+      if (!tab) return;
+      if (e.target.closest('[data-close]')) return closeTab(tab.dataset.tab);
+      openTab(tab.dataset.tab);
+    };
+    splitter.addEventListener('pointerdown', (e) => {
+      if (!state || !state.open || isOverlay()) return;
+      dragging = true; dragX = e.clientX; dragW = pane.getBoundingClientRect().width;
+      splitter.classList.add('drag'); splitter.setPointerCapture(e.pointerId);
+      document.body.classList.add('ws-resizing');
+    });
+    splitter.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const w = Math.max(MINW, Math.min(MAXW, dragW + dragX - e.clientX));
+      state.width = w; applyWidth();
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false; splitter.classList.remove('drag');
+      document.body.classList.remove('ws-resizing'); saveState();
+    };
+    splitter.addEventListener('pointerup', endDrag);
+    splitter.addEventListener('pointercancel', endDrag);
+    applyLabels();
+  }
+
+  function applyLabels() {
+    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
+    document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
+    const f = $('#wsFilter');
+    if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
+  }
+
+  function applyWidth() {
+    if (!pane || !state) return;
+    if (isOverlay()) { pane.style.flex = ''; splitter.hidden = true; return; }
+    const sideW = ($('.side') && $('.side').getBoundingClientRect().width) || 260;
+    const avail = window.innerWidth - sideW - CHAT_MIN - 70;
+    if (avail < MINW) { setOpen(false); return; }
+    state.width = Math.max(MINW, Math.min(MAXW, Math.min(state.width || 340, avail)));
+    pane.style.flex = '0 0 ' + state.width + 'px';
+    splitter.hidden = !state.open || isOverlay();
+  }
+
+  function setOpen(on) {
+    if (!convId || !state) return;
+    state.open = !!on; saveState();
+    pane.hidden = !on;
+    splitter.hidden = !on || isOverlay();
+    pressed(on);
+    if (on) { applyWidth(); refresh(); renderTabs(); renderPreview(); }
+  }
+
+  function onConv(id) {
+    if (id === convId) return;
+    saveState();
+    convId = id || '';
+    state = convId ? stateFor(convId, true) : null;
+    trash = false; entries = []; filter = '';
+    const f = $('#wsFilter'); if (f) f.value = '';
+    if (!convId || !state) { if (pane) pane.hidden = true; if (splitter) splitter.hidden = true; pressed(false); return; }
+    $('#wsFolder').textContent = root() + '/';
+    if (state.open) setOpen(true); else { pane.hidden = true; splitter.hidden = true; pressed(false); }
+  }
+
+  /* ---------------------------------------------------------------- tree */
+  function refresh() {
+    if (!convId) return Promise.resolve();
+    trash = false;
+    return req('/api/ws/list?path=' + enc(root()))
+      .then(async (r) => {
+        if (!r.ok) {
+          const msg = await errText(r);
+          if (/not a directory/.test(msg)) { entries = []; online = true; renderTree(); return; }
+          throw new Error(msg);
+        }
+        const j = await r.json();
+        entries = Array.isArray(j.entries) ? j.entries : [];
+        online = true;
+        renderTree();
+      })
+      .catch((e) => {
+        if (e && e.name === 'TypeError') { online = false; renderError(''); }
+        else {
+          const box = $('#wsTree');
+          if (box) box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>';
+        }
+      });
+  }
+
+  function buildTree() {
+    const top = { name: '', rel: '', dir: true, children: new Map() };
+    for (const e of entries) {
+      let rel = String(e.path || '');
+      const base = root();
+      if (rel === base) continue;
+      if (!rel.startsWith(base + '/')) continue;
+      rel = rel.slice(base.length + 1);
+      const segs = rel.split('/').filter(Boolean);
+      let node = top, acc = '';
+      for (let i = 0; i < segs.length; i++) {
+        acc = acc ? acc + '/' + segs[i] : segs[i];
+        const last = i === segs.length - 1;
+        let child = node.children.get(segs[i]);
+        if (!child) {
+          child = { name: segs[i], rel: acc, dir: last ? !!e.dir : true, children: new Map(), size: e.size || 0 };
+          node.children.set(segs[i], child);
+        }
+        node = child;
+      }
+    }
+    return top;
+  }
+  function glyph(name) {
+    const k = AulWs.kind(name);
+    return k === 'html' ? '<>' : k === 'text' ? '#' : k === 'image' ? '◫' : '·';
+  }
+  function hasMatch(node, q) {
+    if (node.rel.toLowerCase().includes(q)) return true;
+    for (const c of node.children.values()) if (hasMatch(c, q)) return true;
+    return false;
+  }
+  function renderTree() {
+    const box = $('#wsTree'); if (!box) return;
+    if (trash) return;
+    if (!convId) { box.innerHTML = '<div class="ws-empty">' + esc(t('noConv')) + '</div>'; return; }
+    if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
+    const q = filter.trim().toLowerCase();
+    const top = buildTree();
+)HTML"
+R"HTML(    const out = [];
+    const walk = (node, depth) => {
+      const kids = [...node.children.values()].sort((a, b) => a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name));
+      for (const k of kids) {
+        if (q && !hasMatch(k, q)) continue;
+        const open = k.dir && (state.expanded.includes(k.rel) || !!q);
+        out.push('<div class="ws-row' + (k.dir ? ' dir' : ' file') + '" data-rel="' + esc(k.rel) + '" data-dir="' + (k.dir ? '1' : '0') + '"' +
+          ' style="padding-left:' + (7 + depth * 13) + 'px">' +
+          '<span class="ws-chev">' + (k.dir ? (open ? '▾' : '▸') : '') + '</span>' +
+          '<span class="ws-glyph">' + (k.dir ? '▭' : glyph(k.name)) + '</span>' +
+          '<span class="ws-name">' + esc(k.name) + '</span>' +
+          (k.dir ? '' : '<span class="ws-size">' + fmtBytes(k.size) + '</span>') + '</div>');
+        if (open) walk(k, depth + 1);
+      }
+    };
+    walk(top, 0);
+    box.innerHTML = out.length ? out.join('') :
+      '<div class="ws-empty">' + esc(t(q ? 'noMatch' : 'emptyFolder')) + '</div>';
+    box.querySelectorAll('.ws-row').forEach((row) => {
+      row.onclick = () => {
+        const rel = row.dataset.rel;
+        if (row.dataset.dir === '1') {
+          const i = state.expanded.indexOf(rel);
+          if (i >= 0) state.expanded.splice(i, 1); else state.expanded.push(rel);
+          state.folder = rel; saveState(); renderTree();
+        } else openTab(rel);
+      };
+    });
+  }
+
+  function renderError(msg) {
+    const box = $('#wsTree'); if (box) box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>';
+    const pv = $('#wsPreview'); if (pv) pv.innerHTML = '<div class="ws-error">' + esc(t('offline')) + (msg ? '<div class="ws-sub">' + esc(msg) + '</div>' : '') + '</div>';
+  }
+
+  /* ---------------------------------------------------------------- tabs */
+  function renderTabs() {
+    const box = $('#wsTabs'); if (!box || !state) return;
+    box.innerHTML = state.tabs.map((rel) => {
+      const name = rel.split('/').pop();
+      return '<div class="ws-tab' + (rel === state.active ? ' active' : '') + '" data-tab="' + esc(rel) + '" title="' + esc(rel) + '">' +
+        '<span class="ws-tab-name">' + esc(name) + '</span>' +
+        '<button type="button" class="ws-tab-x" data-close="1" aria-label="' + esc(t('close')) + '">×</button></div>';
+    }).join('') + '<button type="button" class="ws-tab-add" id="wsTabAdd" title="' + esc(t('newFile')) + '" aria-label="' + esc(t('newFile')) + '">+</button>';
+  }
+  function openTab(rel) {
+    if (!state || !rel) return;
+    if (!state.tabs.includes(rel)) state.tabs.push(rel);
+    state.active = rel; saveState();
+    renderTabs(); renderPreview();
+  }
+  function closeTab(rel) {
+    if (!state) return;
+    const i = state.tabs.indexOf(rel);
+    if (i < 0) return;
+    state.tabs.splice(i, 1);
+    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1)] || state.tabs[0] || '';
+    saveState(); renderTabs(); renderPreview();
+  }
+
+  /* ------------------------------------------------------------- preview */
+  function wsUrl(rel) { return apiRoot() + '/ws/' + joinRoot(rel).split('/').map(enc).join('/'); }
+  async function renderPreview() {
+    const box = $('#wsPreview'); if (!box) return;
+    const seq = ++pvSeq;
+    const rel = state && state.active;
+    if (!rel) { box.innerHTML = '<div class="ws-empty">' + esc(t('selectFile')) + '</div>'; return; }
+    if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
+    const kind = AulWs.kind(rel);
+    const name = esc(rel.split('/').pop());
+    if (kind === 'html') {
+      box.innerHTML = '<div class="ws-pv-bar"><button type="button" class="ws-btn" id="wsRun">' + esc(t('run')) + '</button>' +
+        '<a class="ws-btn" id="wsOpen" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a>' +
+        '<span class="ws-pv-name">' + name + '</span></div>' +
+        '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
+      $('#wsRun').onclick = () => { $('#wsFrame').src = wsUrl(rel) + '?r=' + Date.now(); };
+      return;
+    }
+    if (kind === 'image') {
+      box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
+        '<a class="ws-btn" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a></div>' +
+        '<div class="ws-img-wrap"><img alt="' + name + '" src="' + esc(wsUrl(rel)) + '"></div>';
+      return;
+    }
+    box.innerHTML = '<div class="ws-empty">…</div>';
+    try {
+      const r = await req('/api/ws/file?path=' + enc(joinRoot(rel)));
+      if (seq !== pvSeq) return;
+      if (!r.ok) throw new Error(await errText(r));
+      if (r.headers.get('X-Aultrai-Binary') === '1') {
+        box.innerHTML = '<div class="ws-empty">' + esc(t('binary')) + ' · <a href="' + esc(wsUrl(rel)) + '" download>' + esc(name) + '</a></div>';
+        return;
+      }
+      let text = await r.text();
+      if (seq !== pvSeq) return;
+      const cut = text.length > 65536;
+      if (cut) text = text.slice(0, 65536);
+      const lines = text.split('\n');
+      box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
+        (cut ? '<span class="ws-trunc">' + esc(t('truncated')) + '</span>' : '') + '</div>' +
+        '<pre class="ws-code">' + lines.map((l, i) => '<span class="ws-ln">' + (i + 1) + '</span>' + (esc(l) || ' ')).join('\n') + '</pre>';
+    } catch (e) {
+      if (seq === pvSeq) box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>';
+    }
+  }
+
+  /* -------------------------------------------------------------- actions */
+  async function writeFile(full, body) {
+    const r = await req('/api/ws/file?path=' + enc(full), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
+    });
+    if (!r.ok) throw new Error(await errText(r));
+  }
+  async function newFile() {
+    if (!convId) return;
+    const name = prompt(t('newFileName'), 'index.html');
+    if (!name || !name.trim()) return;
+    let full;
+    try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
+    catch (e) { return toast(e.message, true); }
+    try { await writeFile(full, ''); }
+    catch (e) { return toast(e.message, true); }
+    const rel = relOf(full);
+    await refresh(); notifyChanged(full); openTab(rel);
+  }
+  async function newFolder() {
+    if (!convId) return;
+    const name = prompt(t('newFolderName'), 'folder');
+    if (!name || !name.trim()) return;
+    let full;
+    try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
+    catch (e) { return toast(e.message, true); }
+    try {
+      const r = await req('/api/ws/mkdir?path=' + enc(full), { method: 'POST' });
+      if (!r.ok) throw new Error(await errText(r));
+      state.folder = relOf(full); saveState();
+      await refresh(); notifyChanged(full);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function upload(file) {
+    if (!file || !convId) return;
+    const full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + file.name);
+    try { await writeFile(full, await file.arrayBuffer()); await refresh(); notifyChanged(full); }
+    catch (e) { toast(e.message, true); }
+    const inp = $('#wsUpload'); if (inp) inp.value = '';
+  }
+  async function loadTrash() {
+    const box = $('#wsTree'); if (!box) return;
+    try {
+      const r = await req('/api/ws/trash');
+      if (!r.ok) throw new Error(await errText(r));
+      const j = await r.json();
+      const items = Array.isArray(j.entries) ? j.entries : [];
+      box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
+        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+          '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
+          '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
+      $('#wsBack').onclick = () => { trash = false; refresh(); };
+      box.querySelectorAll('[data-restore]').forEach((b) => {
+        b.onclick = async () => {
+          try {
+            const rr = await req('/api/ws/restore?name=' + enc(b.dataset.restore), { method: 'POST' });
+            if (!rr.ok) throw new Error(await errText(rr));
+            loadTrash(); refresh();
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+    } catch (e) { box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>'; }
+  }
+
+  /* ----------------------------------------------------------------- wire */
+  function init() {
+    build();
+    if (!pane) return;
+    lang = settings().lang === 'sk' ? 'sk' : 'en';
+    convId = (window.AultraiConv && window.AultraiConv.id()) || '';
+    state = convId ? stateFor(convId, true) : null;
+    if (state && convId) { $('#wsFolder').textContent = root() + '/'; }
+    if (state && state.open && convId) setOpen(true);
+    else pressed(false);
+
+    window.addEventListener('aultrai:ws-toggle', () => {
+      if (!state) return;
+      setOpen(!state.open);
+    });
+    window.addEventListener('aultrai:conv-changed', (e) => onConv(e.detail && e.detail.id));
+    window.addEventListener('aultrai:lang-changed', () => {
+      lang = settings().lang === 'sk' ? 'sk' : 'en';
+      pane.setAttribute('aria-label', t('workspace'));
+      applyLabels(); renderTabs(); renderTree(); renderPreview();
+    });
+    window.addEventListener('aultrai:server-state', (e) => {
+      const was = online;
+      online = !!(e.detail && e.detail.online);
+      if (!state || !state.open) return;
+      if (!online) renderError('');
+      else if (!was) refresh();
+    });
+    window.addEventListener('aultrai:ws-changed', (e) => {
+      if (!state || !state.open || !convId) return;
+      const rel = relOf((e.detail && e.detail.path) || '');
+      refresh().then(() => { if (rel && state.tabs.includes(rel) && state.active === rel) renderPreview(); });
+    });
+    window.addEventListener('resize', () => { if (state && state.open) applyWidth(); });
+  }
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

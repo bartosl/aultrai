@@ -15,6 +15,19 @@
     return 'chats/' + id;
   }
 
+  // Preview routing for the workspace pane.
+  function kind(path) {
+    const m = String(path).match(/\.([A-Za-z0-9]+)$/);
+    const ext = m ? m[1].toLowerCase() : '';
+    if (ext === 'html' || ext === 'htm') return 'html';
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'].includes(ext)) return 'image';
+    if (['txt', 'md', 'markdown', 'json', 'js', 'mjs', 'css', 'xml', 'yaml', 'yml', 'toml',
+         'ini', 'cfg', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'rs', 'go', 'py', 'sh', 'bat',
+         'ps1', 'csv', 'sql', 'ts', 'tsx', 'jsx', 'vue', 'lua', 'rb', 'php', 'swift', 'kt',
+         'java', 'log'].includes(ext)) return 'text';
+    return 'binary';
+  }
+
   // Resolve a model-supplied path inside the conversation folder.
   // Accepts "./x", "sub/x" and a repeated "chats/<id>/x" prefix; rejects
   // ".." segments and drive-absolute paths. Leading "/" is treated as
@@ -37,5 +50,5 @@
     return s ? base + '/' + s : base;
   }
 
-  root.AulWs = { convDir: convDir, resolve: resolve };
+  root.AulWs = { convDir: convDir, resolve: resolve, kind: kind };
 })(typeof window !== 'undefined' ? window : globalThis);

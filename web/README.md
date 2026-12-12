@@ -10,6 +10,7 @@ set of source files plus a logo:
 | `app.js` | logic: conversations, streaming, attachments, settings |
 | `ext.js` | Tools dialog: profile sync, workspace files, MCP servers |
 | `ws_sandbox.js` | maps model file-tool paths into `chats/<conversation>/` |
+| `ws_panel.js` | right-hand workspace pane: tree, tabs, sandboxed preview |
 | `highlight.js` | safe markdown rendering, syntax highlighting, Copy/Download |
 | `logo.svg` | logo and favicon |
 
@@ -24,7 +25,7 @@ browser).
 **Option C** — open `http://127.0.0.1:8080/` on a running engine. The server
 serves the same UI itself, so no separate web server is needed. `build.bat`
 runs `tools/build_webui.py`, which embeds `index.html`, `style.css`, `app.js`,
-`ext.js`, `ws_sandbox.js`, `highlight.js` and `logo.svg` into
+`ext.js`, `ws_sandbox.js`, `ws_panel.js`, `highlight.js` and `logo.svg` into
 `src/server/webui_html.h`, so `/` always serves the current version of this UI.
 
 The API base URL can be changed in the UI settings (default
@@ -39,6 +40,11 @@ The API base URL can be changed in the UI settings (default
   model can list, read and write text files in a per-conversation sandbox
   (`chats/<conversation id>/`), so multi-file output lands on disk instead of
   only in the chat,
+- **workspace pane**: a collapsible right-hand file browser for the current
+  conversation, with tabs, a filter and a preview. HTML files run inside a
+  `sandbox` iframe (no same-origin) served by `GET /ws/<path>` with
+  `Content-Security-Policy: sandbox`, so a generated game plays without access
+  to the UI or `/api/*`,
 - **model picker**: scan any folder for `.gguf` files, see architecture,
   quantization, size and support status, then load a model with a progress
   loader (the server reloads asynchronously; chat is gated until it is

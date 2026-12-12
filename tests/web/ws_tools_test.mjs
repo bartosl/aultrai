@@ -54,5 +54,12 @@ ok(AulWs.resolve('aaa', 'x') !== AulWs.resolve('bbb', 'x'), 'conversations map t
 ok(AulWs.resolve('aaa', 'x').startsWith('chats/aaa/') &&
    AulWs.resolve('bbb', 'x').startsWith('chats/bbb/'), 'each path stays under its own folder');
 
+// preview routing
+ok(AulWs.kind('chats/a/index.html') === 'html', 'kind html');
+ok(AulWs.kind('a/game.HTM') === 'html', 'kind html is case-insensitive');
+ok(AulWs.kind('a/logo.svg') === 'image', 'kind image');
+ok(AulWs.kind('a/game.js') === 'text', 'kind text');
+ok(AulWs.kind('a/blob.bin') === 'binary', 'kind binary');
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
