@@ -133,10 +133,10 @@ downloader. Details: [docs/MODELS.md](docs/MODELS.md).
 
 ## Project status
 
-**Version 1.0.0.** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.0 (alpha).** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
-build and date they were taken on. Prefill is the weakest area today (~2x behind
-the best reference on long prompts) and is the current focus; decode is already
+build and date they were taken on. Prefill is the weakest area today
+(compute-bound on long prompts) and is the current focus; decode is already
 at the memory-bandwidth limit. The roadmap and the known gaps are in
 [docs/LIMITS.md](docs/LIMITS.md).
 

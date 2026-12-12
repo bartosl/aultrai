@@ -53,5 +53,5 @@ optimised a subsystem that was never the constraint.
 2. Spend the ALU budget carefully: at 45.7 GB/s a MoE kernel is roughly
    balanced with its decode math; making the math cheaper is the lever.
 3. Keep the dense nodes at their measured 53-69 GB/s; they are already close.
-4. Prefill is the open structural gap (compute-bound, ~2x behind the best
-   reference on long prompts) and is the current focus.
+4. Prefill is the open structural gap (compute-bound on long prompts) and is the
+   current focus.

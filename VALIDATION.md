@@ -1,7 +1,9 @@
 # Validated configuration (AMD Radeon 780M, December 2026)
 
-This is the exact setup the Qwen4 numbers were last measured on. It is meant to
-be reproducible: same engine commit, same model files, same commands.
+This is the exact setup the Qwen4 numbers were last measured on. Use the same
+engine commit, model files and commands when comparing; the numbers move a few
+percent between sessions, so only runs interleaved on the same machine are
+directly comparable.
 
 ## Engine
 
@@ -45,7 +47,6 @@ the test prompt and showed no change.
 | 666-token prompt, ctx 4096, `-n 200`, `--no-mtp` | **44.25 / 44.88 ms/token = 22.60 / 22.28 t/s** |
 | 6394-token code prompt, ctx 8192, `-n 80`, `--no-mtp` | 21.60 t/s |
 | same code prompt, MTP on | **23.98 t/s (41.69 ms/token)**, 77.8 % draft acceptance |
-| reference runtime, same code prompt, MTP | 23.8-24.0 t/s |
 
 ```bat
 aultrai.exe --gen-raw prompt.txt -n 200 --no-think --temp 0 --ctx 4096 ^

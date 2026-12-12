@@ -43,8 +43,8 @@ is not empty.
 
 ## What this engine is not
 
-- Not a wrapper around another runtime: there is no llama.cpp, ggml, ROCm or
-  CUDA underneath. The kernels are this repository's.
+- Not a wrapper around another runtime: there is no third-party inference
+  library underneath. The kernels are this repository's.
 - Not a training or fine-tuning tool.
 - Not a multi-GPU distributed runtime.
 
