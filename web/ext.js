@@ -222,15 +222,31 @@
     const n = $('#wsNote'); if (!n) return;
     n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
   }
+  function readSettings() {
+    try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function setFilesTool(on) {
+    // Same key app.js saves; the event keeps the in-memory settings live.
+    const s = readSettings();
+    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
+    localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
+    try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
+    toast(on ? 'Model file tools on' : 'Model file tools off');
+  }
   function renderWorkspace() {
     const b = $('#extBody');
+    const st = readSettings();
+    const filesOn = !(st.tools && st.tools.files === false);
     b.innerHTML =
+      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
       '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
       '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
       '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +
       '<input type="file" id="wsFile" hidden></div>' +
       '<div class="ext-crumbs" id="wsCrumbs"></div><div class="ext-note" id="wsNote" hidden></div>' +
       '<div class="ext-table-wrap" id="wsTable"></div>';
+    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
     $('#wsMkdir').onclick = wsMkdir; $('#wsUploadBtn').onclick = () => $('#wsFile').click();
     $('#wsFile').onchange = (e) => wsUpload(e.target.files && e.target.files[0]);
     $('#wsZip').onclick = wsZip;
@@ -501,7 +517,15 @@
     } catch (e) { out.textContent = mcpError(e); }
   }
 
-  function init() { buildUI(); initProfile(); }
+  function init() {
+    buildUI(); initProfile();
+    // A model ws_write/ws_mkdir refreshes the open workspace listing.
+    window.addEventListener('aultrai:ws-changed', () => {
+      const m = $('#extModal');
+      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
+      wsLoad(wsPath);
+    });
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

@@ -1,13 +1,15 @@
 # Web UI (standalone)
 
-A standalone HTML chat UI for the `aultrai` server. Nothing is built - it is
-four source files plus a logo:
+A standalone HTML chat UI for the `aultrai` server. Nothing is built - it is a
+set of source files plus a logo:
 
 | file | purpose |
 |---|---|
 | `index.html` | page structure |
 | `style.css` | the whole visual style; colors and radii live in `:root` |
 | `app.js` | logic: conversations, streaming, attachments, settings |
+| `ext.js` | Tools dialog: profile sync, workspace files, MCP servers |
+| `ws_sandbox.js` | maps model file-tool paths into `chats/<conversation>/` |
 | `highlight.js` | safe markdown rendering, syntax highlighting, Copy/Download |
 | `logo.svg` | logo and favicon |
 
@@ -22,8 +24,8 @@ browser).
 **Option C** — open `http://127.0.0.1:8080/` on a running engine. The server
 serves the same UI itself, so no separate web server is needed. `build.bat`
 runs `tools/build_webui.py`, which embeds `index.html`, `style.css`, `app.js`,
-`highlight.js` and `logo.svg` into `src/server/webui_html.h`, so `/` always
-serves the current version of this UI.
+`ext.js`, `ws_sandbox.js`, `highlight.js` and `logo.svg` into
+`src/server/webui_html.h`, so `/` always serves the current version of this UI.
 
 The API base URL can be changed in the UI settings (default
 `http://127.0.0.1:8080`).
@@ -33,6 +35,10 @@ The API base URL can be changed in the UI settings (default
 - conversation list with search, rename, delete and export,
 - streaming responses with a stop button,
 - attachments and code blocks,
+- **workspace file tools**: with the Tools -> Workspace toggle on (default), the
+  model can list, read and write text files in a per-conversation sandbox
+  (`chats/<conversation id>/`), so multi-file output lands on disk instead of
+  only in the chat,
 - **model picker**: scan any folder for `.gguf` files, see architecture,
   quantization, size and support status, then load a model with a progress
   loader (the server reloads asynchronously; chat is gated until it is

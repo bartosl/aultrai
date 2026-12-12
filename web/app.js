@@ -17,7 +17,7 @@
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
-    tools: { fetch: true, search: true, time: true }
+    tools: { fetch: true, search: true, time: true, files: true }
   };
 
   const I18N = {
@@ -175,6 +175,9 @@
   if ((storedSet.ver || 0) < SET_VER)
     storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
+  // Older settings have no tools.files flag: the workspace file tools default
+  // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
+  settings.tools = { ...DEFAULTS.tools, ...(settings.tools || {}) };
 
   // URL overrides for quick starts and screenshots:
   //   /?api=http://127.0.0.1:8080&lang=sk
@@ -215,6 +218,13 @@
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+  // The Tools dialog (ext.js) owns the "Files (workspace)" toggle. It writes
+  // the same settings key and fires this event; keep the live copy in sync
+  // without clobbering other settings the user has not saved yet.
+  window.addEventListener('aultrai:settings-changed', () => {
+    const s = safeParse(localStorage.getItem(LS_SET), null);
+    if (s && s.tools) settings.tools = { ...settings.tools, files: s.tools.files !== false };
+  });
 
   // Per-model reasoning preference (true = thinking on). The wire field stays
   // `nothink`; this map only remembers what the user chose for each model.
@@ -369,7 +379,7 @@
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -433,6 +443,8 @@
     }
     const tr = el.querySelector('.trace');
     if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
+    const wn = el.querySelector('.ws-note');
+    if (wn) { wn.hidden = !msg.wsNote; wn.textContent = msg.wsNote || ''; }
     const typing = el.querySelector('.typing');
     if (typing)
       typing.hidden = !(msg.role === 'assistant' && !msg.error && !msg.content && !msg.reasoning);
@@ -1142,7 +1154,11 @@
     return [
       t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
+      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
     ].filter(Boolean);
   }
 
@@ -1160,7 +1176,26 @@
       .trim();
   }
 
-  async function runTool(tc) {
+  function toolBytes(n) {
+    n = Number(n) || 0;
+    const u = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+
+  function convIdOf(c) {
+    if (!c.id) { c.id = uid(); saveChats(); renderList(); }
+    return c.id;
+  }
+
+  function wsResolve(c, p) { return AulWs.resolve(convIdOf(c), p); }
+
+  function notifyWsChanged(full) {
+    try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
+  }
+
+  async function runTool(tc, c, assistant) {
     const name = tc.function && tc.function.name;
     let args = {};
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
@@ -1176,6 +1211,62 @@
     if (name === 'web_search') {
       const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
       return stripHtml(await r.text()).slice(0, 12000);
+    }
+    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
+      // Server-side ws_abs() validates every path; this maps the call into the
+      // conversation sandbox chats/<id>/ and surfaces server errors to the model.
+      const call = async (method, url, body) => {
+        // The /api guard requires a JSON content type on body-bearing writes;
+        // the ws route itself stores the raw body, it does not parse JSON.
+        const opts = { method, signal: withTimeout(), cache: 'no-store' };
+        if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json' }; }
+        const r = await fetch(settings.api + url, opts);
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          throw new Error(msg);
+        }
+        return r;
+      };
+      if (name === 'ws_list') {
+        const full = wsResolve(c, args.path || '');
+        const j = await (await call('GET', '/api/ws/list?path=' + encodeURIComponent(full))).json();
+        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
+        const head = 'folder ' + full + ' (' + entries.length + ' entries)';
+        if (!entries.length) return head + '\n(empty)';
+        return head + '\n' + entries.map(e => {
+          const rel = String(e.path).startsWith(full + '/') ? e.path.slice(full.length + 1) : e.path;
+          return rel + (e.dir ? '/ [dir]' : '  ' + toolBytes(e.size));
+        }).join('\n');
+      }
+      if (name === 'ws_read') {
+        const full = wsResolve(c, args.path || '');
+        const r = await call('GET', '/api/ws/file?path=' + encodeURIComponent(full));
+        const text = await r.text();
+        if (r.headers.get('X-Aultrai-Binary') === '1')
+          return 'binary file ' + full + ' (' + text.length + ' bytes); not shown as text';
+        const MAX = 16 * 1024;
+        return text.length > MAX ? text.slice(0, MAX) + '\n\n...truncated (' + MAX + ' of ' + text.length + ' characters)' : text;
+      }
+      if (name === 'ws_write') {
+        const full = wsResolve(c, args.path || '');
+        if (!args.path) throw new Error('path is required');
+        const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
+        const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
+        const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
+        if (assistant) {
+          assistant.wsWrites = (assistant.wsWrites || 0) + 1;
+          assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
+                             ' written to chats/' + convIdOf(c) + '/';
+        }
+        notifyWsChanged(full);
+        return 'wrote ' + full + ' (' + n + ' bytes)';
+      }
+      const full = wsResolve(c, args.path || '');
+      if (!args.path) throw new Error('path is required');
+      await call('POST', '/api/ws/mkdir?path=' + encodeURIComponent(full));
+      notifyWsChanged(full);
+      return 'created folder ' + full;
     }
     return 'unknown tool';
   }
@@ -1219,11 +1310,13 @@
     const sk = settings.lang === 'sk';
     const sysText = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
-        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.\n\n' +
+        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search. ' +
+        'Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.\n\n' +
         'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
         'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
-        'If you need current information or internet access, call fetch_url / web_search.\n\n' +
+        'If you need current information or internet access, call fetch_url / web_search. ' +
+        'If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
         'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
@@ -1241,7 +1334,7 @@
     }, 500);
     const seenTools = new Set();
     try {
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
@@ -1323,7 +1416,7 @@
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
         let out;
-        try { out = await runTool(tc); } catch (e) {
+        try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
         }
@@ -1525,7 +1618,7 @@
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
-      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
+      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');

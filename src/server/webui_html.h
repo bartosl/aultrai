@@ -345,6 +345,8 @@ body.dark .think-body{color:#9aa7b5}
 .trace pre{margin:4px 0 0;padding:0;white-space:pre-wrap;font:11.5px/1.45 var(--mono);color:var(--muted);max-height:160px;overflow:auto;border:0;background:transparent}
 .meta-line{margin-top:10px;font-size:11.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:var(--panel-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .meta-line:empty{display:none}
+.ws-note{margin-top:8px;font-size:12px;color:var(--muted)}
+.ws-note[hidden]{display:none}
 body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 .empty{height:100%;display:grid;place-items:center;text-align:center;color:var(--muted)}
 .empty .big{font-family:var(--serif);font-size:30px;font-weight:600;color:var(--ink);letter-spacing:-.01em;margin-bottom:6px}
@@ -361,10 +363,10 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .stop{border:0;background:#fff1f3;color:var(--danger);border-radius:10px;padding:8px 12px;font-weight:600;cursor:pointer}
 .stop:disabled{opacity:.45;cursor:default}
 .send{border:0;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-radius:11px;padding:9px 15px;font-weight:700;cursor:pointer;box-shadow:0 8px 18px rgba(31,111,235,.25)}
-.send:disabled{opacity:.5;cursor:default}
-.send .arrow{margin-left:4px}
 )HTML"
-R"HTML(.hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
+R"HTML(.send:disabled{opacity:.5;cursor:default}
+.send .arrow{margin-left:4px}
+.hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
 .attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -516,9 +518,9 @@ body.dark .list-empty{color:#7d8794}
 body.dark .chip{background:#12233d;color:#79b8ff}
 body.dark .chip.ghost{background:#161b22;color:#8b949e}
 body.dark .tool{background:#161b22;color:#c2ccd6}
-body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
 )HTML"
-R"HTML(body.dark .icon-btn{background:#161b22;color:#c2ccd6}
+R"HTML(body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
+body.dark .icon-btn{background:#161b22;color:#c2ccd6}
 body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
@@ -702,9 +704,9 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
         <g fill="#fff">
           <circle cx="1.6" cy="1.7" r=".38"/><circle cx="4" cy="1.7" r=".38"/><circle cx="6.4" cy="1.7" r=".38"/>
           <circle cx="2.8" cy="3.3" r=".38"/><circle cx="5.2" cy="3.3" r=".38"/>
-          <circle cx="1.6" cy="4.9" r=".38"/><circle cx="4" cy="4.9" r=".38"/><circle cx="6.4" cy="4.9" r=".38"/>
 )HTML"
-R"HTML(          <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
+R"HTML(          <circle cx="1.6" cy="4.9" r=".38"/><circle cx="4" cy="4.9" r=".38"/><circle cx="6.4" cy="4.9" r=".38"/>
+          <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
         </g>
       </svg>
       <span>EN</span>
@@ -1669,6 +1671,50 @@ R"HTML(      bindCodeActions(document);
 
 </script>
 <script>
+/* Per-conversation workspace sandbox for model file tools.
+ *
+ * Every model path is relative to chats/<conversation id>/. The mapping is
+ * pure and side-effect free so it can be tested with node (tests/web).
+ * The server still validates the final relative path with ws_abs(); this
+ * module only decides *which* sandbox folder a tool call refers to.
+ */
+(function (root) {
+  'use strict';
+  const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+  function convDir(convId) {
+    const id = String(convId == null ? '' : convId);
+    if (!ID_RE.test(id)) throw new Error('invalid conversation id');
+    return 'chats/' + id;
+  }
+
+  // Resolve a model-supplied path inside the conversation folder.
+  // Accepts "./x", "sub/x" and a repeated "chats/<id>/x" prefix; rejects
+  // ".." segments and drive-absolute paths. Leading "/" is treated as
+  // relative (it can never escape the sandbox).
+  function resolve(convId, p) {
+    const base = convDir(convId);
+    let s = (p == null ? '' : String(p)).trim().replace(/\\/g, '/');
+    if (/^[A-Za-z]:/.test(s)) throw new Error('absolute paths are not allowed');
+    while (s.startsWith('./')) s = s.slice(2);
+    s = s.replace(/^\/+/, '');
+    const segs = [];
+    for (const seg of s.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') throw new Error('path traversal ("..") is not allowed');
+      segs.push(seg);
+    }
+    s = segs.join('/');
+    if (s === base) s = '';
+    else if (s.startsWith(base + '/')) s = s.slice(base.length + 1);
+    return s ? base + '/' + s : base;
+  }
+
+  root.AulWs = { convDir: convDir, resolve: resolve };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* aultrai web client — plain JS, no build step. */
 (() => {
   'use strict';
@@ -1688,7 +1734,7 @@ R"HTML(      bindCodeActions(document);
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
-    tools: { fetch: true, search: true, time: true }
+    tools: { fetch: true, search: true, time: true, files: true }
   };
 
   const I18N = {
@@ -1815,7 +1861,8 @@ R"HTML(      bindCodeActions(document);
       const on = b.dataset.lang === settings.lang;
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
+)HTML"
+R"HTML(    });
     const search = $('#chatSearch');
     if (search) {
       search.placeholder = t.search;
@@ -1846,13 +1893,15 @@ R"HTML(      bindCodeActions(document);
   if ((storedSet.ver || 0) < SET_VER)
     storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 5120, ctx: 16384, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
+  // Older settings have no tools.files flag: the workspace file tools default
+  // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
+  settings.tools = { ...DEFAULTS.tools, ...(settings.tools || {}) };
 
   // URL overrides for quick starts and screenshots:
   //   /?api=http://127.0.0.1:8080&lang=sk
   const qs = new URLSearchParams(location.search);
   if (qs.get('api')) settings.api = String(qs.get('api')).replace(/\/+$/, '');
-)HTML"
-R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang = qs.get('lang');
+  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang = qs.get('lang');
   let chats = safeParse(localStorage.getItem(LS_CHATS), []);
   // The old embedded UI (served at "/") used aultrai_chats_v2. Import it once
   // so switching to this UI does not lose the conversation list.
@@ -1887,6 +1936,13 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+  // The Tools dialog (ext.js) owns the "Files (workspace)" toggle. It writes
+  // the same settings key and fires this event; keep the live copy in sync
+  // without clobbering other settings the user has not saved yet.
+  window.addEventListener('aultrai:settings-changed', () => {
+    const s = safeParse(localStorage.getItem(LS_SET), null);
+    if (s && s.tools) settings.tools = { ...settings.tools, files: s.tools.files !== false };
+  });
 
   // Per-model reasoning preference (true = thinking on). The wire field stays
   // `nothink`; this map only remembers what the user chose for each model.
@@ -2041,7 +2097,7 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -2060,7 +2116,8 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+)HTML"
+R"HTML(      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -2103,9 +2160,10 @@ R"HTML(  if (qs.get('lang') === 'sk' || qs.get('lang') === 'en') settings.lang =
         wrap.style.display = 'none';
       }
     }
-)HTML"
-R"HTML(    const tr = el.querySelector('.trace');
+    const tr = el.querySelector('.trace');
     if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
+    const wn = el.querySelector('.ws-note');
+    if (wn) { wn.hidden = !msg.wsNote; wn.textContent = msg.wsNote || ''; }
     const typing = el.querySelector('.typing');
     if (typing)
       typing.hidden = !(msg.role === 'assistant' && !msg.error && !msg.content && !msg.reasoning);
@@ -2339,7 +2397,8 @@ R"HTML(    const tr = el.querySelector('.trace');
       return;
     }
     loading = true;
-    applyChatGate(true);
+)HTML"
+R"HTML(    applyChatGate(true);
     const t = L();
     const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
     const label = st.target || '';
@@ -2414,8 +2473,7 @@ R"HTML(    const tr = el.querySelector('.trace');
       }
     } catch (e) {
       setLoading(false);
-)HTML"
-R"HTML(      toast(L().loadFailed + ' ' + e.message, true);
+      toast(L().loadFailed + ' ' + e.message, true);
       await loadModels();
       return false;
     }
@@ -2605,7 +2663,8 @@ R"HTML(      toast(L().loadFailed + ' ' + e.message, true);
   /* ---------------------------------------------------------------- context */
   function showCtxBar(on) {
     const b = $('#ctxBar');
-    if (b) b.style.display = on ? 'flex' : 'none';
+)HTML"
+R"HTML(    if (b) b.style.display = on ? 'flex' : 'none';
   }
   function updateCtx(m) {
     if (!m) return;
@@ -2686,8 +2745,7 @@ R"HTML(      toast(L().loadFailed + ' ' + e.message, true);
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
 
-)HTML"
-R"HTML(  // Context slider (Models modal): picking a value reloads the model with that
+  // Context slider (Models modal): picking a value reloads the model with that
   // KV size; the choice is persisted so restarts keep it.
   const ctxSlider = $('#ctxSlider');
   const ctxApply = $('#ctxApply');
@@ -2817,7 +2875,11 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     return [
       t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } }
+      t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } }
     ].filter(Boolean);
   }
 
@@ -2835,7 +2897,26 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
       .trim();
   }
 
-  async function runTool(tc) {
+  function toolBytes(n) {
+    n = Number(n) || 0;
+    const u = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+
+  function convIdOf(c) {
+    if (!c.id) { c.id = uid(); saveChats(); renderList(); }
+    return c.id;
+  }
+
+  function wsResolve(c, p) { return AulWs.resolve(convIdOf(c), p); }
+
+  function notifyWsChanged(full) {
+    try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
+  }
+
+  async function runTool(tc, c, assistant) {
     const name = tc.function && tc.function.name;
     let args = {};
     try { args = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch {}
@@ -2846,11 +2927,68 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
       const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
-      return stripHtml(await r.text()).slice(0, 12000);
+)HTML"
+R"HTML(      return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
       const r = await fetch(settings.api + '/api/search?q=' + encodeURIComponent(args.query || ''), { signal: withTimeout() });
       return stripHtml(await r.text()).slice(0, 12000);
+    }
+    if (name === 'ws_list' || name === 'ws_read' || name === 'ws_write' || name === 'ws_mkdir') {
+      // Server-side ws_abs() validates every path; this maps the call into the
+      // conversation sandbox chats/<id>/ and surfaces server errors to the model.
+      const call = async (method, url, body) => {
+        // The /api guard requires a JSON content type on body-bearing writes;
+        // the ws route itself stores the raw body, it does not parse JSON.
+        const opts = { method, signal: withTimeout(), cache: 'no-store' };
+        if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json' }; }
+        const r = await fetch(settings.api + url, opts);
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          throw new Error(msg);
+        }
+        return r;
+      };
+      if (name === 'ws_list') {
+        const full = wsResolve(c, args.path || '');
+        const j = await (await call('GET', '/api/ws/list?path=' + encodeURIComponent(full))).json();
+        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
+        const head = 'folder ' + full + ' (' + entries.length + ' entries)';
+        if (!entries.length) return head + '\n(empty)';
+        return head + '\n' + entries.map(e => {
+          const rel = String(e.path).startsWith(full + '/') ? e.path.slice(full.length + 1) : e.path;
+          return rel + (e.dir ? '/ [dir]' : '  ' + toolBytes(e.size));
+        }).join('\n');
+      }
+      if (name === 'ws_read') {
+        const full = wsResolve(c, args.path || '');
+        const r = await call('GET', '/api/ws/file?path=' + encodeURIComponent(full));
+        const text = await r.text();
+        if (r.headers.get('X-Aultrai-Binary') === '1')
+          return 'binary file ' + full + ' (' + text.length + ' bytes); not shown as text';
+        const MAX = 16 * 1024;
+        return text.length > MAX ? text.slice(0, MAX) + '\n\n...truncated (' + MAX + ' of ' + text.length + ' characters)' : text;
+      }
+      if (name === 'ws_write') {
+        const full = wsResolve(c, args.path || '');
+        if (!args.path) throw new Error('path is required');
+        const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
+        const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
+        const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
+        if (assistant) {
+          assistant.wsWrites = (assistant.wsWrites || 0) + 1;
+          assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
+                             ' written to chats/' + convIdOf(c) + '/';
+        }
+        notifyWsChanged(full);
+        return 'wrote ' + full + ' (' + n + ' bytes)';
+      }
+      const full = wsResolve(c, args.path || '');
+      if (!args.path) throw new Error('path is required');
+      await call('POST', '/api/ws/mkdir?path=' + encodeURIComponent(full));
+      notifyWsChanged(full);
+      return 'created folder ' + full;
     }
     return 'unknown tool';
   }
@@ -2894,11 +3032,13 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     const sk = settings.lang === 'sk';
     const sysText = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
-        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.\n\n' +
+        'Bud strucny a konkretny. Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search. ' +
+        'Ak pozaduje viac suborov alebo aplikaciu, vytvor ich nastrojom ws_write namiesto vkladania do chatu a na konci jednym riadkom vymenuj zapisane subory.\n\n' +
         'Priklady:\nOtazka: Je jablko zelenina?\nOdpoved: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
         'Otazka: Ake je hlavne mesto Slovenska?\nOdpoved: Hlavne mesto Slovenska je Bratislava.'
       : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete. ' +
-        'If you need current information or internet access, call fetch_url / web_search.\n\n' +
+        'If you need current information or internet access, call fetch_url / web_search. ' +
+        'If the user asks for several files or an app, create them with ws_write instead of pasting them into the chat, and end with a one-line list of the files written.\n\n' +
         'Examples:\nQ: Je jablko zelenina?\nA: Nie, jablko je ovocie - vyvija sa z kvetu a obsahuje semienka.\n\n' +
         'Q: What is the capital of Slovakia?\nA: Bratislava.');
     const msgs = [{ role: 'system', content: sysText }];
@@ -2916,7 +3056,7 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
     }, 500);
     const seenTools = new Set();
     try {
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 6; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
       label = round ? 'tool round ' + (round + 1) : 'preparing…';
       $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
@@ -2951,8 +3091,7 @@ R"HTML(  // Context slider (Models modal): picking a value reloads the model wit
           let data = '';
           for (const line of block.split('\n')) if (line.startsWith('data:')) data += line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
-)HTML"
-R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
+          let j; try { j = JSON.parse(data); } catch { continue; }
           // server-side stream errors (e.g. context overflow) arrive without
           // choices; surface them instead of silently ending with an empty bubble
           if (j.error) throw new Error(j.error.message || j.error.code || 'stream error');
@@ -2999,7 +3138,7 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
         let out;
-        try { out = await runTool(tc); } catch (e) {
+        try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
           out = 'tool error: ' + e.message;
         }
@@ -3010,7 +3149,8 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
         if (!ctrl || ctrl.signal.aborted) return;
         msgs.push({ role: 'tool', tool_call_id: tc.id, content: forModel });
       }
-      // next tool round streams a fresh answer into the same bubble
+)HTML"
+R"HTML(      // next tool round streams a fresh answer into the same bubble
       assistant.content = '';
       assistant.reasoning = '';
       updateTurn(el, assistant);
@@ -3201,7 +3341,7 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
-      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked }
+      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
@@ -3228,8 +3368,7 @@ R"HTML(          let j; try { j = JSON.parse(data); } catch { continue; }
     };
   });
 
-)HTML"
-R"HTML(  /* ---------------------------------------------------------------- models UI */
+  /* ---------------------------------------------------------------- models UI */
   $('#openModels').onclick = openModels;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
@@ -3304,7 +3443,8 @@ R"HTML(  /* ---------------------------------------------------------------- mod
     if (!p) { toast(L().pathRequired, true); return; }
     if (!loading) startLoad(p, ctxLimit);
   };
-  $('#modelPathInput').addEventListener('keydown', (e) => {
+)HTML"
+R"HTML(  $('#modelPathInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
   });
 
@@ -3528,8 +3668,7 @@ R"HTML(  /* ---------------------------------------------------------------- mod
   let wsPath = '', wsRoot = '', wsUsage = 0, wsTrash = false;
   let mcpTools = [], editingId = null;
 
-)HTML"
-R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
+  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
   function unsupported(e) { return !!(e && e.unsupported); }
   function mcpError(e) {
     if (e && e.status === 403) return 'MCP is disabled for this bind; restart with --allow-mcp or use localhost';
@@ -3591,7 +3730,8 @@ R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.
     for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
     if (!changed) return false;
     for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
-    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+)HTML"
+R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
     return false;
   }
   async function ensureProfile(force) {
@@ -3694,8 +3834,7 @@ R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.
     btn.id = 'toolsBtn'; btn.type = 'button'; btn.className = 'chip ghost'; btn.title = 'Workspace and MCP tools';
     btn.setAttribute('aria-label', btn.title);
     btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-)HTML"
-R"HTML(      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="9" x2="10" y2="5.5"/><line x1="14" y1="9" x2="14" y2="5.5"/><line x1="12" y1="16" x2="12" y2="19.5"/></svg>';
+      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="9" x2="10" y2="5.5"/><line x1="14" y1="9" x2="14" y2="5.5"/><line x1="12" y1="16" x2="12" y2="19.5"/></svg>';
     btn.onclick = openPanel;
     const models = document.getElementById('modelsBtn');
     if (models && models.parentNode) models.parentNode.insertBefore(btn, models.nextSibling); else if (bar) bar.appendChild(btn);
@@ -3738,15 +3877,32 @@ R"HTML(      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="
     const n = $('#wsNote'); if (!n) return;
     n.hidden = !msg; n.textContent = msg || ''; n.classList.toggle('bad', !!bad);
   }
+  function readSettings() {
+    try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function setFilesTool(on) {
+    // Same key app.js saves; the event keeps the in-memory settings live.
+    const s = readSettings();
+)HTML"
+R"HTML(    s.tools = Object.assign({}, s.tools || {}, { files: !!on });
+    localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
+    try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
+    toast(on ? 'Model file tools on' : 'Model file tools off');
+  }
   function renderWorkspace() {
     const b = $('#extBody');
+    const st = readSettings();
+    const filesOn = !(st.tools && st.tools.files === false);
     b.innerHTML =
+      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
       '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
       '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
       '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +
       '<input type="file" id="wsFile" hidden></div>' +
       '<div class="ext-crumbs" id="wsCrumbs"></div><div class="ext-note" id="wsNote" hidden></div>' +
       '<div class="ext-table-wrap" id="wsTable"></div>';
+    $('#wsToolFiles').onchange = (e) => setFilesTool(e.target.checked);
     $('#wsMkdir').onclick = wsMkdir; $('#wsUploadBtn').onclick = () => $('#wsFile').click();
     $('#wsFile').onchange = (e) => wsUpload(e.target.files && e.target.files[0]);
     $('#wsZip').onclick = wsZip;
@@ -3887,8 +4043,7 @@ R"HTML(      '<rect x="7" y="9" width="10" height="7" rx="2"/><line x1="10" y1="
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
       '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
       '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
-)HTML"
-R"HTML(      '<div class="ext-note" id="mcpNote" hidden></div>';
+      '<div class="ext-note" id="mcpNote" hidden></div>';
     $('#mcpAdd').onclick = () => mcpForm(null); $('#mcpDiscover').onclick = discover; mcpNote(''); loadMcp();
   }
   async function loadMcp() {
@@ -3918,7 +4073,8 @@ R"HTML(      '<div class="ext-note" id="mcpNote" hidden></div>';
   function mcpForm(s) {
     editingId = s ? s.id : null;
     const f = $('#mcpForm'); if (!f) return;
-    const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
+)HTML"
+R"HTML(    const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
     const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
     f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
@@ -4018,7 +4174,15 @@ R"HTML(      '<div class="ext-note" id="mcpNote" hidden></div>';
     } catch (e) { out.textContent = mcpError(e); }
   }
 
-  function init() { buildUI(); initProfile(); }
+  function init() {
+    buildUI(); initProfile();
+    // A model ws_write/ws_mkdir refreshes the open workspace listing.
+    window.addEventListener('aultrai:ws-changed', () => {
+      const m = $('#extModal');
+      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
+      wsLoad(wsPath);
+    });
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
