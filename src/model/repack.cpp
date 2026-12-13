@@ -29,7 +29,7 @@ void Engine::repack_weights() {
         // index. Text prompts put the same position on every axis, so the only
         // effect is this frequency pattern.
         std::vector<int> sec;
-        if (const GGUFValue* v = gguf.find_kv(arch_ + ".rope.dimension_sections")) {
+        if (const GGUFValue* v = gguf.find_kv(meta_arch_ + ".rope.dimension_sections")) {
             for (const auto& e : v->as_a()) sec.push_back((int)e.as_i());
         }
         int sec_sum = 0;
@@ -129,8 +129,8 @@ void Engine::repack_weights() {
         return tt && tt->type == 14;
     };
     const bool dnq8 = getenv("AULTRAI_DN_Q8") != nullptr;  // sizing pass (weights.cpp) must match
-    const GGUFValue* rope_pat = gguf.find_kv(arch_ + ".attention.rope_pattern");
-    const GGUFValue* slide_pat = gguf.find_kv(arch_ + ".attention.sliding_window_pattern");
+    const GGUFValue* rope_pat = gguf.find_kv(meta_arch_ + ".attention.rope_pattern");
+    const GGUFValue* slide_pat = gguf.find_kv(meta_arch_ + ".attention.sliding_window_pattern");
     layers_.resize((size_t)layers_loaded_);
     int ssm_idx = 0, kv_idx = 0, conv_idx = 0;
     for (int i = 0; i < layers_loaded_; i++) {

@@ -85,6 +85,13 @@ static const ArchDesc kArchs[] = {
     // logit multipliers are read from the GGUF in load_config().
     {"granite", false, false, false, false, false, false, false, false, false,
      false, false, false, false, false, false, false, false, false, true},
+    // MiniCPM5 2B dense (`llama` GGUF arch + minicpm5 tokenizer pre, mapped to
+    // this internal name in load_config): plain dense transformer, separate
+    // q/k/v (no fused qkv, no biases), no q/k RMSNorm, no MoE/SSM/shared
+    // expert, no gated attention - i.e. the qwen3 dense shape with the q/k
+    // norms absent, like granite but with the default 1/sqrt(head_dim) scale.
+    {"minicpm5_dense", false, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false, false, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -95,6 +102,13 @@ static const ArchDesc* find_arch(const std::string& name) {
 
 bool engine_supports_arch(const std::string& name) { return find_arch(name) != nullptr; }
 
+bool engine_supports_arch(const std::string& name, const std::string& pre) {
+    // The one GGUF arch that maps onto an internal name: generic llama files
+    // stay unsupported, only the minicpm5-tokenizer dense files load.
+    if (name == "llama") return pre == "minicpm5";
+    return find_arch(name) != nullptr;
+}
+
 std::string engine_arch_list() {
     std::string all;
     for (const auto& a : kArchs) all += std::string(all.empty() ? "" : ", ") + a.name;
@@ -102,7 +116,12 @@ std::string engine_arch_list() {
 }
 
 void Engine::load_config() {
-    arch_ = gguf.get<std::string>("general.architecture", "");
+    meta_arch_ = gguf.get<std::string>("general.architecture", "");
+    // MiniCPM5-2B dense ships as GGUF arch "llama" with the minicpm5 tokenizer
+    // pre (same gate as engine_supports_arch(arch, pre) above). Map it onto
+    // the internal dense row; all llama.* KV reads below go through
+    // meta_arch_, so dimensions still come from the file, not constants.
+    arch_ = (meta_arch_ == "llama" && tok.pre_type == "minicpm5") ? "minicpm5_dense" : meta_arch_;
     const ArchDesc* ad = find_arch(arch_);
     if (!ad) {
         std::string all;
@@ -131,8 +150,8 @@ void Engine::load_config() {
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name
-    auto gi = [&](const char* suf, int64_t def) { return (int)gguf.get<int64_t>(arch_ + "." + suf, def); };
-    auto gd = [&](const char* suf, double def) { return gguf.get<double>(arch_ + "." + suf, def); };
+    auto gi = [&](const char* suf, int64_t def) { return (int)gguf.get<int64_t>(meta_arch_ + "." + suf, def); };
+    auto gd = [&](const char* suf, double def) { return gguf.get<double>(meta_arch_ + "." + suf, def); };
     cfg.n_layers_all = gi("block_count", 0);
     // qwen35 stores the optional MTP block(s) after the trunk; they are not part of
     // the main forward pass (kept out for now, see README 6.21)
@@ -145,7 +164,7 @@ void Engine::load_config() {
     // attention.head_count may be a per-layer array (inkling2_loop: 24 x 24).
     // Read it before deriving head_dim, which divides the attn_q rows by it.
     auto read_head_array = [&](const char* suf, int& out) {
-        const GGUFValue* v = gguf.find_kv(arch_ + "." + suf);
+        const GGUFValue* v = gguf.find_kv(meta_arch_ + "." + suf);
         if (!v || v->type != GGUF_ARRAY) return;
         const auto& a = v->as_a();
         if (a.empty()) fail("%s: %s is empty", arch_.c_str(), suf);
@@ -165,7 +184,7 @@ void Engine::load_config() {
     // LFM2 stores head_count_kv as a per-layer array (0 for conv layers, 8 for
     // attention layers). The engine uses one KV-head count for every attention
     // layer, so take the maximum and verify consistency below.
-    if (const GGUFValue* v = gguf.find_kv(arch_ + ".attention.head_count_kv");
+    if (const GGUFValue* v = gguf.find_kv(meta_arch_ + ".attention.head_count_kv");
         v && v->type == GGUF_ARRAY) {
         int mx = 0;
         for (const auto& e : v->as_a()) mx = std::max(mx, (int)e.as_i());
@@ -177,7 +196,7 @@ void Engine::load_config() {
         }
     }
     if (caps_.inkling) {
-        const GGUFValue* v = gguf.find_kv(arch_ + ".attention.head_count_kv");
+        const GGUFValue* v = gguf.find_kv(meta_arch_ + ".attention.head_count_kv");
         if (!v || v->type != GGUF_ARRAY || v->as_a().size() != (size_t)cfg.n_layers_all)
             fail("%s: attention.head_count_kv must have %d entries", arch_.c_str(),
                  cfg.n_layers_all);
@@ -222,7 +241,7 @@ void Engine::load_config() {
                  cfg.n_expert, cfg.n_expert_used, cfg.n_ff_exp);
         // The router always renormalises the top-k probabilities, so a file that
         // asks for raw (un-normalised) weights cannot run correctly here.
-        if (!gguf.get<bool>(arch_ + ".expert_weights_norm", true))
+        if (!gguf.get<bool>(meta_arch_ + ".expert_weights_norm", true))
             fail("%s: expert_weights_norm=false is not supported", arch_.c_str());
         cfg.expert_weights_scale = (float)gd("expert_weights_scale", 1.0);
         if (caps_.shared_expert) {
@@ -254,8 +273,8 @@ void Engine::load_config() {
         // reads the same tensors directly; this only validates the metadata so a
         // truncated file fails at load time instead of producing silent garbage.
         // Inkling uses the same array and must always have it.
-        const GGUFValue* swp = gguf.find_kv(arch_ + ".attention.sliding_window_pattern");
-        const GGUFValue* rpp = gguf.find_kv(arch_ + ".attention.rope_pattern");
+        const GGUFValue* swp = gguf.find_kv(meta_arch_ + ".attention.sliding_window_pattern");
+        const GGUFValue* rpp = gguf.find_kv(meta_arch_ + ".attention.rope_pattern");
         if (swp && swp->type == GGUF_ARRAY && swp->as_a().size() != (size_t)cfg.n_layers)
             fail("%s: sliding_window_pattern has %zu entries, expected %d", arch_.c_str(),
                  swp->as_a().size(), cfg.n_layers);
@@ -283,7 +302,7 @@ void Engine::load_config() {
         if (cfg.hc_count < 2 || cfg.hc_low_rank <= 0)
             fail("qwen4exp: bad hyper-connection metadata (count=%d low_rank=%d)",
                  cfg.hc_count, cfg.hc_low_rank);
-        const GGUFValue* pl = gguf.find_kv(arch_ + ".ple.layers");
+        const GGUFValue* pl = gguf.find_kv(meta_arch_ + ".ple.layers");
         if (!pl || pl->type != GGUF_ARRAY || pl->as_a().empty()) {
             // A truncated/debug model may omit PLE; the rest of qwen4exp still runs.
             cfg.ple_layer = -1;
@@ -302,7 +321,7 @@ void Engine::load_config() {
             fail("qwen4exp: bad PLE metadata (layer=%d ngram=%d heads=%d conv=%d dim=%d)",
                  cfg.ple_layer, cfg.ple_ngram, cfg.ple_n_heads, cfg.ple_conv, cfg.ple_head_dim);
         auto read_arr = [&](const char* suf, std::vector<int64_t>& out, size_t need) {
-            const GGUFValue* v = gguf.find_kv(arch_ + "." + suf);
+            const GGUFValue* v = gguf.find_kv(meta_arch_ + "." + suf);
             if (!v || v->type != GGUF_ARRAY || v->as_a().size() < need)
                 fail("qwen4exp: PLE array '%s' missing or short", suf);
             out.resize(need);
@@ -325,7 +344,7 @@ void Engine::load_config() {
     int ink_swa = 0, ink_full = 0; // Inkling-2: attention-kind counts for the load log
     if (caps_.inkling) {
         auto need_kv = [&](const char* suf) -> const GGUFValue& {
-            const GGUFValue* v = gguf.find_kv(arch_ + "." + suf);
+            const GGUFValue* v = gguf.find_kv(meta_arch_ + "." + suf);
             if (!v) fail("%s: required metadata '%s' is missing", arch_.c_str(), suf);
             return *v;
         };
@@ -475,6 +494,19 @@ void Engine::load_config() {
     if (caps_.dense_lead && n_moe_eff != cfg.n_layers - cfg.n_dense_lead)
         fail("leading_dense_block_count=%d does not match the tensor layout (%d MoE layers)",
              cfg.n_dense_lead, n_moe_eff);
+    if (arch_ == "minicpm5_dense") {
+        // The dense row has no MoE and no gated-attention path: refuse a file
+        // carrying those tensors instead of silently ignoring them (the
+        // repack would otherwise fail later with a confusing missing tensor,
+        // or worse, skip a projection the graph expects to be absent).
+        if (n_moe_eff)
+            fail("minicpm5_dense: %d layer(s) carry ffn_gate_exps tensors (MoE not supported here)",
+                 n_moe_eff);
+        for (int i = 0; i < cfg.n_layers; i++)
+            if (gguf.find("blk." + std::to_string(i) + ".attn_gate.weight"))
+                fail("minicpm5_dense: layer %d carries attn_gate.weight (gated attention not supported here)",
+                     i);
+    }
     if (cfg.n_expert)
         logi("[model] MoE: %d experts, top-%d, expert ff %d%s, routed scale %.4f", cfg.n_expert,
              cfg.n_expert_used, cfg.n_ff_exp, cfg.n_expert_shared ? " + shared expert" : "",
