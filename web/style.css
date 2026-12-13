@@ -735,3 +735,35 @@ body.ws-resizing{cursor:col-resize;user-select:none}
   .ws-pane{position:fixed;top:76px;right:14px;bottom:14px;width:min(360px,92vw);max-width:92vw;min-width:0;z-index:65;box-shadow:0 24px 60px rgba(9,14,20,.35)}
   .ws-splitter{display:none}
 }
+
+/* ---------------- scheduled tasks (schedules.js) ---------------- */
+.sched-list{display:flex;flex-direction:column;gap:8px;margin:4px 0 8px;max-height:320px;overflow:auto}
+.sched-item{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--panel-2)}
+.sched-item-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sched-toggle{margin:0;flex:1 1 auto;min-width:160px}
+.sched-name{font-weight:700;color:var(--ink)}
+.sched-prompt{font-size:12.5px;color:var(--muted);margin:6px 0;white-space:pre-wrap;max-height:72px;overflow:hidden}
+.sched-item-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.sched-btn{border:0;border-radius:8px;padding:5px 9px;font-size:12px;background:var(--line);color:var(--ink-2);cursor:pointer}
+.sched-btn:hover{background:var(--line-2)}
+.sched-flags{margin-left:auto;padding:0;font-size:11px}
+.sched-badge{font-size:11px;border-radius:999px;padding:2px 8px;background:var(--line);color:var(--muted)}
+.sched-badge.ok{background:rgba(31,143,95,.12);color:var(--ok)}
+.sched-badge.bad{background:rgba(192,57,43,.12);color:var(--danger)}
+.sched-badge.running{background:rgba(23,84,125,.12);color:var(--accent)}
+.sched-out{margin:8px 0 0;padding:8px;border-radius:8px;background:var(--panel);border:1px solid var(--line);max-height:220px;overflow:auto;font:11.5px/1.5 var(--mono);white-space:pre-wrap}
+.sched-actions{display:flex;gap:8px;margin:6px 0 10px}
+.sched-actions .ghost{border:0;border-radius:11px;padding:8px 14px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
+.sched-editor{border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--panel-2);margin-bottom:8px}
+.sched-editor .field textarea{border:1px solid var(--line-2);border-radius:11px;padding:10px 12px;font:14px inherit;color:var(--ink);background:var(--panel-2);resize:vertical}
+.sched-editor #schedSave{border:0;border-radius:11px;padding:8px 16px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
+.sched-row{display:flex;gap:10px;flex-wrap:wrap}
+.sched-row .field{flex:1 1 140px}
+.sched-days{display:flex;gap:4px;flex-wrap:wrap;padding-top:6px}
+.sched-day{display:flex;align-items:center;gap:3px;font-size:11.5px;color:var(--ink-2);border:1px solid var(--line-2);border-radius:8px;padding:2px 6px;background:var(--panel)}
+.bad-note{color:var(--danger)}
+body.dark .sched-item,body.dark .sched-editor{background:#11161d;border-color:#21262d}
+body.dark .sched-btn{background:#1f2731;color:#c2ccd6}
+body.dark .sched-out{background:#0b0f14;border-color:#21262d;color:#d6dee8}
+body.dark .sched-actions .ghost{background:#161b22;color:#c2ccd6}
+body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;border-color:#21262d;color:#e6edf3}
