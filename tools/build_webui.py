@@ -18,6 +18,7 @@ html = (WEB / "index.html").read_text(encoding="utf-8")
 css = (WEB / "style.css").read_text(encoding="utf-8")
 js = (WEB / "app.js").read_text(encoding="utf-8")
 ws = (WEB / "ws_sandbox.js").read_text(encoding="utf-8")
+agent = (WEB / "agent_loop.js").read_text(encoding="utf-8")
 ext = (WEB / "ext.js").read_text(encoding="utf-8")
 panel = (WEB / "ws_panel.js").read_text(encoding="utf-8")
 hl = (WEB / "highlight.js").read_text(encoding="utf-8")
@@ -41,6 +42,11 @@ html = re.sub(
 html = re.sub(
     r'<script src="ws_sandbox\.js[^"]*"></script>',
     lambda m: "<script>\n" + ws + "\n</script>",
+    html,
+)
+html = re.sub(
+    r'<script src="agent_loop\.js[^"]*"></script>',
+    lambda m: "<script>\n" + agent + "\n</script>",
     html,
 )
 html = re.sub(

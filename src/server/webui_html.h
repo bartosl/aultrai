@@ -1851,6 +1851,176 @@ R"HTML(        w: pane.getBoundingClientRect().width,
 
 </script>
 <script>
+/* Agent-loop policy for the web UI tool loop.
+ *
+ * The decisions (round budget, no-progress guard, retry/dedupe, workspace
+ * verification, context trimming, scratchpad formatting) live here as pure
+ * functions so they can be tested with node (tests/web/agent_loop_test.mjs).
+ * app.js wires them to the network and the DOM.
+ */
+(function (root) {
+  'use strict';
+
+  // Fixed safety cap, deliberately not a user setting.
+  const ROUND_BUDGET = 12;
+  // How many times an empty workspace may push the loop back to the model.
+  const VERIFY_ROUNDS = 2;
+  // Agent scratchpad (chats/<id>/.agent/PLAN.md). One switch to disable it.
+  const PLAN_ENABLED = true;
+  const PLAN_TAIL = 15;
+  // Context assembly: trim tool results once msgs exceed this share of ctx.
+  const CONTEXT_TRIM_RATIO = 0.6;
+  const KEEP_TOOL_RESULTS = 2;
+  // Rough browser-side estimate; no tokenizer is shipped with the UI.
+  const CHARS_PER_TOKEN = 4;
+
+  // Canonical argument text: JSON is key-sorted and whitespace collapsed so
+  // semantically identical calls share one fingerprint.
+  function normArgs(args) {
+    let v = args;
+    if (typeof v === 'string') {
+      try { v = JSON.parse(v); } catch { return String(args).replace(/\s+/g, ' ').trim(); }
+    }
+    const walk = (x) => {
+      if (Array.isArray(x)) return x.map(walk);
+      if (x && typeof x === 'object') {
+        const o = {};
+        for (const k of Object.keys(x).sort()) o[k] = walk(x[k]);
+        return o;
+      }
+      return x;
+    };
+    try { return JSON.stringify(walk(v)); } catch { return String(args); }
+  }
+
+  function fingerprint(name, args, status) {
+    return String(name || 'tool') + '|' + normArgs(args) + '|' + (status === 'error' ? 'error' : 'ok');
+  }
+
+  // One decision point of the tool loop.
+  // state: { noCall, round, budget, wantsFiles, wroteThisTurn, workspaceHasFile,
+  //          verifyRounds, maxVerify, fingerprint, lastFingerprint, status, lastStatus }
+  // -> 'continue' | 'retry' | 'verify' | 'finish' | 'stop-no-progress'
+  function agentNextAction(state) {
+    const s = state || {};
+    const budget = s.budget == null ? ROUND_BUDGET : s.budget;
+    const round = Number(s.round) || 0;
+    const verifyRounds = Number(s.verifyRounds) || 0;
+    const maxVerify = s.maxVerify == null ? VERIFY_ROUNDS : s.maxVerify;
+    const status = s.status === 'error' ? 'error' : 'ok';
+    const lastStatus = s.lastStatus === 'error' ? 'error' : 'ok';
+    // Same call, same failure, twice in a row: a third attempt cannot help.
+    if (s.fingerprint && s.fingerprint === s.lastFingerprint && status === 'error' && lastStatus === 'error')
+      return 'stop-no-progress';
+    if (s.noCall) {
+      // A file request is not done until the workspace actually holds output.
+      if (s.wantsFiles && !s.wroteThisTurn && !s.workspaceHasFile && verifyRounds < maxVerify)
+        return 'verify';
+      return 'finish';
+    }
+    if (round >= budget) return 'finish';
+    if (status === 'error') return 'retry';
+    return 'continue';
+  }
+
+  // Token estimate of the request messages (content only, chars/4).
+  function estimateTokens(msgs) {
+    let n = 0;
+    for (const m of msgs || []) {
+      const c = m && m.content;
+      if (typeof c === 'string') n += c.length;
+      else if (Array.isArray(c)) for (const p of c) n += (p && p.text ? p.text.length : 0);
+    }
+    return Math.ceil(n / CHARS_PER_TOKEN);
+  }
+
+  // Context assembly: when the transcript exceeds ~60% of the budget, replace
+  // old tool results with the condensed summary stored on the message object
+  // (never a new model call). System messages, the last user message and the
+  // last 2 tool results are never touched; nothing is dropped.
+  function trimMessages(msgs, opts) {
+    const o = opts || {};
+    const budget = Number(o.budget) > 0 ? Number(o.budget) : 32768;
+    const ratio = Number(o.ratio) > 0 ? Number(o.ratio) : CONTEXT_TRIM_RATIO;
+    const keep = o.keepToolResults == null ? KEEP_TOOL_RESULTS : Number(o.keepToolResults);
+    const list = msgs || [];
+    if (estimateTokens(list) <= budget * ratio) return 0;
+    const toolIdx = [];
+    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role === 'tool') toolIdx.push(i);
+    const protectedIdx = new Set(toolIdx.slice(-keep));
+    let replaced = 0;
+    for (const i of toolIdx) {
+      if (protectedIdx.has(i)) continue;
+      const m = list[i];
+      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed === m.content) continue;
+      if (m.condensed.length < String(m.content || '').length) { m.content = m.condensed; replaced++; }
+    }
+    return replaced;
+  }
+
+  // Scratchpad -------------------------------------------------------------
+  function planHeader(request) {
+    return '# Agent plan\n\nRequest:\n' + String(request || '').slice(0, 2000) + '\n\nRounds:\n';
+  }
+  function planLine(round, tools, status) {
+    const names = Array.isArray(tools) ? tools.join(', ') : String(tools || 'tool');
+    return 'round ' + (Number(round) || 0) + ': tool ' + names + ' -> ' + (status === 'error' ? 'error' : 'ok');
+  }
+  function planTail(text, lines) {
+    const n = Number(lines) > 0 ? Number(lines) : PLAN_TAIL;
+    const all = String(text || '').replace(/\r\n/g, '\n').split('\n').filter(l => l.length > 0);
+    return all.slice(-n).join('\n');
+  }
+
+  // Workspace verification -------------------------------------------------
+  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cc|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml|svg|sql|lua|rb|php|vue)/gi;
+  function requestedFiles(text) {
+    const out = [];
+    const seen = new Set();
+    for (const f of String(text || '').match(FILE_RE) || []) {
+      const p = f.replace(/\\/g, '/').replace(/^\.\//, '');
+      const k = p.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(p);
+    }
+    return out;
+  }
+  // entries: [{path, dir}] from /api/ws/list (relative to the workspace root).
+  // convDir is chats/<id>; .agent/ holds the agent's own scratchpad and never
+  // counts as the requested output.
+  function verifyWorkspace(opts) {
+    const o = opts || {};
+    const convDir = String(o.convDir || '');
+    const requested = Array.isArray(o.requested) ? o.requested : [];
+    const entries = Array.isArray(o.entries) ? o.entries : [];
+    const files = entries
+      .filter(e => e && !e.dir && typeof e.path === 'string')
+      .map(e => e.path)
+      .filter(p => !(convDir && p.startsWith(convDir + '/.agent/')));
+    if (o.wroteThisTurn) return { ok: true, written: true, found: requested.slice(), missing: [] };
+    const found = [], missing = [];
+    for (const r of requested) {
+      const want = (convDir ? convDir + '/' + r : r).toLowerCase();
+      const base = r.toLowerCase().split('/').pop();
+      const hit = files.find(f => f.toLowerCase() === want || f.toLowerCase().split('/').pop() === base);
+      if (hit) found.push(r); else missing.push(r);
+    }
+)HTML"
+R"HTML(    if (requested.length && !missing.length) return { ok: true, written: false, found, missing };
+    if (!requested.length && files.length) return { ok: true, written: false, found, missing };
+    return { ok: false, written: false, found, missing };
+  }
+
+  root.AulAgent = {
+    ROUND_BUDGET, VERIFY_ROUNDS, PLAN_ENABLED, PLAN_TAIL, CONTEXT_TRIM_RATIO, KEEP_TOOL_RESULTS,
+    normArgs, fingerprint, agentNextAction, estimateTokens, trimMessages,
+    planHeader, planLine, planTail, requestedFiles, verifyWorkspace
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* aultrai web client — plain JS, no build step. */
 (() => {
   'use strict';
@@ -1949,8 +2119,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       modelsShort: 'Modely', modelsTitle: 'Modely',
       workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
-)HTML"
-R"HTML(      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
+      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
       plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
@@ -2016,7 +2185,8 @@ R"HTML(      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obn
       search.setAttribute('aria-label', t.search);
     }
     const note = document.querySelector('.attach-preview .meta span');
-    if (note) note.textContent = t.attachNote;
+)HTML"
+R"HTML(    if (note) note.textContent = t.attachNote;
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
@@ -2176,8 +2346,7 @@ R"HTML(      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obn
     chats = chats.filter(k => k.id !== c.id);
     if (active === c.id) active = chats[0] ? chats[0].id : null;
     saveChats();
-)HTML"
-R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
+    if (!active) newChat(); else { renderList(); renderChat(); }
   }
   function renderList() {
     const box = $('#chats');
@@ -2282,7 +2451,8 @@ R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
     const c = current();
     if (convNotified !== active) {
       convNotified = active;
-      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
+)HTML"
+R"HTML(      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
     }
     const pane = $('#chat');
     pane.innerHTML = '';
@@ -2454,8 +2624,7 @@ R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
     try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: true } })); } catch {}
   }
 
-)HTML"
-R"HTML(  async function loadModels() {
+  async function loadModels() {
     try {
       const info = await getInfo();
       applyInfo(info);
@@ -2568,7 +2737,8 @@ R"HTML(  async function loadModels() {
     }
     if (st.state === 'error') {
       loading = false;
-      if ($('#loadBanner')) $('#loadBanner').hidden = true;
+)HTML"
+R"HTML(      if ($('#loadBanner')) $('#loadBanner').hidden = true;
       if ($('#loader')) $('#loader').hidden = true;
       applyChatGate(false);
       updateLoadStrip(st);
@@ -2754,8 +2924,7 @@ R"HTML(  async function loadModels() {
   function syncConn(info) {
     const j = info || {};
     const root = (settings.api || j.root_url || '').replace(/\/+$/, '').replace(/\/v1$/, '');
-)HTML"
-R"HTML(    const base = root ? root + '/v1' : (j.base_url || '');
+    const base = root ? root + '/v1' : (j.base_url || '');
     const model = j.model || modelId || '';
     const ctx = j.ctx || ctxLimit || 0;
     if ($('#connBase')) $('#connBase').value = base;
@@ -2834,7 +3003,8 @@ R"HTML(    const base = root ? root + '/v1' : (j.base_url || '');
   }
   function attachFmtSize(n) {
     n = Number(n) || 0;
-    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+)HTML"
+R"HTML(    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
     if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
     return n + ' B';
   }
@@ -3013,8 +3183,7 @@ R"HTML(    const base = root ? root + '/v1' : (j.base_url || '');
     const label = btn.textContent;
     btn.disabled = true;
     btn.textContent = L().loadingModel + '…';
-)HTML"
-R"HTML(    const path = modelPath || ((models.find(m => m.name === modelId) || {}).path || '');
+    const path = modelPath || ((models.find(m => m.name === modelId) || {}).path || '');
     const ok = await startLoad(path, next);
     btn.disabled = false;
     btn.textContent = label;
@@ -3128,7 +3297,8 @@ R"HTML(    const path = modelPath || ((models.find(m => m.name === modelId) || {
   }
   if (weightsSlider) {
     weightsSlider.addEventListener('input', () => {
-      const lab = $('#weightsSliderVal');
+)HTML"
+R"HTML(      const lab = $('#weightsSliderVal');
       if (lab) lab.textContent = (+weightsSlider.value) + '%';
     });
     weightsSlider.addEventListener('change', async () => {
@@ -3292,8 +3462,7 @@ R"HTML(    const path = modelPath || ((models.find(m => m.name === modelId) || {
   }
   // SALVAGE-END
 
-)HTML"
-R"HTML(  function enabledTools(lastUser) {
+  function enabledTools(lastUser) {
     const t = settings.tools || {};
     const web = wantsWebTools(lastUser);
     return [
@@ -3348,7 +3517,8 @@ R"HTML(  function enabledTools(lastUser) {
   // no ws_write has succeeded yet. Each file keeps the model's exact content.
   async function salvageFiles(c, assistant) {
     const files = extractCodeFiles(assistant.content || '');
-    if (!files.length) return 0;
+)HTML"
+R"HTML(    if (!files.length) return 0;
     const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
     const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
       ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
@@ -3484,8 +3654,7 @@ R"HTML(  function enabledTools(lastUser) {
       if (name === 'ws_list') {
         const full = wsResolve(c, args.path || '');
         const j = await (await call('GET', '/api/ws/list?path=' + encodeURIComponent(full))).json();
-)HTML"
-R"HTML(        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
+        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
         const head = 'folder ' + full + ' (' + entries.length + ' entries)';
         if (!entries.length) return head + '\n(empty)';
         return head + '\n' + entries.map(e => {
@@ -3569,7 +3738,8 @@ R"HTML(        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !
     const baseSys = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
         'Bud strucny a konkretny.'
-      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete.');
+)HTML"
+R"HTML(      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete.');
     const webRule = sk
       ? ' Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.'
       : ' If you need current information or internet access, call fetch_url / web_search.';
@@ -3596,24 +3766,85 @@ R"HTML(        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !
       if (!assistant.metrics)
         el.querySelector('.meta-line').textContent = label + ' · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s';
     }, 500);
-    const seenTools = new Set();
+    // Agent-loop policy lives in web/agent_loop.js (pure, node-tested).
+    const A = (typeof AulAgent !== 'undefined') ? AulAgent : null;
+    const BUDGET = A ? A.ROUND_BUDGET : 12;
+    const seenTools = new Map();   // callKey -> 'ok' | 'error' (only 'ok' blocks)
     let retried = false;
     let proseRetried = false;
     let usedTool = false;
     let salvageTried = false;
     let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
+    let lastFp = null, lastStatus = 'ok';      // no-progress guard
+    let lastToolError = '';
+    let verifyRounds = 0;
+    let lengthContinuationSent = false;
+    let planText = '', planMsg = null;
+    // Scratchpad: chats/<id>/.agent/PLAN.md records the request and one line
+    // per round so the agent can recover its own state after condensation.
+    const planOn = !!(A && A.PLAN_ENABLED && hasWs && wantsFiles(lastUser));
+    async function planPut() {
+      const full = wsResolve(c, '.agent/PLAN.md');
+      const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: planText, signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+    }
+    async function planStart() {
+      const dir = wsResolve(c, '.agent');
+      const r = await fetch(settings.api + '/api/ws/mkdir?path=' + encodeURIComponent(dir), {
+        method: 'POST', signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      planText = A.planHeader(lastUser);
+      await planPut();
+      notifyWsChanged(wsResolve(c, '.agent/PLAN.md'));
+    }
+    function planSync() {
+      if (!planText) return;
+      const tail = A.planTail(planText, A.PLAN_TAIL);
+      if (!tail) return;
+      const content = 'Agent scratchpad (' + wsResolve(c, '.agent/PLAN.md') + ', last lines):\n' + tail;
+      if (planMsg) planMsg.content = content;
+      else { planMsg = { role: 'system', content }; msgs.splice(1, 0, planMsg); }
+    }
+    async function planRound(round, names, status) {
+      if (!planText) return;
+      planText += A.planLine(round, names, status) + '\n';
+      try { await planPut(); } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        console.warn('agent scratchpad write failed:', e && e.message);
+        planText = '';   // stop trying; the loop itself continues
+      }
+    }
     try {
-    for (let round = 0; round < 6; round++) {
+    if (planOn) {
+      try { await planStart(); } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        console.warn('agent scratchpad disabled:', e && e.message);
+        planText = '';
+      }
+    }
+    for (let round = 0; round <= BUDGET; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
-      label = round ? 'tool round ' + (round + 1) : 'preparing…';
-      $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
+      if (round >= BUDGET && !finalAnswerPass) {
+        finalAnswerPass = true;
+        assistant.content = '';
+        assistant.reasoning = '';
+        updateTurn(el, assistant);
+      }
+      label = finalAnswerPass ? 'final answer…' : (round ? 'tool round ' + (round + 1) : 'preparing…');
+      $('#hint').textContent = finalAnswerPass ? (sk ? 'zaverecna odpoved…' : 'final answer…')
+        : (round ? 'tool round ' + (round + 1) + '…' : '…');
       // With samplingAuto on, omit the sampling fields so the server applies
       // the vendor defaults for the model and thinking mode. Tool-carrying
       // requests always carry the capped temperature; the final answer is a
       // request without tools and keeps the user's setting (the setting itself
       // is never modified).
       const toolRound = tools.length > 0 && !finalAnswerPass;
+      if (planOn && planText) planSync();
       const reqBody = {
         model: 'x', messages: msgs,
         max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
@@ -3682,6 +3913,36 @@ R"HTML(        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !
         }
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
+      // finish=length while writing a ws_write: the arguments were cut off.
+      // Never execute a truncated write; ask for a complete one instead.
+      if (fin === 'length' && toolRound && tcs.length) {
+        let truncated = '', kept = [];
+        for (const tc of tcs) {
+          const fn = (tc.function && tc.function.name) || '';
+          if (fn === 'ws_write') {
+            let okArgs = true;
+            try { JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch { okArgs = false; }
+            if (!okArgs) {
+              const m = String(tc.function.arguments || '').match(/"path"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              truncated = m ? m[1] : (truncated || 'ws_write');
+              continue;
+            }
+          }
+          kept.push(tc);
+        }
+        tcs = kept;
+        if (truncated && !lengthContinuationSent) {
+          lengthContinuationSent = true;
+          msgs.push({ role: 'user', content: sk
+            ? 'Zapis suboru "' + truncated + '" bol preruseny token limitom a nic sa nezapisalo. Posli cely obsah jednym ws_write volanim alebo subor rozdel na viac mensich suborov. Nevkladaj kod do chatu.'
+            : 'Your ws_write for "' + truncated + '" was cut off by the token limit; nothing was written. Send the complete file content in one ws_write call, or split the file into several smaller files. Do not paste the code into the chat.' });
+          assistant.content = '';
+          assistant.reasoning = '';
+          updateTurn(el, assistant);
+          $('#hint').textContent = sk ? 'dopisujem subor…' : 'continuing the file write…';
+          continue;
+        }
+      }
       if (!tcs.length) {
         const fileReq = hasWs && wantsFiles(lastUser) && !(assistant.wsWrites > 0);
         // A failed ws_write (nothing written) gets exactly one explicit retry
@@ -3705,6 +3966,42 @@ R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothin
             : 'The workspace write failed (' + lastWriteError + ') and nothing was written. Raise max tokens or retry.');
           updateTurn(el, assistant);
           return;
+        }
+        // Workspace verification: a file request is not finished until the
+        // conversation workspace holds the output. The agent sees its own
+        // workspace state and gets up to VERIFY_ROUNDS corrective rounds.
+        if (!finalAnswerPass && toolRound && hasWs && wantsFiles(lastUser)) {
+          let v = { ok: true, missing: [] };
+          try {
+            const r = await fetch(settings.api + '/api/ws/list?path=' + encodeURIComponent(wsResolve(c, '')), {
+              signal: ctrl ? ctrl.signal : undefined, cache: 'no-store'
+            });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const j = await r.json();
+            if (A) v = A.verifyWorkspace({
+              convDir: AulWs.convDir(convIdOf(c)), entries: j.entries || [],
+              requested: A.requestedFiles(lastUser), wroteThisTurn: (assistant.wsWrites || 0) > 0
+            });
+          } catch (e) {
+            if (e && e.name === 'AbortError') return;
+            console.warn('workspace verification failed:', e && e.message);
+          }
+          const dec = A ? A.agentNextAction({
+            noCall: true, wantsFiles: true, wroteThisTurn: (assistant.wsWrites || 0) > 0,
+            workspaceHasFile: v.ok, verifyRounds: verifyRounds, maxVerify: A.VERIFY_ROUNDS
+          }) : 'finish';
+          if (dec === 'verify') {
+            verifyRounds++;
+            const missing = (v.missing && v.missing.length) ? v.missing.join(', ') : (sk ? 'ziadny subor' : 'any file');
+            msgs.push({ role: 'user', content: sk
+              ? 'Kontrola pracovneho priestoru: v chats/' + convIdOf(c) + '/ zatial nie je pozadovany vystup (' + missing + '). Vytvor chybajuce subory nastrojom ws_write s uplnym obsahom, potom odpovedz.'
+              : 'Workspace check: the requested output is not in chats/' + convIdOf(c) + '/ yet (missing: ' + missing + '). Create the missing files with ws_write and the full content, then answer.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'kontrolujem pracovny priestor…' : 'checking the workspace…';
+            continue;
+          }
         }
         // After at least one tool ran, the no-call round is the answer; run one
         // final pass without tools so it uses the user's own temperature.
@@ -3786,34 +4083,66 @@ R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothin
       }
       usedTool = true;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
+      const roundNames = [];
+      let roundError = false, noProgress = false;
       for (const tc of tcs) {
         const tname = (tc.function && tc.function.name) || 'tool';
-        const callKey = tname + '|' + ((tc.function && tc.function.arguments) || '');
-        if (seenTools.has(callKey)) {
+        const argsText = (tc.function && tc.function.arguments) || '';
+        const callKey = tname + '|' + (A ? A.normArgs(argsText) : argsText);
+        roundNames.push(tname);
+        // Only a call that already SUCCEEDED is blocked. A call whose previous
+        // result was an error may be retried (the model self-corrects).
+        if (seenTools.get(callKey) === 'ok') {
           msgs.push({ role: 'tool', tool_call_id: tc.id,
                       content: 'This exact call was already made. Use the previous result and answer the user without tools.' });
           continue;
         }
-        seenTools.add(callKey);
         label = '🔧 ' + tname + '…';
         $('#hint').textContent = label;
-        const entry = { name: tname, args: (tc.function && tc.function.arguments) || '', result: null };
+        const entry = { name: tname, args: argsText, result: null };
         if (!assistant.toolTrace) assistant.toolTrace = [];
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
-        let out;
+        let out, status = 'ok';
         try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
-          out = 'tool error: ' + e.message;
-          if (tname === 'ws_write') { writeFailed = true; lastWriteError = e.message; }
+          status = 'error';
+          lastToolError = e.message || String(e);
+          out = 'tool error: ' + lastToolError;
+          if (tname === 'ws_write') { writeFailed = true; lastWriteError = lastToolError; }
         }
         if (!ctrl || ctrl.signal.aborted) return;
+        // No-progress guard: the same call failing the same way twice in a
+        // row stops the loop; a success resets the fingerprint.
+        const fp = A ? A.fingerprint(tname, argsText, status) : '';
+        if (A && A.agentNextAction({
+          round: round + 1, budget: BUDGET, fingerprint: fp, lastFingerprint: lastFp,
+          status: status, lastStatus: lastStatus
+        }) === 'stop-no-progress') noProgress = true;
+        if (status === 'error') { lastFp = fp; lastStatus = 'error'; roundError = true; }
+        else { lastFp = null; lastStatus = 'ok'; }
+        seenTools.set(callKey, status);
         entry.result = out.slice(0, 4000);
         updateTurn(el, assistant);
         const forModel = await condenseToolResult(tname, out);
         if (!ctrl || ctrl.signal.aborted) return;
-        msgs.push({ role: 'tool', tool_call_id: tc.id, content: forModel });
+        const toolMsg = { role: 'tool', tool_call_id: tc.id, content: String(out).slice(0, 16000) };
+        try { Object.defineProperty(toolMsg, 'condensed', { value: forModel, enumerable: false }); } catch {}
+        msgs.push(toolMsg);
       }
+      if (planOn && planText) await planRound(round + 1, roundNames, roundError ? 'error' : 'ok');
+      if (noProgress) {
+        assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+          ? 'Ten isty nastroj zlyhal dvakrat po sebe s tou istou chybou (' + lastToolError + '). Zastavujem slucku; nic dalsie sa nezapisalo.'
+          : 'The same tool call failed twice in a row with the same error (' + lastToolError + '). Stopping the loop; nothing else was written.');
+        updateTurn(el, assistant);
+        return;
+      }
+      // Context assembly: keep the full transcript, condense old tool results
+      // once the turn exceeds ~60% of the context budget (stored summaries).
+)HTML"
+R"HTML(      if (A) A.trimMessages(msgs, { budget: ctxLimit || settings.ctx || 32768, ratio: A.CONTEXT_TRIM_RATIO });
+      $('#hint').textContent = 'agent round ' + (round + 1) + ' · ' + roundNames.join(', ') + ' · files written: ' + (assistant.wsWrites || 0);
       // next tool round streams a fresh answer into the same bubble
       assistant.content = '';
       assistant.reasoning = '';
@@ -3915,8 +4244,7 @@ R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothin
       atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null, status: plan.statuses[i] || '' });
     }
     $('#input').value = '';
-)HTML"
-R"HTML(    autoGrow();
+    autoGrow();
     for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
     attached = [];
     renderAttach();
@@ -4087,7 +4415,8 @@ R"HTML(    autoGrow();
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
-  $('#pickModel').onclick = async () => {
+)HTML"
+R"HTML(  $('#pickModel').onclick = async () => {
     if (loading) return;
     const btn = $('#pickModel');
     if (btn) btn.disabled = true;
@@ -4201,8 +4530,7 @@ R"HTML(    autoGrow();
       b.onclick = () => browseTo(d);
       box.appendChild(b);
     }
-)HTML"
-R"HTML(    for (const f of files) {
+    for (const f of files) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'model-card browse-entry';
@@ -4394,7 +4722,8 @@ R"HTML(    for (const f of files) {
   }
   function hwAutoStart() {
     if (hwPref !== 'auto') return;
-    const pane = $('#hwPane');
+)HTML"
+R"HTML(    const pane = $('#hwPane');
     if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
   }
   function hwAutoEnd() {
@@ -4486,8 +4815,7 @@ R"HTML(    for (const f of files) {
   }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function apiRoot() {
-)HTML"
-R"HTML(    let s = {};
+    let s = {};
     try { s = JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch (e) {}
     let raw = s.api || ((location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : 'http://127.0.0.1:8080');
     raw = String(raw).replace(/\/+$/, '');
@@ -4620,7 +4948,8 @@ R"HTML(    let s = {};
 .ext-body{overflow:auto;min-height:0} .ext-profile{font-size:11.5px;font-weight:700;color:var(--muted);white-space:nowrap} .ext-profile[data-mode=saved]{color:var(--ok)} .ext-profile[data-mode=offline],.ext-profile[data-mode=off]{color:var(--danger)}
 .ext-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px} .ext-grow{flex:1}
 .ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
-.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
+)HTML"
+R"HTML(.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
 .ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-badge{display:inline-block;font-size:10px;padding:2px 6px;border-radius:10px;background:var(--danger);color:#fff;margin-left:4px} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
@@ -4651,8 +4980,7 @@ R"HTML(    let s = {};
   const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M3.5 7.5h5.8l1.7 2h9.5v9.1a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>';
   const MCP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-)HTML"
-R"HTML(    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
+    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
     '<rect x="4" y="17" width="16" height="3.5" rx="1.6"/><path d="M7.2 6.5h.01M7.2 13h.01"/></svg>';
   function syncMcpPressed() {
     const b = document.getElementById('mcpBtn'); if (!b) return;
@@ -4777,7 +5105,8 @@ R"HTML(    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.
     const c = $('#wsCrumbs'); if (!c) return;
     const parts = (wsPath || '').split('/').filter(Boolean);
     let html = '<button data-p="">' + esc(baseName(wsRoot) || 'workspace') + '</button>', acc = '';
-    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>/</span><button data-p="' + esc(acc) + '">' + esc(p) + '</button>'; });
+)HTML"
+R"HTML(    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>/</span><button data-p="' + esc(acc) + '">' + esc(p) + '</button>'; });
     c.innerHTML = html;
     c.querySelectorAll('button').forEach((b) => { b.onclick = () => wsLoad(b.dataset.p || ''); });
   }
@@ -4848,8 +5177,7 @@ R"HTML(    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.
       toast('Restored ' + name); loadTrash();
     } catch (e) { toast(e.message, true); }
   }
-)HTML"
-R"HTML(  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.classList.remove('open'); m.innerHTML = ''; }
+  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.classList.remove('open'); m.innerHTML = ''; }
   async function openFile(path) {
     try {
       const r = await req('/api/ws/file?path=' + enc(path), { cache: 'no-store' });
@@ -4973,7 +5301,8 @@ R"HTML(  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.
     const f = $('#mcpForm'); if (!f) return;
     const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
     const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
-    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
+)HTML"
+R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
       '<label class="ext-field"><span>name</span><input id="mcpName" spellcheck="false" value="' + esc(s ? (s.name || '') : '') + '"></label>' +
       '<label class="ext-field"><span>command</span><input id="mcpCommand" spellcheck="false" value="' + esc(s ? (s.command || '') : '') + '"></label>' +
@@ -5040,8 +5369,7 @@ R"HTML(  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.
     const box = $('#mcpToolsBox'); if (!box) return;
     box.innerHTML = '<div class="ext-note">Discovering…</div>';
     try {
-)HTML"
-R"HTML(      const j = await getJSON('/api/mcp/tools');
+      const j = await getJSON('/api/mcp/tools');
       mcpTools = Array.isArray(j.tools) ? j.tools : [];
       const list = mcpTools.length ? mcpTools.map((t) => {
         let schema = 'null';
@@ -5179,7 +5507,8 @@ R"HTML(      const j = await getJSON('/api/mcp/tools');
     const all = loadStates();
     let s = all[id];
     if ((!s || typeof s !== 'object') && create) {
-      // New conversations start with the workspace pane OPEN; a stored state
+)HTML"
+R"HTML(      // New conversations start with the workspace pane OPEN; a stored state
       // (user closed it there) is never overwritten by this default.
       s = { open: true, width: 340, tabs: [], active: '', expanded: [], folder: '' };
       all[id] = s;
@@ -5264,8 +5593,7 @@ R"HTML(      const j = await getJSON('/api/mcp/tools');
       dragging = true; dragX = e.clientX; dragW = pane.getBoundingClientRect().width;
       splitter.classList.add('drag'); splitter.setPointerCapture(e.pointerId);
       document.body.classList.add('ws-resizing');
-)HTML"
-R"HTML(    });
+    });
     splitter.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       const w = Math.max(MINW, Math.min(MAXW, dragW + dragX - e.clientX));
@@ -5440,7 +5768,8 @@ R"HTML(    });
     const i = state.tabs.indexOf(rel);
     if (i < 0) return;
     state.tabs.splice(i, 1);
-    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1)] || state.tabs[0] || '';
+)HTML"
+R"HTML(    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1)] || state.tabs[0] || '';
     saveState(); renderTabs(); renderPreview();
   }
 
@@ -5522,8 +5851,7 @@ R"HTML(    });
     try {
       const r = await req('/api/ws/mkdir?path=' + enc(full), { method: 'POST' });
       if (!r.ok) throw new Error(await errText(r));
-)HTML"
-R"HTML(      state.folder = relOf(full); saveState();
+      state.folder = relOf(full); saveState();
       await refresh(); notifyChanged(full);
     } catch (e) { toast(e.message, true); }
   }
