@@ -77,6 +77,11 @@ IQ3 expert tensors are stored as compact 96-byte records with a side stream.
 For Qwen4 the dense IQ4_XS stays native because decode dominates. The choice is
 per tensor and is logged.
 
+**Recommended for large MoE models:** for the best size-to-performance ratio we
+recommend quantizations from [ISTA-DASLab](https://huggingface.co/ISTA-DASLab)
+(GSQ-RCO). They are tested and keep high accuracy even at extremely low bit
+depths - which is exactly what matters when the weights stream from disk.
+
 ## Per-model extras
 
 | Flag / file | Applies to | What it does |

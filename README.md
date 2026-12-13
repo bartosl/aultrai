@@ -127,6 +127,11 @@ very large MoE families (`llama4`, `deepseek2`, `deepseek4` / `deepseek41`,
 engine is a runtime, not a downloader. The full table and every exclusion:
 [docs/MODELS.md](docs/MODELS.md).
 
+**Recommended for large MoE models:** for the best size-to-performance ratio we
+recommend quantizations from [ISTA-DASLab](https://huggingface.co/ISTA-DASLab)
+(GSQ-RCO). They are tested and keep high accuracy even at extremely low bit
+depths - which is exactly what matters when the weights stream from disk.
+
 ## The UI
 
 The same executable serves the UI and the API - chat, model handling, tools and
