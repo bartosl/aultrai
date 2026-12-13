@@ -16,6 +16,8 @@
 #include "server/workspace.h"
 #include "server/ws_static.h"
 #include "server/mcp.h"
+#include "server/routes_sched.h"
+#include "server/sched_run.h"
 #include "platform.h"
 #include "platform.h"
 
@@ -870,6 +872,10 @@ int serve(const ServeOptions& opt_in) {
         res.set_content(body, "text/plain; charset=utf-8");
     });
 
+    // ---- scheduled tasks: store, matcher, "Run now", last output ----
+    // Runs on the scheduler thread below (started before listen), local only.
+    register_sched_routes(svr, app, tools_local);
+
     svr.Get("/api/models", [&app](const httplib::Request& req, httplib::Response& res) {
         std::string dir = app.models_dir_get();
         if (req.has_param("dir")) {
@@ -1385,11 +1391,14 @@ int serve(const ServeOptions& opt_in) {
             open_in_browser(url);
         }).detach();
     }
+    sched_start(app); // recurring tasks run while the server is up
     if (!svr.listen_after_bind()) {
+        sched_stop();
         clear_server_state();
         plat::release_single_instance_lock();
         fail("cannot listen on %s:%d", opt_in.host.c_str(), chosen_port);
     }
+    sched_stop();
     clear_server_state();
     plat::release_single_instance_lock();
     {

@@ -30,6 +30,8 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail);
 void run_prefix_reuse_tests(int& g_pass, int& g_fail);
 // Defined in ctx_budget_test.cpp; pure explicit-ctx budget arithmetic (no GPU).
 void run_ctx_budget_tests(int& g_pass, int& g_fail);
+// Defined in sched_test.cpp; cron-lite matcher + schedules.json store (no GPU).
+void run_sched_tests(int& g_pass, int& g_fail);
 
 static int g_fail = 0;
 static int g_pass = 0;
@@ -514,6 +516,7 @@ int main(int argc, char** argv) {
         run_sampling_defaults_tests(g_pass, g_fail);
         run_prefix_reuse_tests(g_pass, g_fail);
         run_ctx_budget_tests(g_pass, g_fail);
+        run_sched_tests(g_pass, g_fail);
         printf("\n%s: %d passed, %d failed\n",
                g_fail ? "SERVER CHAT TEST FAIL" : "SERVER CHAT TEST PASS", g_pass, g_fail);
         return g_fail ? 1 : 0;
