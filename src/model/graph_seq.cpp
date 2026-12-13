@@ -236,6 +236,15 @@ void Engine::build_graph(bool with_head) {
             }
             if (caps_.gated_attn)
                 gemv(L.ag_q, L.ag_s, (uint32_t)q_rows, (uint32_t)E, act_off_.GATE, L.fmt_ag);
+            if (caps_.qkv_bias) { // qwen2: y = W x + b before norm/rope
+                PC pc{};
+                pc.u[0] = act_off_.QKV;
+                pc.u[1] = L.qkv_bias;
+                pc.u[2] = (uint32_t)qkv_rows;
+                pc.u[3] = (uint32_t)qkv_rows;
+                pc.u[4] = 1;
+                dispatch(p_bias_add_, ((uint32_t)qkv_rows + 255u) / 256u, pc, "qkv_bias");
+            }
             uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
             uint32_t vsrc = ksrc + (uint32_t)k_rows;
             if (q35) {

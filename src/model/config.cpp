@@ -38,6 +38,7 @@ struct ArchDesc {
     // no q/k RMSNorm (the file ships neither attn_q_norm nor attn_k_norm).
     bool gated_attn;    // attention output *= sigmoid(attn_gate . attn_norm(x)) before wo
     bool no_qk_norm;    // no per-head q/k RMSNorm tensors
+    bool qkv_bias;      // attn_q/k/v.bias tensors, added to the QKV projection output
 };
 
 static const ArchDesc kArchs[] = {
@@ -79,19 +80,19 @@ static const ArchDesc kArchs[] = {
     // renormalised, routed_scaling_factor applied), one ungated shared FFN, and
     // full attention with a separate sigmoid gate on the attention output.
     {"minicpm5_moe", false, true, true, false, false, false, true, true, true,
-     false, false, false, false, false, false, false, true, true, true},
+     false, false, false, false, false, false, false, true, true, true, false},
     // IBM Granite 4.x dense (`granite`): standard RoPE transformer with no q/k
     // RMSNorm. Its per-arch attention scale (1/128) and the embedding/residual/
     // logit multipliers are read from the GGUF in load_config().
     {"granite", false, false, false, false, false, false, false, false, false,
-     false, false, false, false, false, false, false, false, false, true},
+     false, false, false, false, false, false, false, false, false, true, false},
     // MiniCPM5 2B dense (`llama` GGUF arch + minicpm5 tokenizer pre, mapped to
     // this internal name in load_config): plain dense transformer, separate
     // q/k/v (no fused qkv, no biases), no q/k RMSNorm, no MoE/SSM/shared
     // expert, no gated attention - i.e. the qwen3 dense shape with the q/k
     // norms absent, like granite but with the default 1/sqrt(head_dim) scale.
     {"minicpm5_dense", false, false, false, false, false, false, false, false, false,
-     false, false, false, false, false, false, false, false, false, true},
+     false, false, false, false, false, false, false, false, false, true, false},
     // DeepSeek-R1-Distill-Llama-8B (`llama` GGUF arch + llama-bpe tokenizer pre,
     // mapped to this internal name in load_config): the same plain dense shape
     // as minicpm5_dense above (separate q/k/v, no biases, no q/k RMSNorm, no
@@ -99,7 +100,12 @@ static const ArchDesc kArchs[] = {
     // A second row rather than a rename so the MiniCPM5 row keeps its own
     // sampling defaults.
     {"llama_dense", false, false, false, false, false, false, false, false, false,
-     false, false, false, false, false, false, false, false, false, true},
+     false, false, false, false, false, false, false, false, false, true, false},
+    // Qwen2/Qwen2.5 dense (`qwen2`): the qwen3 dense shape plus learned q/k/v
+    // biases, and no q/k RMSNorm (the file ships neither attn_q_norm nor
+    // attn_k_norm). Dims/rope theta/eps all come from the qwen2.* KVs.
+    {"qwen2", false, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false, false, true, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -111,14 +117,19 @@ static const ArchDesc* find_arch(const std::string& name) {
 bool engine_supports_arch(const std::string& name) { return find_arch(name) != nullptr; }
 
 bool engine_supports_arch(const std::string& name, const std::string& pre) {
-    // The one GGUF arch that maps onto internal names. Generic llama support
-    // is gated on a *known tokenizer pre* (all dims stay KV-driven in
-    // load_config): minicpm5 -> minicpm5_dense; the llama3 BPE family
-    // (llama-bpe, llama3, llama-v3) -> llama_dense. Any other pre (gpt2,
-    // legacy sentencepiece "llama", unknown) stays rejected until a sample
-    // file shows up for it.
+    // Two GGUF archs map onto internal names. Generic llama support is gated
+    // on a *known tokenizer pre* (all dims stay KV-driven in load_config):
+    // minicpm5 -> minicpm5_dense; the llama3 BPE family (llama-bpe, llama3,
+    // llama-v3) -> llama_dense. Any other pre (gpt2, legacy sentencepiece
+    // "llama", unknown) stays rejected until a sample file shows up for it.
     if (name == "llama")
         return pre == "minicpm5" || pre == "llama-bpe" || pre == "llama3" || pre == "llama-v3";
+    // qwen2 dense (incl. the DeepSeek-R1 distills on the Qwen2 base, whose
+    // pre is "deepseek-r1-qwen"): gate on the Qwen2 BPE pre family so a
+    // qwen2 file with an unknown tokenizer stays rejected. qwen2moe has no
+    // ArchDesc row and stays unsupported.
+    if (name == "qwen2")
+        return pre == "qwen2" || pre == "gpt2" || pre == "deepseek-r1-qwen";
     return find_arch(name) != nullptr;
 }
 
@@ -166,6 +177,7 @@ void Engine::load_config() {
     caps_.padded_vocab = ad->padded_vocab;
     caps_.gated_attn = ad->gated_attn;
     caps_.no_qk_norm = ad->no_qk_norm;
+    caps_.qkv_bias = ad->qkv_bias;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name
@@ -540,6 +552,41 @@ void Engine::load_config() {
             if (gguf.find("blk." + std::to_string(i) + ".attn_gate.weight"))
                 fail("%s: layer %d carries attn_gate.weight (gated attention not supported here)",
                      arch_.c_str(), i);
+    }
+    if (arch_ == "qwen2") {
+        // Dense-only row: refuse shapes this path cannot run instead of
+        // silently dropping tensors (MoE, SWA, MTP, q/k norms).
+        if (n_moe_eff)
+            fail("qwen2: %d layer(s) carry ffn_gate_exps tensors (qwen2moe is not supported)",
+                 n_moe_eff);
+        if (cfg.sliding_window > 0)
+            fail("qwen2: sliding_window=%d is not supported (full attention only)",
+                 cfg.sliding_window);
+        if (cfg.n_layers_all != cfg.n_layers)
+            fail("qwen2: nextn_predict_layers=%d (MTP block) is not supported",
+                 cfg.n_layers_all - cfg.n_layers);
+        const int q_rows = cfg.n_heads * cfg.head_dim;
+        const int kv_rows = cfg.n_kv_heads * cfg.head_dim;
+        for (int i = 0; i < cfg.n_layers; i++) {
+            const std::string p = "blk." + std::to_string(i) + ".";
+            if (gguf.find(p + "attn_q_norm.weight") || gguf.find(p + "attn_k_norm.weight"))
+                fail("qwen2: layer %d carries attn_q/k_norm tensors (not part of qwen2 dense)", i);
+            if (gguf.find(p + "attn_gate.weight"))
+                fail("qwen2: layer %d carries attn_gate.weight (gated attention not supported here)", i);
+            // The biases are part of the math: require all three per layer
+            // (a missing one would silently change every logit).
+            const struct { const char* suf; int n; } biases[] = {
+                {"attn_q.bias", q_rows}, {"attn_k.bias", kv_rows}, {"attn_v.bias", kv_rows}};
+            for (const auto& b : biases) {
+                const GGUFTensor* t = gguf.find(p + b.suf);
+                if (!t)
+                    fail("qwen2: layer %d is missing %s%s (qkv biases are required)",
+                         i, p.c_str(), b.suf);
+                if ((int)t->n_elements != b.n)
+                    fail("qwen2: tensor %s%s has %llu elements, expected %d", p.c_str(), b.suf,
+                         (unsigned long long)t->n_elements, b.n);
+            }
+        }
     }
     if (cfg.n_expert)
         logi("[model] MoE: %d experts, top-%d, expert ff %d%s, routed scale %.4f", cfg.n_expert,

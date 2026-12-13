@@ -27,7 +27,7 @@ void inkling_args(const JV* args, std::vector<ChatToolArg>& out) {
 } // namespace
 
 void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool xml, bool inkling,
-                         bool minicpm5, bool vision) {
+                         bool minicpm5, bool vision, bool r1_qwen) {
     const JV* ms = j.type == JV::ARR ? &j : j.get("messages");
     if (!ms || ms->type != JV::ARR) return;
     for (const JV& m : ms->arr) {
@@ -78,6 +78,19 @@ void parse_chat_messages(const JV& j, std::vector<ChatMsg>& out, bool lfm, bool 
         if (auto* n = m.get("name")) cm.name = n->s();
         if (auto* id = m.get("tool_call_id")) cm.tool_call_id = id->s();
         if (auto* tcs = m.get("tool_calls")) {
+            if (r1_qwen && tcs->type == JV::ARR) {
+                // R1 template renders calls from the structured form; fill
+                // `calls` like Inkling (the generic tool_calls string below is
+                // kept as a fallback for templates that use it).
+                for (const JV& tc : tcs->arr) {
+                    ChatToolCall call;
+                    if (auto* id = tc.get("id")) call.id = id->s();
+                    const JV* f = fn_of(tc);
+                    if (auto* n = f->get("name")) call.name = n->s();
+                    inkling_args(f->get("arguments"), call.args);
+                    cm.calls.push_back(std::move(call));
+                }
+            }
             if (inkling) {
                 if (tcs->type == JV::ARR) {
                     for (const JV& tc : tcs->arr) {

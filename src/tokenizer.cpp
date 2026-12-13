@@ -218,7 +218,7 @@ void Tokenizer::load(const GGUF& g) {
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
         "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "minicpm5",
-        "granite-docling",
+        "granite-docling", "deepseek-r1-qwen",
     };
     bool known_pre = false;
     for (const char* p : kKnownPre) known_pre = known_pre || pre_type == p;
@@ -287,6 +287,16 @@ void Tokenizer::load(const GGUF& g) {
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
         granite = (arch == "granite");
         granite_docling = (pre_type == "granite-docling");
+        // DeepSeek-R1 distills on the Qwen2 base ship the R1 GGUF chat template
+        // (<｜User｜> turns; bos/eos are the DeepSeek sentence tokens) and their
+        // vocab has no <|im_start|> tokens at all. Detect by the template
+        // itself, so a plain Qwen2.5 ChatML file keeps the generic path.
+        const std::string tmpl = g.get<std::string>("tokenizer.chat_template", "");
+        r1_qwen_template = (arch == "qwen2" &&
+                            tmpl.find("<\xEF\xBD\x9C" "User" "\xEF\xBD\x9C" ">") != std::string::npos);
+        // The R1 template itself starts with {{bos_token}}; with add_bos=true
+        // encode() would prepend a second BOS. The template carries it.
+        if (r1_qwen_template) add_bos = false;
     }
     eos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eos_token_id", -1);
     bos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.bos_token_id", -1);
@@ -1244,6 +1254,108 @@ static std::string chat_prompt_granite(const std::vector<ChatMsg>& msgs, bool ge
     return out;
 }
 
+// DeepSeek-R1-distill template (the GGUF `tokenizer.chat_template` of the
+// R1-Distill-Qwen files): bos + raw system prompt, <｜User｜> turns with no
+// trailing marker, assistant content stripped to after </think> and closed by
+// <｜end▁of▁sentence｜>, tool outputs wrapped in tool▁outputs markers. The
+// generation prompt is a bare <｜Assistant｜> - the distill emits <think> as
+// its first tokens by training, so no think prefill is added. One deviation:
+// the GGUF template emits <｜tool▁calls▁end｜> only from the second call on
+// (upstream quirk); here the block is closed once after all calls.
+static std::string chat_prompt_r1_qwen(const std::vector<ChatMsg>& msgs, bool gen,
+                                       const std::string& system_block, const std::string& bos) {
+    // UTF-8 bytes: ｜ = EF BD 9C, ▁ = E2 96 81. Split literals so a hex escape
+    // never runs into a following hex letter.
+    static const char* const kUser = "<\xEF\xBD\x9C" "User" "\xEF\xBD\x9C" ">";
+    static const char* const kAssistant = "<\xEF\xBD\x9C" "Assistant" "\xEF\xBD\x9C" ">";
+    static const char* const kEnd = "<\xEF\xBD\x9C" "end" "\xE2\x96\x81" "of" "\xE2\x96\x81" "sentence" "\xEF\xBD\x9C" ">";
+    static const char* const kCallsBegin = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "calls" "\xE2\x96\x81" "begin" "\xEF\xBD\x9C" ">";
+    static const char* const kCallsEnd = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "calls" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
+    static const char* const kCallBegin = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "call" "\xE2\x96\x81" "begin" "\xEF\xBD\x9C" ">";
+    static const char* const kCallEnd = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "call" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
+    static const char* const kToolSep = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "sep" "\xEF\xBD\x9C" ">";
+    static const char* const kOutputsBegin = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "outputs" "\xE2\x96\x81" "begin" "\xEF\xBD\x9C" ">";
+    static const char* const kOutputsEnd = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "outputs" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
+    static const char* const kOutputBegin = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "output" "\xE2\x96\x81" "begin" "\xEF\xBD\x9C" ">";
+    static const char* const kOutputEnd = "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "output" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
+    std::string out = bos; // the template starts with {{bos_token}}
+    std::string sys = system_block; // caller-rendered tools system, verbatim
+    if (sys.empty())
+        for (const ChatMsg& m : msgs)
+            if (m.role == "system" || m.role == "developer") sys = m.content; // last wins, as in the template
+    out += sys;
+    bool is_tool = false, is_output_first = true;
+    for (const ChatMsg& m : msgs) {
+        if (m.role == "system" || m.role == "developer") continue;
+        if (m.role == "user") {
+            is_tool = false;
+            out += kUser;
+            out += m.content;
+        } else if (m.role == "assistant") {
+            if (!m.calls.empty()) {
+                is_tool = false;
+                out += kAssistant;
+                out += kCallsBegin;
+                bool first = true;
+                for (const ChatToolCall& c : m.calls) {
+                    if (!first) out += "\n";
+                    first = false;
+                    std::vector<const ChatToolArg*> args;
+                    for (const ChatToolArg& a : c.args) args.push_back(&a);
+                    std::stable_sort(args.begin(), args.end(),
+                                     [](const ChatToolArg* a, const ChatToolArg* b) {
+                                         return a->key < b->key;
+                                     });
+                    std::string argjson = "{";
+                    for (size_t k = 0; k < args.size(); k++) {
+                        if (k) argjson += ',';
+                        argjson += jstr(args[k]->key) + ":" + args[k]->value_json;
+                    }
+                    argjson += '}';
+                    out += kCallBegin;
+                    out += "function"; // tool['type'] in the GGUF template
+                    out += kToolSep;
+                    out += c.name + "\n```json\n" + argjson + "\n```";
+                    out += kCallEnd;
+                }
+                out += kCallsEnd;
+                out += kEnd;
+            } else if (m.content.empty() && !m.tool_calls.empty()) {
+                is_tool = false;
+                out += kAssistant;
+                out += m.tool_calls;
+                out += kEnd;
+            } else if (is_tool) {
+                out += kOutputsEnd;
+                out += m.content;
+                out += kEnd;
+                is_tool = false;
+            } else {
+                std::string content = m.content;
+                const size_t p = content.rfind("</think>");
+                if (p != std::string::npos) content = content.substr(p + 8); // split('</think>')[-1]
+                out += kAssistant;
+                out += content;
+                out += kEnd;
+            }
+        } else if (m.role == "tool") {
+            is_tool = true;
+            if (is_output_first) {
+                out += kOutputsBegin;
+                is_output_first = false;
+            } else {
+                out += "\n";
+            }
+            out += kOutputBegin;
+            out += m.content;
+            out += kOutputEnd;
+        }
+    }
+    if (is_tool) out += kOutputsEnd;
+    if (gen && !is_tool) out += kAssistant;
+    return out;
+}
+
 std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_generation_prompt,
                                   bool enable_thinking, const std::string& system_block,
                                   const std::vector<ChatTool>& tools,
@@ -1251,6 +1363,9 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
     if (inkling)
         return chat_prompt_inkling(msgs, tools, reasoning_effort);
     if (granite) return chat_prompt_granite(msgs, add_generation_prompt);
+    if (r1_qwen_template)
+        return chat_prompt_r1_qwen(msgs, add_generation_prompt, system_block,
+                                   bos_id >= 0 ? token_str(bos_id) : std::string());
     if (flint)
         return chat_prompt_flint(msgs, add_generation_prompt, system_block);
     if (lfm2)

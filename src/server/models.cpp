@@ -95,8 +95,9 @@ ModelInfo inspect_model(const std::string& path) {
     }
     int hd = (int)g.get<int64_t>(mi.arch + ".attention.key_length", 0);
     if (!hd) {
-        // Files that omit key_length (DeepSeek-R1-Distill-Llama): derive it
-        // from the first block's attn_q rows, like load_config/--info do.
+        // Some files omit key_length (DeepSeek-R1-Distill-Llama, qwen2):
+        // derive it from the first block's attn_q rows (rows = heads * head_dim),
+        // like load_config/--info do.
         const int64_t nh = g.get<int64_t>(mi.arch + ".attention.head_count", 0);
         if (const GGUFTensor* t = g.find("blk.0.attn_q.weight");
             t && nh > 0 && t->ne.size() > 1)

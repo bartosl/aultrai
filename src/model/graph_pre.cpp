@@ -1222,6 +1222,17 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 vsrc = ksrc + (uint32_t)k_rows;
                 qstride = (uint32_t)q_rows;
             }
+            if (caps_.qkv_bias) { // qwen2: y = W x + b before norm/rope
+                if (hold_barrier) hold_barrier = false; // bias reads every QKV row just written
+                PC pc{};
+                pc.u[0] = act_off_.QKV;
+                pc.u[1] = L.qkv_bias;
+                pc.u[2] = (uint32_t)qkv_rows;
+                pc.u[3] = (uint32_t)qkv_rows;
+                pc.u[4] = (uint32_t)M;
+                dispatch(p_bias_add_, (uint32_t)M * (((uint32_t)qkv_rows + 255u) / 256u), pc,
+                         "pre qkv_bias");
+            }
             if (!caps_.no_qk_norm) {
             if (allow_sib && M <= 5) hold_barrier = true; // q_norm vs k_norm (disjoint)
             {

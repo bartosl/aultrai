@@ -190,7 +190,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         }
         std::vector<ChatMsg> msgs;
         bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
-             qwen35_template = false, minicpm5 = false, vision = false;
+             qwen35_template = false, minicpm5 = false, vision = false, r1_qwen = false;
         std::string arch;
         VendorSampling vs; // GGUF general.sampling.* (granite only)
         {
@@ -211,11 +211,12 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             qwen35moe = app.engine->tok.qwen35moe;
             qwen35_template = app.engine->tok.qwen35_template;
             minicpm5 = app.engine->tok.minicpm5;
+            r1_qwen = app.engine->tok.r1_qwen_template;
             vision = app.engine->tok.vision_chat; // keep image parts for Qwen4
             arch = app.engine->arch();
             if (arch == "granite") vs = read_vendor_sampling(app.engine->gguf);
         }
-        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5, vision);
+        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5, vision, r1_qwen);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
@@ -299,6 +300,19 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 }
                 system_block = system_block_lfm(sys, tools,
                                                  app.engine->tok.lfm_instructions(!no_think));
+            } else if (r1_qwen) {
+                // R1-distill template: the system prompt is raw text after the
+                // bos token (no ChatML markers in this vocab). List the tools
+                // as plain text and keep the <tool_call>{json} response format
+                // the generic parser understands.
+                system_block = sys;
+                if (!system_block.empty()) system_block += "\n\n";
+                std::string tb = render_tools_json(tools);
+                const std::string tail = "<|im_end|>\n";
+                if (tb.size() >= tail.size() &&
+                    tb.compare(tb.size() - tail.size(), tail.size(), tail) == 0)
+                    tb.resize(tb.size() - tail.size());
+                system_block += tb;
             } else if (minicpm5) {
                 // MiniCPM5 uses <function name=..><param name=..> and a
                 // <tools> block with one JSON tool per line.
