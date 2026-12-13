@@ -126,6 +126,7 @@ aul_add_test_target(aultrai_server_chat
     "${CMAKE_SOURCE_DIR}/tests/server/prefix_reuse_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/server/ctx_budget_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/server/sched_test.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/server/reason_budget_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/model/sampling_defaults.cpp"

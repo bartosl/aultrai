@@ -450,6 +450,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
 }
 
 void Engine::reset() {
+    forced_.clear(); // a stale forced token must never leak into the next request
     pos_ = 0; // KV reads restart at 0; stale entries past n_kv are never read (§4)
     rope_pos_ = 0;
     if (!image_pending_) prompt_mrope_ = false;

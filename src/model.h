@@ -171,6 +171,11 @@ public:
     VkCommandBuffer cmd_verify_ = VK_NULL_HANDLE;
     // Sample next token from the logits produced by the last ingest().
     int32_t sample(float temp, int top_k, float top_p, uint64_t& rng);
+    // Reasoning budget: force the next sampled token(s), e.g. the think-close
+    // sequence. Consumed in order by sample(); the token still goes through the
+    // normal ingest path, so KV/state updates are exactly the plain decode ones.
+    void set_forced_token(int32_t t) { forced_.push_back(t); }
+    bool forced_token_pending() const { return !forced_.empty(); }
     // reference-style repetition penalty over `recent`, plus the presence /
     // frequency penalties over `counts`, applied in place to one row of logits.
     // Shared by the plain and the speculative sampler so the two paths can never
@@ -191,6 +196,7 @@ public:
     float presence_penalty_ = 0.0f;        // per request, 0 = off
     float frequency_penalty_ = 0.0f;       // per request, 0 = off
     std::vector<int32_t> recent_;          // last N sampled tokens
+    std::vector<int32_t> forced_;          // set_forced_token queue (reasoning budget)
     PenaltyCounts penalty_counts_;         // context counts (prompt + generated), on demand
     int32_t argmax_last();
 
