@@ -1,0 +1,3040 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aultrai 3D Silicon &amp; Processor X-Ray Inspector</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet" />
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <style>
+    :root {
+      --ui-accent: #fb923c;
+      --ui-accent-rgb: 251, 146, 60;
+      --ui-accent-2: #38bdf8;
+      --ui-glass-alpha: 0.84;
+      --ui-glass-blur: 14px;
+      --ui-scale: 1;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      color: #f1f5f9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      user-select: none;
+    }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+
+    #canvas-wrap {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+    }
+
+    .hw-glass {
+      background: rgba(9, 13, 21, var(--ui-glass-alpha));
+      backdrop-filter: blur(var(--ui-glass-blur));
+      -webkit-backdrop-filter: blur(var(--ui-glass-blur));
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.68);
+    }
+
+    .hw-chip {
+      background: rgba(15, 23, 42, 0.86);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+    }
+
+    .accent-text { color: var(--ui-accent); }
+    .accent-border { border-color: rgba(var(--ui-accent-rgb), 0.45); }
+    .accent-bg-soft { background: rgba(var(--ui-accent-rgb), 0.18); }
+
+    /* Scalable UI Panels */
+    .ui-scalable {
+      transform-origin: top left;
+    }
+
+    /* Floating 3D-anchored or User-Pinned Holographic Glass Telemetry Cards */
+    .holo-card {
+      position: fixed;
+      z-index: 16;
+      width: 248px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: linear-gradient(155deg, rgba(11, 18, 30, var(--ui-glass-alpha)) 0%, rgba(7, 11, 19, calc(var(--ui-glass-alpha) * 0.88)) 100%);
+      backdrop-filter: blur(var(--ui-glass-blur));
+      -webkit-backdrop-filter: blur(var(--ui-glass-blur));
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.60), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      pointer-events: none;
+      left: 0;
+      top: 0;
+      will-change: transform, opacity;
+      transition: opacity 0.18s ease, border-color 0.2s ease;
+    }
+    .holo-card.accent-rim {
+      border-color: rgba(var(--ui-accent-rgb), 0.48);
+    }
+
+    /* Interactive Layout Edit Mode */
+    body.ui-edit-mode .draggable-widget {
+      pointer-events: auto !important;
+      cursor: move !important;
+      outline: 1.5px dashed rgba(var(--ui-accent-rgb), 0.85);
+      outline-offset: 3px;
+    }
+    body.ui-edit-mode .draggable-widget::after {
+      content: 'DRAG TO MOVE';
+      position: absolute;
+      top: -18px;
+      right: 6px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 8.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--ui-accent);
+      color: #090d14;
+      pointer-events: none;
+    }
+
+    /* Custom Slim Range Sliders */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 5px;
+      border-radius: 999px;
+      background: #1e293b;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--ui-accent);
+      border: 2px solid #090d14;
+      cursor: pointer;
+      box-shadow: 0 0 8px rgba(var(--ui-accent-rgb), 0.75);
+    }
+
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 999px; }
+  </style>
+</head>
+<body>
+  <!-- 3D WebGL PBR Viewport -->
+  <div id="canvas-wrap"></div>
+
+  <!-- Persistent SVG Overlay for Zero-Flicker 3D Leader Lines -->
+  <svg id="holo-lines-svg" class="fixed inset-0 w-full h-full pointer-events-none z-10">
+    <g id="leader-cpu">
+      <circle id="leader-cpu-dot" r="3.2" fill="#fb923c" />
+      <polyline id="leader-cpu-line" fill="none" stroke="#fb923c" stroke-width="1.35" stroke-opacity="0.72" />
+    </g>
+    <g id="leader-ram">
+      <circle id="leader-ram-dot" r="3.2" fill="#38bdf8" />
+      <polyline id="leader-ram-line" fill="none" stroke="#38bdf8" stroke-width="1.35" stroke-opacity="0.72" />
+    </g>
+    <g id="leader-gpu">
+      <circle id="leader-gpu-dot" r="3.2" fill="#fb923c" />
+      <polyline id="leader-gpu-line" fill="none" stroke="#fb923c" stroke-width="1.35" stroke-opacity="0.72" />
+    </g>
+  </svg>
+
+  <!-- FLOATING 3D HOLOGRAPHIC TELEMETRY CARDS -->
+  <div id="holo-cpu" data-widget="holo-cpu" class="holo-card accent-rim draggable-widget hidden md:block">
+    <div class="flex items-center justify-between gap-2">
+      <span id="hcpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">AMD RYZEN™ 9 7940HS</span>
+      <span id="hcpu-temp" class="mono text-[10px] text-slate-300">68°C</span>
+    </div>
+    <div id="hcpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">LOAD: 24% · 4.95 GHz · 8C/16T</div>
+    <svg class="w-full h-9 mt-1.5 overflow-visible" viewBox="0 0 180 36">
+      <line x1="0" y1="8" x2="180" y2="8" stroke="rgba(251,146,60,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
+      <polyline id="hcpu-spark" fill="none" stroke="var(--ui-accent)" stroke-width="1.8" points="0,28 180,28"/>
+    </svg>
+    <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-0.5">
+      <span id="hcpu-pwr">PACKAGE: 42 W</span>
+      <span id="hcpu-lim" class="accent-text">LIMIT: 54 W (78%)</span>
+    </div>
+  </div>
+
+  <div id="holo-ram" data-widget="holo-ram" class="holo-card draggable-widget hidden lg:block" style="width: 232px;">
+    <div class="flex items-center justify-between gap-2">
+      <span id="hram-title" class="text-[11px] font-extrabold tracking-wide text-sky-400 uppercase truncate">UMA DDR5-5600 (64 GB)</span>
+      <span id="hram-pct" class="mono text-[10px] text-amber-300">91% BUS</span>
+    </div>
+    <div id="hram-sub" class="mono text-[10px] text-slate-200 mt-0.5">RESIDENT: 45.2 / 64.0 GB · DUAL-CH</div>
+    <div class="w-full h-2 rounded-full bg-slate-800/90 overflow-hidden mt-2 border border-slate-700/60">
+      <div id="hram-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 91%"></div>
+    </div>
+    <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-1.5">
+      <span id="hram-bw">64.1 GB/s</span>
+      <span id="hram-ceil" class="text-sky-300">CEILING: 70.17 GB/s</span>
+    </div>
+  </div>
+
+  <div id="holo-gpu" data-widget="holo-gpu" class="holo-card accent-rim draggable-widget hidden md:block">
+    <div class="flex items-center justify-between gap-2">
+      <span id="hgpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">AMD RADEON™ 780M</span>
+      <span id="hgpu-load" class="mono text-[10px] accent-text">94% CU</span>
+    </div>
+    <div id="hgpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">2.80 GHz · 12 CU · 984 disp/tok</div>
+    <svg class="w-full h-9 mt-1.5 overflow-visible" viewBox="0 0 180 36">
+      <line x1="0" y1="6" x2="180" y2="6" stroke="rgba(56,189,248,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
+      <polyline id="hgpu-spark" fill="none" stroke="#38bdf8" stroke-width="1.8" points="0,20 180,20"/>
+    </svg>
+    <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-0.5">
+      <span id="hgpu-tps" class="text-emerald-300 font-semibold">26.35 tok/s</span>
+      <span id="hgpu-mode">Vulkan 1.4 UMA</span>
+    </div>
+  </div>
+
+  <!-- HOVER MICRO-TOOLTIP -->
+  <div id="hover-tip" class="fixed z-40 pointer-events-none hidden px-3 py-2 rounded-xl hw-glass accent-border shadow-2xl max-w-[275px]">
+    <div class="flex items-center justify-between gap-3">
+      <span id="ht-id" class="mono text-[9.5px] uppercase tracking-wider text-sky-400 font-semibold">GPU.WGP_0</span>
+      <span id="ht-dim" class="mono text-[9.5px] text-slate-400">2.9 × 2.2 mm</span>
+    </div>
+    <div id="ht-name" class="text-xs font-bold text-white mt-0.5">Radeon 780M WGP 0 (CU 0–1)</div>
+    <div class="flex items-center justify-between mt-1 text-[10.5px] mono">
+      <span id="ht-load" class="accent-text font-semibold">93% of limit</span>
+      <span id="ht-temp" class="text-slate-300">71.4 °C</span>
+    </div>
+  </div>
+
+  <!-- SLIM TOP APP BAR -->
+  <header id="top-app-bar" class="fixed top-2.5 left-2.5 right-2.5 z-30 hw-glass rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2.5">
+      <button id="btn-toggle-drawer" class="hw-chip p-1.5 rounded-lg text-slate-300 hover:text-white transition" title="Toggle Telemetry Sidebar">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M4 6h16M4 12h10M4 18h16"/>
+        </svg>
+      </button>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-xs sm:text-sm font-bold tracking-tight text-white">PROCESSOR &amp; GPU <span class="accent-text">SILICON X-RAY</span></span>
+          <span class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-400/30 hidden sm:inline">AULTRAI 3D · 1 mm</span>
+        </div>
+        <div id="hdr-sub" class="mono text-[10px] text-slate-400 truncate max-w-[230px] sm:max-w-md">Minisforum UM790 Pro · Ryzen 9 7940HS + Radeon 780M</div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+      <select id="hw-select" class="hw-chip text-[11px] sm:text-xs font-medium text-slate-100 rounded-lg px-2.5 py-1.5 outline-none cursor-pointer max-w-[215px] sm:max-w-none">
+        <option value="um790_pro">AMD Ryzen 9 7940HS + Radeon 780M (Minisforum UM790 Pro)</option>
+        <option value="strix_halo">AMD Ryzen AI Max+ 395 + Radeon 8060S (Strix Halo · 40 CU)</option>
+        <option value="strix_point">AMD Ryzen AI 9 HX 370 + Radeon 890M (Strix Point · 16 CU)</option>
+        <option value="ryzen_9950x3d">AMD Ryzen 9 9950X3D (AM5 Octopus IHS + 3D V-Cache)</option>
+        <option value="rx_9070xt">AMD Radeon RX 9070 XT (Navi 48 RDNA 4 · 64 CU)</option>
+        <option value="rx_7900xtx">AMD Radeon RX 7900 XTX (Navi 31 MCM · 96 CU)</option>
+      </select>
+
+      <button id="btn-xray" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-sky-400 to-orange-400 text-slate-950 hover:brightness-110 active:scale-95 transition flex items-center gap-1.5 shadow-md">
+        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
+          <path d="M12 3v12m0-12 4 4m-4-4-4 4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+        </svg>
+        <span>Package X-Ray</span>
+      </button>
+
+      <button id="btn-toggle-labels" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] font-medium accent-text accent-border hover:bg-white/5 transition hidden md:flex items-center gap-1">
+        <span>3D Labels: ON</span>
+      </button>
+
+      <button id="btn-edit-layout" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-200 hover:text-white transition hidden sm:flex items-center gap-1.5" title="Drag and reposition any UI panel or floating card">
+        <svg class="w-3.5 h-3.5 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>
+        </svg>
+        <span id="edit-layout-txt">Move UI</span>
+      </button>
+
+      <button id="btn-open-customizer" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-sky-300 border-sky-400/40 hover:bg-sky-500/10 transition flex items-center gap-1.5" title="Customize UI visibility, theme, opacity, scale & layout">
+        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span>Customize UI</span>
+      </button>
+
+      <button id="btn-live-api" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] mono text-slate-300 hover:border-emerald-400/50 transition flex items-center gap-1.5" title="Connect to live /metrics endpoint on local aultrai.exe (:8080)">
+        <span id="api-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+        <span id="api-txt" class="hidden xl:inline">Simulation</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- TOP CENTER PROMINENT PROCESSOR & GPU X-RAY BANNER -->
+  <div id="top-xray-banner" data-widget="top-banner" class="draggable-widget fixed top-[62px] left-1/2 -translate-x-1/2 z-20 pointer-events-none text-center px-4 py-1.5 rounded-2xl hw-glass border border-sky-400/30 shadow-2xl max-w-[92vw]">
+    <div class="mono text-[9.5px] uppercase tracking-[0.22em] text-sky-400 font-semibold">ACTIVE PROCESSOR &amp; SILICON DIE X-RAY</div>
+    <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 mt-0.5">
+      <span id="banner-cpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight text-white drop-shadow">AMD RYZEN™ 9 7940HS</span>
+      <span class="accent-text font-bold text-xs sm:text-base">+</span>
+      <span id="banner-gpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight accent-text drop-shadow">AMD RADEON™ 780M (12 CU)</span>
+    </div>
+    <div id="banner-arch-sub" class="mono text-[9.5px] sm:text-[10.5px] text-slate-300">MINISFORUM UM790 PRO · 4nm PHOENIX MONOLITH (13.7 × 13.0 mm) · 64 GB DDR5-5600 UMA</div>
+  </div>
+
+  <!-- SLIM COLLAPSIBLE TELEMETRY DRAWER (Left) -->
+  <aside id="left-drawer" data-widget="left-drawer" class="draggable-widget ui-scalable fixed top-[138px] left-2.5 z-20 w-64 max-h-[calc(100vh-194px)] overflow-y-auto hw-glass rounded-xl p-3 flex flex-col gap-2.5 transition-opacity duration-200">
+    <div class="flex items-center justify-between">
+      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Workload &amp; X-Ray Cut</span>
+      <button id="btn-auto-sim" class="mono text-[9.5px] px-1.5 py-0.5 rounded accent-bg-soft accent-text accent-border border">AUTO: ON</button>
+    </div>
+
+    <select id="workload-select" class="hw-chip w-full text-[11px] text-slate-100 rounded-lg px-2 py-1.5 outline-none">
+      <option value="qwen4_mtp">Qwen4-35B-A3B (IQ3_XXS + MTP · 26.3 t/s)</option>
+      <option value="minicpm5_dspark">MiniCPM5-15B + DSpark (56.3 t/s)</option>
+      <option value="prefill_wmma">Prefill pp512 (WMMA 16×16×16 Full CU)</option>
+      <option value="disk_stream">Disk Streaming (--stream-weights NVMe)</option>
+      <option value="hybrid_avx512">Hybrid Split (GPU CU + CPU AVX-512)</option>
+      <option value="idle">Idle Desktop State</option>
+    </select>
+
+    <!-- Manual X-Ray Cut Slider -->
+    <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2.5">
+      <div class="flex justify-between text-[10.5px] mb-1">
+        <span class="text-sky-300 font-semibold">Processor Lid X-Ray</span>
+        <span id="ui-xray-lbl" class="mono text-white">78% (Ghost IHS)</span>
+      </div>
+      <input id="slider-xray" type="range" min="0" max="100" value="78" class="w-full" />
+      <div class="flex justify-between text-[9.5px] text-slate-500 mt-1">
+        <span>0% Closed</span>
+        <span>78% Ghost IHS</span>
+        <span>100% Bare Die</span>
+      </div>
+    </div>
+
+    <!-- Bandwidth Ceiling Meter -->
+    <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2.5">
+      <div class="flex items-center justify-between text-[10.5px]">
+        <span class="text-slate-400">Memory Bus Throughput</span>
+        <span id="ui-bw-pct" class="mono font-bold accent-text">91.4%</span>
+      </div>
+      <div class="flex items-baseline justify-between mt-0.5">
+        <span class="mono text-sm font-bold text-white"><span id="ui-bw-val">64.1</span> <span class="text-[10px] text-slate-400">GB/s</span></span>
+        <span class="mono text-[10px] text-slate-400">Limit <span id="ui-bw-max" class="text-sky-300">70.17 GB/s</span></span>
+      </div>
+      <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden mt-1.5">
+        <div id="ui-bw-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 91%"></div>
+      </div>
+    </div>
+
+    <!-- Fine Subsystem Sliders -->
+    <div class="space-y-1.5 pt-0.5">
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">GPU WGP / Shader Units</span>
+          <span id="sl-gpu-v" class="mono accent-text">94%</span>
+        </div>
+        <input id="sl-gpu" type="range" min="0" max="100" value="94" class="w-full" />
+      </div>
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">CPU Zen Cores (AVX-512)</span>
+          <span id="sl-cpu-v" class="mono text-sky-300">24%</span>
+        </div>
+        <input id="sl-cpu" type="range" min="0" max="100" value="24" class="w-full" />
+      </div>
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">RAM / VRAM Memory Bus</span>
+          <span id="sl-mem-v" class="mono text-amber-300">91%</span>
+        </div>
+        <input id="sl-mem" type="range" min="0" max="100" value="91" class="w-full" />
+      </div>
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">NVMe PCIe 4.0 Stream</span>
+          <span id="sl-dsk-v" class="mono text-emerald-300">8%</span>
+        </div>
+        <input id="sl-dsk" type="range" min="0" max="100" value="8" class="w-full" />
+      </div>
+    </div>
+
+    <!-- Selected Silicon Zone Micro-Inspector -->
+    <div class="rounded-lg bg-slate-950/75 border accent-border p-2.5 mt-0.5">
+      <div class="flex items-center justify-between">
+        <span class="text-[9.5px] font-bold uppercase tracking-wider accent-text">Zone Inspector (Click 3D)</span>
+        <span id="ins-dim" class="mono text-[9.5px] text-slate-400">2.9×2.2 mm</span>
+      </div>
+      <div id="ins-name" class="text-xs font-bold text-white mt-0.5">780M WGP 0 (CU 0–1)</div>
+      <div id="ins-desc" class="text-[10.5px] text-slate-400 mt-0.5 leading-snug">
+        RDNA 3 Workgroup Processor: 2× Compute Units, 128× SIMD32 lanes, WMMA F16 coopmat 16×16×16.
+      </div>
+      <div class="grid grid-cols-3 gap-1 mt-2 pt-1.5 border-t border-slate-800/90 mono text-[10px]">
+        <div><span class="text-slate-500 block text-[8.5px]">LOAD</span><span id="ins-load" class="accent-text font-bold">94%</span></div>
+        <div><span class="text-slate-500 block text-[8.5px]">TEMP</span><span id="ins-temp" class="text-rose-300 font-bold">72.1 °C</span></div>
+        <div><span class="text-slate-500 block text-[8.5px]">CLOCK</span><span id="ins-clk" class="text-sky-300 font-bold">2800 MHz</span></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- RIGHT-HAND UI CUSTOMIZER STUDIO DRAWER -->
+  <aside id="ui-customizer" class="fixed top-[62px] right-2.5 z-30 w-72 max-h-[calc(100vh-120px)] overflow-y-auto hw-glass rounded-xl p-3.5 hidden flex-col gap-3 border border-sky-400/35">
+    <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+      <div>
+        <div class="text-xs font-bold text-white">UI Customizer Studio</div>
+        <div class="mono text-[9.5px] text-slate-400">Layout, Visibility &amp; Styling</div>
+      </div>
+      <button id="btn-close-customizer" class="hw-chip px-2 py-1 rounded-lg text-xs text-slate-300 hover:text-white">✕</button>
+    </div>
+
+    <!-- Workspace Presets -->
+    <div>
+      <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Layout Presets</div>
+      <div class="grid grid-cols-2 gap-1.5">
+        <button data-preset="studio" class="ui-preset-btn hw-chip px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-200 hover:text-white transition">Studio Default</button>
+        <button data-preset="minimal" class="ui-preset-btn hw-chip px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-200 hover:text-white transition">Pure 3D Clean</button>
+        <button data-preset="hud" class="ui-preset-btn hw-chip px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-200 hover:text-white transition">HUD Only</button>
+        <button data-preset="presentation" class="ui-preset-btn hw-chip px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-200 hover:text-white transition">Presentation</button>
+      </div>
+    </div>
+
+    <!-- Drag & Reposition Mode -->
+    <div class="rounded-lg bg-slate-950/70 border border-slate-800 p-2.5 flex items-center justify-between gap-2">
+      <div>
+        <div class="text-[11px] font-semibold text-white">Free-Drag Panels &amp; Cards</div>
+        <div class="text-[9.5px] text-slate-400">Drag HUD cards anywhere on screen</div>
+      </div>
+      <button id="btn-customizer-drag" class="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold hw-chip text-sky-300 border-sky-400/40">UNLOCK</button>
+    </div>
+
+    <!-- Component Visibility Toggles -->
+    <div>
+      <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Visible UI Elements</div>
+      <div class="space-y-1.5 text-[11px]">
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">Top Processor X-Ray Banner</span>
+          <input type="checkbox" id="chk-banner" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">Left Telemetry Sidebar</span>
+          <input type="checkbox" id="chk-drawer" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">Floating CPU / GPU / RAM Cards</span>
+          <input type="checkbox" id="chk-holo" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">3D Leader Pointer Lines</span>
+          <input type="checkbox" id="chk-lines" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">3D On-Chip Silicon Labels</span>
+          <input type="checkbox" id="chk-labels3d" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">Bottom Camera Preset Bar</span>
+          <input type="checkbox" id="chk-footer" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">Hover Micro-Tooltips</span>
+          <input type="checkbox" id="chk-tooltips" checked class="accent-orange-400" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-200">Millimeter Floor Grid</span>
+          <input type="checkbox" id="chk-grid" checked class="accent-orange-400" />
+        </label>
+      </div>
+    </div>
+
+    <!-- Theme Accent Palette -->
+    <div>
+      <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Accent Color Theme</div>
+      <div class="flex items-center gap-2">
+        <button data-accent="#fb923c" data-rgb="251, 146, 60" class="accent-swatch w-6 h-6 rounded-full bg-orange-400 ring-2 ring-white" title="AMD Ryzen Orange"></button>
+        <button data-accent="#f43f5e" data-rgb="244, 63, 94" class="accent-swatch w-6 h-6 rounded-full bg-rose-500 opacity-80 hover:opacity-100" title="Radeon Crimson"></button>
+        <button data-accent="#38bdf8" data-rgb="56, 189, 248" class="accent-swatch w-6 h-6 rounded-full bg-sky-400 opacity-80 hover:opacity-100" title="Silicon X-Ray Cyan"></button>
+        <button data-accent="#34d399" data-rgb="52, 211, 153" class="accent-swatch w-6 h-6 rounded-full bg-emerald-400 opacity-80 hover:opacity-100" title="Telemetry Emerald"></button>
+        <button data-accent="#facc15" data-rgb="250, 204, 21" class="accent-swatch w-6 h-6 rounded-full bg-yellow-400 opacity-80 hover:opacity-100" title="Gold Trace"></button>
+      </div>
+    </div>
+
+    <!-- Sliders for Glass Opacity, UI Scale & Circuit Glow -->
+    <div class="space-y-2 pt-1 border-t border-slate-800">
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">Panel Glass Opacity</span>
+          <span id="lbl-ui-alpha" class="mono text-sky-300">84%</span>
+        </div>
+        <input id="sl-ui-alpha" type="range" min="30" max="98" value="84" class="w-full" />
+      </div>
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">Panel Backdrop Blur</span>
+          <span id="lbl-ui-blur" class="mono text-sky-300">14 px</span>
+        </div>
+        <input id="sl-ui-blur" type="range" min="0" max="24" value="14" class="w-full" />
+      </div>
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">UI Scale / Density</span>
+          <span id="lbl-ui-scale" class="mono text-sky-300">100%</span>
+        </div>
+        <input id="sl-ui-scale" type="range" min="85" max="115" value="100" class="w-full" />
+      </div>
+      <div>
+        <div class="flex justify-between text-[10.5px]">
+          <span class="text-slate-300">3D Silicon Bloom Glow</span>
+          <span id="lbl-ui-bloom" class="mono accent-text">18%</span>
+        </div>
+        <input id="sl-ui-bloom" type="range" min="0" max="60" value="18" class="w-full" />
+      </div>
+    </div>
+
+    <div class="flex gap-2 pt-1">
+      <button id="btn-snap-cards" class="flex-1 hw-chip py-1.5 rounded-lg text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/10 transition">Snap Cards to 3D</button>
+      <button id="btn-reset-ui" class="flex-1 hw-chip py-1.5 rounded-lg text-[10.5px] font-medium text-rose-300 hover:bg-rose-500/10 transition">Reset All UI</button>
+    </div>
+  </aside>
+
+  <!-- COMPACT BOTTOM CAMERA BAR -->
+  <footer id="bottom-cam-bar" data-widget="bottom-bar" class="draggable-widget fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 hw-glass rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap justify-center max-w-[96vw]">
+    <button data-cam="xray" class="cam-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold accent-bg-soft accent-text accent-border border transition">
+      1. Processor X-Ray
+    </button>
+    <button data-cam="board" class="cam-btn hw-chip px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white transition">
+      2. Full Board
+    </button>
+    <button data-cam="micro" class="cam-btn hw-chip px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white transition">
+      3. Die &amp; CU Close-Up
+    </button>
+    <button data-cam="memory" class="cam-btn hw-chip px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white transition">
+      4. DDR5 / VRAM Bus
+    </button>
+    <div class="h-3.5 w-px bg-slate-700 mx-0.5 hidden sm:block"></div>
+    <button id="btn-uma-prism" class="hw-chip px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-sky-300 transition">
+      UMA Budget Prism: OFF
+    </button>
+  </footer>
+
+  <!-- ======================================================================= -->
+  <!-- THREE.JS FLICKER-FREE PHOTOREALISTIC SILICON X-RAY ENGINE (ENGLISH)     -->
+  <!-- ======================================================================= -->
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+    // =========================================================================
+    // 1. FLICKER-FREE STUDIO PBR VIEWPORT (HIGH DEPTH PRECISION & MIPMAPS)
+    // =========================================================================
+    const container = document.getElementById('canvas-wrap');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000000);
+    scene.fog = new THREE.FogExp2(0x000000, 0.0022);
+
+    // Tight near/far ratio (2.0 .. 650.0) gives >10x higher Z-buffer precision to eliminate coplanar flicker
+    const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 2.0, 650);
+    camera.position.set(16, 46, 56);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      logarithmicDepthBuffer: true // Eliminates sub-millimeter Z-fighting completely across all zoom distances
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.localClippingEnabled = true;
+    container.appendChild(renderer.domElement);
+
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+
+    // Studio HDRI reflections for realistic brushed nickel, copper, solder & mirror silicon
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmremGenerator.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+    scene.environmentIntensity = 0.95;
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.minPolarAngle = 0.06;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.minDistance = 8;
+    controls.maxDistance = 360;
+    controls.target.set(1.5, 4.2, -3.5);
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.18,
+      0.35,
+      1.22 // High threshold prevents bloom strobing on metallic specular highlights
+    );
+    composer.addPass(bloomPass);
+
+    // Balanced Studio Lighting with normalBias to prevent thin-surface shadow acne flicker
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x05070c, 0.54);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.1);
+    keyLight.position.set(55, 110, 65);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 20;
+    keyLight.shadow.camera.far = 280;
+    keyLight.shadow.camera.left = -110;
+    keyLight.shadow.camera.right = 110;
+    keyLight.shadow.camera.top = 110;
+    keyLight.shadow.camera.bottom = -110;
+    keyLight.shadow.bias = -0.0003;
+    keyLight.shadow.normalBias = 0.05;
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.05);
+    rimLight.position.set(-75, 48, -60);
+    scene.add(rimLight);
+
+    const warmFill = new THREE.PointLight(0xf97316, 1.0, 160);
+    warmFill.position.set(12, 26, 18);
+    scene.add(warmFill);
+
+    // Pitch-Black Anti-Static Bench Surface & Optional Millimeter Grid (well separated in Y)
+    const benchMat = new THREE.MeshStandardMaterial({ color: 0x020305, roughness: 0.95, metalness: 0.05 });
+    const bench = new THREE.Mesh(new THREE.PlaneGeometry(1100, 1100), benchMat);
+    bench.rotation.x = -Math.PI / 2;
+    bench.position.y = -2.6;
+    bench.receiveShadow = true;
+    scene.add(bench);
+
+    const mmGrid = new THREE.GridHelper(360, 72, 0x162032, 0x090d16);
+    mmGrid.position.y = -2.35; // 0.25 mm clear of bench plane -> zero grid Z-fighting
+    mmGrid.material.transparent = true;
+    mmGrid.material.opacity = 0.24;
+    mmGrid.material.depthWrite = false;
+    scene.add(mmGrid);
+
+    // =========================================================================
+    // 2. MIPMAPPED PROCEDURAL TEXTURE & DIE-SHOT LITHOGRAPHY GENERATORS
+    // =========================================================================
+    const texVault = new Map();
+
+    function finalizeCrispTexture(canvas, isSRGB = true) {
+      const tex = new THREE.CanvasTexture(canvas);
+      if (isSRGB) tex.colorSpace = THREE.SRGBColorSpace;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = maxAniso;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function getSiliconLithoMaps(kind) {
+      if (texVault.has(kind)) return texVault.get(kind);
+
+      const W = 512, H = 512;
+      const cCol = document.createElement('canvas'); cCol.width = W; cCol.height = H;
+      const cEm  = document.createElement('canvas'); cEm.width  = W; cEm.height  = H;
+      const gCol = cCol.getContext('2d');
+      const gEm  = cEm.getContext('2d');
+
+      gCol.fillStyle = '#0b101b';
+      gCol.fillRect(0, 0, W, H);
+      gEm.fillStyle = '#000000';
+      gEm.fillRect(0, 0, W, H);
+
+      const drawMacroBlock = (x, y, w, h, rows, cols, colA, colB, emStrength = 0.85) => {
+        gCol.fillStyle = '#151e2e';
+        gCol.fillRect(x, y, w, h);
+        gCol.strokeStyle = '#334155';
+        gCol.lineWidth = 3;
+        gCol.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+
+        const cw = (w - 10) / cols;
+        const ch = (h - 10) / rows;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const px = x + 5 + c * cw;
+            const py = y + 5 + r * ch;
+            const isAlt = (r + c) % 2 === 0;
+            gCol.fillStyle = isAlt ? colA : colB;
+            gCol.fillRect(px + 1.2, py + 1.2, Math.max(2.0, cw - 2.4), Math.max(2.0, ch - 2.4));
+
+            const v = Math.floor((0.38 + ((r * 7 + c * 13) % 10) / 16) * 255 * emStrength);
+            gEm.fillStyle = `rgb(${v},${v},${v})`;
+            gEm.fillRect(px + 1.6, py + 1.6, Math.max(1.5, cw - 3.2), Math.max(1.5, ch - 3.2));
+          }
+        }
+      };
+
+      if (kind === 'wgp') {
+        drawMacroBlock(16, 16, 232, 224, 12, 8, '#3b2416', '#523018', 1.0);
+        drawMacroBlock(264, 16, 232, 224, 12, 8, '#3b2416', '#523018', 1.0);
+        drawMacroBlock(16, 256, 232, 148, 8, 8, '#1e3a5f', '#172554', 0.92);
+        drawMacroBlock(264, 256, 232, 148, 8, 8, '#1e3a5f', '#172554', 0.92);
+        drawMacroBlock(16, 418, 480, 78, 4, 16, '#134e4a', '#0f3f3c', 0.78);
+      } else if (kind === 'zen_core') {
+        drawMacroBlock(16, 16, 290, 190, 8, 10, '#1e293b', '#334155', 0.85);
+        drawMacroBlock(318, 16, 178, 190, 10, 6, '#3b2614', '#5c3818', 1.0);
+        drawMacroBlock(16, 220, 480, 132, 8, 16, '#172554', '#1e3a8a', 0.95);
+        drawMacroBlock(16, 366, 480, 130, 6, 18, '#0f3f3c', '#115e59', 0.75);
+      } else {
+        drawMacroBlock(14, 14, 234, 234, 12, 12, '#102a43', '#1e3a5f', 0.88);
+        drawMacroBlock(264, 14, 234, 234, 12, 12, '#102a43', '#1e3a5f', 0.88);
+        drawMacroBlock(14, 264, 234, 234, 12, 12, '#102a43', '#1e3a5f', 0.88);
+        drawMacroBlock(264, 264, 234, 234, 12, 12, '#102a43', '#1e3a5f', 0.88);
+      }
+
+      gCol.strokeStyle = 'rgba(217, 119, 6, 0.52)';
+      gCol.lineWidth = 3;
+      gEm.strokeStyle = '#ffffff';
+      gEm.lineWidth = 2.5;
+      for (let b = 64; b < W; b += 128) {
+        gCol.beginPath(); gCol.moveTo(b, 8); gCol.lineTo(b, H - 8); gCol.stroke();
+        gEm.beginPath();  gEm.moveTo(b, 8);  gEm.lineTo(b, H - 8);  gEm.stroke();
+      }
+
+      const colorMap = finalizeCrispTexture(cCol, true);
+      const emissiveMap = finalizeCrispTexture(cEm, false);
+
+      const res = { colorMap, bumpMap: emissiveMap, emissiveMap };
+      texVault.set(kind, res);
+      return res;
+    }
+
+    function createMotherboardPCBTexture(baseHex = '#10141c', accentTraces = '#1c2533', isGreenSubstrate = false) {
+      const key = `pcb_${baseHex}_${isGreenSubstrate}`;
+      if (texVault.has(key)) return texVault.get(key);
+
+      const S = 1024;
+      const c = document.createElement('canvas'); c.width = S; c.height = S;
+      const ctx = c.getContext('2d');
+
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, S, S);
+
+      ctx.strokeStyle = isGreenSubstrate ? 'rgba(34, 118, 72, 0.40)' : accentTraces;
+      ctx.lineWidth = 2.2;
+      for (let grp = 0; grp < 16; grp++) {
+        const yBase = 44 + grp * 60;
+        for (let lane = 0; lane < 7; lane++) {
+          const y = yBase + lane * 4.2;
+          ctx.beginPath();
+          ctx.moveTo(20, y);
+          ctx.lineTo(280, y);
+          ctx.lineTo(320, y + 14);
+          ctx.lineTo(680, y + 14);
+          ctx.lineTo(720, y);
+          ctx.lineTo(990, y);
+          ctx.stroke();
+        }
+      }
+
+      for (let k = 0; k < 24; k++) {
+        const x = 580 + (k % 12) * 20;
+        ctx.strokeStyle = isGreenSubstrate ? 'rgba(195,155,55,0.28)' : 'rgba(180, 124, 64, 0.24)';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        for (let y = 120; y < 900; y += 18) {
+          const wave = (y / 18) % 2 === 0 ? 5 : -5;
+          ctx.lineTo(x + wave, y);
+        }
+        ctx.stroke();
+      }
+
+      for (let v = 0; v < 320; v++) {
+        const vx = (v * 97) % 980 + 20;
+        const vy = (v * 173) % 980 + 20;
+        ctx.fillStyle = 'rgba(196, 154, 52, 0.36)';
+        ctx.beginPath(); ctx.arc(vx, vy, 2.3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#070a0f';
+        ctx.beginPath(); ctx.arc(vx, vy, 1.0, 0, Math.PI * 2); ctx.fill();
+      }
+
+      if (!isGreenSubstrate) {
+        ctx.strokeStyle = 'rgba(203, 213, 225, 0.20)';
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(24, 24, S - 48, S - 48);
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.32)';
+        ctx.font = 'bold 20px "JetBrains Mono", monospace';
+        ctx.fillText('AULTRAI · MINISFORUM VENUS REV 1.4 · HIGH-TG 8-LAYER PCB', 44, S - 40);
+      }
+
+      const tex = finalizeCrispTexture(c, true);
+      texVault.set(key, tex);
+      return tex;
+    }
+
+    function createLaserMetalTexture(l1, l2, l3, bgHex = '#cfd6df', fgHex = '#0f172a', brushedLight = true) {
+      const key = `metal_${l1}_${l2}_${l3}_${bgHex}_${fgHex}_${brushedLight}`;
+      if (texVault.has(key)) return texVault.get(key);
+
+      const S = 512;
+      const c = document.createElement('canvas'); c.width = S; c.height = S;
+      const ctx = c.getContext('2d');
+
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, S, S);
+
+      // Smooth brushed metal streaks (wider 2px soft strokes prevent mipmap shimmer)
+      for (let i = 0; i < 700; i++) {
+        const y = Math.random() * S;
+        ctx.strokeStyle = brushedLight
+          ? (Math.random() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.045)')
+          : (Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.09)');
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(S, y);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = brushedLight ? 'rgba(15, 23, 42, 0.25)' : 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(18, 18, S - 36, S - 36);
+
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.moveTo(32, S - 32);
+      ctx.lineTo(64, S - 32);
+      ctx.lineTo(32, S - 64);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = fgHex;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 46px "JetBrains Mono", Inter, sans-serif';
+      ctx.fillText(l1, S / 2, 165);
+
+      ctx.fillStyle = brushedLight ? '#c2410c' : '#fb923c';
+      ctx.font = '800 52px "JetBrains Mono", Inter, sans-serif';
+      ctx.fillText(l2, S / 2, 248);
+
+      if (l3) {
+        ctx.fillStyle = fgHex;
+        ctx.font = '700 25px "JetBrains Mono", monospace';
+        ctx.fillText(l3, S / 2, 326);
+      }
+
+      ctx.fillStyle = fgHex;
+      for (let r = 0; r < 8; r++) {
+        for (let col = 0; col < 8; col++) {
+          if ((r * col + r + col) % 2 === 0) {
+            ctx.fillRect(S - 102 + col * 8, S - 102 + r * 8, 6, 6);
+          }
+        }
+      }
+
+      const tex = finalizeCrispTexture(c, true);
+      texVault.set(key, tex);
+      return tex;
+    }
+
+    // Flicker-Free 3D Hardware Nameplate Builder (elevated +0.36mm clear of geometry + explicit renderOrder)
+    let label3DMeshes = [];
+    let show3DLabels = true;
+
+    function add3DHardwareLabel(parent, {
+      title, sub = '', x = 0, y = 2.0, z = 0, w = 16, d = 4.2,
+      accent = '#f97316', bg = 'rgba(8, 13, 23, 0.90)', rotY = 0, border = true
+    }) {
+      const key = `lbl3d_${title}_${sub}_${accent}_${bg}_${w}_${d}_${border}`;
+      let tex = texVault.get(key);
+      if (!tex) {
+        const cw = 1024;
+        const ch = Math.max(192, Math.round(1024 * (d / w)));
+        const c = document.createElement('canvas');
+        c.width = cw; c.height = ch;
+        const ctx = c.getContext('2d');
+
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, cw, ch);
+
+        if (border) {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = Math.max(8, Math.round(ch * 0.04));
+          ctx.strokeRect(6, 6, cw - 12, ch - 12);
+          ctx.fillStyle = accent;
+          ctx.fillRect(0, 0, Math.max(20, Math.round(cw * 0.024)), ch);
+        }
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        if (sub) {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `800 ${Math.round(ch * 0.37)}px "JetBrains Mono", Inter, sans-serif`;
+          ctx.fillText(title, cw / 2 + 6, ch * 0.36);
+
+          ctx.fillStyle = accent;
+          ctx.font = `700 ${Math.round(ch * 0.24)}px "JetBrains Mono", monospace`;
+          ctx.fillText(sub, cw / 2 + 6, ch * 0.74);
+        } else {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `800 ${Math.round(ch * 0.48)}px "JetBrains Mono", Inter, sans-serif`;
+          ctx.fillText(title, cw / 2 + 6, ch * 0.52);
+        }
+
+        tex = finalizeCrispTexture(c, true);
+        texVault.set(key, tex);
+      }
+
+      const geo = new THREE.PlaneGeometry(w, d);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+        depthTest: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      // Guaranteed vertical clearance prevents coplanar Z-buffer flicker at any angle
+      mesh.position.set(x, y + 0.32, z);
+      mesh.rotation.y = rotY;
+      mesh.renderOrder = 12;
+      mesh.visible = show3DLabels;
+      parent.add(mesh);
+      label3DMeshes.push(mesh);
+      return mesh;
+    }
+
+    function createChokeTexture() {
+      if (texVault.has('r22')) return texVault.get('r22');
+      const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#1e2430'; ctx.fillRect(0, 0, 256, 256);
+      ctx.strokeStyle = '#2e3748'; ctx.lineWidth = 10; ctx.strokeRect(8, 8, 240, 240);
+      ctx.fillStyle = '#cbd5e1'; ctx.font = 'bold 74px "JetBrains Mono", monospace';
+      ctx.fillText('R22', 56, 152);
+      const t = finalizeCrispTexture(c, true);
+      texVault.set('r22', t);
+      return t;
+    }
+
+    function createAM5OctopusGeo() {
+      const s = 16.0, n = 2.9;
+      const sh = new THREE.Shape();
+      sh.moveTo(-s + 3, -s);
+      sh.lineTo(-4.8, -s); sh.lineTo(-4.8, -s + n); sh.lineTo(-1.6, -s + n); sh.lineTo(-1.6, -s);
+      sh.lineTo( 1.6, -s); sh.lineTo( 1.6, -s + n); sh.lineTo( 4.8, -s + n); sh.lineTo( 4.8, -s);
+      sh.lineTo( s - 3, -s); sh.lineTo(s, -s + 3);
+      sh.lineTo( s, -4.8); sh.lineTo(s - n, -4.8); sh.lineTo(s - n, -1.6); sh.lineTo(s, -1.6);
+      sh.lineTo( s,  1.6); sh.lineTo(s - n,  1.6); sh.lineTo(s - n,  4.8); sh.lineTo(s,  4.8);
+      sh.lineTo( s, s - 3); sh.lineTo(s - 3, s);
+      sh.lineTo( 4.8, s); sh.lineTo( 4.8, s - n); sh.lineTo( 1.6, s - n); sh.lineTo( 1.6, s);
+      sh.lineTo(-1.6, s); sh.lineTo(-1.6, s - n); sh.lineTo(-4.8, s - n); sh.lineTo(-4.8, s);
+      sh.lineTo(-s + 3, s); sh.lineTo(-s, s - 3);
+      sh.lineTo(-s,  4.8); sh.lineTo(-s + n,  4.8); sh.lineTo(-s + n,  1.6); sh.lineTo(-s,  1.6);
+      sh.lineTo(-s, -1.6); sh.lineTo(-s + n, -1.6); sh.lineTo(-s + n, -4.8); sh.lineTo(-s, -4.8);
+      sh.closePath();
+
+      const g = new THREE.ExtrudeGeometry(sh, {
+        depth: 2.5, bevelEnabled: true, bevelThickness: 0.3, bevelSize: 0.3, bevelSegments: 3
+      });
+      g.rotateX(Math.PI / 2);
+      return g;
+    }
+
+    // =========================================================================
+    // 3. HARDWARE METADATA BLUEPRINTS (100% ENGLISH · 1 unit = 1.0 mm)
+    // =========================================================================
+    const BLUEPRINTS = {
+      um790_pro: {
+        id: 'um790_pro',
+        name: 'Minisforum UM790 Pro · Ryzen 9 7940HS + Radeon 780M',
+        cpuTitle: 'AMD RYZEN™ 9 7940HS',
+        gpuTitle: 'AMD RADEON™ 780M (12 CU)',
+        ramTitle: '64 GB DDR5-5600 SO-DIMM',
+        ceilingGbs: 70.17,
+        tdpWatts: 54,
+        board: { w: 122, d: 118, h: 1.7, hex: '#10141c' },
+        anchors: { cpu: [-3.5, 4.0, -4.0], gpu: [5.5, 4.0, -4.0], ram: [38.0, 6.0, 0.0] },
+        cams: {
+          xray:  { pos: [16, 42, 48],  target: [1.5, 5.0, -3.5] },
+          board: { pos: [74, 82, 98],  target: [2, 3.0, 0] },
+          micro: { pos: [8, 22, 24],   target: [1.5, 3.2, -3.8] },
+          memory:{ pos: [48, 44, 52],  target: [22, 3.0, 0] }
+        },
+        coverType: 'minipc_um790',
+        etch: ['MINISFORUM', 'UM790 PRO', 'RYZEN 9 7940HS · 780M']
+      },
+      strix_halo: {
+        id: 'strix_halo',
+        name: 'AMD Strix Halo · Ryzen AI Max+ 395 + Radeon 8060S (40 CU)',
+        cpuTitle: 'RYZEN™ AI MAX+ 395 (16C)',
+        gpuTitle: 'RADEON™ 8060S (40 CU)',
+        ramTitle: '128 GB LPDDR5X-8000 (256-BIT)',
+        ceilingGbs: 256.0,
+        tdpWatts: 120,
+        board: { w: 138, d: 124, h: 1.8, hex: '#10141c' },
+        anchors: { cpu: [-15.5, 4.0, 0.0], gpu: [3.0, 4.0, 0.0], ram: [37.0, 4.5, 0.0] },
+        cams: {
+          xray:  { pos: [16, 48, 56],  target: [-3, 5.2, 0] },
+          board: { pos: [82, 88, 106], target: [0, 3.0, 0] },
+          micro: { pos: [10, 26, 30],  target: [-2, 3.4, 0] },
+          memory:{ pos: [52, 46, 56],  target: [20, 3, 0] }
+        },
+        coverType: 'vapor_chamber',
+        etch: ['AMD RYZEN AI', 'MAX+ 395', 'RADEON 8060S · 40 CU']
+      },
+      strix_point: {
+        id: 'strix_point',
+        name: 'AMD Strix Point · Ryzen AI 9 HX 370 + Radeon 890M (16 CU)',
+        cpuTitle: 'RYZEN™ AI 9 HX 370 (12C)',
+        gpuTitle: 'RADEON™ 890M (16 CU)',
+        ramTitle: '64 GB LPDDR5X-7500 UMA',
+        ceilingGbs: 120.0,
+        tdpWatts: 54,
+        board: { w: 132, d: 102, h: 1.6, hex: '#10141c' },
+        anchors: { cpu: [-11.5, 4.0, 0.0], gpu: [-4.5, 4.0, 0.0], ram: [26.0, 4.5, 0.0] },
+        cams: {
+          xray:  { pos: [10, 42, 50],  target: [-8, 5.0, 0] },
+          board: { pos: [74, 80, 96],  target: [0, 3.0, 0] },
+          micro: { pos: [2, 23, 26],   target: [-8, 3.2, 0] },
+          memory:{ pos: [42, 42, 50],  target: [12, 3, 0] }
+        },
+        coverType: 'vapor_chamber',
+        etch: ['AMD RYZEN AI', '9 HX 370', 'RADEON 890M · XDNA 2']
+      },
+      ryzen_9950x3d: {
+        id: 'ryzen_9950x3d',
+        name: 'AMD Ryzen 9 9950X3D · Dual-CCD Zen 5 + 3D V-Cache (AM5)',
+        cpuTitle: 'AMD RYZEN™ 9 9950X3D',
+        gpuTitle: '3D V-CACHE (144 MB L3) + cIOD',
+        ramTitle: '64 GB DDR5-6000 EXPO UDIMM',
+        ceilingGbs: 96.0,
+        tdpWatts: 170,
+        board: { w: 124, d: 124, h: 1.9, hex: '#10131a' },
+        anchors: { cpu: [-15.5, 5.0, -8.0], gpu: [-10.0, 4.5, 6.0], ram: [38.0, 28.0, 0.0] },
+        cams: {
+          xray:  { pos: [12, 46, 54],  target: [-10, 6.0, 0] },
+          board: { pos: [84, 88, 104], target: [4, 6.0, 0] },
+          micro: { pos: [0, 25, 28],   target: [-10, 4.2, -2] },
+          memory:{ pos: [56, 54, 68],  target: [20, 12, 0] }
+        },
+        coverType: 'am5_octopus_ihs',
+        etch: ['AMD RYZEN 9', '9950X3D', 'ZEN 5 · 3D V-CACHE']
+      },
+      rx_9070xt: {
+        id: 'rx_9070xt',
+        name: 'AMD Radeon RX 9070 XT · Navi 48 XT (RDNA 4 · 64 CU)',
+        cpuTitle: 'PCIe GEN 5 ×16 + CP ENGINE',
+        gpuTitle: 'RADEON™ RX 9070 XT (64 CU)',
+        ramTitle: '16 GB GDDR6 (256-BIT · 640 GB/s)',
+        ceilingGbs: 640.0,
+        tdpWatts: 304,
+        board: { w: 146, d: 114, h: 1.9, hex: '#0f1219' },
+        anchors: { cpu: [-8.0, 4.5, 42.0], gpu: [-8.0, 4.5, -2.0], ram: [-8.0, 4.5, -26.0] },
+        cams: {
+          xray:  { pos: [14, 50, 58],  target: [-8, 5.5, -2] },
+          board: { pos: [84, 90, 108], target: [0, 3.0, 0] },
+          micro: { pos: [4, 26, 28],   target: [-8, 3.5, -2] },
+          memory:{ pos: [30, 54, 58],  target: [-8, 3.5, -10] }
+        },
+        coverType: 'gpu_finstack',
+        etch: ['AMD RADEON', 'RX 9070 XT', 'NAVI 48 · 64 CU RDNA 4']
+      },
+      rx_7900xtx: {
+        id: 'rx_7900xtx',
+        name: 'AMD Radeon RX 7900 XTX · Navi 31 MCM (1× GCD + 6× MCD)',
+        cpuTitle: '6× MCD INFINITY CACHE (96 MB)',
+        gpuTitle: 'RADEON™ RX 7900 XTX (96 CU)',
+        ramTitle: '24 GB GDDR6 (384-BIT · 960 GB/s)',
+        ceilingGbs: 960.0,
+        tdpWatts: 355,
+        board: { w: 154, d: 118, h: 2.0, hex: '#0e1118' },
+        anchors: { cpu: [-21.0, 4.5, -2.0], gpu: [-8.0, 4.5, -2.0], ram: [-8.0, 4.5, -30.0] },
+        cams: {
+          xray:  { pos: [16, 54, 62],  target: [-8, 5.5, -2] },
+          board: { pos: [88, 94, 114], target: [0, 3.0, 0] },
+          micro: { pos: [6, 28, 32],   target: [-8, 3.5, -2] },
+          memory:{ pos: [34, 58, 62],  target: [-8, 3.5, -8] }
+        },
+        coverType: 'gpu_finstack',
+        etch: ['AMD RADEON', 'RX 7900 XTX', 'NAVI 31 MCM · 96 CU']
+      }
+    };
+
+    const WORKLOADS = {
+      qwen4_mtp:       { gpu: 0.94, cpu: 0.24, mem: 0.914, dsk: 0.08, tps: 26.35, disp: 984,  mode: 'Qwen4 IQ3_XXS + MTP' },
+      minicpm5_dspark: { gpu: 0.91, cpu: 0.29, mem: 0.84,  dsk: 0.05, tps: 56.30, disp: 749,  mode: 'MiniCPM5 + DSpark' },
+      prefill_wmma:    { gpu: 0.99, cpu: 0.34, mem: 0.975, dsk: 0.12, tps: 636.0, disp: 1194, mode: 'WMMA F16 pp512' },
+      disk_stream:     { gpu: 0.64, cpu: 0.32, mem: 0.72,  dsk: 0.94, tps: 12.80, disp: 984,  mode: 'NVMe mmap Stream' },
+      hybrid_avx512:   { gpu: 0.85, cpu: 0.95, mem: 0.89,  dsk: 0.14, tps: 18.90, disp: 612,  mode: 'GPU + AVX-512 Split' },
+      idle:            { gpu: 0.05, cpu: 0.07, mem: 0.09,  dsk: 0.02, tps: 0.00,  disp: 0,    mode: 'Idle Ready' }
+    };
+
+    // =========================================================================
+    // 4. NON-OVERLAPPING PBR COMPONENT BUILDERS (ZERO COPLANAR SURFACES)
+    // =========================================================================
+    let currentHw = BLUEPRINTS.um790_pro;
+    let hwRoot = new THREE.Group();
+    scene.add(hwRoot);
+
+    let interactiveZones = [];
+    let xrayLayers = [];
+    let xrayProjectionBeams = [];
+    let tracePulses = [];
+    let umaPrismGroup = null;
+    let umaPrismVisible = false;
+
+    let selectedZone = null;
+    let hoveredZone = null;
+    let selectionOutline = null;
+
+    let xrayProgress = 0.78;
+    let xrayTarget = 0.78;
+    let xrayAnimating = false;
+    let xrayStartTime = 0;
+    let camGlide = null;
+
+    const xrayClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -999);
+    let xrayScanRing = null;
+
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.95, roughness: 0.20 });
+    const solderSilverMat = new THREE.MeshStandardMaterial({ color: 0xd1d5db, metalness: 0.92, roughness: 0.22 });
+    const ceramicCapMat = new THREE.MeshStandardMaterial({ color: 0x855836, metalness: 0.25, roughness: 0.42 });
+    const matteBlackICMat = new THREE.MeshStandardMaterial({ color: 0x151922, metalness: 0.18, roughness: 0.46 });
+    const brushedNickelMat = new THREE.MeshStandardMaterial({ color: 0xc8d0da, metalness: 0.92, roughness: 0.22 });
+
+    // Clean non-overlapping mounting hole (ring geometry instead of stacked cylinders)
+    function addMountingHole(parent, x, y, z) {
+      const ringGeo = new THREE.RingGeometry(1.38, 2.65, 24);
+      ringGeo.rotateX(-Math.PI / 2);
+      const pad = new THREE.Mesh(ringGeo, goldMat);
+      pad.position.set(x, y + 0.04, z);
+      parent.add(pad);
+
+      for (let a = 0; a < 8; a++) {
+        const ang = (a / 8) * Math.PI * 2;
+        const dot = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.20, 0.06, 8), solderSilverMat);
+        dot.position.set(x + Math.cos(ang) * 2.02, y + 0.07, z + Math.sin(ang) * 2.02);
+        parent.add(dot);
+      }
+    }
+
+    // Disjoint 3-part MLCC capacitor (zero overlapping faces between ceramic center and solder ends)
+    function addSMDCapacitor(parent, x, y, z, rotY = 0, scale = 1.0) {
+      const cap = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.54 * scale, 0.46 * scale, 0.52 * scale), ceramicCapMat);
+      const tL = new THREE.Mesh(new THREE.BoxGeometry(0.20 * scale, 0.46 * scale, 0.52 * scale), solderSilverMat);
+      tL.position.x = -0.375 * scale;
+      const tR = tL.clone();
+      tR.position.x = 0.375 * scale;
+      cap.add(body, tL, tR);
+      cap.position.set(x, y + 0.24 * scale, z);
+      cap.rotation.y = rotY;
+      parent.add(cap);
+    }
+
+    function createSiliconZone(parent, cfg) {
+      const maps = getSiliconLithoMaps(cfg.litho || 'wgp');
+      const geo = new THREE.BoxGeometry(cfg.w, cfg.h, cfg.d);
+
+      let mat;
+      if (cfg.locked) {
+        mat = new THREE.MeshPhysicalMaterial({
+          map: maps.colorMap,
+          color: 0x1e2430,
+          metalness: 0.65,
+          roughness: 0.45
+        });
+      } else if (cfg.isICPackage) {
+        const icTex = createLaserMetalTexture(cfg.icLabels?.[0] || 'SEC 422', cfg.icLabels?.[1] || 'DDR5', 'K4RAH08', '#161b24', '#94a3b8', false);
+        mat = new THREE.MeshStandardMaterial({
+          map: icTex,
+          color: 0xffffff,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0.0,
+          roughness: 0.38,
+          metalness: 0.18
+        });
+      } else {
+        mat = new THREE.MeshPhysicalMaterial({
+          map: maps.colorMap,
+          bumpMap: maps.bumpMap,
+          bumpScale: 0.03,
+          emissiveMap: maps.emissiveMap,
+          color: cfg.tintHex || 0xffffff,
+          emissive: new THREE.Color(0xf97316),
+          emissiveIntensity: 0.25,
+          metalness: 0.86,
+          roughness: 0.15,
+          iridescence: 0.88,
+          iridescenceIOR: 1.78,
+          iridescenceThicknessRange: [140, 430],
+          clearcoat: 0.82,
+          clearcoatRoughness: 0.10,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1
+        });
+      }
+
+      // Lift by +0.03 mm above base wafer to eliminate bottom-face Z-fighting
+      const centerY = cfg.y + cfg.h / 2 + 0.03;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(cfg.x, centerY, cfg.z);
+      mesh.castShadow = !!cfg.isICPackage; // Only tall IC packages cast shadows; flat 0.14mm silicon never self-shadows
+      mesh.receiveShadow = !!cfg.isICPackage;
+
+      const rimGeo = new THREE.EdgesGeometry(geo);
+      const rimMat = new THREE.LineBasicMaterial({
+        color: cfg.locked ? 0x334155 : 0xd97706,
+        transparent: true,
+        opacity: cfg.isICPackage ? 0.18 : 0.42,
+        depthWrite: false
+      });
+      const rim = new THREE.LineSegments(rimGeo, rimMat);
+      rim.scale.set(1.004, 1.02, 1.004);
+      mesh.add(rim);
+
+      mesh.userData = {
+        id: cfg.id,
+        name: cfg.name,
+        desc: cfg.desc,
+        dims: `${cfg.w.toFixed(1)} × ${cfg.d.toFixed(1)} × ${cfg.h.toFixed(2)} mm`,
+        litho: cfg.litho || 'wgp',
+        isICPackage: !!cfg.isICPackage,
+        locked: !!cfg.locked,
+        baseY: centerY,
+        clockMhz: cfg.clockMhz || 2800,
+        load: 0.2,
+        tempC: 48.0
+      };
+
+      parent.add(mesh);
+      interactiveZones.push(mesh);
+      return mesh;
+    }
+
+    // Elevated copper bus trace & slightly wider outer pulse sleeve (zero Z-fighting with PCB or tube)
+    function addPCBTraceStream(points, busKind, count = 8, hexColor = 0xf97316) {
+      const elevatedPts = points.map(p => new THREE.Vector3(p[0], p[1] + 0.08, p[2]));
+      const curve = new THREE.CatmullRomCurve3(elevatedPts);
+      const tubeGeo = new THREE.TubeGeometry(curve, 28, 0.11, 6, false);
+      const tubeMat = new THREE.MeshStandardMaterial({
+        color: 0x7c4a1e,
+        metalness: 0.88,
+        roughness: 0.28,
+        emissive: new THREE.Color(hexColor),
+        emissiveIntensity: 0.15
+      });
+      hwRoot.add(new THREE.Mesh(tubeGeo, tubeMat));
+
+      const pGeo = new THREE.BoxGeometry(0.92, 0.28, 0.36);
+      for (let i = 0; i < count; i++) {
+        const pMat = new THREE.MeshBasicMaterial({
+          color: hexColor,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2
+        });
+        const pulse = new THREE.Mesh(pGeo, pMat);
+        pulse.renderOrder = 6;
+        hwRoot.add(pulse);
+        tracePulses.push({ mesh: pulse, tubeMat, curve, phase: i / count, busKind });
+      }
+    }
+
+    // =========================================================================
+    // 5. FULL HARDWARE ASSEMBLY GENERATOR (100% ENGLISH METADATA)
+    // =========================================================================
+    function buildHardwareScene(hwKey, playXRay = true) {
+      currentHw = BLUEPRINTS[hwKey] || BLUEPRINTS.um790_pro;
+
+      scene.remove(hwRoot);
+      hwRoot = new THREE.Group();
+      scene.add(hwRoot);
+
+      interactiveZones = [];
+      xrayLayers = [];
+      xrayProjectionBeams = [];
+      tracePulses = [];
+      label3DMeshes = [];
+      selectedZone = null;
+      hoveredZone = null;
+      umaPrismGroup = null;
+
+      const hw = currentHw;
+      const bY = hw.board.h;
+
+      const pcbTex = createMotherboardPCBTexture(hw.board.hex, '#1d2635', false);
+      const boardMat = new THREE.MeshPhysicalMaterial({
+        map: pcbTex,
+        roughness: 0.42,
+        metalness: 0.15,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.28
+      });
+      const boardMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(hw.board.w, hw.board.h, hw.board.d),
+        boardMat
+      );
+      boardMesh.position.y = hw.board.h / 2;
+      boardMesh.castShadow = true;
+      boardMesh.receiveShadow = true;
+      hwRoot.add(boardMesh);
+
+      const mx = hw.board.w / 2 - 5.5, mz = hw.board.d / 2 - 5.5;
+      [[-mx, -mz], [mx, -mz], [-mx, mz], [mx, mz]].forEach(([hx, hz]) => addMountingHole(hwRoot, hx, bY, hz));
+
+      buildSiliconAndPackage(hw);
+      buildMemoryAndStorage(hw);
+      buildVRMAndConnectors(hw);
+      buildXRayHardwareCovers(hw);
+
+      document.getElementById('hdr-sub').textContent = `${hw.name} · Ceiling ${hw.ceilingGbs.toFixed(2)} GB/s`;
+      document.getElementById('banner-cpu-name').textContent = hw.cpuTitle;
+      document.getElementById('banner-gpu-name').textContent = hw.gpuTitle;
+      document.getElementById('banner-arch-sub').textContent = `${hw.name.toUpperCase()} · ${hw.ramTitle} · BUS LIMIT ${hw.ceilingGbs.toFixed(2)} GB/s`;
+      document.getElementById('ui-bw-max').textContent = `${hw.ceilingGbs.toFixed(2)} GB/s`;
+      document.getElementById('hcpu-title').textContent = hw.cpuTitle;
+      document.getElementById('hgpu-title').textContent = hw.gpuTitle;
+      document.getElementById('hram-title').textContent = hw.ramTitle;
+      document.getElementById('hram-ceil').textContent = `CEILING: ${hw.ceilingGbs.toFixed(1)} GB/s`;
+
+      const firstWgp = interactiveZones.find(z => z.userData.litho === 'wgp') || interactiveZones[0];
+      if (firstWgp) selectSiliconZone(firstWgp);
+
+      glideToCamera('xray');
+      syncSliderLabels();
+
+      if (playXRay) triggerXRayAnimation(0.78);
+      else setXRayProgress(xrayProgress);
+    }
+
+    function buildSiliconAndPackage(hw) {
+      const bY = hw.board.h;
+      const subTex = createMotherboardPCBTexture('#0d3622', '#1d6b44', true);
+      const subMat = new THREE.MeshPhysicalMaterial({
+        map: subTex,
+        roughness: 0.34,
+        metalness: 0.16,
+        clearcoat: 0.58,
+        clearcoatRoughness: 0.20
+      });
+
+      const mirrorWaferMat = new THREE.MeshPhysicalMaterial({
+        color: 0x161f2e, metalness: 0.95, roughness: 0.08,
+        iridescence: 1.0, iridescenceIOR: 1.9, iridescenceThicknessRange: [150, 480], clearcoat: 1.0
+      });
+
+      const grp = new THREE.Group();
+      hwRoot.add(grp);
+
+      if (hw.id === 'um790_pro') {
+        const cx = 1.5, cz = -4.0;
+        const sub = new THREE.Mesh(new THREE.BoxGeometry(25.0, 1.1, 35.0), subMat);
+        sub.position.set(cx, bY + 0.55, cz);
+        sub.castShadow = true;
+        grp.add(sub);
+
+        const ySub = bY + 1.1;
+
+        // Protective Foam Gasket around Liquid Metal
+        const foamShape = new THREE.Shape();
+        foamShape.moveTo(-10.8, -11.2); foamShape.lineTo(10.8, -11.2);
+        foamShape.lineTo(10.8, 11.2);   foamShape.lineTo(-10.8, 11.2); foamShape.closePath();
+        const hole = new THREE.Path();
+        hole.moveTo(-7.3, -7.0); hole.lineTo(7.3, -7.0);
+        hole.lineTo(7.3, 7.0);   hole.lineTo(-7.3, 7.0); hole.closePath();
+        foamShape.holes.push(hole);
+
+        const foamGeo = new THREE.ExtrudeGeometry(foamShape, { depth: 0.55, bevelEnabled: false });
+        foamGeo.rotateX(Math.PI / 2);
+        const foam = new THREE.Mesh(foamGeo, new THREE.MeshStandardMaterial({ color: 0x14161b, roughness: 0.92 }));
+        foam.position.set(cx, ySub + 0.55, cz);
+        grp.add(foam);
+
+        for (let i = -8; i <= 8; i += 3.2) {
+          addSMDCapacitor(grp, cx + i, ySub + 0.02, cz - 14.2, 0, 0.85);
+          addSMDCapacitor(grp, cx + i, ySub + 0.02, cz + 14.2, 0, 0.85);
+        }
+
+        // Non-overlapping Liquid Metal base pad (ySub..ySub+0.12) + Silicon Wafer stacked cleanly above (ySub+0.13..ySub+0.63)
+        const lmBead = new THREE.Mesh(new THREE.BoxGeometry(14.3, 0.12, 13.6), solderSilverMat);
+        lmBead.position.set(cx, ySub + 0.06, cz);
+        grp.add(lmBead);
+
+        const wafer = new THREE.Mesh(new THREE.BoxGeometry(13.7, 0.50, 13.0), mirrorWaferMat);
+        wafer.position.set(cx, ySub + 0.38, cz);
+        grp.add(wafer);
+
+        const yDie = ySub + 0.63;
+
+        for (let c = 0; c < 8; c++) {
+          const col = c % 2;
+          const row = Math.floor(c / 2);
+          const zOff = row < 2 ? (-4.8 + row * 2.05) : (-4.8 + row * 2.05 + 1.85);
+          createSiliconZone(grp, {
+            id: `cpu.core_${c}`,
+            name: `Zen 4 Core C${c} (AVX-512 + VNNI)`,
+            desc: '4nm Zen 4 CPU core with 1 MB dedicated L2 cache and AVX-512 VNNI execution units for CPU/GPU split layers and PLE n-gram lookups.',
+            x: cx - 5.05 + col * 2.75, y: yDie, z: cz + zOff,
+            w: 2.55, h: 0.15, d: 1.85, litho: 'zen_core', tintHex: 0xcbd5e1, clockMhz: 4950
+          });
+        }
+
+        createSiliconZone(grp, {
+          id: 'cpu.l3_16mb',
+          name: '16 MB Shared Zen 4 L3 Cache',
+          desc: 'High-speed shared SRAM ring situated at the center of the 8-core Zen 4 CCX complex.',
+          x: cx - 3.68, y: yDie, z: cz - 0.85, w: 5.3, h: 0.15, d: 1.65,
+          litho: 'cache', tintHex: 0x93c5fd, clockMhz: 4950
+        });
+
+        createSiliconZone(grp, {
+          id: 'gpu.cp_ace',
+          name: 'Radeon 780M Vulkan Command Processor (ACE)',
+          desc: 'Schedules 749–1,194 Vulkan compute shader dispatches per generated token with near-zero host overhead.',
+          x: cx + 3.1, y: yDie, z: cz - 4.3, w: 6.0, h: 0.15, d: 1.15,
+          litho: 'cache', tintHex: 0xfdba74, clockMhz: 2800
+        });
+
+        for (let w = 0; w < 6; w++) {
+          const col = w % 2;
+          const row = Math.floor(w / 2);
+          createSiliconZone(grp, {
+            id: `gpu.wgp_${w}`,
+            name: `Radeon 780M WGP ${w} (CU ${w * 2}–${w * 2 + 1} · WMMA)`,
+            desc: 'RDNA 3 Workgroup Processor (2 CU = 128 ALU lanes): executes Q2_K–Q8_0 & IQ1–IQ4 GEMV/GEMM kernels plus F16 WMMA 16×16×16 coopmat.',
+            x: cx + 1.55 + col * 3.1, y: yDie, z: cz - 2.3 + row * 2.38,
+            w: 2.85, h: 0.16, d: 2.15, litho: 'wgp', tintHex: 0xfed7aa, clockMhz: 2800
+          });
+        }
+
+        createSiliconZone(grp, {
+          id: 'npu.xdna',
+          name: 'Ryzen AI XDNA NPU (16 TOPS)',
+          desc: 'Spatial AI Engine tile array along the top edge of the 4nm Phoenix monolithic die.',
+          x: cx + 3.1, y: yDie, z: cz - 5.65, w: 6.0, h: 0.15, d: 1.05,
+          litho: 'cache', tintHex: 0xd8b4fe, clockMhz: 1600
+        });
+
+        createSiliconZone(grp, {
+          id: 'uma.phy_128b',
+          name: '128-bit DDR5-5600 UMA Memory PHY (70.17 GB/s Ceiling)',
+          desc: 'Zero-copy unified memory interface streaming ~2.43 GB of active MoE weights per token directly from OS page cache.',
+          x: cx, y: yDie, z: cz + 5.65, w: 13.2, h: 0.15, d: 1.1,
+          litho: 'cache', tintHex: 0xfde047, clockMhz: 2800
+        });
+
+        add3DHardwareLabel(grp, {
+          title: 'AMD RYZEN 9 7940HS',
+          sub: '8× ZEN 4 (AVX-512) + RADEON 780M',
+          x: cx, y: ySub + 0.72, z: cz + 14.3, w: 23.5, d: 4.5, accent: '#f97316'
+        });
+        add3DHardwareLabel(grp, {
+          title: '8× ZEN 4',
+          sub: 'AVX-512 + 16M L3',
+          x: cx - 3.65, y: yDie + 0.20, z: cz - 0.85, w: 5.1, d: 1.55, accent: '#38bdf8'
+        });
+        add3DHardwareLabel(grp, {
+          title: 'RADEON 780M',
+          sub: '12 CU · RDNA 3',
+          x: cx + 3.1, y: yDie + 0.20, z: cz - 4.3, w: 5.9, d: 1.1, accent: '#f97316'
+        });
+        add3DHardwareLabel(grp, {
+          title: 'XDNA AI NPU',
+          x: cx + 3.1, y: yDie + 0.20, z: cz - 5.65, w: 5.8, d: 0.95, accent: '#c084fc'
+        });
+        for (let w = 0; w < 6; w++) {
+          add3DHardwareLabel(grp, {
+            title: `WGP ${w}`,
+            sub: `CU ${w * 2}-${w * 2 + 1}`,
+            x: cx + 1.55 + (w % 2) * 3.1, y: yDie + 0.22, z: cz - 2.3 + Math.floor(w / 2) * 2.38,
+            w: 2.55, d: 1.25, accent: '#fb923c', border: false, bg: 'rgba(9, 13, 22, 0.78)'
+          });
+        }
+
+      } else if (hw.id === 'strix_halo') {
+        const sub = new THREE.Mesh(new THREE.BoxGeometry(37.5, 1.3, 45.0), subMat);
+        sub.position.set(-4.0, bY + 0.65, 0);
+        grp.add(sub);
+        const ySub = bY + 1.3;
+
+        [-7.6, 7.6].forEach((cz, dIdx) => {
+          const ccd = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.55, 9.6), mirrorWaferMat);
+          ccd.position.set(-15.5, ySub + 0.28, cz);
+          grp.add(ccd);
+
+          for (let c = 0; c < 8; c++) {
+            createSiliconZone(grp, {
+              id: `cpu.ccd${dIdx}_c${c}`,
+              name: `Zen 5 CCD ${dIdx} · Core C${c} (Full 512-bit AVX-512)`,
+              desc: 'Full 4nm Zen 5 CPU core with native single-cycle 512-bit AVX-512 datapath.',
+              x: -17.3 + (c % 4) * 1.25 + (c % 4 >= 2 ? 0.8 : 0),
+              y: ySub + 0.56, z: cz - 3.3 + Math.floor(c / 4) * 6.6,
+              w: 1.15, h: 0.15, d: 2.4, litho: 'zen_core', clockMhz: 5100
+            });
+          }
+          createSiliconZone(grp, {
+            id: `cpu.ccd${dIdx}_l3`, name: `CCD ${dIdx} · 32 MB L3 Cache`,
+            desc: '32 MB shared L3 cache slice inside the Zen 5 compute chiplet.',
+            x: -15.5, y: ySub + 0.56, z: cz, w: 7.0, h: 0.15, d: 3.1,
+            litho: 'cache', tintHex: 0x93c5fd, clockMhz: 5100
+          });
+        });
+
+        const soc = new THREE.Mesh(new THREE.BoxGeometry(17.5, 0.58, 24.5), mirrorWaferMat);
+        soc.position.set(1.8, ySub + 0.29, 0);
+        grp.add(soc);
+
+        const yDie = ySub + 0.58;
+        for (let w = 0; w < 20; w++) {
+          const col = w % 4, row = Math.floor(w / 4);
+          createSiliconZone(grp, {
+            id: `gpu.wgp_${w}`,
+            name: `Radeon 8060S WGP ${w} (CU ${w * 2}–${w * 2 + 1})`,
+            desc: '40 CU RDNA 3.5 integrated mega-GPU fed by a 256-bit LPDDR5X-8000 unified memory bus (256 GB/s).',
+            x: -3.9 + col * 3.8, y: yDie, z: -7.5 + row * 3.75,
+            w: 3.45, h: 0.16, d: 3.35, litho: 'wgp', tintHex: 0xfed7aa, clockMhz: 2900
+          });
+        }
+        createSiliconZone(grp, {
+          id: 'gpu.mall_32mb',
+          name: '32 MB MALL Infinity Cache + 50 TOPS XDNA 2',
+          desc: 'Last-level Memory Access SRAM buffer integrated in the Strix Halo SoC die.',
+          x: 1.8, y: yDie, z: 10.2, w: 16.4, h: 0.15, d: 2.4,
+          litho: 'cache', tintHex: 0x67e8f9, clockMhz: 2900
+        });
+
+        add3DHardwareLabel(grp, {
+          title: 'RYZEN AI MAX+ 395 (STRIX HALO)',
+          sub: '16C ZEN 5 + RADEON 8060S (40 CU)',
+          x: -4.0, y: ySub + 0.65, z: 19.2, w: 34.0, d: 5.0, accent: '#f97316'
+        });
+        add3DHardwareLabel(grp, { title: 'ZEN 5 CCD 0', sub: '8 CORES', x: -15.5, y: ySub + 0.78, z: -7.6, w: 7.0, d: 2.2, accent: '#38bdf8' });
+        add3DHardwareLabel(grp, { title: 'ZEN 5 CCD 1', sub: '8 CORES', x: -15.5, y: ySub + 0.78, z: 7.6,  w: 7.0, d: 2.2, accent: '#38bdf8' });
+        add3DHardwareLabel(grp, { title: 'RADEON 8060S · 40 CU', sub: '20× WGP RDNA 3.5 + 32MB MALL', x: 1.8, y: yDie + 0.22, z: -10.3, w: 16.2, d: 2.6, accent: '#f97316' });
+
+      } else if (hw.id === 'strix_point') {
+        const cx = -8.0;
+        const sub = new THREE.Mesh(new THREE.BoxGeometry(25.0, 1.1, 40.0), subMat);
+        sub.position.set(cx, bY + 0.55, 0);
+        grp.add(sub);
+
+        const wafer = new THREE.Mesh(new THREE.BoxGeometry(15.6, 0.55, 17.2), mirrorWaferMat);
+        wafer.position.set(cx, bY + 1.38, 0);
+        grp.add(wafer);
+        const yDie = bY + 1.66;
+
+        for (let c = 0; c < 4; c++) {
+          createSiliconZone(grp, {
+            id: `cpu.zen5_${c}`, name: `Zen 5 Classic Core C${c}`,
+            desc: 'High-frequency Zen 5 performance core for peak single-thread boost clocks.',
+            x: cx - 5.3 + (c % 2) * 2.9, y: yDie, z: -4.2 + Math.floor(c / 2) * 2.5,
+            w: 2.65, h: 0.15, d: 2.2, litho: 'zen_core', clockMhz: 5100
+          });
+        }
+        for (let c = 0; c < 8; c++) {
+          createSiliconZone(grp, {
+            id: `cpu.zen5c_${c}`, name: `Zen 5c Dense Core c${c}`,
+            desc: 'Area-optimized Zen 5c core supporting full AVX-512 instructions at higher multi-thread efficiency.',
+            x: cx - 6.1 + (c % 4) * 1.45, y: yDie, z: 1.8 + Math.floor(c / 4) * 2.5,
+            w: 1.3, h: 0.15, d: 2.2, litho: 'zen_core', tintHex: 0xbae6fd, clockMhz: 3300
+          });
+        }
+        for (let w = 0; w < 8; w++) {
+          createSiliconZone(grp, {
+            id: `gpu.wgp_${w}`, name: `Radeon 890M WGP ${w} (16 CU RDNA 3.5)`,
+            desc: 'RDNA 3.5 Workgroup Processor paired with 128-bit LPDDR5X-7500 unified memory.',
+            x: cx + 1.9 + (w % 2) * 3.15, y: yDie, z: -4.2 + Math.floor(w / 2) * 2.8,
+            w: 2.9, h: 0.16, d: 2.5, litho: 'wgp', tintHex: 0xfed7aa, clockMhz: 2900
+          });
+        }
+        createSiliconZone(grp, {
+          id: 'npu.xdna2', name: 'XDNA 2 NPU Array (50 TOPS · 32 AI Tiles)',
+          desc: 'Next-gen XDNA 2 neural engine spanning the upper edge of the Strix Point die.',
+          x: cx, y: yDie, z: -7.15, w: 14.5, h: 0.15, d: 2.1,
+          litho: 'cache', tintHex: 0xd8b4fe, clockMhz: 1800
+        });
+
+        add3DHardwareLabel(grp, {
+          title: 'AMD RYZEN AI 9 HX 370',
+          sub: 'ZEN 5 / 5c + RADEON 890M (16 CU)',
+          x: cx, y: bY + 1.55, z: 15.8, w: 24.0, d: 4.5, accent: '#f97316'
+        });
+        add3DHardwareLabel(grp, { title: '4× ZEN 5', x: cx - 3.9, y: yDie + 0.22, z: -2.9, w: 5.5, d: 1.4, accent: '#38bdf8' });
+        add3DHardwareLabel(grp, { title: '8× ZEN 5c', x: cx - 3.9, y: yDie + 0.22, z: 3.1, w: 5.5, d: 1.4, accent: '#7dd3fc' });
+        add3DHardwareLabel(grp, { title: 'RADEON 890M (16 CU)', x: cx + 3.5, y: yDie + 0.22, z: 0.0, w: 6.2, d: 1.8, accent: '#f97316' });
+        add3DHardwareLabel(grp, { title: 'XDNA 2 AI NPU · 50 TOPS', x: cx, y: yDie + 0.22, z: -7.15, w: 13.5, d: 1.7, accent: '#c084fc' });
+
+      } else if (hw.id === 'ryzen_9950x3d') {
+        const cx = -10.0, cz = 0.0;
+        const socket = new THREE.Mesh(new THREE.BoxGeometry(44, 0.9, 44), matteBlackICMat);
+        socket.position.set(cx, bY + 0.45, cz);
+        grp.add(socket);
+
+        const sub = new THREE.Mesh(new THREE.BoxGeometry(40, 1.6, 40), subMat);
+        sub.position.set(cx, bY + 1.7, cz);
+        grp.add(sub);
+        const ySub = bY + 2.5;
+
+        [-3.2, 3.2].forEach((o) => {
+          addSMDCapacitor(grp, cx + o, ySub + 0.02, cz - 15.0, 0, 1.1);
+          addSMDCapacitor(grp, cx + o, ySub + 0.02, cz + 15.0, 0, 1.1);
+          addSMDCapacitor(grp, cx - 15.0, ySub + 0.02, cz + o, Math.PI / 2, 1.1);
+          addSMDCapacitor(grp, cx + 15.0, ySub + 0.02, cz + o, Math.PI / 2, 1.1);
+        });
+
+        [-5.8, 5.8].forEach((dx, dIdx) => {
+          const ccd = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.55, 9.5), mirrorWaferMat);
+          ccd.position.set(cx + dx, ySub + 0.28, cz - 8.2);
+          grp.add(ccd);
+
+          for (let c = 0; c < 8; c++) {
+            createSiliconZone(grp, {
+              id: `cpu.ccd${dIdx}_core_${c}`,
+              name: `9950X3D CCD ${dIdx} · Zen 5 Core C${c}`,
+              desc: dIdx === 0 ? 'Zen 5 core coupled via Through-Silicon Vias (TSV) to the 64 MB 3D V-Cache tile.' : 'High-frequency Zen 5 core boosting up to 5.7 GHz.',
+              x: cx + dx - 2.6 + (c % 4) * 1.73, y: ySub + 0.56, z: cz - 11.4 + Math.floor(c / 4) * 6.4,
+              w: 1.55, h: 0.15, d: 2.4, litho: 'zen_core', clockMhz: dIdx === 0 ? 5250 : 5700
+            });
+          }
+          createSiliconZone(grp, {
+            id: `cpu.ccd${dIdx}_l3`, name: `CCD ${dIdx} · 32 MB Base L3 Cache`,
+            desc: 'On-die 32 MB L3 SRAM slice shared across 8 Zen 5 cores.',
+            x: cx + dx, y: ySub + 0.56, z: cz - 8.2, w: 7.0, h: 0.15, d: 3.0,
+            litho: 'cache', tintHex: 0x93c5fd, clockMhz: 5400
+          });
+
+          if (dIdx === 0) {
+            const vc = createSiliconZone(grp, {
+              id: 'cpu.vcache_3d',
+              name: '64 MB 2nd-Gen AMD 3D V-Cache™ (TSV Stack)',
+              desc: '3D-stacked L3 SRAM bonded directly to CCD 0 via thousands of copper Through-Silicon Vias.',
+              x: cx + dx, y: ySub + 0.78, z: cz - 8.2, w: 6.8, h: 0.34, d: 5.5,
+              litho: 'cache', tintHex: 0x38bdf8, clockMhz: 5250
+            });
+            vc.material.transparent = true;
+            vc.material.opacity = 0.82;
+            vc.renderOrder = 8;
+          }
+        });
+
+        const iod = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.58, 11.0), mirrorWaferMat);
+        iod.position.set(cx, ySub + 0.29, cz + 5.8);
+        grp.add(iod);
+
+        createSiliconZone(grp, {
+          id: 'iod.infinity_fabric', name: '6nm cIOD · Infinity Fabric + Dual DDR5 MC',
+          desc: 'Central Client I/O Die linking both Zen 5 CCDs (GMI3), dual DDR5-6000 channels, and 28× PCIe Gen 5 lanes.',
+          x: cx - 1.8, y: ySub + 0.58, z: cz + 5.8, w: 7.2, h: 0.15, d: 10.0, litho: 'cache', tintHex: 0xfdba74, clockMhz: 3000
+        });
+        createSiliconZone(grp, {
+          id: 'iod.igpu_2cu', name: 'Integrated RDNA 2 Display GPU (2 CU in cIOD)',
+          desc: '2 RDNA 2 Compute Units inside the I/O die for host desktop display and media.',
+          x: cx + 3.6, y: ySub + 0.58, z: cz + 5.8, w: 3.2, h: 0.15, d: 10.0, litho: 'wgp', tintHex: 0xfed7aa, clockMhz: 2200
+        });
+
+        addPCBTraceStream([[cx - 5.8, ySub + 0.04, cz - 3.4], [cx - 3.2, ySub + 0.04, cz + 0.8]], 'uma', 5, 0x38bdf8);
+        addPCBTraceStream([[cx + 5.8, ySub + 0.04, cz - 3.4], [cx + 3.2, ySub + 0.04, cz + 0.8]], 'uma', 5, 0xf97316);
+
+        add3DHardwareLabel(grp, {
+          title: 'AMD RYZEN 9 9950X3D · AM5',
+          sub: '16C ZEN 5 · 144 MB 3D V-CACHE',
+          x: cx, y: ySub + 0.65, z: 16.5, w: 28.0, d: 4.6, accent: '#f97316'
+        });
+        add3DHardwareLabel(grp, { title: 'CCD 0 + 3D V-CACHE', sub: '8× ZEN 5 + 96MB L3', x: cx - 5.8, y: ySub + 1.22, z: -8.2, w: 7.4, d: 2.3, accent: '#38bdf8' });
+        add3DHardwareLabel(grp, { title: 'CCD 1 · 5.7 GHz', sub: '8× ZEN 5 + 32MB L3', x: cx + 5.8, y: ySub + 0.82, z: -8.2, w: 7.4, d: 2.3, accent: '#60a5fa' });
+        add3DHardwareLabel(grp, { title: '6nm cIOD + RADEON 2 CU', sub: 'INFINITY FABRIC & DDR5 MC', x: cx, y: ySub + 0.82, z: 5.8, w: 10.8, d: 2.6, accent: '#fb923c' });
+
+      } else if (hw.id === 'rx_9070xt' || hw.id === 'rx_7900xtx') {
+        const isMCM = hw.id === 'rx_7900xtx';
+        const cx = -8.0, cz = -2.0;
+        const pkgS = isMCM ? 54.0 : 44.0;
+
+        const sub = new THREE.Mesh(new THREE.BoxGeometry(pkgS, 1.3, pkgS), subMat);
+        sub.position.set(cx, bY + 0.65, cz);
+        grp.add(sub);
+        const ySub = bY + 1.3;
+
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(pkgS - 1.5, 0.55, 2.4), brushedNickelMat);
+        brace.position.set(cx, ySub + 0.28, cz - pkgS / 2 + 1.8);
+        grp.add(brace);
+
+        const gcdW = isMCM ? 16.6 : 18.4;
+        const gcdD = isMCM ? 19.4 : 20.2;
+        const gcd = new THREE.Mesh(new THREE.BoxGeometry(gcdW, 0.6, gcdD), mirrorWaferMat);
+        gcd.position.set(cx, ySub + 0.3, cz);
+        grp.add(gcd);
+
+        const yDie = ySub + 0.6;
+        const cols = 4, rows = isMCM ? 6 : 4;
+        const cellW = (gcdW - 2.0) / cols;
+        const cellD = (gcdD - 3.6) / rows;
+
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const idx = r * cols + c;
+            createSiliconZone(grp, {
+              id: `gpu.se_cluster_${idx}`,
+              name: isMCM ? `Navi 31 GCD Cluster #${idx} (4 CU · 256 SP)` : `Navi 48 RDNA 4 Cluster #${idx} (4 CU · FP8 WMMA)`,
+              desc: isMCM
+                ? '5nm Graphics Compute Die shader cluster (96 CU / 6,144 Stream Processors total).'
+                : '4nm RDNA 4 compute cluster with 2nd-gen AI WMMA matrix engines (64 CU / 4,096 SP total).',
+              x: cx - (gcdW - 2.0) / 2 + cellW / 2 + c * cellW,
+              y: yDie,
+              z: cz - (gcdD - 3.6) / 2 + cellD / 2 + r * cellD + 0.6,
+              w: cellW - 0.32, h: 0.16, d: cellD - 0.32,
+              litho: 'wgp', tintHex: 0xfed7aa, clockMhz: isMCM ? 2500 : 2970
+            });
+          }
+        }
+
+        if (isMCM) {
+          for (let m = 0; m < 6; m++) {
+            const side = m < 3 ? -1 : 1;
+            const row = m % 3;
+            const mx = cx + side * 12.6;
+            const mz = cz - 6.6 + row * 6.6;
+            const mcdWafer = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.55, 6.2), mirrorWaferMat);
+            mcdWafer.position.set(mx, ySub + 0.28, mz);
+            grp.add(mcdWafer);
+
+            createSiliconZone(grp, {
+              id: `gpu.mcd_${m}`,
+              name: `6nm MCD Chiplet #${m} (16 MB Infinity Cache + 64-bit GDDR6)`,
+              desc: 'Dedicated Memory Cache Die linked to the central GCD via high-density fanout interconnect.',
+              x: mx, y: ySub + 0.56, z: mz, w: 5.1, h: 0.15, d: 5.7,
+              litho: 'cache', tintHex: 0x7dd3fc, clockMhz: 2500
+            });
+          }
+        }
+
+        const vramCoords = isMCM
+          ? [
+              [-35, -19], [-35, -6], [-35, 7], [-35, 20],
+              [-20, -35], [-7, -35], [6, -35], [19, -35],
+              [35, -19],  [35, -6],  [35, 7],  [35, 20]
+            ]
+          : [
+              [-30, -14], [-30, 0], [-30, 14],
+              [-10, -30], [10, -30],
+              [30, -14],  [30, 0],  [30, 14]
+            ];
+
+        vramCoords.forEach(([vx, vz], idx) => {
+          createSiliconZone(grp, {
+            id: `vram.gddr6_${idx}`,
+            name: `GDDR6 VRAM Package #${idx} (2 GB · 32-bit Channel)`,
+            desc: `High-speed discrete GDDR6 BGA memory chip (${hw.ceilingGbs} GB/s aggregate card bandwidth).`,
+            x: cx + vx, y: bY + 0.04, z: cz + vz, w: 12.0, h: 1.15, d: 14.0,
+            litho: 'cache', isICPackage: true, icLabels: ['GDDR6', '20Gbps'], clockMhz: 2500
+          });
+
+          addPCBTraceStream(
+            [[cx + vx, bY + 0.04, cz + vz], [cx + vx * 0.48, bY + 0.04, cz + vz * 0.48]],
+            'uma', 6, idx % 2 === 0 ? 0xf97316 : 0x38bdf8
+          );
+        });
+
+        add3DHardwareLabel(grp, {
+          title: isMCM ? 'AMD RADEON RX 7900 XTX' : 'AMD RADEON RX 9070 XT',
+          sub: isMCM ? 'NAVI 31 GCD (96 CU) + 6× MCD · 24GB GDDR6' : 'NAVI 48 XT (64 CU · RDNA 4) · 16GB GDDR6',
+          x: cx, y: ySub + 0.65, z: cz + pkgS / 2 - 3.2, w: pkgS - 4, d: 5.2, accent: '#f97316'
+        });
+        add3DHardwareLabel(grp, {
+          title: isMCM ? 'NAVI 31 GCD · 96 CU' : 'NAVI 48 · 64 CU RDNA 4',
+          sub: isMCM ? '6,144 STREAM PROC' : 'FP8 WMMA MATRIX',
+          x: cx, y: yDie + 0.24, z: cz, w: gcdW - 1.5, d: 3.4, accent: '#f97316'
+        });
+      }
+    }
+
+    function buildMemoryAndStorage(hw) {
+      const bY = hw.board.h;
+      const grp = new THREE.Group();
+      hwRoot.add(grp);
+
+      const greenStickMat = new THREE.MeshPhysicalMaterial({
+        map: createMotherboardPCBTexture('#11291d', '#245c3e', true),
+        roughness: 0.36, metalness: 0.14, clearcoat: 0.5
+      });
+
+      if (hw.id === 'um790_pro') {
+        [-24.0, 22.0].forEach((zPos, idx) => {
+          const yLvl = bY + 1.8 + idx * 0.3;
+
+          const latch = new THREE.Mesh(new THREE.BoxGeometry(3.5, 3.2, 46.0), matteBlackICMat);
+          latch.position.set(23.5, bY + 1.6, zPos);
+          grp.add(latch);
+
+          const clipA = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.5, 1.4), brushedNickelMat);
+          clipA.position.set(32.0, yLvl + 0.6, zPos - 23.2);
+          const clipB = clipA.clone(); clipB.position.z = zPos + 23.2;
+          grp.add(clipA, clipB);
+
+          const modPcb = new THREE.Mesh(new THREE.BoxGeometry(28.5, 1.0, 44.5), greenStickMat);
+          modPcb.position.set(38.5, yLvl, zPos);
+          modPcb.castShadow = true;
+          grp.add(modPcb);
+
+          for (let f = -19; f <= 19; f += 2.2) {
+            const pin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.06, 1.05), goldMat);
+            pin.position.set(24.5, yLvl, zPos + f);
+            grp.add(pin);
+          }
+
+          const pmic = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.7, 4.2), matteBlackICMat);
+          pmic.position.set(38.5, yLvl + 0.88, zPos);
+          grp.add(pmic);
+
+          for (let d = 0; d < 4; d++) {
+            const dz = zPos - 15.5 + d * 10.3 + (d >= 2 ? 1.5 : -1.5);
+            createSiliconZone(grp, {
+              id: `ram.sodimm${idx}_ic_${d}`,
+              name: `DDR5-5600 SO-DIMM Channel ${idx === 0 ? 'A' : 'B'} · DRAM #${d}`,
+              desc: 'Shared 64 GB UMA memory pool: holds the 16 GB iGPU carveout, 2 GiB VK_EXT_external_memory_host windows, and the PLE n-gram table.',
+              x: 41.0, y: yLvl + 0.52, z: dz, w: 9.5, h: 0.85, d: 7.8,
+              litho: 'cache', isICPackage: true, icLabels: ['DDR5', '5600B'], clockMhz: 2800
+            });
+          }
+
+          for (let b = 0; b < 3; b++) {
+            const bz = zPos - 14 + b * 14;
+            addPCBTraceStream(
+              [[24, bY + 0.04, bz], [15, bY + 0.04, bz * 0.55], [7, bY + 0.04, -2 + b * 1.5]],
+              'uma', 9, b % 2 === 0 ? 0xf97316 : 0x38bdf8
+            );
+          }
+
+          add3DHardwareLabel(grp, {
+            title: `32 GB DDR5-5600 · CH ${idx === 0 ? 'A' : 'B'}`,
+            sub: 'SO-DIMM UMA · 70.17 GB/s',
+            x: 38.5, y: yLvl + 1.45, z: zPos, w: 26.0, d: 5.5, accent: '#38bdf8'
+          });
+        });
+
+        add3DHardwareLabel(grp, {
+          title: '128-BIT UMA BUS',
+          sub: 'ZERO-COPY DDR5 ↔ 780M',
+          x: 17.0, y: bY + 0.16, z: 0.5, w: 13.5, d: 3.6, accent: '#f97316'
+        });
+
+        // 2x Parallel M.2 2280 PCIe 4.0 x4 NVMe SSDs
+        [[-43.5, -2.0], [-21.5, 18.0]].forEach(([sx, sz], idx) => {
+          const m2Sock = new THREE.Mesh(new THREE.BoxGeometry(22.5, 3.0, 5.5), matteBlackICMat);
+          m2Sock.position.set(sx, bY + 1.5, sz - 32);
+          grp.add(m2Sock);
+
+          const ssdPcb = new THREE.Mesh(
+            new THREE.BoxGeometry(21.0, 1.0, 66.0),
+            new THREE.MeshPhysicalMaterial({ color: 0x0b192c, roughness: 0.35, metalness: 0.2, clearcoat: 0.6 })
+          );
+          ssdPcb.position.set(sx, bY + 2.5, sz + 2);
+          ssdPcb.castShadow = true;
+          grp.add(ssdPcb);
+
+          const screw = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 0.8, 16), brushedNickelMat);
+          screw.position.set(sx, bY + 3.15, sz + 34);
+          grp.add(screw);
+
+          createSiliconZone(grp, {
+            id: `disk.nvme${idx}_ctrl`,
+            name: `M.2 NVMe PCIe 4.0 Controller #${idx + 1} (7.0 GB/s)`,
+            desc: '8-channel PCIe Gen4 x4 NVMe controller streaming packed .aultrai mmap pages on demand.',
+            x: sx, y: bY + 3.05, z: sz - 21, w: 11.5, h: 0.9, d: 11.5,
+            litho: 'nvme', isICPackage: true, icLabels: ['PHISON', 'E18-G4'], clockMhz: 1600
+          });
+
+          [-3, 19].forEach((nz, nIdx) => {
+            createSiliconZone(grp, {
+              id: `disk.nvme${idx}_nand_${nIdx}`,
+              name: `NVMe 3D NAND Flash #${idx + 1}.${nIdx} (1 TB)`,
+              desc: '3D TLC NAND Flash storing GGUF shards and repacked SoA .aultrai expert blobs.',
+              x: sx, y: bY + 3.05, z: sz + nz, w: 14.5, h: 0.9, d: 18.0,
+              litho: 'nvme', isICPackage: true, icLabels: ['NAND 3D', '1TB NVMe'], clockMhz: 2400
+            });
+          });
+
+          add3DHardwareLabel(grp, {
+            title: `NVMe SSD #${idx + 1} · PCIe 4.0`,
+            sub: idx === 0 ? '.AULTRAI WEIGHT STREAM' : '7.0 GB/s M.2 2280',
+            x: sx, y: bY + 4.02, z: sz + 8, w: 19.5, d: 5.2, accent: '#34d399'
+          });
+
+          addPCBTraceStream(
+            [[sx, bY + 0.04, sz - 28], [sx * 0.5, bY + 0.04, -18], [-4, bY + 0.04, -6]],
+            'nvme', 6, 0x34d399
+          );
+        });
+
+      } else if (hw.id === 'strix_halo' || hw.id === 'strix_point') {
+        const count = hw.id === 'strix_halo' ? 8 : 4;
+        const spanZ = hw.id === 'strix_halo' ? 44 : 24;
+        const xPos = hw.id === 'strix_halo' ? 37 : 26;
+        for (let i = 0; i < count; i++) {
+          const zPos = -spanZ + (i / (count - 1)) * (spanZ * 2);
+          createSiliconZone(grp, {
+            id: `ram.lpddr5x_${i}`,
+            name: `LPDDR5X BGA Package #${i} (${hw.ceilingGbs} GB/s UMA)`,
+            desc: 'Soldered ultra-short-trace LPDDR5X memory package adjacent to the SoC die.',
+            x: xPos, y: bY + 0.04, z: zPos, w: 12.0, h: 1.0, d: 13.8,
+            litho: 'cache', isICPackage: true, icLabels: ['LPDDR5X', '8000MT'], clockMhz: 4000
+          });
+          addPCBTraceStream(
+            [[xPos - 6, bY + 0.04, zPos], [xPos * 0.45, bY + 0.04, zPos * 0.45], [6, bY + 0.04, zPos * 0.2]],
+            'uma', 8, i % 2 === 0 ? 0xf97316 : 0x38bdf8
+          );
+        }
+        add3DHardwareLabel(grp, {
+          title: hw.ramTitle,
+          sub: `UMA CEILING ${hw.ceilingGbs} GB/s`,
+          x: xPos, y: bY + 1.35, z: 0, w: 26.0, d: 5.2, accent: '#38bdf8'
+        });
+
+      } else if (hw.id === 'ryzen_9950x3d') {
+        [33, 44].forEach((xSlot, idx) => {
+          const slot = new THREE.Mesh(new THREE.BoxGeometry(5.2, 3.2, 108), matteBlackICMat);
+          slot.position.set(xSlot, bY + 1.6, 0);
+          grp.add(slot);
+
+          const stick = createSiliconZone(grp, {
+            id: `ram.udimm_${idx}`,
+            name: `Desktop DDR5-6000 CL30 UDIMM #${idx + 1} (32 GB)`,
+            desc: '288-pin desktop DDR5 UDIMM with anodized aluminum heatspreader connected to the cIOD memory controller.',
+            x: xSlot, y: bY + 3.25, z: 0, w: 3.4, h: 30.5, d: 104.0,
+            litho: 'cache', isICPackage: true, icLabels: ['DDR5', '6000'], clockMhz: 3000
+          });
+          stick.material.metalness = 0.78;
+          stick.material.roughness = 0.28;
+
+          for (let b = 0; b < 3; b++) {
+            addPCBTraceStream(
+              [[xSlot, bY + 0.04, -20 + b * 20], [12, bY + 0.04, -8 + b * 8], [-6, bY + 0.04, 5]],
+              'uma', 9, b === 1 ? 0x38bdf8 : 0xf97316
+            );
+          }
+        });
+        add3DHardwareLabel(grp, {
+          title: '64 GB DDR5-6000 EXPO',
+          sub: 'DUAL-CHANNEL UDIMM',
+          x: 38.5, y: bY + 34.4, z: 0, w: 24.0, d: 5.0, accent: '#38bdf8'
+        });
+      }
+
+      if (!hw.id.startsWith('rx_')) {
+        umaPrismGroup = new THREE.Group();
+        umaPrismGroup.visible = umaPrismVisible;
+        const segs = [
+          { lbl: '16 GB iGPU VRAM Carveout', col: 0x0284c7, w: 12 },
+          { lbl: '22 GB Vulkan Host-Import (.aultrai)', col: 0xf97316, w: 16 },
+          { lbl: '11.5 GB PLE N-Gram Table', col: 0xa855f7, w: 9 },
+          { lbl: 'KV / SSM Context & OS', col: 0x10b981, w: 8 }
+        ];
+        let zCur = -22.5;
+        segs.forEach((s) => {
+          const boxG = new THREE.BoxGeometry(22, 10, s.w - 0.8);
+          const boxM = new THREE.MeshPhysicalMaterial({
+            color: s.col, emissive: s.col, emissiveIntensity: 0.28,
+            transparent: true, opacity: 0.34, roughness: 0.15, depthWrite: false
+          });
+          const m = new THREE.Mesh(boxG, boxM);
+          m.position.set(37, bY + 14, zCur + s.w / 2);
+          m.renderOrder = 17;
+          m.add(new THREE.LineSegments(new THREE.EdgesGeometry(boxG), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.38, depthWrite: false })));
+          umaPrismGroup.add(m);
+          zCur += s.w;
+        });
+        hwRoot.add(umaPrismGroup);
+      }
+    }
+
+    function buildVRMAndConnectors(hw) {
+      const bY = hw.board.h;
+      const grp = new THREE.Group();
+      hwRoot.add(grp);
+
+      const chokeTopMat = new THREE.MeshStandardMaterial({ map: createChokeTexture(), roughness: 0.48, metalness: 0.35 });
+      const chokeSideMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.5, metalness: 0.35 });
+      const chokeMats = [chokeSideMat, chokeSideMat, chokeTopMat, chokeSideMat, chokeSideMat, chokeSideMat];
+      const polyCapMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.90, roughness: 0.20 });
+
+      const isGPU = hw.id.startsWith('rx_');
+      const count = isGPU ? 11 : 7;
+
+      for (let i = 0; i < count; i++) {
+        const vx = isGPU ? 45.0 : (-18.0 + i * 6.4);
+        const vz = isGPU ? (-42.0 + i * 8.2) : -31.0;
+
+        const choke = new THREE.Mesh(new THREE.BoxGeometry(5.4, 4.2, 5.4), chokeMats);
+        choke.position.set(vx, bY + 2.12, vz);
+        choke.castShadow = true;
+        choke.receiveShadow = true;
+        choke.userData = {
+          id: `power.vrm_${i}`,
+          name: `DrMOS VRM Power Stage #${i + 1} (R22 · 70A)`,
+          desc: `Delivers regulated core rail current within the ${hw.tdpWatts} W package power envelope.`,
+          dims: '5.4 × 5.4 × 4.2 mm',
+          litho: 'vrm', locked: false, baseY: bY + 2.12, clockMhz: 1000, load: 0.5, tempC: 58
+        };
+        grp.add(choke);
+        interactiveZones.push(choke);
+
+        const capX = isGPU ? vx + 7.2 : vx;
+        const capZ = isGPU ? vz : vz - 6.8;
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 4.8, 18), polyCapMat);
+        cap.position.set(capX, bY + 2.42, capZ);
+        cap.castShadow = true;
+        cap.receiveShadow = true;
+        grp.add(cap);
+
+        const drmos = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.8, 3.2), matteBlackICMat);
+        drmos.position.set(isGPU ? vx - 5.5 : vx, bY + 0.42, isGPU ? vz : vz + 5.2);
+        grp.add(drmos);
+      }
+
+      if (hw.id === 'um790_pro') {
+        [-18, -3, 14, 28].forEach((px, i) => {
+          const port = new THREE.Mesh(
+            new THREE.BoxGeometry(i < 2 ? 9.2 : 13.0, i < 2 ? 3.4 : 6.0, 8.5),
+            brushedNickelMat
+          );
+          port.position.set(px, bY + (i < 2 ? 1.72 : 3.02), hw.board.d / 2 - 4.0);
+          port.castShadow = true;
+          grp.add(port);
+        });
+      }
+
+      if (isGPU) {
+        const edge = new THREE.Mesh(
+          new THREE.BoxGeometry(82.0, 1.8, 6.5),
+          new THREE.MeshStandardMaterial({ color: 0x102a1d, roughness: 0.4 })
+        );
+        edge.position.set(-6, 0.9, hw.board.d / 2 + 3.3);
+        grp.add(edge);
+
+        for (let p = -38; p <= 38; p += 2.2) {
+          const finger = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.92, 5.8), goldMat);
+          finger.position.set(-6 + p, 0.9, hw.board.d / 2 + 3.5);
+          grp.add(finger);
+        }
+
+        for (let l = 0; l < 6; l++) {
+          addPCBTraceStream(
+            [[-30 + l * 10, bY + 0.04, hw.board.d / 2 - 2], [-18 + l * 4, bY + 0.04, 22]],
+            'nvme', 5, 0x38bdf8
+          );
+        }
+      }
+    }
+
+    // Explicit renderOrder & FrontSide transparency eliminates alpha-sorting flicker during camera rotation
+    function buildXRayHardwareCovers(hw) {
+      const [e1, e2, e3] = hw.etch;
+      xrayProjectionBeams = [];
+
+      const ringGeo = new THREE.RingGeometry(Math.max(hw.board.w, hw.board.d) * 0.36, Math.max(hw.board.w, hw.board.d) * 0.372, 64);
+      ringGeo.rotateX(-Math.PI / 2);
+      xrayScanRing = new THREE.Mesh(
+        ringGeo,
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.0, depthWrite: false })
+      );
+      xrayScanRing.renderOrder = 22;
+      hwRoot.add(xrayScanRing);
+
+      function attachXRayGhostLid(cx, cz, lidW, lidD, lidGeo, texL1, texL2, texL3, baseY, liftMm) {
+        const lidGrp = new THREE.Group();
+        lidGrp.position.set(cx, baseY, cz);
+
+        const lidTex = createLaserMetalTexture(texL1, texL2, texL3, '#c8d0da', '#0f172a', true);
+        const lidMat = new THREE.MeshPhysicalMaterial({
+          map: lidTex,
+          metalness: 0.90,
+          roughness: 0.22,
+          clearcoat: 0.45,
+          transparent: true,
+          opacity: 1.0,
+          depthWrite: false,
+          side: THREE.FrontSide
+        });
+        const lidMesh = new THREE.Mesh(lidGeo, lidMat);
+        lidMesh.renderOrder = 20;
+        lidGrp.add(lidMesh);
+
+        const rimMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.0, depthWrite: false });
+        const rimSegs = new THREE.LineSegments(new THREE.EdgesGeometry(lidGeo), rimMat);
+        rimSegs.scale.set(1.003, 1.01, 1.003);
+        rimSegs.renderOrder = 21;
+        lidGrp.add(rimSegs);
+        hwRoot.add(lidGrp);
+
+        const beamGroup = new THREE.Group();
+        const hw2 = lidW * 0.36, hd2 = lidD * 0.36;
+        const cornerPts = [
+          [-hw2, -hd2], [hw2, -hd2], [-hw2, hd2], [hw2, hd2],
+          [0, -hd2], [0, hd2], [-hw2, 0], [hw2, 0]
+        ];
+        cornerPts.forEach(([bx, bz], i) => {
+          const bGeo = new THREE.CylinderGeometry(0.11, 0.11, 1.0, 6);
+          const bm = new THREE.MeshBasicMaterial({
+            color: i >= 4 ? 0x38bdf8 : 0xf97316,
+            transparent: true,
+            opacity: 0.0,
+            depthWrite: false
+          });
+          const pillar = new THREE.Mesh(bGeo, bm);
+          pillar.position.set(cx + bx, baseY, cz + bz);
+          pillar.renderOrder = 18;
+          beamGroup.add(pillar);
+          xrayProjectionBeams.push({ mesh: pillar, baseY: 3.3, lidGrp });
+        });
+        hwRoot.add(beamGroup);
+
+        xrayLayers.push({
+          group: lidGrp, baseY, liftMm, mats: [lidMat], rimMat,
+          startT: 0.0, endT: 1.0, isGhostIHS: true
+        });
+      }
+
+      if (hw.coverType === 'minipc_um790') {
+        attachXRayGhostLid(
+          1.5, -4.0, 25.0, 35.0, new THREE.BoxGeometry(25.0, 1.8, 35.0),
+          'AMD RYZEN™ 9', '7940HS + 780M', '8C ZEN 4 · 12 CU RDNA 3',
+          4.4, 14.5
+        );
+
+        const cooler = new THREE.Group();
+        const baseY1 = 6.5;
+        cooler.position.y = baseY1;
+
+        const copperMat = new THREE.MeshStandardMaterial({
+          color: 0xd47a3b, metalness: 0.95, roughness: 0.18,
+          transparent: true, opacity: 1.0, depthWrite: true, clippingPlanes: [xrayClipPlane]
+        });
+        const alumFinMat = new THREE.MeshStandardMaterial({
+          color: 0x94a3b8, metalness: 0.90, roughness: 0.24,
+          transparent: true, opacity: 1.0, depthWrite: true, clippingPlanes: [xrayClipPlane]
+        });
+
+        [-7.5, 0.5].forEach((hz) => {
+          const hpCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(12, 2.3, hz),
+            new THREE.Vector3(-4, 2.5, hz),
+            new THREE.Vector3(-26, 3.8, hz - 12),
+            new THREE.Vector3(-44, 4.4, -36)
+          ]);
+          const hp = new THREE.Mesh(new THREE.TubeGeometry(hpCurve, 24, 2.1, 12, false), copperMat);
+          hp.renderOrder = 15;
+          cooler.add(hp);
+        });
+
+        for (let f = 0; f < 24; f++) {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(1.1, 8.5, 16.0), alumFinMat);
+          fin.position.set(-48 + f * 2.2, 4.6, -42);
+          fin.renderOrder = 15;
+          cooler.add(fin);
+        }
+
+        hwRoot.add(cooler);
+        xrayLayers.push({ group: cooler, baseY: baseY1, liftMm: 28, mats: [copperMat, alumFinMat], startT: 0.0, endT: 0.52 });
+
+        const chassis = new THREE.Group();
+        const baseY2 = 16.8;
+        chassis.position.y = baseY2;
+        const cncTex = createLaserMetalTexture(e1, e2, e3, '#262c36', '#e2e8f0', false);
+        const cncMat = new THREE.MeshStandardMaterial({
+          map: cncTex, metalness: 0.86, roughness: 0.28,
+          transparent: true, opacity: 1.0, depthWrite: true, clippingPlanes: [xrayClipPlane]
+        });
+        const shell = new THREE.Mesh(new THREE.BoxGeometry(126, 22, 122), cncMat);
+        shell.renderOrder = 16;
+        chassis.add(shell);
+        hwRoot.add(chassis);
+        xrayLayers.push({ group: chassis, baseY: baseY2, liftMm: 42, mats: [cncMat], startT: 0.0, endT: 0.44 });
+
+      } else if (hw.coverType === 'vapor_chamber') {
+        const cx = hw.id === 'strix_halo' ? -4.0 : -8.0;
+        const w = hw.id === 'strix_halo' ? 37.5 : 25.0;
+        const d = hw.id === 'strix_halo' ? 45.0 : 40.0;
+        attachXRayGhostLid(cx, 0.0, w, d, new THREE.BoxGeometry(w, 2.0, d), e1, e2, e3, 4.6, 15.5);
+
+      } else if (hw.coverType === 'am5_octopus_ihs') {
+        attachXRayGhostLid(-10.0, 0.0, 32.0, 32.0, createAM5OctopusGeo(), e1, e2, e3, 5.4, 16.0);
+
+      } else if (hw.coverType === 'gpu_finstack') {
+        const pkgS = hw.id === 'rx_7900xtx' ? 54.0 : 44.0;
+        attachXRayGhostLid(-8.0, -2.0, pkgS, pkgS, new THREE.BoxGeometry(pkgS, 2.0, pkgS), e1, e2, e3, 5.0, 16.5);
+
+        const gpuCooler = new THREE.Group();
+        const baseY = 7.4;
+        gpuCooler.position.y = baseY;
+
+        const copperMat = new THREE.MeshStandardMaterial({
+          color: 0xd47a3b, metalness: 0.95, roughness: 0.18,
+          transparent: true, opacity: 1.0, depthWrite: true, clippingPlanes: [xrayClipPlane]
+        });
+        const finMat = new THREE.MeshStandardMaterial({
+          color: 0x94a3b8, metalness: 0.90, roughness: 0.24,
+          transparent: true, opacity: 1.0, depthWrite: true, clippingPlanes: [xrayClipPlane]
+        });
+
+        const finSpan = hw.board.w * 0.72;
+        for (let f = 0; f < 32; f++) {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 11.5, hw.board.d * 0.58), finMat);
+          fin.position.set(-finSpan / 2 + (f / 31) * finSpan, 6.2, -4);
+          fin.renderOrder = 15;
+          gpuCooler.add(fin);
+        }
+        [-12, -4, 4].forEach((hz) => {
+          const pipe = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.2, finSpan + 8, 16), copperMat);
+          pipe.rotation.z = Math.PI / 2;
+          pipe.position.set(0, 3.4, hz);
+          pipe.renderOrder = 15;
+          gpuCooler.add(pipe);
+        });
+
+        hwRoot.add(gpuCooler);
+        xrayLayers.push({ group: gpuCooler, baseY, liftMm: 38, mats: [copperMat, finMat], startT: 0.0, endT: 0.58 });
+      }
+    }
+
+    // =========================================================================
+    // 6. PROCESSOR X-RAY GHOST-LID & CLIPPING-PLANE DISSOLVE
+    // =========================================================================
+    function setXRayProgress(p) {
+      xrayProgress = Math.max(0, Math.min(1, p));
+      const pct = Math.round(xrayProgress * 100);
+      document.getElementById('slider-xray').value = pct;
+      document.getElementById('ui-xray-lbl').textContent =
+        pct === 0 ? '0% (Closed)' : (pct < 94 ? `${pct}% (Ghost IHS)` : `${pct}% (Bare Die)`);
+
+      const cutHeight = 4.5 + (1.0 - xrayProgress) * 32.0;
+      xrayClipPlane.constant = xrayProgress < 0.015 ? -999 : -cutHeight;
+
+      if (xrayScanRing) {
+        xrayScanRing.position.y = cutHeight;
+        xrayScanRing.material.opacity = (xrayProgress > 0.03 && xrayProgress < 0.72)
+          ? Math.sin((xrayProgress / 0.72) * Math.PI) * 0.60
+          : 0.0;
+      }
+
+      xrayLayers.forEach((L) => {
+        if (L.isGhostIHS) {
+          const liftEase = 1 - Math.pow(1 - Math.min(1, xrayProgress / 0.78), 3);
+          L.group.position.y = L.baseY + liftEase * L.liftMm;
+
+          let lidOp = 1.0;
+          if (xrayProgress <= 0.78) {
+            lidOp = 1.0 - liftEase * 0.56;
+          } else {
+            lidOp = 0.44 * (1.0 - (xrayProgress - 0.78) / 0.22);
+          }
+          L.mats.forEach(m => {
+            m.opacity = Math.max(0, lidOp);
+            m.depthWrite = lidOp > 0.96; // Solid depthWrite only when closed; prevents sorting flicker when translucent
+          });
+          if (L.rimMat) {
+            L.rimMat.opacity = xrayProgress > 0.05 ? Math.min(0.82, lidOp * 2.0) : 0.0;
+          }
+          L.group.visible = lidOp > 0.015;
+        } else {
+          const t = Math.max(0, Math.min(1, (xrayProgress - L.startT) / (L.endT - L.startT)));
+          const ease = 1 - Math.pow(1 - t, 3);
+          L.group.position.y = L.baseY + ease * L.liftMm;
+          const op = Math.max(0, 1.0 - ease * 1.12);
+          L.mats.forEach(m => {
+            m.opacity = op;
+            m.depthWrite = op > 0.85;
+          });
+          L.group.visible = t < 0.99;
+        }
+      });
+
+      xrayProjectionBeams.forEach((b) => {
+        const topY = b.lidGrp.position.y - 0.9;
+        const h = Math.max(0.1, topY - b.baseY);
+        b.mesh.scale.y = h;
+        b.mesh.position.y = b.baseY + h * 0.5;
+        const beamVis = (xrayProgress > 0.12 && xrayProgress < 0.97)
+          ? Math.min(0.48, Math.sin(Math.min(1, xrayProgress) * Math.PI) * 0.62 + 0.16)
+          : 0.0;
+        b.mesh.material.opacity = b.lidGrp.visible ? beamVis : 0.0;
+      });
+    }
+
+    function triggerXRayAnimation(target = 0.78) {
+      xrayTarget = target;
+      xrayProgress = 0;
+      setXRayProgress(0);
+      xrayStartTime = performance.now();
+      xrayAnimating = true;
+    }
+
+    // =========================================================================
+    // 7. UI CUSTOMIZER STATE, DRAG-AND-DROP LAYOUT & ZERO-THRASH SVG LINES
+    // =========================================================================
+    const UI_STORAGE_KEY = 'aultrai_xray_ui_v2';
+    const DEFAULT_UI_CFG = {
+      showBanner: true,
+      showDrawer: true,
+      showHolo: true,
+      showLines: true,
+      showLabels3d: true,
+      showFooter: true,
+      showTooltips: true,
+      showGrid: true,
+      accentHex: '#fb923c',
+      accentRgb: '251, 146, 60',
+      glassAlpha: 84,
+      glassBlur: 14,
+      uiScale: 100,
+      bloomPct: 18,
+      pinnedOffsets: {} // widgetId -> { x, y }
+    };
+
+    let uiCfg = { ...DEFAULT_UI_CFG, pinnedOffsets: {} };
+    try {
+      const saved = JSON.parse(localStorage.getItem(UI_STORAGE_KEY) || 'null');
+      if (saved && typeof saved === 'object') {
+        uiCfg = { ...DEFAULT_UI_CFG, ...saved, pinnedOffsets: { ...(saved.pinnedOffsets || {}) } };
+      }
+    } catch { /* ignore storage errors */ }
+
+    function saveUIConfig() {
+      try { localStorage.setItem(UI_STORAGE_KEY, JSON.stringify(uiCfg)); } catch { /* ignore */ }
+    }
+
+    function applyUIConfig() {
+      const root = document.documentElement;
+      root.style.setProperty('--ui-accent', uiCfg.accentHex);
+      root.style.setProperty('--ui-accent-rgb', uiCfg.accentRgb);
+      root.style.setProperty('--ui-glass-alpha', (uiCfg.glassAlpha / 100).toFixed(2));
+      root.style.setProperty('--ui-glass-blur', `${uiCfg.glassBlur}px`);
+      root.style.setProperty('--ui-scale', (uiCfg.uiScale / 100).toFixed(2));
+
+      bloomPass.strength = (uiCfg.bloomPct / 100) * 0.85;
+      mmGrid.visible = uiCfg.showGrid;
+
+      show3DLabels = uiCfg.showLabels3d;
+      label3DMeshes.forEach(m => { m.visible = show3DLabels; });
+      const lblBtn = document.getElementById('btn-toggle-labels');
+      if (lblBtn) lblBtn.querySelector('span').textContent = show3DLabels ? '3D Labels: ON' : '3D Labels: OFF';
+
+      const bannerEl = document.getElementById('top-xray-banner');
+      bannerEl.style.display = uiCfg.showBanner ? '' : 'none';
+
+      const drawerEl = document.getElementById('left-drawer');
+      drawerEl.style.display = uiCfg.showDrawer ? 'flex' : 'none';
+      drawerEl.style.transform = `scale(${(uiCfg.uiScale / 100).toFixed(2)})`;
+
+      const footerEl = document.getElementById('bottom-cam-bar');
+      footerEl.style.display = uiCfg.showFooter ? 'flex' : 'none';
+
+      document.getElementById('holo-lines-svg').style.display = (uiCfg.showHolo && uiCfg.showLines) ? '' : 'none';
+
+      // Update Customizer inputs
+      document.getElementById('chk-banner').checked = uiCfg.showBanner;
+      document.getElementById('chk-drawer').checked = uiCfg.showDrawer;
+      document.getElementById('chk-holo').checked = uiCfg.showHolo;
+      document.getElementById('chk-lines').checked = uiCfg.showLines;
+      document.getElementById('chk-labels3d').checked = uiCfg.showLabels3d;
+      document.getElementById('chk-footer').checked = uiCfg.showFooter;
+      document.getElementById('chk-tooltips').checked = uiCfg.showTooltips;
+      document.getElementById('chk-grid').checked = uiCfg.showGrid;
+
+      document.getElementById('sl-ui-alpha').value = uiCfg.glassAlpha;
+      document.getElementById('lbl-ui-alpha').textContent = `${uiCfg.glassAlpha}%`;
+      document.getElementById('sl-ui-blur').value = uiCfg.glassBlur;
+      document.getElementById('lbl-ui-blur').textContent = `${uiCfg.glassBlur} px`;
+      document.getElementById('sl-ui-scale').value = uiCfg.uiScale;
+      document.getElementById('lbl-ui-scale').textContent = `${uiCfg.uiScale}%`;
+      document.getElementById('sl-ui-bloom').value = uiCfg.bloomPct;
+      document.getElementById('lbl-ui-bloom').textContent = `${uiCfg.bloomPct}%`;
+
+      document.getElementById('leader-cpu-dot').setAttribute('fill', uiCfg.accentHex);
+      document.getElementById('leader-cpu-line').setAttribute('stroke', uiCfg.accentHex);
+      document.getElementById('leader-gpu-dot').setAttribute('fill', uiCfg.accentHex);
+      document.getElementById('leader-gpu-line').setAttribute('stroke', uiCfg.accentHex);
+
+      document.querySelectorAll('.accent-swatch').forEach((sw) => {
+        if (sw.dataset.accent === uiCfg.accentHex) {
+          sw.classList.add('ring-2', 'ring-white');
+          sw.classList.remove('opacity-80');
+        } else {
+          sw.classList.remove('ring-2', 'ring-white');
+          sw.classList.add('opacity-80');
+        }
+      });
+
+      // Apply pinned positions for non-3D-card widgets
+      ['top-banner', 'left-drawer', 'bottom-bar'].forEach((wId) => {
+        const el = document.querySelector(`[data-widget="${wId}"]`);
+        const pin = uiCfg.pinnedOffsets[wId];
+        if (!el) return;
+        if (pin) {
+          el.style.left = `${pin.x}px`;
+          el.style.top = `${pin.y}px`;
+          el.style.bottom = 'auto';
+          if (wId !== 'left-drawer') el.style.transform = 'none';
+        } else {
+          el.style.left = '';
+          el.style.top = '';
+          el.style.bottom = '';
+          if (wId !== 'left-drawer') el.style.transform = '';
+        }
+      });
+    }
+
+    // Free-Drag Mode for repositioning any UI widget or floating card
+    let uiEditMode = false;
+    let activeDrag = null;
+
+    function toggleUIEditMode(force) {
+      uiEditMode = typeof force === 'boolean' ? force : !uiEditMode;
+      document.body.classList.toggle('ui-edit-mode', uiEditMode);
+      controls.enabled = !uiEditMode;
+
+      const topTxt = document.getElementById('edit-layout-txt');
+      if (topTxt) topTxt.textContent = uiEditMode ? 'Lock UI' : 'Move UI';
+
+      const custBtn = document.getElementById('btn-customizer-drag');
+      if (custBtn) {
+        custBtn.textContent = uiEditMode ? 'LOCK UI' : 'UNLOCK';
+        custBtn.className = uiEditMode
+          ? 'px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-orange-400 text-slate-950'
+          : 'px-2.5 py-1 rounded-lg text-[10.5px] font-semibold hw-chip text-sky-300 border-sky-400/40';
+      }
+    }
+
+    document.querySelectorAll('.draggable-widget').forEach((el) => {
+      el.addEventListener('pointerdown', (e) => {
+        if (!uiEditMode) return;
+        if (['INPUT', 'SELECT', 'BUTTON'].includes(e.target.tagName)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = el.getBoundingClientRect();
+        activeDrag = {
+          el,
+          id: el.dataset.widget,
+          offX: e.clientX - rect.left,
+          offY: e.clientY - rect.top,
+          w: rect.width,
+          h: rect.height
+        };
+      });
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!activeDrag) return;
+      const nx = Math.max(4, Math.min(window.innerWidth - activeDrag.w - 4, e.clientX - activeDrag.offX));
+      const ny = Math.max(54, Math.min(window.innerHeight - activeDrag.h - 4, e.clientY - activeDrag.offY));
+      uiCfg.pinnedOffsets[activeDrag.id] = { x: Math.round(nx), y: Math.round(ny) };
+
+      if (activeDrag.id.startsWith('holo-')) {
+        // Holo cards use translate3d(cx, cy) anchored at top-left in pinned mode
+        activeDrag.el.style.transform = `translate3d(${Math.round(nx)}px, ${Math.round(ny)}px, 0) scale(${(uiCfg.uiScale / 100).toFixed(2)})`;
+      } else {
+        activeDrag.el.style.left = `${Math.round(nx)}px`;
+        activeDrag.el.style.top = `${Math.round(ny)}px`;
+        activeDrag.el.style.bottom = 'auto';
+        if (activeDrag.id !== 'left-drawer') activeDrag.el.style.transform = 'none';
+      }
+    });
+
+    window.addEventListener('pointerup', () => {
+      if (activeDrag) {
+        saveUIConfig();
+        activeDrag = null;
+      }
+    });
+
+    // Zero-Flicker Persistent SVG & GPU-Composited Holo Card Updater
+    const holoRefs = [
+      {
+        id: 'holo-cpu',
+        el: document.getElementById('holo-cpu'),
+        grp: document.getElementById('leader-cpu'),
+        dot: document.getElementById('leader-cpu-dot'),
+        line: document.getElementById('leader-cpu-line'),
+        key: 'cpu', offX: -145, offY: -98
+      },
+      {
+        id: 'holo-ram',
+        el: document.getElementById('holo-ram'),
+        grp: document.getElementById('leader-ram'),
+        dot: document.getElementById('leader-ram-dot'),
+        line: document.getElementById('leader-ram-line'),
+        key: 'ram', offX: 25, offY: -115
+      },
+      {
+        id: 'holo-gpu',
+        el: document.getElementById('holo-gpu'),
+        grp: document.getElementById('leader-gpu'),
+        dot: document.getElementById('leader-gpu-dot'),
+        line: document.getElementById('leader-gpu-line'),
+        key: 'gpu', offX: 155, offY: -92
+      }
+    ];
+
+    const projVec = new THREE.Vector3();
+
+    function updateHoloCardsAndLeaderLines() {
+      const canShow = uiCfg.showHolo && window.innerWidth >= 768;
+      const scaleVal = (uiCfg.uiScale / 100).toFixed(2);
+
+      holoRefs.forEach((c) => {
+        if (!c.el) return;
+        const hideRam = c.id === 'holo-ram' && window.innerWidth < 1024;
+        if (!canShow || hideRam) {
+          c.el.style.opacity = '0';
+          c.grp.setAttribute('visibility', 'hidden');
+          return;
+        }
+
+        const anchorArr = currentHw.anchors[c.key];
+        projVec.set(anchorArr[0], anchorArr[1], anchorArr[2]).project(camera);
+        if (projVec.z >= 1.0) {
+          c.el.style.opacity = '0';
+          c.grp.setAttribute('visibility', 'hidden');
+          return;
+        }
+
+        const px = (projVec.x * 0.5 + 0.5) * window.innerWidth;
+        const py = (-projVec.y * 0.5 + 0.5) * window.innerHeight;
+
+        c.el.style.opacity = '1';
+
+        const cardW = c.id === 'holo-ram' ? 232 : 248;
+        const cardH = c.id === 'holo-ram' ? 92 : 114;
+        const pin = uiCfg.pinnedOffsets[c.id];
+
+        let leftX, topY, attachX, attachY;
+        if (pin) {
+          leftX = Math.max(4, Math.min(window.innerWidth - cardW - 4, pin.x));
+          topY  = Math.max(54, Math.min(window.innerHeight - cardH - 4, pin.y));
+        } else {
+          const centerX = Math.max(135, Math.min(window.innerWidth - 135, px + c.offX));
+          const bottomY = Math.max(210, Math.min(window.innerHeight - 75, py + c.offY));
+          leftX = centerX - cardW * 0.5;
+          topY  = bottomY - cardH;
+        }
+
+        attachX = leftX + cardW * 0.5;
+        attachY = topY + cardH;
+
+        c.el.style.transform = `translate3d(${leftX.toFixed(1)}px, ${topY.toFixed(1)}px, 0) scale(${scaleVal})`;
+
+        if (uiCfg.showLines) {
+          c.grp.setAttribute('visibility', 'visible');
+          c.dot.setAttribute('cx', px.toFixed(1));
+          c.dot.setAttribute('cy', py.toFixed(1));
+          const elbowY = attachY + 6;
+          c.line.setAttribute('points', `${px.toFixed(1)},${py.toFixed(1)} ${px.toFixed(1)},${elbowY.toFixed(1)} ${attachX.toFixed(1)},${attachY.toFixed(1)}`);
+        } else {
+          c.grp.setAttribute('visibility', 'hidden');
+        }
+      });
+    }
+
+    // =========================================================================
+    // 8. TELEMETRY, CAMERA GLIDE, RAYCASTING & SMOOTH CIRCUIT GLOW
+    // =========================================================================
+    let sim = {
+      auto: true,
+      liveApi: false,
+      preset: 'qwen4_mtp',
+      gpu: 0.94,
+      cpu: 0.24,
+      mem: 0.914,
+      dsk: 0.08,
+      tps: 26.35,
+      disp: 984,
+      mode: 'Qwen4 IQ3_XXS + MTP'
+    };
+
+    // Temporally smoothed state eliminates bloom threshold strobing
+    const smoothSim = { gpu: 0.94, cpu: 0.24, mem: 0.914, dsk: 0.08 };
+
+    const cpuHistory = new Array(28).fill(0.24);
+    const gpuHistory = new Array(28).fill(0.92);
+    let lastSparkTick = 0;
+
+    function updateSparklinePolyline(id, arr) {
+      const pts = arr.map((v, idx) => {
+        const x = (idx / (arr.length - 1)) * 180;
+        const y = 33 - Math.max(0, Math.min(1, v)) * 28;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      const el = document.getElementById(id);
+      if (el) el.setAttribute('points', pts);
+    }
+
+    function glideToCamera(presetName) {
+      const c = currentHw.cams[presetName] || currentHw.cams.xray;
+      camGlide = {
+        t0: performance.now(),
+        p0: camera.position.clone(),
+        tStart: controls.target.clone(),
+        p1: new THREE.Vector3(...c.pos),
+        tEnd: new THREE.Vector3(...c.target)
+      };
+
+      document.querySelectorAll('.cam-btn').forEach((b) => {
+        const active = b.dataset.cam === presetName;
+        b.className = active
+          ? 'cam-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold accent-bg-soft accent-text accent-border border transition'
+          : 'cam-btn hw-chip px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white transition';
+      });
+    }
+
+    function selectSiliconZone(mesh) {
+      selectedZone = mesh;
+      if (selectionOutline) {
+        if (selectionOutline.parent) selectionOutline.parent.remove(selectionOutline);
+        selectionOutline = null;
+      }
+      const hl = new THREE.LineSegments(
+        new THREE.EdgesGeometry(mesh.geometry),
+        new THREE.LineBasicMaterial({ color: 0xffffff, depthWrite: false })
+      );
+      hl.scale.set(1.038, 1.24, 1.038);
+      hl.renderOrder = 14;
+      mesh.add(hl);
+      selectionOutline = hl;
+
+      const u = mesh.userData;
+      document.getElementById('ins-dim').textContent = u.dims;
+      document.getElementById('ins-name').textContent = u.name;
+      document.getElementById('ins-desc').textContent = u.desc;
+    }
+
+    // Raycasting Hover & Click
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const hoverTip = document.getElementById('hover-tip');
+
+    renderer.domElement.addEventListener('pointermove', (e) => {
+      if (uiEditMode) {
+        hoverTip.classList.add('hidden');
+        return;
+      }
+      pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interactiveZones, false);
+      if (hits.length > 0) {
+        const m = hits[0].object;
+        hoveredZone = m;
+        renderer.domElement.style.cursor = 'pointer';
+        if (uiCfg.showTooltips) {
+          const u = m.userData;
+          hoverTip.classList.remove('hidden');
+          hoverTip.style.left = `${Math.min(e.clientX + 14, window.innerWidth - 280)}px`;
+          hoverTip.style.top = `${Math.min(e.clientY + 14, window.innerHeight - 95)}px`;
+          document.getElementById('ht-id').textContent = u.id.toUpperCase();
+          document.getElementById('ht-dim').textContent = u.dims;
+          document.getElementById('ht-name').textContent = u.name;
+          document.getElementById('ht-load').textContent = u.locked ? 'DARK SILICON' : `${Math.round(u.load * 100)}% of limit`;
+          document.getElementById('ht-temp').textContent = `${u.tempC.toFixed(1)} °C`;
+        } else {
+          hoverTip.classList.add('hidden');
+        }
+      } else {
+        hoveredZone = null;
+        renderer.domElement.style.cursor = 'grab';
+        hoverTip.classList.add('hidden');
+      }
+    });
+
+    let downPos = { x: 0, y: 0 };
+    renderer.domElement.addEventListener('pointerdown', (e) => { downPos = { x: e.clientX, y: e.clientY }; });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (!uiEditMode && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) < 5 && hoveredZone) {
+        selectSiliconZone(hoveredZone);
+      }
+    });
+
+    // =========================================================================
+    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
+    // =========================================================================
+    function syncSliderLabels() {
+      document.getElementById('sl-gpu').value = Math.round(sim.gpu * 100);
+      document.getElementById('sl-cpu').value = Math.round(sim.cpu * 100);
+      document.getElementById('sl-mem').value = Math.round(sim.mem * 100);
+      document.getElementById('sl-dsk').value = Math.round(sim.dsk * 100);
+      document.getElementById('sl-gpu-v').textContent = `${Math.round(sim.gpu * 100)}%`;
+      document.getElementById('sl-cpu-v').textContent = `${Math.round(sim.cpu * 100)}%`;
+      document.getElementById('sl-mem-v').textContent = `${Math.round(sim.mem * 100)}%`;
+      document.getElementById('sl-dsk-v').textContent = `${Math.round(sim.dsk * 100)}%`;
+    }
+
+    document.getElementById('hw-select').addEventListener('change', (e) => buildHardwareScene(e.target.value, true));
+    document.getElementById('btn-xray').addEventListener('click', () => triggerXRayAnimation(0.78));
+
+    document.getElementById('btn-toggle-labels').addEventListener('click', () => {
+      uiCfg.showLabels3d = !uiCfg.showLabels3d;
+      applyUIConfig();
+      saveUIConfig();
+    });
+
+    document.getElementById('btn-toggle-drawer').addEventListener('click', () => {
+      uiCfg.showDrawer = !uiCfg.showDrawer;
+      applyUIConfig();
+      saveUIConfig();
+    });
+
+    document.getElementById('btn-edit-layout').addEventListener('click', () => toggleUIEditMode());
+    document.getElementById('btn-customizer-drag').addEventListener('click', () => toggleUIEditMode());
+
+    const customizerEl = document.getElementById('ui-customizer');
+    document.getElementById('btn-open-customizer').addEventListener('click', () => {
+      const hidden = customizerEl.classList.contains('hidden');
+      customizerEl.classList.toggle('hidden', !hidden);
+      customizerEl.classList.toggle('flex', hidden);
+    });
+    document.getElementById('btn-close-customizer').addEventListener('click', () => {
+      customizerEl.classList.add('hidden');
+      customizerEl.classList.remove('flex');
+      if (uiEditMode) toggleUIEditMode(false);
+    });
+
+    // Customizer Checkboxes
+    [
+      ['chk-banner', 'showBanner'],
+      ['chk-drawer', 'showDrawer'],
+      ['chk-holo', 'showHolo'],
+      ['chk-lines', 'showLines'],
+      ['chk-labels3d', 'showLabels3d'],
+      ['chk-footer', 'showFooter'],
+      ['chk-tooltips', 'showTooltips'],
+      ['chk-grid', 'showGrid']
+    ].forEach(([chkId, prop]) => {
+      document.getElementById(chkId).addEventListener('change', (e) => {
+        uiCfg[prop] = e.target.checked;
+        applyUIConfig();
+        saveUIConfig();
+      });
+    });
+
+    // Customizer Sliders
+    [
+      ['sl-ui-alpha', 'glassAlpha'],
+      ['sl-ui-blur', 'glassBlur'],
+      ['sl-ui-scale', 'uiScale'],
+      ['sl-ui-bloom', 'bloomPct']
+    ].forEach(([slId, prop]) => {
+      document.getElementById(slId).addEventListener('input', (e) => {
+        uiCfg[prop] = Number(e.target.value);
+        applyUIConfig();
+        saveUIConfig();
+      });
+    });
+
+    // Accent Theme Swatches
+    document.querySelectorAll('.accent-swatch').forEach((sw) => {
+      sw.addEventListener('click', () => {
+        uiCfg.accentHex = sw.dataset.accent;
+        uiCfg.accentRgb = sw.dataset.rgb;
+        applyUIConfig();
+        saveUIConfig();
+      });
+    });
+
+    // Workspace Layout Presets
+    document.querySelectorAll('.ui-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.preset;
+        if (p === 'studio') {
+          Object.assign(uiCfg, {
+            showBanner: true, showDrawer: true, showHolo: true, showLines: true,
+            showLabels3d: true, showFooter: true, showTooltips: true, showGrid: true
+          });
+        } else if (p === 'minimal') {
+          Object.assign(uiCfg, {
+            showBanner: false, showDrawer: false, showHolo: false, showLines: false,
+            showLabels3d: true, showFooter: true, showTooltips: true, showGrid: false
+          });
+        } else if (p === 'hud') {
+          Object.assign(uiCfg, {
+            showBanner: true, showDrawer: false, showHolo: true, showLines: true,
+            showLabels3d: true, showFooter: true, showTooltips: true, showGrid: true
+          });
+        } else if (p === 'presentation') {
+          Object.assign(uiCfg, {
+            showBanner: true, showDrawer: false, showHolo: true, showLines: true,
+            showLabels3d: true, showFooter: false, showTooltips: false, showGrid: false
+          });
+        }
+        applyUIConfig();
+        saveUIConfig();
+      });
+    });
+
+    document.getElementById('btn-snap-cards').addEventListener('click', () => {
+      delete uiCfg.pinnedOffsets['holo-cpu'];
+      delete uiCfg.pinnedOffsets['holo-ram'];
+      delete uiCfg.pinnedOffsets['holo-gpu'];
+      saveUIConfig();
+    });
+
+    document.getElementById('btn-reset-ui').addEventListener('click', () => {
+      uiCfg = { ...DEFAULT_UI_CFG, pinnedOffsets: {} };
+      toggleUIEditMode(false);
+      applyUIConfig();
+      saveUIConfig();
+    });
+
+    document.getElementById('slider-xray').addEventListener('input', (e) => {
+      xrayAnimating = false;
+      setXRayProgress(Number(e.target.value) / 100);
+    });
+
+    document.getElementById('workload-select').addEventListener('change', (e) => {
+      const p = WORKLOADS[e.target.value];
+      if (!p) return;
+      sim.preset = e.target.value;
+      sim.auto = true;
+      Object.assign(sim, p);
+      document.getElementById('btn-auto-sim').textContent = 'AUTO: ON';
+      syncSliderLabels();
+    });
+
+    document.getElementById('btn-auto-sim').addEventListener('click', (e) => {
+      sim.auto = !sim.auto;
+      e.currentTarget.textContent = sim.auto ? 'AUTO: ON' : 'MANUAL';
+    });
+
+    [['sl-gpu', 'gpu'], ['sl-cpu', 'cpu'], ['sl-mem', 'mem'], ['sl-dsk', 'dsk']].forEach(([id, key]) => {
+      document.getElementById(id).addEventListener('input', (e) => {
+        sim.auto = false;
+        document.getElementById('btn-auto-sim').textContent = 'MANUAL';
+        sim[key] = Number(e.target.value) / 100;
+        syncSliderLabels();
+      });
+    });
+
+    document.getElementById('btn-uma-prism').addEventListener('click', (e) => {
+      umaPrismVisible = !umaPrismVisible;
+      if (umaPrismGroup) umaPrismGroup.visible = umaPrismVisible;
+      e.currentTarget.textContent = umaPrismVisible ? 'UMA Budget Prism: ON' : 'UMA Budget Prism: OFF';
+    });
+
+    document.querySelectorAll('.cam-btn').forEach((btn) => {
+      btn.addEventListener('click', () => glideToCamera(btn.dataset.cam));
+    });
+
+    let apiTimer = null;
+    document.getElementById('btn-live-api').addEventListener('click', async () => {
+      sim.liveApi = !sim.liveApi;
+      const dot = document.getElementById('api-dot');
+      const txt = document.getElementById('api-txt');
+      if (!sim.liveApi) {
+        if (apiTimer) clearInterval(apiTimer);
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+        txt.textContent = 'Simulation';
+        return;
+      }
+      txt.textContent = 'Connecting...';
+      const poll = async () => {
+        try {
+          const r = await fetch('http://127.0.0.1:8080/metrics', { cache: 'no-store' });
+          if (!r.ok) throw new Error('offline');
+          const d = await r.json();
+          dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          txt.textContent = 'Aultrai LIVE';
+          const dec = Number(d.decode_tps || d.last_decode_tps || 0);
+          const pre = Number(d.prefill_tps || d.last_prefill_tps || 0);
+          if (dec > 0 || pre > 0) {
+            sim.tps = dec > 0 ? dec : pre;
+            sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
+            sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
+          }
+        } catch {
+          dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+          txt.textContent = 'Offline (Sim)';
+        }
+      };
+      await poll();
+      apiTimer = setInterval(poll, 1600);
+    });
+
+    // =========================================================================
+    // 10. FLICKER-FREE REAL-TIME ANIMATION & CIRCUIT GLOW LOOP
+    // =========================================================================
+    const heatAmber = new THREE.Color(0xf97316);
+    const heatCyan  = new THREE.Color(0x38bdf8);
+    const heatGreen = new THREE.Color(0x10b981);
+
+    let lastHudDomTick = 0;
+
+    function renderLoop(now) {
+      requestAnimationFrame(renderLoop);
+      const t = now * 0.001;
+
+      if (xrayAnimating) {
+        const p = Math.min(1.0, (now - xrayStartTime) / 1850);
+        setXRayProgress(p * xrayTarget);
+        if (p >= 1.0) xrayAnimating = false;
+      }
+
+      if (camGlide) {
+        const p = Math.min(1.0, (now - camGlide.t0) / 850);
+        const e = 1 - Math.pow(1 - p, 3);
+        camera.position.lerpVectors(camGlide.p0, camGlide.p1, e);
+        controls.target.lerpVectors(camGlide.tStart, camGlide.tEnd, e);
+        if (p >= 1.0) camGlide = null;
+      }
+
+      // Gentle, natural thermal/telemetry wave + temporal damping (no rapid high-frequency strobing)
+      const jGpu = sim.auto ? Math.sin(t * 2.4) * 0.025 + Math.cos(t * 4.1) * 0.015 : 0;
+      const jMem = sim.auto ? Math.sin(t * 2.1 + 1.1) * 0.020 : 0;
+      const jCpu = sim.auto ? Math.sin(t * 1.9 + 2.0) * 0.022 : 0;
+
+      const targetGpu = Math.max(0.02, Math.min(1, sim.gpu + jGpu));
+      const targetMem = Math.max(0.02, Math.min(1, sim.mem + jMem));
+      const targetCpu = Math.max(0.02, Math.min(1, sim.cpu + jCpu));
+      const targetDsk = Math.max(0.01, Math.min(1, sim.dsk));
+
+      smoothSim.gpu += (targetGpu - smoothSim.gpu) * 0.12;
+      smoothSim.mem += (targetMem - smoothSim.mem) * 0.12;
+      smoothSim.cpu += (targetCpu - smoothSim.cpu) * 0.12;
+      smoothSim.dsk += (targetDsk - smoothSim.dsk) * 0.12;
+
+      const curGpu = smoothSim.gpu;
+      const curMem = smoothSim.mem;
+      const curCpu = smoothSim.cpu;
+      const curDsk = smoothSim.dsk;
+
+      const gbs = curMem * currentHw.ceilingGbs;
+      const pct = curMem * 100;
+      const watts = Math.round(currentHw.tdpWatts * (0.16 + curGpu * 0.58 + curCpu * 0.26));
+
+      // Throttle text DOM updates to ~12 Hz for crisp, non-jittery readout numbers
+      if (now - lastHudDomTick > 85) {
+        lastHudDomTick = now;
+
+        document.getElementById('ui-bw-val').textContent = gbs.toFixed(1);
+        document.getElementById('ui-bw-pct').textContent = `${pct.toFixed(1)}%`;
+        document.getElementById('ui-bw-bar').style.width = `${Math.min(100, pct)}%`;
+
+        document.getElementById('hcpu-sub').textContent = `LOAD: ${Math.round(curCpu * 100)}% · ${(3.8 + curCpu * 1.35).toFixed(2)} GHz`;
+        document.getElementById('hcpu-temp').textContent = `${Math.round(45 + curCpu * 38)}°C`;
+        document.getElementById('hcpu-pwr').textContent = `PACKAGE: ${watts} W`;
+        document.getElementById('hcpu-lim').textContent = `LIMIT: ${currentHw.tdpWatts} W (${Math.round((watts / currentHw.tdpWatts) * 100)}%)`;
+
+        document.getElementById('hram-pct').textContent = `${Math.round(pct)}% BUS`;
+        document.getElementById('hram-bw').textContent = `${gbs.toFixed(1)} GB/s`;
+        document.getElementById('hram-bar').style.width = `${Math.min(100, pct)}%`;
+
+        document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}% CU`;
+        document.getElementById('hgpu-sub').textContent = `${(2.2 + curGpu * 0.65).toFixed(2)} GHz · ${sim.disp} disp/tok`;
+        document.getElementById('hgpu-tps').textContent = `${sim.tps.toFixed(2)} tok/s`;
+        document.getElementById('hgpu-mode').textContent = sim.mode;
+
+        if (selectedZone) {
+          const su = selectedZone.userData;
+          document.getElementById('ins-load').textContent = su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
+          document.getElementById('ins-temp').textContent = `${su.tempC.toFixed(1)} °C`;
+          document.getElementById('ins-clk').textContent = `${Math.round(su.clockMhz * (0.45 + su.load * 0.55))} MHz`;
+        }
+      }
+
+      if (now - lastSparkTick > 120) {
+        lastSparkTick = now;
+        cpuHistory.push(curCpu); cpuHistory.shift();
+        gpuHistory.push(curGpu); gpuHistory.shift();
+        updateSparklinePolyline('hcpu-spark', cpuHistory);
+        updateSparklinePolyline('hgpu-spark', gpuHistory);
+      }
+
+      interactiveZones.forEach((mesh, idx) => {
+        const u = mesh.userData;
+        if (u.locked) return;
+
+        let targetLoad = curGpu;
+        let targetCol = heatAmber;
+
+        if (u.id.startsWith('cpu.')) {
+          const wave = Math.sin(t * 2.6 + idx * 1.1) * 0.08;
+          targetLoad = Math.max(0.03, Math.min(1, curCpu + wave * curCpu));
+          targetCol = targetLoad > 0.72 ? heatAmber : heatCyan;
+        } else if (u.id.startsWith('gpu.')) {
+          const moeWave = sim.preset === 'prefill_wmma'
+            ? 0.02
+            : (Math.sin(t * 3.4 + idx * 1.5) * 0.08);
+          targetLoad = Math.max(0.04, Math.min(1, curGpu + moeWave * curGpu));
+          targetCol = heatAmber;
+        } else if (u.id.startsWith('ram.') || u.id.startsWith('vram.') || u.id.startsWith('uma.') || u.id.startsWith('iod.')) {
+          targetLoad = curMem;
+          targetCol = targetLoad > 0.82 ? heatAmber : heatCyan;
+        } else if (u.id.startsWith('disk.')) {
+          targetLoad = curDsk;
+          targetCol = heatGreen;
+        } else if (u.id.startsWith('power.')) {
+          targetLoad = watts / currentHw.tdpWatts;
+          targetCol = heatAmber;
+        }
+
+        u.load += (targetLoad - u.load) * 0.14;
+        u.tempC = 41 + u.load * 43 + Math.sin(t * 1.5 + idx) * 0.4;
+
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((mat) => {
+          if (!mat || !mat.emissive) return;
+          mat.emissive.lerp(targetCol, 0.15);
+          if (u.isICPackage || u.litho === 'vrm') {
+            mat.emissiveIntensity = u.load * 0.20;
+          } else {
+            mat.emissiveIntensity = 0.16 + Math.pow(u.load, 1.35) * 1.28;
+          }
+        });
+      });
+
+      tracePulses.forEach((tp) => {
+        const rate = tp.busKind === 'nvme' ? curDsk : curMem;
+        tp.phase = (tp.phase + (0.0018 + rate * 0.016)) % 1.0;
+        const pos = tp.curve.getPointAt(tp.phase);
+        const tan = tp.curve.getTangentAt(tp.phase);
+        tp.mesh.position.copy(pos);
+        tp.mesh.lookAt(pos.clone().add(tan));
+        tp.mesh.visible = rate > 0.03;
+        tp.tubeMat.emissiveIntensity = 0.14 + rate * 0.72;
+      });
+
+      controls.update();
+      updateHoloCardsAndLeaderLines();
+      composer.render();
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      composer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Initialize UI Customizer state & boot Minisforum UM790 Pro Processor X-Ray
+    applyUIConfig();
+    buildHardwareScene('um790_pro', true);
+    applyUIConfig();
+    requestAnimationFrame(renderLoop);
+  </script>
+</body>
+</html>

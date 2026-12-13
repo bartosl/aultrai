@@ -6,8 +6,8 @@ namespace aul {
 
 SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
     SamplingDefaults d;
-    // Vendor table (OpenBMB MiniCPM5-15B-A2.5B model card).
-    if (arch == "minicpm5_moe") {
+    // Vendor table (OpenBMB MiniCPM5 family: 15B `minicpm5_moe` and 2B gated `llama`).
+    if (arch == "minicpm5_moe" || arch == "llama") {
         if (thinking) {
             d.temp = 1.0f;
             d.top_p = 0.95f;

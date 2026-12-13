@@ -227,6 +227,42 @@ void Engine::init(const Options& opt) {
     if (const char* e = getenv("AUL_Q4K_ONLY")) q4k_only_ = e;
     alloc_buffers();
     repack_weights();
+    if (arch_ == "llama" && !wq_cache_valid_ && cfg.n_rot > 0 && !getenv("AULTRAI_NO_LLAMA_QK_UNPERM")) {
+        // GGUF `llama` tensors permute attn_q/attn_k head rows for adjacent-pair RoPE (2*j, 2*j+1);
+        // invert once into split-half order (j, j + n_rot/2) before committing any weight cache.
+        const uint32_t E = (uint32_t)cfg.n_embd, hd = (uint32_t)cfg.head_dim, nr = (uint32_t)cfg.n_rot, hr = nr / 2u;
+        auto row_sz = [&](uint8_t fmt, uint64_t& qrb, uint64_t& srb) {
+            qrb = fmt ? (uint64_t)(E / 256u) * (uint64_t)fmt_row_uvec(fmt) * 16ull : (uint64_t)E;
+            srb = (fmt == 0) ? (uint64_t)(E / 32u) * 2ull : (fmt == 4) ? (uint64_t)(E / 256u) * 2ull : 0ull;
+        };
+        auto unperm = [&](uint64_t qoff, uint64_t soff, uint8_t fmt, uint32_t nh) {
+            uint64_t qrb = 0, srb = 0; row_sz(fmt, qrb, srb);
+            std::vector<uint8_t> sq((size_t)(nh * hd * qrb)), dq(sq.size()), ss((size_t)(nh * hd * srb)), ds(ss.size());
+            wq_read(sq.data(), qoff, sq.size());
+            if (srb) memcpy(ss.data(), (const uint8_t*)ws_.ptr + soff, ss.size());
+            for (uint32_t h = 0; h < nh; h++) {
+                const uint32_t b = h * hd;
+                for (uint32_t d = 0; d < hd; d++) {
+                    const uint32_t s = (d < hr) ? (b + 2u * d) : (d < nr) ? (b + 2u * (d - hr) + 1u) : (b + d);
+                    memcpy(dq.data() + (size_t)(b + d) * qrb, sq.data() + (size_t)s * qrb, (size_t)qrb);
+                    if (srb) memcpy(ds.data() + (size_t)(b + d) * srb, ss.data() + (size_t)s * srb, (size_t)srb);
+                }
+            }
+            wq_write(qoff, dq.data(), dq.size());
+            if (srb) memcpy((uint8_t*)ws_.ptr + soff, ds.data(), ds.size());
+        };
+        for (int i = 0; i < layers_loaded_; i++) {
+            const Layer& L = layers_[(size_t)i];
+            if (L.is_ssm || L.is_conv || !L.has_rope) continue;
+            uint64_t qrb = 0, srb = 0; row_sz(L.fmt_qkv, qrb, srb);
+            const uint32_t qr = (uint32_t)cfg.n_heads * hd;
+            unperm(L.qkv_q, L.qkv_s, L.fmt_qkv, (uint32_t)cfg.n_heads);
+            unperm(L.k_q ? L.k_q : (L.qkv_q + (uint64_t)qr * qrb), L.k_q ? L.k_s : (L.qkv_s + (uint64_t)qr * srb),
+                   L.k_q ? L.fmt_k : L.fmt_qkv, (uint32_t)cfg.n_kv_heads);
+        }
+        wq_flush(); vk.flush(ws_);
+        logi("[mem] llama: unpermuted Q/K head rows (%d/%d heads, rope %d) to split-half RoPE", cfg.n_heads, cfg.n_kv_heads, cfg.n_rot);
+    }
     if (dspark_) dspark_load_weights(); // P4.3: BF16 draft -> F16 weights + F32 norms
     if (dspark_ && dspark_auto_)
         logi("[dspark] auto-attached %s", dspark_->info().path.c_str());

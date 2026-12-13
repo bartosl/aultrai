@@ -1378,6 +1378,9 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
     if (llama3_chat)
         return chat_prompt_llama3(msgs, add_generation_prompt);
     std::string out;
+    // MiniCPM5's chat template begins with {{- bos_token }}. 15B sets add_bos_token=true
+    // (handled in encode()), whereas 2B sets add_bos_token=false and emits BOS here.
+    if (minicpm5 && !add_bos && bos_id >= 0) out += token_str(bos_id);
     size_t start = 0;
     // NOTE: the GGUF chat template has no reasoning-effort block. Injecting an
     // "xhigh" system prompt here made small models deliberate for thousands of

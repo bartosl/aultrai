@@ -20,7 +20,7 @@
       zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
       offline: 'Cannot reach the server', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
-      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
+      inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
@@ -29,7 +29,7 @@
       zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
       offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
-      close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
+      inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
       restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
     }
@@ -357,11 +357,14 @@
     const kind = AulWs.kind(rel);
     const name = esc(rel.split('/').pop());
     if (kind === 'html') {
+      const inspectorUrl = apiRoot().replace(/\/+$/, '') + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?target=' + encodeURIComponent(wsUrl(rel));
       box.innerHTML = '<div class="ws-pv-bar"><button type="button" class="ws-btn" id="wsRun">' + esc(t('run')) + '</button>' +
         '<a class="ws-btn" id="wsOpen" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a>' +
+        '<button type="button" class="ws-btn" id="wsInspect3D" title="' + esc(t('inspect3d')) + '">' + esc(t('inspect3d')) + '</button>' +
         '<span class="ws-pv-name">' + name + '</span></div>' +
         '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
       $('#wsRun').onclick = () => { $('#wsFrame').src = wsUrl(rel) + '?r=' + Date.now(); };
+      $('#wsInspect3D').onclick = () => { window.open(inspectorUrl, '_blank', 'noopener'); };
       return;
     }
     if (kind === 'image') {
