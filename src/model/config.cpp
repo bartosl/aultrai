@@ -92,6 +92,14 @@ static const ArchDesc kArchs[] = {
     // norms absent, like granite but with the default 1/sqrt(head_dim) scale.
     {"minicpm5_dense", false, false, false, false, false, false, false, false, false,
      false, false, false, false, false, false, false, false, false, true},
+    // DeepSeek-R1-Distill-Llama-8B (`llama` GGUF arch + llama-bpe tokenizer pre,
+    // mapped to this internal name in load_config): the same plain dense shape
+    // as minicpm5_dense above (separate q/k/v, no biases, no q/k RMSNorm, no
+    // MoE/SSM/shared expert, no gated attention; KV-driven dims, GQA 32/8).
+    // A second row rather than a rename so the MiniCPM5 row keeps its own
+    // sampling defaults.
+    {"llama_dense", false, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false, false, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -103,9 +111,14 @@ static const ArchDesc* find_arch(const std::string& name) {
 bool engine_supports_arch(const std::string& name) { return find_arch(name) != nullptr; }
 
 bool engine_supports_arch(const std::string& name, const std::string& pre) {
-    // The one GGUF arch that maps onto an internal name: generic llama files
-    // stay unsupported, only the minicpm5-tokenizer dense files load.
-    if (name == "llama") return pre == "minicpm5";
+    // The one GGUF arch that maps onto internal names. Generic llama support
+    // is gated on a *known tokenizer pre* (all dims stay KV-driven in
+    // load_config): minicpm5 -> minicpm5_dense; the llama3 BPE family
+    // (llama-bpe, llama3, llama-v3) -> llama_dense. Any other pre (gpt2,
+    // legacy sentencepiece "llama", unknown) stays rejected until a sample
+    // file shows up for it.
+    if (name == "llama")
+        return pre == "minicpm5" || pre == "llama-bpe" || pre == "llama3" || pre == "llama-v3";
     return find_arch(name) != nullptr;
 }
 
@@ -117,11 +130,17 @@ std::string engine_arch_list() {
 
 void Engine::load_config() {
     meta_arch_ = gguf.get<std::string>("general.architecture", "");
-    // MiniCPM5-2B dense ships as GGUF arch "llama" with the minicpm5 tokenizer
-    // pre (same gate as engine_supports_arch(arch, pre) above). Map it onto
-    // the internal dense row; all llama.* KV reads below go through
-    // meta_arch_, so dimensions still come from the file, not constants.
-    arch_ = (meta_arch_ == "llama" && tok.pre_type == "minicpm5") ? "minicpm5_dense" : meta_arch_;
+    // The dense llama files ship as GGUF arch "llama": MiniCPM5-2B dense with
+    // the minicpm5 tokenizer pre, DeepSeek-R1-Distill-Llama with llama-bpe
+    // (same gate as engine_supports_arch(arch, pre) above). Map each onto its
+    // internal dense row; all llama.* KV reads below go through meta_arch_,
+    // so dimensions still come from the file, not constants.
+    arch_ = meta_arch_;
+    if (meta_arch_ == "llama" && tok.pre_type == "minicpm5")
+        arch_ = "minicpm5_dense";
+    else if (meta_arch_ == "llama" &&
+             (tok.pre_type == "llama-bpe" || tok.pre_type == "llama3" || tok.pre_type == "llama-v3"))
+        arch_ = "llama_dense";
     const ArchDesc* ad = find_arch(arch_);
     if (!ad) {
         std::string all;
@@ -494,18 +513,33 @@ void Engine::load_config() {
     if (caps_.dense_lead && n_moe_eff != cfg.n_layers - cfg.n_dense_lead)
         fail("leading_dense_block_count=%d does not match the tensor layout (%d MoE layers)",
              cfg.n_dense_lead, n_moe_eff);
-    if (arch_ == "minicpm5_dense") {
-        // The dense row has no MoE and no gated-attention path: refuse a file
+    if (arch_ == "minicpm5_dense" || arch_ == "llama_dense") {
+        // Sliding-window attention (Mistral-style llama files) is not
+        // implemented: refuse it here with a clear reason instead of silently
+        // running full attention on a file trained with a window.
+        if (cfg.sliding_window > 0)
+            fail("%s: llama.attention.sliding_window=%d (sliding-window attention) is not supported",
+                 arch_.c_str(), cfg.sliding_window);
+        // Generic llama files may carry an explicit QK scale; honour it like
+        // granite's (absent KV or 0 keeps the 1/sqrt(head_dim) default).
+        if (gguf.find_kv(meta_arch_ + ".attention.scale")) {
+            cfg.attn_scale = (float)gd("attention.scale", 0.0);
+            if (cfg.attn_scale < 0.0f)
+                fail("%s: bad attention.scale=%g", arch_.c_str(), (double)cfg.attn_scale);
+            logi("[model] %s: attention.scale %.7g from GGUF", arch_.c_str(),
+                 (double)cfg.attn_scale);
+        }
+        // The dense rows have no MoE and no gated-attention path: refuse a file
         // carrying those tensors instead of silently ignoring them (the
         // repack would otherwise fail later with a confusing missing tensor,
         // or worse, skip a projection the graph expects to be absent).
         if (n_moe_eff)
-            fail("minicpm5_dense: %d layer(s) carry ffn_gate_exps tensors (MoE not supported here)",
-                 n_moe_eff);
+            fail("%s: %d layer(s) carry ffn_gate_exps tensors (MoE not supported here)",
+                 arch_.c_str(), n_moe_eff);
         for (int i = 0; i < cfg.n_layers; i++)
             if (gguf.find("blk." + std::to_string(i) + ".attn_gate.weight"))
-                fail("minicpm5_dense: layer %d carries attn_gate.weight (gated attention not supported here)",
-                     i);
+                fail("%s: layer %d carries attn_gate.weight (gated attention not supported here)",
+                     arch_.c_str(), i);
     }
     if (cfg.n_expert)
         logi("[model] MoE: %d experts, top-%d, expert ff %d%s, routed scale %.4f", cfg.n_expert,
