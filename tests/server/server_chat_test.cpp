@@ -242,6 +242,154 @@ static void run_tool_unit_tests() {
     }
 }
 
+// Replicates gen.cpp's tools-mode handling for the JSON detector: chunks are
+// fed one by one, text before/instead of a call is emitted exactly once, and a
+// complete {"name":..,"arguments":..} object becomes a call.
+namespace {
+struct StreamPump {
+    std::string buf;
+    std::vector<std::string> text;
+    std::vector<ToolCallOut> calls;
+    void feed(const std::string& chunk, bool final) {
+        buf += chunk;
+        for (;;) {
+            const JsonToolScan js = scan_json_tool_call(buf, final);
+            if (js.start == std::string::npos) {
+                if (final && !buf.empty()) { text.push_back(buf); buf.clear(); }
+                return;
+            }
+            if (js.start > 0) {
+                text.push_back(buf.substr(0, js.start));
+                buf.erase(0, js.start);
+                continue;
+            }
+            if (js.pending) return;
+            if (js.is_call) calls.push_back(js.call);
+            else text.push_back(buf.substr(0, js.end));
+            buf.erase(0, js.end);
+        }
+    }
+    std::string all_text() const {
+        std::string o;
+        for (const auto& t : text) o += t;
+        return o;
+    }
+    int count_text(const std::string& needle) const {
+        int n = 0;
+        const std::string all = all_text();
+        for (size_t p = all.find(needle); p != std::string::npos; p = all.find(needle, p + 1)) n++;
+        return n;
+    }
+};
+} // namespace
+
+// JSON streaming detector: bare call, fenced ```json, many tiny chunks, nested
+// braces/escaped quotes, and text that must stay text (no empty-name call).
+static void run_tool_stream_tests() {
+    // (a) Bare object call, one chunk.
+    {
+        StreamPump p;
+        p.feed(R"({"name":"ws_write","arguments":{"path":"index.html","content":"<h1>Hello</h1>"}})", false);
+        p.feed("", true);
+        check(p.calls.size() == 1 && p.calls[0].name == "ws_write",
+              "json stream: bare call", "ws_write", p.calls.empty() ? std::string() : p.calls[0].name);
+        check(p.calls.size() == 1 &&
+                  p.calls[0].arguments == R"({"path":"index.html","content":"<h1>Hello</h1>"})",
+              "json stream: bare args", R"({"path":"index.html","content":"<h1>Hello</h1>"})",
+              p.calls.empty() ? std::string() : p.calls[0].arguments);
+        check(p.all_text().empty(), "json stream: no text leaked", "", p.all_text());
+    }
+
+    // (b) ```json fenced call; fences are consumed, not leaked.
+    {
+        StreamPump p;
+        p.feed("```json\n{\"name\":\"ws_write\",\"arguments\":{\"path\":\"a.html\",\"content\":\"hi\"}}\n```",
+               false);
+        p.feed("", true);
+        check(p.calls.size() == 1 && p.calls[0].name == "ws_write",
+              "json stream: fenced call", "ws_write", p.calls.empty() ? std::string() : p.calls[0].name);
+        check(p.all_text().empty(), "json stream: fences not leaked", "", p.all_text());
+    }
+
+    // (c) One byte per chunk: the detector holds the partial object.
+    {
+        StreamPump p;
+        const std::string call =
+            R"({"name":"ws_write","arguments":{"path":"index.html","content":"<p>hi</p>"}})";
+        for (size_t i = 0; i + 1 < call.size(); i++) {
+            p.feed(std::string(1, call[i]), false);
+            check(p.calls.empty() && p.all_text().empty(), "json stream: held mid-chunk");
+        }
+        p.feed(std::string(1, call.back()), false);
+        p.feed("", true);
+        check(p.calls.size() == 1 && p.calls[0].name == "ws_write",
+              "json stream: split call", "ws_write", p.calls.empty() ? std::string() : p.calls[0].name);
+        check(p.all_text().empty(), "json stream: split no leak", "", p.all_text());
+    }
+
+    // (d) Nested braces + escaped quotes inside a string value.
+    {
+        StreamPump p;
+        const std::string call =
+            R"({"name":"ws_write","arguments":{"path":"a.js","content":"function f(){ return {\"a\":1}; } // \"x\""}})";
+        const size_t half = call.size() / 2;
+        p.feed(call.substr(0, half), false);
+        check(p.calls.empty() && p.all_text().empty(), "json stream: nested held");
+        p.feed(call.substr(half), false);
+        p.feed("", true);
+        check(p.calls.size() == 1 && p.calls[0].name == "ws_write", "json stream: nested call",
+              "ws_write", p.calls.empty() ? std::string() : p.calls[0].name);
+        JV args;
+        const bool parsed = p.calls.size() == 1 && json_parse_full(p.calls[0].arguments, args);
+        const std::string content = parsed && args.get("content") ? args.get("content")->s() : "";
+        check(content == "function f(){ return {\"a\":1}; } // \"x\"",
+              "json stream: escaped quotes + nested braces", "function f(){ return {\"a\":1}; } // \"x\"",
+              content);
+        check(p.all_text().empty(), "json stream: nested no leak", "", p.all_text());
+    }
+
+    // (e) Name-only / empty-name / no-arguments objects stay text.
+    {
+        const char* kBad[] = {R"({"name":"ws_write"})", R"({"name":"","arguments":{}})",
+                              R"({"arguments":{"path":"x"}})", R"({"name":"ws_write","arguments":)"};
+        for (const char* bad : kBad) {
+            StreamPump p;
+            p.feed(bad, false);
+            p.feed("", true);
+            check(p.calls.empty(), std::string("json stream: not a call -> text: ") + bad, "0 calls",
+                  std::to_string((int)p.calls.size()));
+            check(p.all_text() == bad, std::string("json stream: text preserved once: ") + bad, bad,
+                  p.all_text());
+        }
+    }
+
+    // (f) Prose with an empty object and a name-only object must not become a call.
+    {
+        StreamPump p;
+        const std::string prose = "Here is an empty object {} and {\"name\":\"Bob\",\"age\":30} in prose.";
+        p.feed(prose.substr(0, 17), false);
+        p.feed(prose.substr(17), false);
+        p.feed("", true);
+        check(p.calls.empty(), "json stream: prose not a call", "0 calls",
+              std::to_string((int)p.calls.size()));
+        check(p.all_text() == prose, "json stream: prose preserved", prose, p.all_text());
+    }
+
+    // (g) Parsed text before a valid call is emitted once; the call still runs.
+    {
+        StreamPump p;
+        p.feed("Sure, writing it now. {\"name\":\"x\"} ", false);
+        p.feed(R"({"name":"ws_write","arguments":{"path":"b.html","content":"y"}})", false);
+        p.feed("", true);
+        check(p.calls.size() == 1 && p.calls[0].name == "ws_write", "json stream: call after text",
+              "ws_write", p.calls.empty() ? std::string() : p.calls[0].name);
+        check(p.count_text(R"({"name":"x"})") == 1, "json stream: bad object once",
+              "1", std::to_string(p.count_text(R"({"name":"x"})")));
+        check(p.count_text("Sure, writing it now.") == 1, "json stream: leading prose once", "1",
+              std::to_string(p.count_text("Sure, writing it now.")));
+    }
+}
+
 // PORT-3: the structured load-error contract the server returns after an
 // out-of-memory model load (shape + failed-load retry semantics live in App).
 static void run_load_error_tests() {
@@ -360,6 +508,7 @@ static void run_autofit_tests() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--unit-only") {
         run_tool_unit_tests();
+        run_tool_stream_tests();
         run_load_error_tests();
         run_autofit_tests();
         run_sampling_defaults_tests(g_pass, g_fail);
@@ -500,6 +649,7 @@ int main(int argc, char** argv) {
 
     // ---- tool rendering/parsing (shared with --unit-only) -----------------
     run_tool_unit_tests();
+    run_tool_stream_tests();
     run_load_error_tests();
     run_autofit_tests();
     run_sampling_defaults_tests(g_pass, g_fail);
