@@ -34,16 +34,32 @@ ok(AulWs.resolve('abc', 'sub/./x.txt') === 'chats/abc/sub/x.txt', 'drop . segmen
 ok(AulWs.resolve('abc', '/a.txt') === 'chats/abc/a.txt', 'leading / stays inside');
 ok(AulWs.resolve('abc', 'a\\b.txt') === 'chats/abc/a/b.txt', 'backslashes normalised');
 
-// traversal / absolute
-throws(() => AulWs.resolve('abc', '..'), 'reject ..');
-throws(() => AulWs.resolve('abc', '../x'), 'reject ../x');
-throws(() => AulWs.resolve('abc', 'a/../../b'), 'reject nested ..');
-throws(() => AulWs.resolve('abc', 'a\\..\\b'), 'reject backslash ..');
-throws(() => AulWs.resolve('abc', 'C:/x'), 'reject drive path');
-throws(() => AulWs.resolve('abc', 'C:\\x'), 'reject drive path with backslash');
+// traversal / absolute / prefixed paths are sanitised, never rejected and
+// never allowed to escape the conversation folder.
+ok(AulWs.resolve('abc', '..') === 'chats/abc', 'drop bare ..');
+ok(AulWs.resolve('abc', '../x') === 'chats/abc/x', 'drop ../ prefix');
+ok(AulWs.resolve('abc', 'a/../../b') === 'chats/abc/a/b', 'drop nested ..');
+ok(AulWs.resolve('abc', 'a\\..\\b') === 'chats/abc/a/b', 'drop backslash ..');
+ok(AulWs.resolve('abc', 'C:/x') === 'chats/abc/x', 'strip drive path');
+ok(AulWs.resolve('abc', 'C:\\x') === 'chats/abc/x', 'strip drive path with backslash');
+ok(AulWs.resolve('abc', 'C:\\proj\\index.html') === 'chats/abc/proj/index.html', 'strip drive + backslash path');
+ok(AulWs.resolve('abc', '..\\..\\evil.txt') === 'chats/abc/evil.txt', 'drop windows .. prefix');
+ok(AulWs.resolve('abc', '/abs/a.js') === 'chats/abc/abs/a.js', 'leading / abs stays inside');
+ok(AulWs.resolve('abc', '//abs/a.js') === 'chats/abc/abs/a.js', 'repeated leading slashes stay inside');
 
 // a path that repeats the sandbox prefix is not nested twice
 ok(AulWs.resolve('abc', 'chats/abc/a.txt') === 'chats/abc/a.txt', 'strip own chats/<id>/ prefix');
+ok(AulWs.resolve('abc', 'chats/abc/chats/abc/index.html') === 'chats/abc/index.html', 'collapse repeated chats/<id>/ prefix');
+ok(AulWs.resolve('abc', 'workspace/x.css') === 'chats/abc/x.css', 'strip workspace/ prefix');
+ok(AulWs.resolve('abc', 'workspace/workspace/x.css') === 'chats/abc/x.css', 'collapse repeated workspace/ prefix');
+ok(AulWs.resolve('abc', 'chats/abc/workspace/app.js') === 'chats/abc/app.js', 'collapse chats+workspace prefixes');
+
+// the sanitised result can never leave the conversation folder
+for (const p of ['C:\\proj\\index.html', '..\\..\\evil.txt', '/abs/a.js',
+                 'chats/abc/index.html', 'workspace/x.css', 'a/../../b']) {
+  ok(AulWs.resolve('abc', p).startsWith('chats/abc/') || AulWs.resolve('abc', p) === 'chats/abc',
+     'stays inside sandbox: ' + p);
+}
 
 // another conversation's prefix can never address that conversation
 ok(AulWs.resolve('abc', 'chats/def/a.txt') === 'chats/abc/chats/def/a.txt',
