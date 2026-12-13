@@ -908,11 +908,11 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
 
     <footer class="composer">
       <div class="ctxbar" id="ctxBar">
-        <span class="ctxmsg">Kontext sa blíži k limitu — čo ďalej?</span>
-        <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
-        <button class="chip" id="ctxCompact">Kompaktovať kontext</button>
+        <span class="ctxmsg" data-i18n="ctxNearLimit">Context is approaching the limit - what next?</span>
+        <button class="chip" id="ctxGrow" data-i18n="ctxGrow">Increase context</button>
 )HTML"
-R"HTML(      </div>
+R"HTML(        <button class="chip" id="ctxCompact" data-i18n="ctxCompact">Compact context</button>
+      </div>
       <div class="attach-preview" id="attachPreview"></div>
       <div class="load-strip" id="loadStrip" hidden aria-live="polite">
         <span class="ls-spinner" aria-hidden="true"></span>
@@ -2157,6 +2157,7 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
+      ctxNearLimit: 'Context is approaching the limit - what next?', ctxGrow: 'Increase context', ctxCompact: 'Compact context',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
       screenshot: 'screenshot', screenshotNote: 'Captures your screen. The model receives only the file path, not the image.',
       loadingModel: 'Loading model', modelReady: 'Model loaded', loadFailed: 'Load failed:',
@@ -2215,9 +2216,10 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
-      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
 )HTML"
-R"HTML(      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
+R"HTML(      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
+      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
+      ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
       screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
@@ -2465,15 +2467,15 @@ R"HTML(      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera �
       };
 
       const t = document.createElement('span');
-      t.className = 't';
+)HTML"
+R"HTML(      t.className = 't';
       t.textContent = chatLabel(c);
 
       // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'del';
-)HTML"
-R"HTML(      x.textContent = '×';
+      x.textContent = '×';
       x.title = L().del;
       x.setAttribute('aria-label', L().del);
       x.onclick = (e) => {
@@ -2742,13 +2744,13 @@ R"HTML(      x.textContent = '×';
     const sub = $('#loadStripSub');
     const retry = $('#loadStripRetry');
     if (st && st.state === 'loading') {
-      el.hidden = false;
+)HTML"
+R"HTML(      el.hidden = false;
       if (spin) spin.hidden = false;
       if (retry) retry.hidden = true;
       const name = st.target || '';
       if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
-)HTML"
-R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
       let extra = secs + ' s';
       if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
       if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
@@ -3029,7 +3031,8 @@ R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
-    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
+)HTML"
+R"HTML(    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
   }
 
 
@@ -3037,8 +3040,7 @@ R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
     try {
       const j = await (await fetch(settings.api + '/metrics')).json();
       const last = j.last, tot = j.total;
-)HTML"
-R"HTML(      const tr = I18N[settings.lang] || I18N.en;
+      const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) {
         // The server counts a request only when it finishes, so during the
         // first-ever generation the header must not claim "no requests yet".
@@ -3296,14 +3298,14 @@ R"HTML(      const tr = I18N[settings.lang] || I18N.en;
           { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
           { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
-        saveChats(); renderList(); renderChat();
+)HTML"
+R"HTML(        saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
         showCtxBar(false);
       }
     } catch (e) { /* ignore */ }
     btn.disabled = false;
-)HTML"
-R"HTML(    btn.textContent = 'Kompaktovat kontext';
+    btn.textContent = 'Kompaktovat kontext';
   }
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
@@ -3547,9 +3549,9 @@ R"HTML(    btn.textContent = 'Kompaktovat kontext';
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
-      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
 )HTML"
-R"HTML(      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+R"HTML(      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
       settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
@@ -3754,15 +3756,15 @@ R"HTML(      t.files && { type: 'function', function: { name: 'ws_write', descri
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
-        if (assistant) {
+)HTML"
+R"HTML(        if (assistant) {
           assistant.wsWrites = (assistant.wsWrites || 0) + 1;
           assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
                              ' written to chats/' + convIdOf(c) + '/';
         }
         notifyWsChanged(full);
         return 'wrote ' + full + ' (' + n + ' bytes)';
-)HTML"
-R"HTML(      }
+      }
       const full = wsResolve(c, args.path || '');
       if (!args.path) throw new Error('path is required');
       await call('POST', '/api/ws/mkdir?path=' + encodeURIComponent(full));
@@ -3983,7 +3985,8 @@ R"HTML(      }
             if (tc.id) cur.id = tc.id;
             if (tc.function) {
               if (tc.function.name) cur.function.name = tc.function.name;
-              if (tc.function.arguments) cur.function.arguments += tc.function.arguments;
+)HTML"
+R"HTML(              if (tc.function.arguments) cur.function.arguments += tc.function.arguments;
             }
           }
           if (ch.finish_reason) fin = ch.finish_reason;
@@ -3991,8 +3994,7 @@ R"HTML(      }
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       // finish=length while writing a ws_write: the arguments were cut off.
-)HTML"
-R"HTML(      // Never execute a truncated write; ask for a complete one instead.
+      // Never execute a truncated write; ask for a complete one instead.
       if (fin === 'length' && toolRound && tcs.length) {
         let truncated = '', kept = [];
         for (const tc of tcs) {
@@ -4169,15 +4171,15 @@ R"HTML(      // Never execute a truncated write; ask for a complete one instead.
         roundNames.push(tname);
         // Only a call that already SUCCEEDED is blocked. A call whose previous
         // result was an error may be retried (the model self-corrects).
-        if (seenTools.get(callKey) === 'ok') {
+)HTML"
+R"HTML(        if (seenTools.get(callKey) === 'ok') {
           msgs.push({ role: 'tool', tool_call_id: tc.id,
                       content: 'This exact call was already made. Use the previous result and answer the user without tools.' });
           continue;
         }
         label = '🔧 ' + tname + '…';
         $('#hint').textContent = label;
-)HTML"
-R"HTML(        const entry = { name: tname, args: argsText, result: null };
+        const entry = { name: tname, args: argsText, result: null };
         if (!assistant.toolTrace) assistant.toolTrace = [];
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
@@ -4440,14 +4442,14 @@ R"HTML(        const entry = { name: tname, args: argsText, result: null };
     document.body.classList.toggle('dark', settings.theme !== 'light');
     $('#modal').classList.add('open');
   }
-  $('#settings').onclick = openSettings;
+)HTML"
+R"HTML(  $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
   $('#saveSettings').onclick = () => {
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
-)HTML"
-R"HTML(      temp: +$('#temp').value, topk: +$('#topk').value,
+      temp: +$('#temp').value, topk: +$('#topk').value,
       topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
       raw: $('#raw').checked,
@@ -4736,7 +4738,8 @@ R"HTML(      temp: +$('#temp').value, topk: +$('#topk').value,
   /* sidebar collapse to a slim rail */
   const sideEl = document.querySelector('.side');
   const SIDE_KEY = 'aultrai_side_collapsed_v1';
-  function setSideCollapsed(on) {
+)HTML"
+R"HTML(  function setSideCollapsed(on) {
     sideEl.classList.toggle('collapsed', on);
     const t = $('#sideToggle');
     if (t) {
@@ -4745,8 +4748,7 @@ R"HTML(      temp: +$('#temp').value, topk: +$('#topk').value,
     }
     try { localStorage.setItem(SIDE_KEY, on ? '1' : '0'); } catch {}
   }
-)HTML"
-R"HTML(  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add('collapsed'); } catch {}
+  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add('collapsed'); } catch {}
   $('#sideToggle').onclick = () => setSideCollapsed(!sideEl.classList.contains('collapsed'));
   $('#railNew').onclick = () => $('#newchat').click();
   $('#railSearch').onclick = () => {
@@ -5039,13 +5041,13 @@ R"HTML(  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add(
       tog.appendChild(el('span', 'sched-name', t.name || t.id));
       head.appendChild(tog);
       head.appendChild(el('span', 'chip ghost', cronSummary(t.cron)));
-      head.appendChild(statusChip(t));
+)HTML"
+R"HTML(      head.appendChild(statusChip(t));
       card.appendChild(head);
       card.appendChild(el('div', 'sched-prompt', t.prompt || ''));
       const acts = el('div', 'sched-item-actions');
       for (const [act, label] of [['run', 'Run now'], ['edit', 'Edit'], ['last', 'Last output'], ['del', 'Delete']]) {
-)HTML"
-R"HTML(        const b = el('button', 'ghost sched-btn', label);
+        const b = el('button', 'ghost sched-btn', label);
         b.dataset.act = act;
         acts.appendChild(b);
       }
@@ -5347,15 +5349,15 @@ R"HTML(        const b = el('button', 'ghost sched-btn', label);
     for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
     if (!changed) return false;
     for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
-    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+)HTML"
+R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
     return false;
   }
   async function ensureProfile(force) {
     if (profile && !force) return profile;
     const r = await req('/api/profile', { cache: 'no-store' });
     if (!r.ok) throw new Error(await errText(r));
-)HTML"
-R"HTML(    const j = await r.json();
+    const j = await r.json();
     if (!j || typeof j !== 'object') throw new Error('bad profile');
     profile = j; profileBad = false;
     return j;
@@ -5499,10 +5501,10 @@ R"HTML(    const j = await r.json();
     const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
-      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
-      '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
 )HTML"
-R"HTML(      '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
+R"HTML(      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
+      '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
+      '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
       '<div class="ext-body" id="extBody"></div></div>';
     document.body.appendChild(modal);
     $('#extClose').onclick = closePanel;
@@ -5700,12 +5702,12 @@ R"HTML(      '<div class="ext-tabs"><button type="button" class="ext-tab active"
     const b = $('#extBody');
     b.innerHTML =
       '<div class="ext-bad" id="mcpWarningBanner">' +
-      'MCP servers run outside the workspace sandbox with your user permissions. A server can read and write any file you can, use the network, and run commands.' +
+)HTML"
+R"HTML(      'MCP servers run outside the workspace sandbox with your user permissions. A server can read and write any file you can, use the network, and run commands.' +
       '</div>' +
       '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
-)HTML"
-R"HTML(      '<div id="mcpCatalog"></div>' +
+      '<div id="mcpCatalog"></div>' +
       '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
       '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
       '<div class="ext-note" id="mcpNote" hidden></div>';
@@ -5883,15 +5885,15 @@ R"HTML(      '<div id="mcpCatalog"></div>' +
     // A model ws_write/ws_mkdir refreshes the open workspace listing.
     window.addEventListener('aultrai:ws-changed', () => {
       const m = $('#extModal');
-      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
+)HTML"
+R"HTML(      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
       wsLoad(wsPath);
     });
     // Both app bar entry points need the local server; disable them while it
     // is unreachable (the status dot already shows the same state).
     window.addEventListener('aultrai:server-state', (e) => {
       const on = !!(e.detail && e.detail.online);
-)HTML"
-R"HTML(      const w = $('#wsBtn'), m = $('#mcpBtn');
+      const w = $('#wsBtn'), m = $('#mcpBtn');
       if (w) w.disabled = !on;
       if (m) m.disabled = !on;
     });
@@ -6134,7 +6136,8 @@ R"HTML(      const w = $('#wsBtn'), m = $('#mcpBtn');
       .then(async (r) => {
         if (!r.ok) {
           const msg = await errText(r);
-          if (/not a directory/.test(msg)) { entries = []; online = true; renderTree(); return; }
+)HTML"
+R"HTML(          if (/not a directory/.test(msg)) { entries = []; online = true; renderTree(); return; }
           throw new Error(msg);
         }
         const j = await r.json();
@@ -6145,8 +6148,7 @@ R"HTML(      const w = $('#wsBtn'), m = $('#mcpBtn');
       .catch((e) => {
         if (e && e.name === 'TypeError') { online = false; renderError(''); }
         else {
-)HTML"
-R"HTML(          const box = $('#wsTree');
+          const box = $('#wsTree');
           if (box) box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>';
         }
       });
@@ -6380,7 +6382,8 @@ R"HTML(          const box = $('#wsTree');
       setOpen(!state.open);
     });
     window.addEventListener('aultrai:conv-changed', (e) => onConv(e.detail && e.detail.id));
-    window.addEventListener('aultrai:lang-changed', () => {
+)HTML"
+R"HTML(    window.addEventListener('aultrai:lang-changed', () => {
       lang = settings().lang === 'sk' ? 'sk' : 'en';
       pane.setAttribute('aria-label', t('workspace'));
       applyLabels(); renderTabs(); renderTree(); renderPreview();
@@ -6389,8 +6392,7 @@ R"HTML(          const box = $('#wsTree');
       const was = online;
       online = !!(e.detail && e.detail.online);
       if (!state || !state.open) return;
-)HTML"
-R"HTML(      if (!online) renderError('');
+      if (!online) renderError('');
       else if (!was) refresh();
     });
     window.addEventListener('aultrai:ws-changed', (e) => {
