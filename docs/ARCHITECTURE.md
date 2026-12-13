@@ -132,6 +132,34 @@ flowchart TD
 file; architecture differences are expressed as capability flags and graph
 emitters.
 
+## Architecture resolution and metadata
+
+`Engine::load_config` (`src/model/config.cpp`) resolves a GGUF architecture
+into an internal row in two steps:
+
+- **`meta_arch_`** keeps the file's own `general.architecture` string. Every
+  metadata read is prefixed with it (`llama.block_count`,
+  `qwen2.attention.head_count`, `qwen2.rope.freq_base`, ...), so dimensions,
+  RoPE settings and epsilon always come from the file - never from constants
+  tied to an internal row name.
+- **`arch_`** is the internal row that carries the capability flags and drives
+  the graph. Most files keep their GGUF name. Dense `llama` files are mapped by
+  tokenizer: `minicpm5` goes to the MiniCPM5 dense row, the llama3 BPE family
+  (`llama-bpe`, `llama3`, `llama-v3`) to the generic llama dense row. `qwen2`
+  has its own row.
+
+One predicate, `engine_supports_arch(name)` / `engine_supports_arch(name,
+pre)`, is the gate for the loader, `--info`, the model picker
+(`src/server/models.cpp`) and auto-fit, so a card cannot claim support that
+the loader would refuse (or the other way round).
+
+The dense rows are plain RoPE transformers with no q/k RMSNorm; `qwen2` adds
+learned Q/K/V biases. Per-architecture checks refuse instead of silently
+dropping what the graph cannot run: sliding-window attention on a dense llama
+file, MoE or gated-attention tensors on a dense row, q/k norm tensors or an MTP
+block on `qwen2`, and a `qwen2` layer missing any of its three biases.
+`qwen2moe` has no row and stays unsupported.
+
 ## Process and concurrency
 
 - One process owns one `Engine` and one `VkCtx` (one Vulkan device and one
@@ -223,6 +251,50 @@ For `POST /v1/chat/completions` (`src/server/routes_v1.cpp`):
 
 The non-streaming path returns one JSON body. The streaming path uses the same
 route with `"stream": true`; both share `gen_run` and the same sampler.
+
+## Tool-call parsing in the stream
+
+Tool calls arrive in the model's own format, so `src/server/tools.cpp` is a
+family of parsers behind `parse_tool_call`: `<tool_call>` XML
+(`<function=name><parameter=k>`), MiniCPM5
+`<function name=...><param name=...>`, LFM, Inkling, and a JSON object
+(`{"name":..., "arguments":{...}}`). Chat templates are rendered per
+architecture in `src/tokenizer.cpp` / `src/server/chat_msg.cpp`; the
+DeepSeek-R1 distill templates are selected from the file's own
+`tokenizer.chat_template`, not from its name.
+
+Streaming cannot wait for the whole answer. `src/server/gen.cpp` keeps a
+buffer, finds the earliest call start, and emits the text before it:
+
+- `scan_json_tool_call(buf, final)` is the bare-JSON half. It finds the
+  earliest plausible `{` (a following quote after whitespace) or a `json` code
+  fence, whichever comes first, and returns `pending` while the object is
+  still open so a call split across tokens is not leaked as text.
+- A complete object is accepted only through a strict gate: a non-empty call
+  name plus one of `arguments` / `parameters` / `args` / `input`. Ordinary
+  JSON in prose - `{"name":"Alice","age":3}` - therefore stays text.
+- An accepted call becomes a `tool_calls` delta in the SSE stream; the tool
+  result is appended to the conversation for the next round. A call that never
+  completes is flushed as text at the end instead of being dropped.
+
+The UI side (`web/app.js`, `web/ws_sandbox.js`):
+
+- **Path mapping.** Before a `ws_*` call goes out, `web/ws_sandbox.js` maps the
+  model's path into `chats/<conversation id>/`: backslashes become `/`, a drive
+  letter and leading slashes are stripped, `.` and `..` segments are dropped
+  (never popped), and repeated `chats/<id>/` or `workspace/` prefixes are
+  collapsed. The server still validates the final relative path.
+- **File-request detection.** A creation verb plus a file/app artifact marks
+  the turn as a file request; the text is diacritic-folded first so Slovak
+  requests ("napíš", "vytvor", "hru") match like English ones.
+- **Prose retry and salvage.** If a file request comes back as prose, the UI
+  retries once with a direct `ws_write` instruction. If it still does, fenced
+  code blocks are extracted and written into the workspace as real files
+  (filename from the fence info, a `file:`/`path:` comment, nearby text, or the
+  language default), and the answer says what was saved. A plain question
+  never triggers this.
+
+A summary of what models do badly here is in [LIMITS.md](LIMITS.md).
 
 ## Prefill and speculative decode
 
@@ -367,7 +439,7 @@ benchmark shaders and debug helpers; the production dispatch is selected in
 | MoE | `gemv_*_moe`, `gemv_{q4k,q6k}_moe_b2`, `moe_gemm_*`, `moe_route`, `moe_sort_b`, `moe_reduce` | routed experts (the two-experts-per-warp `_b2` GEMV is the default; `AULTRAI_NO_MOE_GEMV2` restores `_b`) |
 | Attention | `attn_decode`, `attn_prefill`, `attn_prefill2`, `attn_prefill3`, `attn_gate` | KV attention |
 | GDN / SSM | `ssm_scan*`, `ssm_conv`, `ssm_norm`, `ssm_prep` | hybrid state-space layers |
-| Elementwise | `rmsnorm`, `rope`, `swiglu`, `add`, `mix`, `copy*` | layer plumbing |
+| Elementwise | `rmsnorm`, `rope`, `swiglu`, `add`, `mix`, `bias_add`, `copy*` | layer plumbing |
 | Quant/control | `quantize_q8_0`, `kv_store*`, `argmax` | activation quant, cache, sampling |
 | Cooperative matrix | `gemm_f16_cm*`, `gemm_q6k_cm`, `moe_gemm_q4k_cm*` | optional F16 HGEMM path |
 
@@ -381,6 +453,12 @@ The dispatcher maps GGUF type ids to pipelines in `Engine::gemv_pipe`,
 device capabilities, detected in `VkCtx::init`; when absent the engine keeps
 the integer/float kernels. Native IQ formats decode blocks inside the shader;
 formats without a native path are requantized to Q8_0 at load time.
+
+`qwen2` adds learned Q/K/V biases after the QKV projection. At repack the three
+vectors are fused into one `[q|k|v]` bias in QKV row order
+(`src/model/repack.cpp`), and `bias_add.comp` is dispatched once per token in
+decode (`graph_seq.cpp`) and once per prefill row tile (`graph_pre.cpp`), on
+the `qkv_bias` step.
 
 ## HTTP surface
 
@@ -465,6 +543,9 @@ These are current implementation limits:
   not implemented in this checkout.
 - **Qwen3.5 is partial.** The README's support table is authoritative for which
   architectures load.
+- **Dense llama/qwen2 coverage is sample-based.** The rows are tokenizer-gated
+  and verified on the sample GGUFs on disk; sliding-window llama files are not
+  supported and `qwen2moe` has no row.
 
 The test inventory, exact commands and coverage gaps are in
 [TESTING.md](../TESTING.md). Measured configurations are in

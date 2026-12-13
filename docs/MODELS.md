@@ -18,9 +18,51 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `lfm2moe` | LFM2 | short-convolution layers next to attention |
 | `flint` | Flint family | gated attention, learned sinks, relative bias, NoPE layers |
 | `granite` | Granite | explicit attention scale, embedding/residual/logit scales, no QK norm |
+| `llama` | Llama 3.x-style dense, DeepSeek-R1 distills on Llama, MiniCPM5 2B dense | plain dense transformer, all dimensions KV-driven; loads only with a known tokenizer pre (`llama-bpe` / `llama3` / `llama-v3` or `minicpm5`) |
+| `qwen2` | Qwen2 / Qwen2.5 dense, R1 distills on Qwen2 | GQA, RoPE, learned Q/K/V biases added by the `bias_add` kernel, no QK norm; the R1 distill chat template is detected from the file's own template |
+
+A `llama` file is mapped to an internal dense row by its tokenizer:
+`minicpm5` goes to the MiniCPM5 dense row, the llama3 BPE family to the generic
+llama dense row. The file's own architecture prefix is still used for every
+metadata read (`llama.block_count`, `qwen2.attention.head_count`, ...), so the
+dimensions come from the GGUF and not from the row name.
 
 An unsupported architecture fails at load with the list of what is supported;
 it never falls back silently.
+
+## What does not load
+
+| Architecture | Why |
+|---|---|
+| `llama` with sliding-window attention (Mistral-style) | there is no sliding-window path in the dense llama graph; the loader and the model card both say so |
+| `llama` with an unknown tokenizer pre | support is gated on a known dense tokenizer; a legacy sentencepiece or unknown pre stays unsupported until a sample file shows up |
+| `qwen2moe` | no sample file on disk, so no row and no claim |
+| `llama4` | no sample file on disk |
+| `deepseek2` | no sample file on disk |
+| `deepseek4`, `deepseek41` | no sample file on disk; their minimum file sizes are far beyond the test hardware |
+| `glm4moe` | no sample file on disk |
+
+These are architecture-level answers, not a promise about a specific file: a
+file that carries tensors the graph cannot run is refused with a message
+naming the tensor, even when its architecture key is supported.
+
+## Load-time checks
+
+The model picker and the loader share one gate
+(`engine_supports_arch(arch, pre)`), so a card can never say "supported" while
+the loader refuses the file. Behind the architecture gate:
+
+- `head_dim` must be 128 or 256. When a file omits `attention.key_length` it is
+  derived from the first block's `attn_q` rows.
+- `qwen2` needs all three of `attn_q.bias`, `attn_k.bias`, `attn_v.bias` on
+  every layer (a missing one would silently change every logit). MoE tensors,
+  a sliding window, an MTP block, q/k norm tensors and gated attention are
+  refused on this row.
+- Dense `llama` files with MoE or gated-attention tensors are refused instead
+  of silently ignoring them.
+- The required tensor set (`attn_*`, `ffn_*`, `output.weight`, ...) is checked
+  by the picker too, so most refusals appear on the model card before a load
+  is attempted.
 
 ## Quantization formats
 

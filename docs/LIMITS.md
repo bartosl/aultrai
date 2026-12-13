@@ -27,8 +27,22 @@ is not empty.
   separate engram file and fail to load without `--ple`.
 - **Premade chat templates** cover the supported families; an unknown template
   falls back to plain role formatting rather than failing.
-- **Tool calling** is implemented for the OpenAI shape; a model that does not
-  emit the format will not produce calls.
+- **Architecture coverage is sample-based.** Dense `llama` files load only with
+  a known tokenizer pre (`llama-bpe` / `llama3` / `llama-v3`, `minicpm5`), and
+  sliding-window llama files (Mistral-style) are refused: the dense llama graph
+  has no SWA path. `qwen2moe`, `llama4`, `deepseek2`, `deepseek4`/`deepseek41`
+  and `glm4moe` are not supported - no sample file is on disk for them (the
+  DeepSeek files additionally have minimum sizes far beyond the test
+  hardware). Details and reasons: [MODELS.md](MODELS.md).
+- **The newer dense rows are verified on a few files, not a matrix.** `llama`
+  and `qwen2` support was built against the sample GGUFs on disk; other model
+  sizes, quantization mixes and long contexts are unverified.
+- **Tool calling depends on the model.** The engine parses and executes the
+  formats it knows (XML and bare/fenced JSON calls), but some small models and
+  distills are weak at producing a valid call at all, and the R1 distills are
+  not tool-trained. Thinking can also hurt tool calling on some models: the
+  reasoning block can consume the answer budget or derail the call format, so
+  turn thinking off for tool-heavy turns when that happens.
 
 ## Known rough edges
 
