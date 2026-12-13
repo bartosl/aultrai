@@ -328,13 +328,15 @@ body.preview-open .main{min-width:0}
 .tok-op{color:var(--tok-op)}
 .bubble .body.stream-text{white-space:pre-wrap}
 
-.think{margin:0 0 10px;border:1px solid var(--line);background:var(--panel-2);border-radius:12px;overflow:hidden}
-.think summary{list-style:none;cursor:pointer;padding:8px 12px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;user-select:none}
+.think{margin:0 10px 0 0;border:1px solid var(--line);background:var(--panel-2);border-radius:12px;overflow:hidden;display:flex;flex-direction:row;max-width:50vw;min-width:60px}
+.think summary{list-style:none;cursor:pointer;padding:8px 12px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;user-select:none;flex:0 0 auto;white-space:nowrap}
 .think summary::-webkit-details-marker{display:none}
 .think summary::before{content:"▸";color:#a6abc4;transition:transform .15s}
 .think[open] summary::before{transform:rotate(90deg)}
 .think pre{margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 var(--mono);color:#6f7488}
-.think-body{padding:0 14px 12px;font-size:13px;line-height:1.55;color:#6f7488;max-height:420px;overflow:auto}
+.think-body{padding:0 14px 12px;font-size:13px;line-height:1.55;color:#6f7488;overflow:auto;flex:1 1 auto;min-width:0}
+.think-resize{width:6px;cursor:col-resize;background:var(--line);border-radius:0 12px 12px 0;touch-action:none;flex:0 0 auto}
+.think-resize:hover{background:var(--accent)}
 .think-body .code-block{margin:.5em 0}
 body.dark .think-body{color:#9aa7b5}
 .trace{margin:0 0 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);padding:8px 10px;font-size:12px;color:var(--muted)}
@@ -374,10 +376,10 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
 
 /* ---------------- modal ---------------- */
-.modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
-.modal.open{display:grid}
 )HTML"
-R"HTML(.sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px}
+R"HTML(.modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
+.modal.open{display:grid}
+.sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px}
 .sheet-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:14px}
 .sheet-head h2{margin:0;font-size:19px;letter-spacing:-.02em}
 .sheet-head p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
@@ -532,13 +534,13 @@ body.dark .field input,body.dark .field select{background:#0b0f14;border-color:#
 body.dark .sheet-actions .ghost{background:#161b22;color:#c2ccd6}
 body.dark .modal{background:rgba(0,0,0,.55)}
 body.dark .wordmark .wm-a{filter:drop-shadow(0 4px 12px rgba(47,129,247,.35))}
-body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff}
+)HTML"
+R"HTML(body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff}
 body.dark .tag{color:#6e7b8b}
 
 /* ---------------- FORCECODE branding ---------------- */
 .fc-mark{
-)HTML"
-R"HTML(  width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
+  width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
   color:#fff;font-weight:900;font-size:14px;
   background:linear-gradient(135deg,#1d4ed8,#0891b2);
   box-shadow:0 6px 14px rgba(29,78,216,.35);
@@ -674,6 +676,20 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 
 .ctx-apply{margin-left:6px;flex:0 0 auto;font-size:12px;padding:6px 12px}
 
+/* ---------------- HW X-Ray pane (half of the chat column, hideable) ---------------- */
+.hw-pane{flex:0 0 auto;display:flex;flex-direction:column;min-height:120px;height:50%;border-bottom:1px solid var(--line);background:#05070b}
+.hw-pane[hidden]{display:none}
+.hw-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--panel-2);flex:0 0 auto}
+.hw-title{font:600 12px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
+.hw-sub{font:10.5px var(--mono);color:var(--muted)}
+.hw-bar .chip{padding:2px 8px;font-size:12px}
+.hw-pane iframe{flex:1;width:100%;min-height:0;border:0;background:#000}
+.hw-splitter{flex:0 0 6px;cursor:row-resize;position:relative;touch-action:none}
+.hw-splitter[hidden]{display:none}
+.hw-splitter::before{content:"";position:absolute;left:8px;right:8px;top:2px;bottom:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
+.hw-splitter:hover::before,.hw-splitter.drag::before{background:var(--accent);opacity:1}
+body.hw-resizing{cursor:row-resize;user-select:none}
+
 /* ---------------- app bar tool icons ---------------- */
 .appbar .appbar-tool{background:rgba(255,255,255,.07);color:#d7e4ee;flex:0 0 auto}
 .appbar .appbar-tool:hover{background:rgba(255,255,255,.17)}
@@ -701,7 +717,8 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 .ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
 .ws-tab.active{background:var(--panel);border-color:var(--line);color:var(--ink);margin-bottom:-1px;padding-bottom:6px;font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
 .ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
+)HTML"
+R"HTML(.ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
 .ws-tab-x:hover{opacity:1;color:var(--danger)}
 .ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:2px 8px 5px;flex:0 0 auto}
 .ws-tab-add:hover{color:var(--accent)}
@@ -713,8 +730,7 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 .ws-row.dir{font-weight:600;color:var(--ink)}
 .ws-chev{width:11px;flex:0 0 11px;color:var(--muted);font-size:10px;text-align:center}
 .ws-glyph{width:16px;flex:0 0 16px;text-align:center;color:var(--accent);font:600 11px var(--mono)}
-)HTML"
-R"HTML(.ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-size{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .ws-empty,.ws-error{padding:14px 10px;color:var(--muted);font-size:12px}
 .ws-error{color:var(--danger)}
@@ -750,6 +766,7 @@ body.ws-resizing{cursor:col-resize;user-select:none}
     <span class="chip ghost" id="ctxChip">ctx -</span>
   </div>
   <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
+  <button id="hwBtn" class="chip ghost" aria-pressed="false" title="HW X-Ray">HW</button>
   <div class="langswitch" id="lang" role="group" aria-label="Language">
     <button type="button" data-lang="en" title="English">
       <svg class="flag" viewBox="0 0 20 14" aria-hidden="true">
@@ -832,6 +849,18 @@ body.ws-resizing{cursor:col-resize;user-select:none}
         <div class="lb-bar"><i></i></div>
       </div>
     </div>
+
+  <div class="hw-pane" id="hwPane" hidden>
+    <div class="hw-bar">
+      <span class="hw-title">HW X-Ray</span>
+      <span class="hw-sub" id="hwSub">demo</span>
+      <div class="spacer"></div>
+      <button type="button" class="chip" id="hwReload" title="Reload">↻</button>
+      <button type="button" class="chip" id="hwClose" title="Hide">×</button>
+    </div>
+    <iframe id="hwFrame" title="HW X-Ray" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+  </div>
+  <div class="hw-splitter" id="hwSplitter" hidden></div>
 
   <main class="chat" id="chat"></main>
 
@@ -2221,7 +2250,7 @@ R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -2286,6 +2315,20 @@ R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
         if (det && !wrap.dataset.opened) {
           det.open = true; // open once while thinking; the user can collapse it
           wrap.dataset.opened = '1';
+        }
+        // Resize handle for think panel (drag to adjust width up to 50vw)
+        const resize = wrap.querySelector('.think-resize');
+        if (resize && !resize.dataset.bound) {
+          resize.dataset.bound = '1';
+          let startX = 0, startW = 0;
+          const onMove = (e) => {
+            const dx = (e.touches ? e.touches[0].clientX : e.clientX) - startX;
+            const newW = Math.min(50 * window.innerWidth / 100, Math.max(60, startW + dx));
+            wrap.style.maxWidth = newW + 'px';
+          };
+          const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); window.removeEventListener('touchmove', onMove); window.removeEventListener('touchend', onUp); };
+          resize.addEventListener('mousedown', (e) => { startX = e.clientX; startW = wrap.offsetWidth; window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp); e.preventDefault(); });
+          resize.addEventListener('touchstart', (e) => { startX = e.touches[0].clientX; startW = wrap.offsetWidth; window.addEventListener('touchmove', onMove, {passive:false}); window.addEventListener('touchend', onUp); }, {passive:false});
         }
       } else {
         wrap.style.display = 'none';
@@ -2401,7 +2444,8 @@ R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
     try { window.dispatchEvent(new CustomEvent('aultrai:server-state', { detail: { online: true } })); } catch {}
   }
 
-  async function loadModels() {
+)HTML"
+R"HTML(  async function loadModels() {
     try {
       const info = await getInfo();
       applyInfo(info);
@@ -2431,8 +2475,7 @@ R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
     }
     if (btn) btn.disabled = !!on || busy;
     document.body.classList.toggle('model-loading', !!on);
-)HTML"
-R"HTML(    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
+    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   }
 
   function updateLoadStrip(st) {
@@ -2701,7 +2744,8 @@ R"HTML(    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   function syncConn(info) {
     const j = info || {};
     const root = (settings.api || j.root_url || '').replace(/\/+$/, '').replace(/\/v1$/, '');
-    const base = root ? root + '/v1' : (j.base_url || '');
+)HTML"
+R"HTML(    const base = root ? root + '/v1' : (j.base_url || '');
     const model = j.model || modelId || '';
     const ctx = j.ctx || ctxLimit || 0;
     if ($('#connBase')) $('#connBase').value = base;
@@ -2721,8 +2765,7 @@ R"HTML(    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
 
   function openModels() {
     const inp = $('#modelsDir');
-)HTML"
-R"HTML(    if (inp) inp.value = settings.modelsDir || modelsDir || '';
+    if (inp) inp.value = settings.modelsDir || modelsDir || '';
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
@@ -2960,7 +3003,8 @@ R"HTML(    if (inp) inp.value = settings.modelsDir || modelsDir || '';
     const label = btn.textContent;
     btn.disabled = true;
     btn.textContent = L().loadingModel + '…';
-    const path = modelPath || ((models.find(m => m.name === modelId) || {}).path || '');
+)HTML"
+R"HTML(    const path = modelPath || ((models.find(m => m.name === modelId) || {}).path || '');
     const ok = await startLoad(path, next);
     btn.disabled = false;
     btn.textContent = label;
@@ -2989,8 +3033,7 @@ R"HTML(    if (inp) inp.value = settings.modelsDir || modelsDir || '';
           ]
         })
       });
-)HTML"
-R"HTML(      const j = await res.json();
+      const j = await res.json();
       const sum = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (sum) {
         c.msgs = [
@@ -3239,15 +3282,15 @@ R"HTML(      const j = await res.json();
   }
   // SALVAGE-END
 
-  function enabledTools(lastUser) {
+)HTML"
+R"HTML(  function enabledTools(lastUser) {
     const t = settings.tools || {};
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
-)HTML"
-R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
@@ -3431,7 +3474,8 @@ R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', descrip
       if (name === 'ws_list') {
         const full = wsResolve(c, args.path || '');
         const j = await (await call('GET', '/api/ws/list?path=' + encodeURIComponent(full))).json();
-        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
+)HTML"
+R"HTML(        const entries = (j.entries || []).slice().sort((a, b) => (a.dir !== b.dir) ? (a.dir ? -1 : 1) : String(a.path).localeCompare(String(b.path)));
         const head = 'folder ' + full + ' (' + entries.length + ' entries)';
         if (!entries.length) return head + '\n(empty)';
         return head + '\n' + entries.map(e => {
@@ -3450,8 +3494,7 @@ R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', descrip
       }
       if (name === 'ws_write') {
         if (!args.path) throw new Error('path is required: ws_write needs a relative path (e.g. "index.html") and the full file content');
-)HTML"
-R"HTML(        const full = wsResolve(c, args.path);
+        const full = wsResolve(c, args.path);
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
@@ -3639,7 +3682,8 @@ R"HTML(        const full = wsResolve(c, args.path);
             writeRetried = true; writeFailed = false;
             msgs.push({ role: 'user', content: sk
               ? 'Volanie ws_write zlyhalo: ' + lastWriteError + '. Nic sa nezapisalo. Zavolaj ws_write znovu s platnou relativnou cestou a uplnym obsahom suboru. Ak uz nemas obsah, odpovedz jednym kratkym riadkom, ze sa nic nezapisalo.'
-              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
+)HTML"
+R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
             assistant.content = '';
             assistant.reasoning = '';
             updateTurn(el, assistant);
@@ -3660,8 +3704,7 @@ R"HTML(        const full = wsResolve(c, args.path);
           assistant.reasoning = '';
           updateTurn(el, assistant);
           $('#hint').textContent = sk ? 'zaverecna odpoved…' : 'final answer…';
-)HTML"
-R"HTML(          continue;
+          continue;
         }
         // finish=length with no valid call: the model wrote prose instead of
         // calling a tool. Retry once with a direct instruction, then tell the
@@ -3862,7 +3905,8 @@ R"HTML(          continue;
       atts.push({ name: a.name, thumb: a.url ? await makeThumb(a.url) : null, status: plan.statuses[i] || '' });
     }
     $('#input').value = '';
-    autoGrow();
+)HTML"
+R"HTML(    autoGrow();
     for (const a of attached) if (a.url) URL.revokeObjectURL(a.url);
     attached = [];
     renderAttach();
@@ -3884,6 +3928,7 @@ R"HTML(          continue;
 
     const el = $('#chat').lastElementChild;
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    hwAutoStart();
     await resumeStop();
     ctrl = new AbortController();
     if (el) el.classList.add('streaming');
@@ -3896,8 +3941,8 @@ R"HTML(          continue;
     } finally {
       if (!assistant.error && !assistant.content && !assistant.reasoning)
         assistant.error = L().emptyResponse;
-)HTML"
-R"HTML(      busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+      busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+      hwAutoEnd();
       if (el) el.classList.remove('streaming');
       updateTurn(el, assistant);
       $('#hint').textContent = '';
@@ -3919,6 +3964,7 @@ R"HTML(      busy = false; $('#send').disabled = loading; $('#stop').disabled = 
     delete assistant.metricsAgg;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    hwAutoStart();
     if (el) el.classList.add('streaming');
     (async () => {
       await resumeStop();
@@ -3932,6 +3978,7 @@ R"HTML(      busy = false; $('#send').disabled = loading; $('#stop').disabled = 
         if (!assistant.error && !assistant.content && !assistant.reasoning)
           assistant.error = L().emptyResponse;
         busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+        hwAutoEnd();
         if (el) el.classList.remove('streaming');
         updateTurn(el, assistant);
         c.updated = Date.now();
@@ -4144,7 +4191,8 @@ R"HTML(      busy = false; $('#send').disabled = loading; $('#stop').disabled = 
       b.onclick = () => browseTo(d);
       box.appendChild(b);
     }
-    for (const f of files) {
+)HTML"
+R"HTML(    for (const f of files) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'model-card browse-entry';
@@ -4177,8 +4225,7 @@ R"HTML(      busy = false; $('#send').disabled = loading; $('#stop').disabled = 
   function restorePaths() {
     const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
     if (af && lastModelPath) af.value = lastModelPath;
-)HTML"
-R"HTML(    if (mp && lastModelPath) mp.value = lastModelPath;
+    if (mp && lastModelPath) mp.value = lastModelPath;
     if (dp && lastDraftPath) dp.value = lastDraftPath;
     if (af && lastModelPath) { const p = $('#addFilePanel'); if (p) p.hidden = false; }
     const dn = $('#draftNote');
@@ -4293,6 +4340,89 @@ R"HTML(    if (mp && lastModelPath) mp.value = lastModelPath;
   $('#railApi').onclick = () => $('#apiChip').click();
   $('#railSettings').onclick = () => $('#settings').click();
 
+  /* ---------------- HW X-Ray pane ---------------- */
+  // The inspector is a standalone page served from web/. It runs its demo
+  // (simulation) mode by default; its own LIVE button can poll /metrics.
+  // Preference: 'auto' (open only while generating) | 'open' | 'closed'.
+  const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1';
+  let hwPref = 'auto';
+  try { hwPref = localStorage.getItem(HW_KEY) || 'auto'; } catch {}
+  if (!['auto', 'open', 'closed'].includes(hwPref)) hwPref = 'auto';
+  let hwAutoOpened = false;
+  function hwInspectorUrl() {
+    const base = String(settings.api || location.origin || '').replace(/\/+$/, '');
+    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?live=1&metrics=' +
+      encodeURIComponent(base + '/metrics');
+  }
+  function hwEnsureSrc(force) {
+    const f = $('#hwFrame');
+    if (!f) return;
+    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
+  }
+  function hwSetOpen(open, opts) {
+    const pane = $('#hwPane'), splitter = $('#hwSplitter'), btn = $('#hwBtn');
+    if (!pane) return;
+    if (open) {
+      hwEnsureSrc();
+      pane.hidden = false;
+      try { const h = Number(localStorage.getItem(HW_H_KEY) || 0); if (h > 0) pane.style.height = h + 'px'; } catch {}
+    } else {
+      pane.hidden = true;
+    }
+    if (splitter) splitter.hidden = !open;
+    if (btn) btn.setAttribute('aria-pressed', open ? 'true' : 'false');
+    if (opts && opts.persist) {
+      hwPref = open ? 'open' : 'closed';
+      try { localStorage.setItem(HW_KEY, hwPref); } catch {}
+    }
+    if (opts && opts.auto) hwAutoOpened = open;
+  }
+  function hwAutoStart() {
+    if (hwPref !== 'auto') return;
+    const pane = $('#hwPane');
+    if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
+  }
+  function hwAutoEnd() {
+    if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpened = false; }
+  }
+  const hwBtn = $('#hwBtn');
+  if (hwBtn) hwBtn.onclick = () => {
+    const pane = $('#hwPane');
+    hwSetOpen(!pane || pane.hidden, { persist: true });
+  };
+  const hwClose = $('#hwClose');
+  if (hwClose) hwClose.onclick = () => hwSetOpen(false, { persist: true });
+  const hwReload = $('#hwReload');
+  if (hwReload) hwReload.onclick = () => hwEnsureSrc(true);
+  const hwSplitter = $('#hwSplitter');
+  if (hwSplitter) {
+    let hwDrag = false, hwY = 0, hwH = 0;
+    hwSplitter.addEventListener('pointerdown', (e) => {
+      const pane = $('#hwPane');
+      if (!pane || pane.hidden) return;
+      hwDrag = true; hwY = e.clientY; hwH = pane.getBoundingClientRect().height;
+      hwSplitter.classList.add('drag'); hwSplitter.setPointerCapture(e.pointerId);
+      document.body.classList.add('hw-resizing');
+    });
+    hwSplitter.addEventListener('pointermove', (e) => {
+      if (!hwDrag) return;
+      const pane = $('#hwPane');
+      const max = Math.max(120, $('#chat') ? $('#chat').getBoundingClientRect().height + hwH - 160 : hwH + 400);
+      const h = Math.max(120, Math.min(max, hwH + e.clientY - hwY));
+      pane.style.height = h + 'px';
+    });
+    const hwEnd = () => {
+      if (!hwDrag) return;
+      hwDrag = false; hwSplitter.classList.remove('drag');
+      document.body.classList.remove('hw-resizing');
+      const pane = $('#hwPane');
+      try { if (pane) localStorage.setItem(HW_H_KEY, String(Math.round(pane.getBoundingClientRect().height))); } catch {}
+    };
+    hwSplitter.addEventListener('pointerup', hwEnd);
+    hwSplitter.addEventListener('pointercancel', hwEnd);
+  }
+  if (hwPref === 'open') hwSetOpen(true);
+
   /* boot */
   if (!chats.length) newChat();
   else { renderList(); renderChat(); }
@@ -4343,7 +4473,8 @@ R"HTML(    if (mp && lastModelPath) mp.value = lastModelPath;
   async function req(path, opts) {
     let r;
     try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Cannot reach the server'); }
-    if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
+)HTML"
+R"HTML(    if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
     return r;
   }
   async function errText(r) {
@@ -4457,8 +4588,7 @@ R"HTML(    if (mp && lastModelPath) mp.value = lastModelPath;
     const s = document.createElement('style');
     s.id = 'extStyle';
     s.textContent = `
-)HTML"
-R"HTML(#toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
+#toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
 .ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px} .ext-modal.open{display:grid} .ext-on-top{z-index:80}
 .ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden}
 .ext-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px} .ext-head h2{margin:0;font-size:19px;letter-spacing:-.02em} .ext-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
@@ -4507,7 +4637,8 @@ R"HTML(#toolsBtn{display:inline-flex;align-items:center;justify-content:center;p
     b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
   }
   function buildUI() {
-    if ($('#toolsBtn') || $('#wsBtn')) return;
+)HTML"
+R"HTML(    if ($('#toolsBtn') || $('#wsBtn')) return;
     injectCSS();
     const bar = $('.appbar');
     const models = document.getElementById('modelsBtn');
@@ -4593,8 +4724,7 @@ R"HTML(#toolsBtn{display:inline-flex;align-items:center;justify-content:center;p
     const st = readSettings();
     const filesOn = !(st.tools && st.tools.files === false);
     b.innerHTML =
-)HTML"
-R"HTML(      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
+      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
       '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
       '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
       '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +
@@ -4705,7 +4835,8 @@ R"HTML(      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"'
     } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
   }
   function showEditor(path, text) {
-    let m = $('#extFileModal');
+)HTML"
+R"HTML(    let m = $('#extFileModal');
     if (!m) {
       m = document.createElement('div'); m.id = 'extFileModal'; m.className = 'ext-modal ext-on-top';
       document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target === m) closeFile(); });
@@ -4796,8 +4927,7 @@ R"HTML(      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"'
       });
     } else if (!cfg.length) {
       // No servers configured AND no catalog entries: modest note, not a silent empty section
-)HTML"
-R"HTML(      cat.innerHTML = '<div class="ext-note">Add servers from the catalog to enable MCP tools.</div>';
+      cat.innerHTML = '<div class="ext-note">Add servers from the catalog to enable MCP tools.</div>';
     } else {
       // Servers configured but no catalog entries matching: note
       cat.innerHTML = '<div class="ext-note">Catalog has no entries matching your current servers.</div>';
@@ -4894,7 +5024,8 @@ R"HTML(      cat.innerHTML = '<div class="ext-note">Add servers from the catalog
         try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
         return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
       }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
-      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
+)HTML"
+R"HTML(      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
         '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
         '<label class="ext-field"><span>Arguments (JSON object)</span><textarea id="mcpCallArgs" rows="3" spellcheck="false">{}</textarea></label>' +
@@ -4963,7 +5094,7 @@ R"HTML(      cat.innerHTML = '<div class="ext-note">Add servers from the catalog
       zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
       offline: 'Cannot reach the server', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
-      close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
+      inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
@@ -4972,7 +5103,7 @@ R"HTML(      cat.innerHTML = '<div class="ext-note">Add servers from the catalog
       zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
       offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
-      close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
+      inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
       restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
     }
@@ -4982,8 +5113,7 @@ R"HTML(      cat.innerHTML = '<div class="ext-note">Add servers from the catalog
   let online = true, dragging = false, dragX = 0, dragW = 0, pvSeq = 0;
   let pane = null, splitter = null;
 
-)HTML"
-R"HTML(  const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
+  const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
   const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
   const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
   const root = () => 'chats/' + convId;
@@ -5128,7 +5258,8 @@ R"HTML(  const settings = () => { try { return JSON.parse(localStorage.getItem('
   }
 
   function applyLabels() {
-    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
+)HTML"
+R"HTML(    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
     document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
     const f = $('#wsFilter');
     if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
@@ -5246,8 +5377,7 @@ R"HTML(  const settings = () => { try { return JSON.parse(localStorage.getItem('
       }
     };
     walk(top, 0);
-)HTML"
-R"HTML(    box.innerHTML = out.length ? out.join('') :
+    box.innerHTML = out.length ? out.join('') :
       '<div class="ws-empty">' + esc(t(q ? 'noMatch' : 'emptyFolder')) + '</div>';
     box.querySelectorAll('.ws-row').forEach((row) => {
       row.onclick = () => {
@@ -5302,11 +5432,14 @@ R"HTML(    box.innerHTML = out.length ? out.join('') :
     const kind = AulWs.kind(rel);
     const name = esc(rel.split('/').pop());
     if (kind === 'html') {
+      const inspectorUrl = apiRoot().replace(/\/+$/, '') + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?target=' + encodeURIComponent(wsUrl(rel));
       box.innerHTML = '<div class="ws-pv-bar"><button type="button" class="ws-btn" id="wsRun">' + esc(t('run')) + '</button>' +
         '<a class="ws-btn" id="wsOpen" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a>' +
+        '<button type="button" class="ws-btn" id="wsInspect3D" title="' + esc(t('inspect3d')) + '">' + esc(t('inspect3d')) + '</button>' +
         '<span class="ws-pv-name">' + name + '</span></div>' +
         '<iframe class="ws-frame" id="wsFrame" sandbox="allow-scripts allow-forms allow-modals" title="' + name + '" src="' + esc(wsUrl(rel)) + '"></iframe>';
       $('#wsRun').onclick = () => { $('#wsFrame').src = wsUrl(rel) + '?r=' + Date.now(); };
+      $('#wsInspect3D').onclick = () => { window.open(inspectorUrl, '_blank', 'noopener'); };
       return;
     }
     if (kind === 'image') {
@@ -5380,7 +5513,8 @@ R"HTML(    box.innerHTML = out.length ? out.join('') :
   async function loadTrash() {
     const box = $('#wsTree'); if (!box) return;
     try {
-      const r = await req('/api/ws/trash');
+)HTML"
+R"HTML(      const r = await req('/api/ws/trash');
       if (!r.ok) throw new Error(await errText(r));
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];

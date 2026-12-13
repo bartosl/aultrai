@@ -2498,7 +2498,8 @@
   let hwAutoOpened = false;
   function hwInspectorUrl() {
     const base = String(settings.api || location.origin || '').replace(/\/+$/, '');
-    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html';
+    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?live=1&metrics=' +
+      encodeURIComponent(base + '/metrics');
   }
   function hwEnsureSrc(force) {
     const f = $('#hwFrame');

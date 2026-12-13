@@ -2841,39 +2841,54 @@
     });
 
     let apiTimer = null;
-    document.getElementById('btn-live-api').addEventListener('click', async () => {
-      sim.liveApi = !sim.liveApi;
+    // Embedded in the aultrai UI: the parent passes ?live=1&metrics=<url>.
+    // Standalone keeps the demo (simulation) mode until the LIVE button is hit.
+    const hwQp = new URLSearchParams(location.search);
+    const METRICS_URL = hwQp.get('metrics') || '/metrics';
+    async function pollMetrics() {
       const dot = document.getElementById('api-dot');
       const txt = document.getElementById('api-txt');
-      if (!sim.liveApi) {
-        if (apiTimer) clearInterval(apiTimer);
+      try {
+        const r = await fetch(METRICS_URL, { cache: 'no-store' });
+        if (!r.ok) throw new Error('offline');
+        const d = await r.json();
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        txt.textContent = 'Aultrai LIVE';
+        // aultrai /metrics nests the last request under "last"; accept the
+        // flat shape too so an older server keeps working.
+        const last = d.last || d;
+        const dec = Number(last.decode_tps || d.decode_tps || 0);
+        const pre = Number(last.prefill_tps || d.prefill_tps || 0);
+        if (dec > 0 || pre > 0) {
+          sim.tps = dec > 0 ? dec : pre;
+          sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
+          sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
+          sim.cpu = Math.min(0.90, 0.10 + (pre > 0 ? 0.45 : 0.15));
+        }
+        if (d.total && Number(d.total.requests) > 0)
+          sim.disp = Number(d.total.tokens_out || sim.disp);
+        if (d.model) sim.mode = d.model + (d.kv_pos ? ' · kv ' + d.kv_pos : '');
+      } catch {
+        dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        txt.textContent = 'Offline (Sim)';
+      }
+    }
+    function setLive(on) {
+      sim.liveApi = !!on;
+      const dot = document.getElementById('api-dot');
+      const txt = document.getElementById('api-txt');
+      if (!on) {
+        if (apiTimer) { clearInterval(apiTimer); apiTimer = null; }
         dot.className = 'w-2 h-2 rounded-full bg-amber-400';
         txt.textContent = 'Simulation';
         return;
       }
       txt.textContent = 'Connecting...';
-      const poll = async () => {
-        try {
-          const r = await fetch('http://127.0.0.1:8080/metrics', { cache: 'no-store' });
-          if (!r.ok) throw new Error('offline');
-          const d = await r.json();
-          dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
-          txt.textContent = 'Aultrai LIVE';
-          const dec = Number(d.decode_tps || d.last_decode_tps || 0);
-          const pre = Number(d.prefill_tps || d.last_prefill_tps || 0);
-          if (dec > 0 || pre > 0) {
-            sim.tps = dec > 0 ? dec : pre;
-            sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
-            sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
-          }
-        } catch {
-          dot.className = 'w-2 h-2 rounded-full bg-rose-500';
-          txt.textContent = 'Offline (Sim)';
-        }
-      };
-      await poll();
-      apiTimer = setInterval(poll, 1600);
-    });
+      pollMetrics();
+      apiTimer = setInterval(pollMetrics, 1600);
+    }
+    document.getElementById('btn-live-api').addEventListener('click', () => setLive(!sim.liveApi));
+    if (hwQp.get('live') === '1') setLive(true);
 
     // =========================================================================
     // 10. FLICKER-FREE REAL-TIME ANIMATION & CIRCUIT GLOW LOOP
