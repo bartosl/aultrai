@@ -16,6 +16,17 @@ struct ToolCallOut {
 bool parse_xml_tool_call(const std::string& body, ToolCallOut& out);
 bool parse_json_tool_call(const std::string& body, ToolCallOut& out);
 bool parse_tool_call(const std::string& body, ToolCallOut& out);
+// Streaming detector for a bare/fenced JSON tool call (DeepSeek-R1-Distill-Qwen
+// and similar emit {"name":..,"arguments":{..}} without <tool_call> tags).
+// start/end are offsets into the scanned buffer; consume [start,end).
+struct JsonToolScan {
+    size_t start = std::string::npos; // earliest candidate, or npos
+    size_t end = 0;
+    bool pending = false;             // candidate seen, object/fence incomplete
+    bool is_call = false;             // complete and parses as a tool call
+    ToolCallOut call;
+};
+JsonToolScan scan_json_tool_call(const std::string& buf, bool final);
 // Inkling: optional visible name prefix + {"name":..,"args":{..}}; args must object.
 bool parse_inkling_tool_call(const std::string& body, ToolCallOut& out);
 std::string render_tools_xml(const std::vector<ToolSpec>& tools);

@@ -293,7 +293,170 @@ bool xml_plain_tags(const std::string& body, size_t pos, std::string& out_args) 
     return true;
 }
 
+// ---- streaming JSON tool-call detection ---------------------------------
+
+bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+bool ieq(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
+// case-insensitive: is `s` a prefix of `word`?
+bool iprefix(const std::string& word, const std::string& s) {
+    if (s.size() > word.size()) return false;
+    for (size_t i = 0; i < s.size(); i++) {
+        char x = word[i], y = s[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
+// Offset just past the '}' matching the '{' at `start`, or npos if the object
+// is not closed yet. Tracks double-quoted strings and escapes so braces inside
+// string values do not affect nesting; JSON has no single-quote strings.
+size_t json_object_end(const std::string& s, size_t start) {
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (size_t i = start; i < s.size(); i++) {
+        const char c = s[i];
+        if (in_str) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') in_str = false;
+            continue;
+        }
+        if (c == '"') { in_str = true; continue; }
+        if (c == '{') depth++;
+        else if (c == '}') { if (--depth == 0) return i + 1; }
+    }
+    return std::string::npos;
+}
+
+// A "```" fence whose info string is empty or json and whose body starts with
+// '{'. Sets `obj` to that brace. `pending` when the buffer ends before the
+// info string / first body byte is known.
+bool fence_body_start(const std::string& s, size_t f, size_t& obj, bool& pending) {
+    pending = false;
+    const size_t after = f + 3;
+    const size_t nl = s.find('\n', after);
+    const size_t line_end = nl == std::string::npos ? s.size() : nl;
+    const size_t brace = s.find('{', after);
+    if (brace != std::string::npos && brace < line_end) {
+        const std::string info = trim_ws(s.substr(after, brace - after));
+        if (info.empty() || ieq(info, "json")) { obj = brace; return true; }
+        return false;
+    }
+    if (nl == std::string::npos) {
+        const std::string info = trim_ws(s.substr(after));
+        if (info.empty() || iprefix("json", info)) pending = true;
+        return false;
+    }
+    const std::string info = trim_ws(s.substr(after, nl - after));
+    if (!(info.empty() || ieq(info, "json"))) return false;
+    size_t j = nl + 1;
+    while (j < s.size() && is_ws(s[j])) j++;
+    if (j >= s.size()) { pending = true; return false; }
+    if (s[j] != '{') return false;
+    obj = j;
+    return true;
+}
+
+// Strict gate: only a non-empty call name plus an arguments/parameters/args/
+// input key makes a JSON object a call. A plain {"name":"Alice","age":3} in
+// prose must stay text, so the flattened-arguments fallback is not enough here.
+bool object_is_json_tool_call(const std::string& obj, ToolCallOut& tc) {
+    JV v;
+    if (!parse_json_object(obj, v)) return false;
+    const JV* src = &v;
+    if (const JV* f = v.get("function"); f && f->type == JV::OBJ) src = f;
+    const JV* n = first_of(*src, {"name", "tool", "tool_name"});
+    if (!n && src != &v) n = first_of(v, {"name", "tool", "tool_name"});
+    if (!n || trim_ws(n->s()).empty()) return false;
+    static const char* kArgKeys[] = {"arguments", "parameters", "args", "input"};
+    bool has = false;
+    for (const char* k : kArgKeys)
+        if (src->get(k) || v.get(k)) { has = true; break; }
+    if (!has) return false;
+    return parse_tool_call(obj, tc);
+}
+
 } // namespace
+
+JsonToolScan scan_json_tool_call(const std::string& s, bool final) {
+    JsonToolScan r;
+    // earliest JSON code fence
+    size_t fence = std::string::npos, fence_obj = std::string::npos;
+    bool fence_pending = false;
+    for (size_t f = s.find("```"); f != std::string::npos; f = s.find("```", f + 3)) {
+        size_t obj = 0;
+        bool pend = false;
+        if (fence_body_start(s, f, obj, pend)) { fence = f; fence_obj = obj; break; }
+        if (pend) { fence = f; fence_pending = true; break; }
+    }
+    // earliest plausible bare '{': the next non-space byte is a JSON key quote,
+    // or we are at the end of the buffer and cannot decide yet.
+    size_t brace = std::string::npos;
+    for (size_t i = s.find('{'); i != std::string::npos; i = s.find('{', i + 1)) {
+        size_t j = i + 1;
+        while (j < s.size() && is_ws(s[j])) j++;
+        if (j >= s.size()) { brace = i; break; }
+        if (s[j] == '"') { brace = i; break; }
+    }
+    const bool use_fence =
+        fence != std::string::npos && (brace == std::string::npos || fence <= brace);
+    if (!use_fence) {
+        if (brace == std::string::npos) return r;
+        r.start = brace;
+        const size_t end = json_object_end(s, brace);
+        if (end == std::string::npos) {
+            if (!final) { r.pending = true; return r; }
+            r.end = s.size();
+            ToolCallOut tc;
+            if (object_is_json_tool_call(s.substr(brace), tc)) { r.is_call = true; r.call = tc; }
+            return r;
+        }
+        r.end = end;
+        ToolCallOut tc;
+        if (object_is_json_tool_call(s.substr(brace, end - brace), tc)) { r.is_call = true; r.call = tc; }
+        return r;
+    }
+    r.start = fence;
+    if (fence_pending) { r.pending = true; return r; }
+    const size_t end = json_object_end(s, fence_obj);
+    if (end == std::string::npos) {
+        if (!final) { r.pending = true; return r; }
+        r.end = s.size();
+        return r; // no complete object: stays text
+    }
+    size_t k = end;
+    while (k < s.size() && is_ws(s[k])) k++;
+    if (s.compare(k, 3, "```") == 0) {
+        r.end = k + 3;
+    } else if (k >= s.size() && !final) {
+        // object complete but the closing fence may still arrive: hold so the
+        // trailing backticks are not leaked as text or a second call
+        r.end = end;
+        r.pending = true;
+        return r;
+    } else {
+        r.end = end;
+    }
+    ToolCallOut tc;
+    if (object_is_json_tool_call(s.substr(fence_obj, end - fence_obj), tc)) {
+        r.is_call = true;
+        r.call = tc;
+    }
+    return r;
+}
 
 bool parse_xml_tool_call(const std::string& body, ToolCallOut& out) {
     size_t pos = 0;
@@ -486,7 +649,19 @@ std::string render_tools_json(const std::vector<ToolSpec>& tools) {
     }
     o += "\n</tools>\n\nFor each function call, return a json object with function name and arguments within "
          "<tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": "
-         "<args-json-object>}\n</tool_call><|im_end|>\n";
+         "<args-json-object>}\n</tool_call>\n";
+    // Small models answer file requests in prose instead of calling the tool.
+    // One hard rule + one compact example (only when ws_write is offered).
+    for (const auto& t : tools) {
+        if (t.name == "ws_write") {
+            o += "Hard rule: when the user asks you to create or change files, call ws_write in this turn with a "
+                 "relative path and the full content. Do not paste file contents in chat.\n"
+                 "Example: <tool_call>{\"name\":\"ws_write\",\"arguments\":{\"path\":\"index.html\","
+                 "\"content\":\"<!doctype html><h1>Hello</h1>\"}}</tool_call>\n";
+            break;
+        }
+    }
+    o += "<|im_end|>\n";
     return o;
 }
 
@@ -497,6 +672,18 @@ std::string system_block_with_tools(const std::string& sys, const std::vector<To
                                       "solve tasks.")
                          : sys;
         o += render_tools_xml(tools);
+        // Small models answer file requests in prose instead of calling the
+        // tool. One hard rule + one compact example (only when ws_write is
+        // offered).
+        for (const auto& t : tools) {
+            if (t.name == "ws_write") {
+                o += "\n\nHard rule: when the user asks you to create or change files, call ws_write in this "
+                     "turn with a relative path and the full content. Do not paste file contents in chat.\n"
+                     "Example: <tool_call>\n<function=ws_write>\n<parameter=path>\nindex.html\n</parameter>\n"
+                     "<parameter=content>\n<!doctype html><h1>Hello</h1>\n</parameter>\n</function>\n</tool_call>";
+                break;
+            }
+        }
         return o + "<|im_end|>\n";
     }
     std::string o = "<|im_start|>system\n";
