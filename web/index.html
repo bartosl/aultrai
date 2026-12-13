@@ -225,6 +225,50 @@
     <p class="muted-note" data-i18n="screenshotNote">Captures your screen. The model receives only the file path, not the image.</p>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
 
+    <div class="tools-head">
+      <b data-i18n="schedTitle">Scheduled tasks</b>
+      <span data-i18n="schedNote">The aultrai server runs them - the server must be running with a loaded model. They keep running when this window is closed.</span>
+    </div>
+    <div class="muted-note" id="schedStatus"></div>
+    <div class="sched-list" id="schedList"></div>
+    <div class="sched-actions">
+      <button class="ghost" id="schedAdd" data-i18n="schedAdd">+ New task</button>
+      <button class="ghost" id="schedRefresh" data-i18n="refresh">Refresh</button>
+    </div>
+    <div class="sched-editor" id="schedEditor" hidden>
+      <label class="field"><span data-i18n="schedName">Name</span>
+        <input id="schedName" type="text" maxlength="120" placeholder="Morning news"></label>
+      <label class="field"><span data-i18n="schedPrompt">Prompt</span>
+        <textarea id="schedPrompt" rows="4" placeholder="Check the news and summarize what matters."></textarea></label>
+      <label class="field"><span data-i18n="schedWhen">When</span>
+        <select id="schedKind">
+          <option value="daily">Daily at a time</option>
+          <option value="every">Every N minutes</option>
+          <option value="once">Once at a date/time</option>
+        </select>
+      </label>
+      <div class="sched-row" id="schedDailyRow">
+        <label class="field"><span data-i18n="schedTime">Time</span>
+          <input id="schedAt" type="time" value="07:00"></label>
+        <div class="field"><span data-i18n="schedDays">Days</span>
+          <div class="sched-days" id="schedDays"></div></div>
+      </div>
+      <label class="field" id="schedEveryRow" hidden><span data-i18n="schedEvery">Every N minutes</span>
+        <input id="schedEvery" type="number" min="1" max="10080" value="60"></label>
+      <label class="field" id="schedOnceRow" hidden><span data-i18n="schedOnce">Run once at</span>
+        <input id="schedOnce" type="datetime-local"></label>
+      <label class="switch"><input type="checkbox" id="schedTools" checked><span data-i18n="schedTools">Allow tool calls</span></label>
+      <label class="switch"><input type="checkbox" id="schedMcp" checked><span data-i18n="schedMcp">Use MCP tools (from the server's MCP servers)</span></label>
+      <label class="field"><span data-i18n="schedConv">Output folder (conversation id)</span>
+        <input id="schedConv" type="text" placeholder="scheduled"></label>
+      <label class="switch"><input type="checkbox" id="schedEnabled" checked><span data-i18n="schedEnabled">Enabled</span></label>
+      <div class="sched-actions">
+        <button class="ghost" id="schedCancel" data-i18n="cancel">Cancel</button>
+        <button id="schedSave" data-i18n="schedSave">Save task</button>
+      </div>
+      <div class="muted-note" id="schedEditorHint"></div>
+    </div>
+
     <div class="sheet-actions">
       <button class="ghost" id="resetSettings" data-i18n="reset">Obnoviť predvolené</button>
       <button id="saveSettings" data-i18n="save">Uložiť</button>
@@ -1035,6 +1079,7 @@
 <script src="ws_sandbox.js?v=1"></script>
 <script src="agent_loop.js?v=1"></script>
 <script src="app.js?v=41"></script>
+<script src="schedules.js?v=1"></script>
 <script src="ext.js?v=2"></script>
 <script src="ws_panel.js?v=1"></script>
 </body>

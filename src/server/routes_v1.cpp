@@ -180,7 +180,8 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
         res.set_content(out, "application/json");
 }
 
-void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res) {
+void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res,
+                   int lock_wait_s) {
         if (reject_loading_or_unloaded(app, res)) return;
         JV j;
         if (!json_parse(req.body, j)) {
@@ -326,7 +327,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
         }
         if (!stream) {
-            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::minutes(30));
+            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::seconds(lock_wait_s));
             if (!lk.owns_lock()) {
                 res.status = 429;
                 res.set_content("{\"error\":{\"message\":\"engine busy\"}}", "application/json");

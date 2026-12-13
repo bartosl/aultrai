@@ -49,6 +49,12 @@ html = re.sub(
     lambda m: "<script>\n" + agent + "\n</script>",
     html,
 )
+sched = (WEB / "schedules.js").read_text(encoding="utf-8")
+html = re.sub(
+    r'<script src="schedules\.js[^"]*"></script>',
+    lambda m: "<script>\n" + sched + "\n</script>",
+    html,
+)
 html = re.sub(
     r'<script src="app\.js[^"]*"></script>',
     lambda m: "<script>\n" + js + "\n</script>",

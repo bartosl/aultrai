@@ -2742,6 +2742,13 @@
   if (hwPref === 'open') hwSetOpen(true);
 
   /* boot */
+  // Small surface for the optional panels (schedules.js, loaded after this).
+  window.AulApp = {
+    $: $,
+    toast: toast,
+    apiRoot: () => (settings.api || '').replace(/\/+$/, ''),
+    lang: () => settings.lang
+  };
   if (!chats.length) newChat();
   else { renderList(); renderChat(); }
   applyI18n();

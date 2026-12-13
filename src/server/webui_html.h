@@ -752,6 +752,38 @@ body.ws-resizing{cursor:col-resize;user-select:none}
   .ws-splitter{display:none}
 }
 
+/* ---------------- scheduled tasks (schedules.js) ---------------- */
+.sched-list{display:flex;flex-direction:column;gap:8px;margin:4px 0 8px;max-height:320px;overflow:auto}
+.sched-item{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--panel-2)}
+.sched-item-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sched-toggle{margin:0;flex:1 1 auto;min-width:160px}
+.sched-name{font-weight:700;color:var(--ink)}
+.sched-prompt{font-size:12.5px;color:var(--muted);margin:6px 0;white-space:pre-wrap;max-height:72px;overflow:hidden}
+.sched-item-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.sched-btn{border:0;border-radius:8px;padding:5px 9px;font-size:12px;background:var(--line);color:var(--ink-2);cursor:pointer}
+.sched-btn:hover{background:var(--line-2)}
+.sched-flags{margin-left:auto;padding:0;font-size:11px}
+.sched-badge{font-size:11px;border-radius:999px;padding:2px 8px;background:var(--line);color:var(--muted)}
+.sched-badge.ok{background:rgba(31,143,95,.12);color:var(--ok)}
+.sched-badge.bad{background:rgba(192,57,43,.12);color:var(--danger)}
+.sched-badge.running{background:rgba(23,84,125,.12);color:var(--accent)}
+.sched-out{margin:8px 0 0;padding:8px;border-radius:8px;background:var(--panel);border:1px solid var(--line);max-height:220px;overflow:auto;font:11.5px/1.5 var(--mono);white-space:pre-wrap}
+.sched-actions{display:flex;gap:8px;margin:6px 0 10px}
+.sched-actions .ghost{border:0;border-radius:11px;padding:8px 14px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
+.sched-editor{border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--panel-2);margin-bottom:8px}
+.sched-editor .field textarea{border:1px solid var(--line-2);border-radius:11px;padding:10px 12px;font:14px inherit;color:var(--ink);background:var(--panel-2);resize:vertical}
+.sched-editor #schedSave{border:0;border-radius:11px;padding:8px 16px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
+.sched-row{display:flex;gap:10px;flex-wrap:wrap}
+.sched-row .field{flex:1 1 140px}
+.sched-days{display:flex;gap:4px;flex-wrap:wrap;padding-top:6px}
+.sched-day{display:flex;align-items:center;gap:3px;font-size:11.5px;color:var(--ink-2);border:1px solid var(--line-2);border-radius:8px;padding:2px 6px;background:var(--panel)}
+.bad-note{color:var(--danger)}
+body.dark .sched-item,body.dark .sched-editor{background:#11161d;border-color:#21262d}
+body.dark .sched-btn{background:#1f2731;color:#c2ccd6}
+body.dark .sched-out{background:#0b0f14;border-color:#21262d;color:#d6dee8}
+body.dark .sched-actions .ghost{background:#161b22;color:#c2ccd6}
+body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;border-color:#21262d;color:#e6edf3}
+
 </style>
 </head>
 <body class="no-anim">
@@ -879,7 +911,8 @@ body.ws-resizing{cursor:col-resize;user-select:none}
         <span class="ctxmsg">Kontext sa blíži k limitu — čo ďalej?</span>
         <button class="chip" id="ctxGrow">Zvýšiť kontext</button>
         <button class="chip" id="ctxCompact">Kompaktovať kontext</button>
-      </div>
+)HTML"
+R"HTML(      </div>
       <div class="attach-preview" id="attachPreview"></div>
       <div class="load-strip" id="loadStrip" hidden aria-live="polite">
         <span class="ls-spinner" aria-hidden="true"></span>
@@ -975,6 +1008,51 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     <p class="muted-note" data-i18n="screenshotNote">Captures your screen. The model receives only the file path, not the image.</p>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
 
+    <div class="tools-head">
+      <b data-i18n="schedTitle">Scheduled tasks</b>
+      <span data-i18n="schedNote">The aultrai server runs them - the server must be running with a loaded model. They keep running when this window is closed.</span>
+    </div>
+    <div class="muted-note" id="schedStatus"></div>
+    <div class="sched-list" id="schedList"></div>
+    <div class="sched-actions">
+      <button class="ghost" id="schedAdd" data-i18n="schedAdd">+ New task</button>
+      <button class="ghost" id="schedRefresh" data-i18n="refresh">Refresh</button>
+    </div>
+    <div class="sched-editor" id="schedEditor" hidden>
+      <label class="field"><span data-i18n="schedName">Name</span>
+        <input id="schedName" type="text" maxlength="120" placeholder="Morning news"></label>
+      <label class="field"><span data-i18n="schedPrompt">Prompt</span>
+        <textarea id="schedPrompt" rows="4" placeholder="Check the news and summarize what matters."></textarea></label>
+      <label class="field"><span data-i18n="schedWhen">When</span>
+        <select id="schedKind">
+          <option value="daily">Daily at a time</option>
+          <option value="every">Every N minutes</option>
+          <option value="once">Once at a date/time</option>
+        </select>
+      </label>
+      <div class="sched-row" id="schedDailyRow">
+        <label class="field"><span data-i18n="schedTime">Time</span>
+          <input id="schedAt" type="time" value="07:00"></label>
+        <div class="field"><span data-i18n="schedDays">Days</span>
+          <div class="sched-days" id="schedDays"></div></div>
+      </div>
+      <label class="field" id="schedEveryRow" hidden><span data-i18n="schedEvery">Every N minutes</span>
+        <input id="schedEvery" type="number" min="1" max="10080" value="60"></label>
+      <label class="field" id="schedOnceRow" hidden><span data-i18n="schedOnce">Run once at</span>
+        <input id="schedOnce" type="datetime-local"></label>
+      <label class="switch"><input type="checkbox" id="schedTools" checked><span data-i18n="schedTools">Allow tool calls</span></label>
+      <label class="switch"><input type="checkbox" id="schedMcp" checked><span data-i18n="schedMcp">Use MCP tools (from the server's MCP servers)</span></label>
+      <label class="field"><span data-i18n="schedConv">Output folder (conversation id)</span>
+        <input id="schedConv" type="text" placeholder="scheduled"></label>
+      <label class="switch"><input type="checkbox" id="schedEnabled" checked><span data-i18n="schedEnabled">Enabled</span></label>
+      <div class="sched-actions">
+        <button class="ghost" id="schedCancel" data-i18n="cancel">Cancel</button>
+)HTML"
+R"HTML(        <button id="schedSave" data-i18n="schedSave">Save task</button>
+      </div>
+      <div class="muted-note" id="schedEditorHint"></div>
+    </div>
+
     <div class="sheet-actions">
       <button class="ghost" id="resetSettings" data-i18n="reset">Obnoviť predvolené</button>
       <button id="saveSettings" data-i18n="save">Uložiť</button>
@@ -1034,8 +1112,7 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       </label>
       <button class="ghost" id="draftBrowse" data-i18n="browse">Browse</button>
     </div>
-)HTML"
-R"HTML(    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
+    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
 
     <div id="browsePanel" hidden>
       <div class="models-dir-row browse-head">
@@ -1195,7 +1272,8 @@ R"HTML(    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculat
   const JAVA_KW = 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while var record sealed permits yield true false null';
   const CS_KW = 'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await yield record init get set value nameof when';
   const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
-  const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
+)HTML"
+R"HTML(  const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
   const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
   const SWIFT_KW = 'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try';
   const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
@@ -1203,8 +1281,7 @@ R"HTML(    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculat
   const LUA_KW = 'and break do else elseif end false for function goto if in local nil not or repeat return then true until while';
   const SQL_KW = 'select from where insert into update delete create table drop alter add column index values set join inner left right outer full on as and or not null is in like between group by order having limit offset distinct union all case when then else end begin commit rollback transaction primary key foreign references unique default constraint cascade database schema view trigger procedure function returns declare if exists with recursive over partition window asc desc';
   const BASH_KW = 'if then else elif fi for while until do done case esac function in select time coproc return local export readonly declare typeset unset shift source alias break continue exit true false';
-)HTML"
-R"HTML(  const GENERIC_KW = 'abstract and as async await bool break byte case catch char class const continue crate data def default defer delete do double dyn else elif end enum event except explicit export extends extern false final finally float fn for foreach from func function go goto if impl implements import in init inner instanceof int interface is lambda let local long loop match mod module move mut namespace native new next nil no none not null object of on open operator or override package params pass private protected pub public raise readonly record ref register return self select short signed sizeof static struct super switch synchronized template then this throw throws trait true try type typeof union unsafe until use using val var virtual void volatile where while with yield';
+  const GENERIC_KW = 'abstract and as async await bool break byte case catch char class const continue crate data def default defer delete do double dyn else elif end enum event except explicit export extends extern false final finally float fn for foreach from func function go goto if impl implements import in init inner instanceof int interface is lambda let local long loop match mod module move mut namespace native new next nil no none not null object of on open operator or override package params pass private protected pub public raise readonly record ref register return self select short signed sizeof static struct super switch synchronized template then this throw throws trait true try type typeof union unsafe until use using val var virtual void volatile where while with yield';
   const PY_KW = 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case';
   const JS_KW = 'await break case catch class const continue debugger default delete do else export extends false finally for from function get if implements import in instanceof interface let new null of package private protected public return set static super switch this throw true try typeof undefined var void while with yield async';
   const TS_KW = JS_KW + ' abstract any as boolean declare enum keyof namespace never number object readonly string symbol type unknown';
@@ -1350,7 +1427,8 @@ R"HTML(  const GENERIC_KW = 'abstract and as async await bool break byte case ca
       ['^[ \\t]*(?:-[ \\t]+)?[A-Za-z0-9_./-]+(?=\\s*:)', 'tok-key'],
       ['^[ \\t]*-[ \\t]+', 'tok-meta'],
       ['&[A-Za-z0-9_-]+|\\*[A-Za-z0-9_-]+', 'tok-var'],
-      ['\\b(?:true|false|null|yes|no|on|off)\\b', 'tok-key']
+)HTML"
+R"HTML(      ['\\b(?:true|false|null|yes|no|on|off)\\b', 'tok-key']
     ],
     toml: [
       ['^[ \\t]*\\[\\[?[^\\]\\n]+\\]\\]?', 'tok-key'],
@@ -1412,8 +1490,7 @@ R"HTML(  const GENERIC_KW = 'abstract and as async await bool break byte case ca
     r.push(["'(?:\\\\.|[^'\\\\\\n])*'", 'tok-str']);
     if (cfg.template) r.push(['`(?:\\\\[\\s\\S]|[^`\\\\])*`', 'tok-str']);
     else if (cfg.backtick) r.push(['`(?:\\\\.|[^`\\\\\\n])*`', 'tok-str']);
-)HTML"
-R"HTML(    r.push(['\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?[\\d_]+)?)[uUlLfFdDmMnN]*\\b', 'tok-num']);
+    r.push(['\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?[\\d_]+)?)[uUlLfFdDmMnN]*\\b', 'tok-num']);
     if (cfg.kw) r.push(['\\b(?:' + cfg.kw.trim().split(/\s+/).join('|') + ')\\b', 'tok-key']);
     if (cfg.types) r.push(['\\b(?:' + cfg.types.trim().split(/\s+/).join('|') + ')\\b', 'tok-type']);
     if (cfg.fn !== false) r.push(['\\b[A-Za-z_$][\\w$]*(?=\\s*\\()', 'tok-fn']);
@@ -1650,7 +1727,8 @@ R"HTML(    r.push(['\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\\d[\\d_]*
     }
   }
 
-  function previewOpen(code) {
+)HTML"
+R"HTML(  function previewOpen(code) {
     const pane = document.getElementById('previewPane');
     const frame = document.getElementById('previewFrame');
     if (!pane || !frame) return;
@@ -1716,8 +1794,7 @@ R"HTML(    r.push(['\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\\d[\\d_]*
       if (!pane || !app) return;
       drag = {
         x: e.clientX,
-)HTML"
-R"HTML(        w: pane.getBoundingClientRect().width,
+        w: pane.getBoundingClientRect().width,
         max: app.getBoundingClientRect().width * 0.85
       };
       sp.classList.add('drag');
@@ -1952,7 +2029,8 @@ R"HTML(        w: pane.getBoundingClientRect().width,
     for (const i of toolIdx) {
       if (protectedIdx.has(i)) continue;
       const m = list[i];
-      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed === m.content) continue;
+)HTML"
+R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed === m.content) continue;
       if (m.condensed.length < String(m.content || '').length) { m.content = m.condensed; replaced++; }
     }
     return replaced;
@@ -2006,8 +2084,7 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       const hit = files.find(f => f.toLowerCase() === want || f.toLowerCase().split('/').pop() === base);
       if (hit) found.push(r); else missing.push(r);
     }
-)HTML"
-R"HTML(    if (requested.length && !missing.length) return { ok: true, written: false, found, missing };
+    if (requested.length && !missing.length) return { ok: true, written: false, found, missing };
     if (!requested.length && files.length) return { ok: true, written: false, found, missing };
     return { ok: false, written: false, found, missing };
   }
@@ -2139,7 +2216,8 @@ R"HTML(    if (requested.length && !missing.length) return { ok: true, written: 
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
-      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
+)HTML"
+R"HTML(      maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
       screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
       loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
@@ -2185,8 +2263,7 @@ R"HTML(    if (requested.length && !missing.length) return { ok: true, written: 
       search.setAttribute('aria-label', t.search);
     }
     const note = document.querySelector('.attach-preview .meta span');
-)HTML"
-R"HTML(    if (note) note.textContent = t.attachNote;
+    if (note) note.textContent = t.attachNote;
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const k = el.dataset.i18n;
       if (t[k]) el.textContent = t[k];
@@ -2395,7 +2472,8 @@ R"HTML(    if (note) note.textContent = t.attachNote;
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'del';
-      x.textContent = '×';
+)HTML"
+R"HTML(      x.textContent = '×';
       x.title = L().del;
       x.setAttribute('aria-label', L().del);
       x.onclick = (e) => {
@@ -2451,8 +2529,7 @@ R"HTML(    if (note) note.textContent = t.attachNote;
     const c = current();
     if (convNotified !== active) {
       convNotified = active;
-)HTML"
-R"HTML(      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
+      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', { detail: { id: active || '' } })); } catch {}
     }
     const pane = $('#chat');
     pane.innerHTML = '';
@@ -2670,7 +2747,8 @@ R"HTML(      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', 
       if (retry) retry.hidden = true;
       const name = st.target || '';
       if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
-      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
+)HTML"
+R"HTML(      const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
       let extra = secs + ' s';
       if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
       if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
@@ -2737,8 +2815,7 @@ R"HTML(      try { window.dispatchEvent(new CustomEvent('aultrai:conv-changed', 
     }
     if (st.state === 'error') {
       loading = false;
-)HTML"
-R"HTML(      if ($('#loadBanner')) $('#loadBanner').hidden = true;
+      if ($('#loadBanner')) $('#loadBanner').hidden = true;
       if ($('#loader')) $('#loader').hidden = true;
       applyChatGate(false);
       updateLoadStrip(st);
@@ -2960,7 +3037,8 @@ R"HTML(      if ($('#loadBanner')) $('#loadBanner').hidden = true;
     try {
       const j = await (await fetch(settings.api + '/metrics')).json();
       const last = j.last, tot = j.total;
-      const tr = I18N[settings.lang] || I18N.en;
+)HTML"
+R"HTML(      const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) {
         // The server counts a request only when it finishes, so during the
         // first-ever generation the header must not claim "no requests yet".
@@ -3003,8 +3081,7 @@ R"HTML(      if ($('#loadBanner')) $('#loadBanner').hidden = true;
   }
   function attachFmtSize(n) {
     n = Number(n) || 0;
-)HTML"
-R"HTML(    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
     if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
     return n + ' B';
   }
@@ -3225,7 +3302,8 @@ R"HTML(    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
       }
     } catch (e) { /* ignore */ }
     btn.disabled = false;
-    btn.textContent = 'Kompaktovat kontext';
+)HTML"
+R"HTML(    btn.textContent = 'Kompaktovat kontext';
   }
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
@@ -3297,8 +3375,7 @@ R"HTML(    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
   }
   if (weightsSlider) {
     weightsSlider.addEventListener('input', () => {
-)HTML"
-R"HTML(      const lab = $('#weightsSliderVal');
+      const lab = $('#weightsSliderVal');
       if (lab) lab.textContent = (+weightsSlider.value) + '%';
     });
     weightsSlider.addEventListener('change', async () => {
@@ -3471,7 +3548,8 @@ R"HTML(      const lab = $('#weightsSliderVal');
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
-      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+)HTML"
+R"HTML(      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
       settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
@@ -3517,8 +3595,7 @@ R"HTML(      const lab = $('#weightsSliderVal');
   // no ws_write has succeeded yet. Each file keeps the model's exact content.
   async function salvageFiles(c, assistant) {
     const files = extractCodeFiles(assistant.content || '');
-)HTML"
-R"HTML(    if (!files.length) return 0;
+    if (!files.length) return 0;
     const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
     const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
       ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
@@ -3684,7 +3761,8 @@ R"HTML(    if (!files.length) return 0;
         }
         notifyWsChanged(full);
         return 'wrote ' + full + ' (' + n + ' bytes)';
-      }
+)HTML"
+R"HTML(      }
       const full = wsResolve(c, args.path || '');
       if (!args.path) throw new Error('path is required');
       await call('POST', '/api/ws/mkdir?path=' + encodeURIComponent(full));
@@ -3738,8 +3816,7 @@ R"HTML(    if (!files.length) return 0;
     const baseSys = (sk
       ? 'Si slovensky asistent. Vzdy odpovedaj po slovensky, aj ked je kontext alebo historia v anglictine. ' +
         'Bud strucny a konkretny.'
-)HTML"
-R"HTML(      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete.');
+      : 'Answer in the language of the user\'s last message; if it is Slovak, answer in Slovak. Be concise and concrete.');
     const webRule = sk
       ? ' Ak potrebujes aktualne informacie alebo internet, pouzi nastroje fetch_url a web_search.'
       : ' If you need current information or internet access, call fetch_url / web_search.';
@@ -3914,7 +3991,8 @@ R"HTML(      : 'Answer in the language of the user\'s last message; if it is Slo
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       // finish=length while writing a ws_write: the arguments were cut off.
-      // Never execute a truncated write; ask for a complete one instead.
+)HTML"
+R"HTML(      // Never execute a truncated write; ask for a complete one instead.
       if (fin === 'length' && toolRound && tcs.length) {
         let truncated = '', kept = [];
         for (const tc of tcs) {
@@ -3953,8 +4031,7 @@ R"HTML(      : 'Answer in the language of the user\'s last message; if it is Slo
             writeRetried = true; writeFailed = false;
             msgs.push({ role: 'user', content: sk
               ? 'Volanie ws_write zlyhalo: ' + lastWriteError + '. Nic sa nezapisalo. Zavolaj ws_write znovu s platnou relativnou cestou a uplnym obsahom suboru. Ak uz nemas obsah, odpovedz jednym kratkym riadkom, ze sa nic nezapisalo.'
-)HTML"
-R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
+              : 'The ws_write call failed: ' + lastWriteError + '. Nothing was written. Call ws_write again with a valid relative path and the full file content. If you no longer have the content, answer in one short line that nothing was written.' });
             assistant.content = '';
             assistant.reasoning = '';
             updateTurn(el, assistant);
@@ -4099,7 +4176,8 @@ R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothin
         }
         label = '🔧 ' + tname + '…';
         $('#hint').textContent = label;
-        const entry = { name: tname, args: argsText, result: null };
+)HTML"
+R"HTML(        const entry = { name: tname, args: argsText, result: null };
         if (!assistant.toolTrace) assistant.toolTrace = [];
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
@@ -4140,8 +4218,7 @@ R"HTML(              : 'The ws_write call failed: ' + lastWriteError + '. Nothin
       }
       // Context assembly: keep the full transcript, condense old tool results
       // once the turn exceeds ~60% of the context budget (stored summaries).
-)HTML"
-R"HTML(      if (A) A.trimMessages(msgs, { budget: ctxLimit || settings.ctx || 32768, ratio: A.CONTEXT_TRIM_RATIO });
+      if (A) A.trimMessages(msgs, { budget: ctxLimit || settings.ctx || 32768, ratio: A.CONTEXT_TRIM_RATIO });
       $('#hint').textContent = 'agent round ' + (round + 1) + ' · ' + roundNames.join(', ') + ' · files written: ' + (assistant.wsWrites || 0);
       // next tool round streams a fresh answer into the same bubble
       assistant.content = '';
@@ -4369,7 +4446,8 @@ R"HTML(      if (A) A.trimMessages(msgs, { budget: ctxLimit || settings.ctx || 3
   $('#saveSettings').onclick = () => {
     settings = {
       api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
-      temp: +$('#temp').value, topk: +$('#topk').value,
+)HTML"
+R"HTML(      temp: +$('#temp').value, topk: +$('#topk').value,
       topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
       raw: $('#raw').checked,
@@ -4415,8 +4493,7 @@ R"HTML(      if (A) A.trimMessages(msgs, { budget: ctxLimit || settings.ctx || 3
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
-)HTML"
-R"HTML(  $('#pickModel').onclick = async () => {
+  $('#pickModel').onclick = async () => {
     if (loading) return;
     const btn = $('#pickModel');
     if (btn) btn.disabled = true;
@@ -4668,7 +4745,8 @@ R"HTML(  $('#pickModel').onclick = async () => {
     }
     try { localStorage.setItem(SIDE_KEY, on ? '1' : '0'); } catch {}
   }
-  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add('collapsed'); } catch {}
+)HTML"
+R"HTML(  try { if (localStorage.getItem(SIDE_KEY) === '1') sideEl.classList.add('collapsed'); } catch {}
   $('#sideToggle').onclick = () => setSideCollapsed(!sideEl.classList.contains('collapsed'));
   $('#railNew').onclick = () => $('#newchat').click();
   $('#railSearch').onclick = () => {
@@ -4722,8 +4800,7 @@ R"HTML(  $('#pickModel').onclick = async () => {
   }
   function hwAutoStart() {
     if (hwPref !== 'auto') return;
-)HTML"
-R"HTML(    const pane = $('#hwPane');
+    const pane = $('#hwPane');
     if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
   }
   function hwAutoEnd() {
@@ -4776,6 +4853,13 @@ R"HTML(    const pane = $('#hwPane');
   if (hwPref === 'open') hwSetOpen(true);
 
   /* boot */
+  // Small surface for the optional panels (schedules.js, loaded after this).
+  window.AulApp = {
+    $: $,
+    toast: toast,
+    apiRoot: () => (settings.api || '').replace(/\/+$/, ''),
+    lang: () => settings.lang
+  };
   if (!chats.length) newChat();
   else { renderList(); renderChat(); }
   applyI18n();
@@ -4788,6 +4872,400 @@ R"HTML(    const pane = $('#hwPane');
   setInterval(loadModels, 5000);
   if (qs.get('models') === '1') setTimeout(openModels, 400);
 })();
+
+</script>
+<script>
+/* Scheduled tasks panel (settings sheet).
+ *
+ * The scheduler lives in the aultrai server: a task runs even with this window
+ * closed, as long as the server is up and a model is loaded. This file only
+ * talks to /api/schedules* and renders the list/editor; the pure helpers
+ * (cronSummary, buildCron, validateTask, daysLabel) are exported for
+ * tests/web/schedules_test.mjs.
+ */
+(function (root) {
+  'use strict';
+
+  const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first in the picker
+
+  function daysLabel(days) {
+    if (!Array.isArray(days) || !days.length || days.length === 7) return 'every day';
+    const has = (d) => days.indexOf(d) >= 0;
+    if (days.length === 5 && [1, 2, 3, 4, 5].every(has)) return 'Mon-Fri';
+    if (days.length === 2 && has(0) && has(6)) return 'weekends';
+    return days.slice().sort((a, b) => a - b).map((d) => DAY_NAMES[d] || '?').join(', ');
+  }
+
+  function cronSummary(cron) {
+    const c = cron || {};
+    if (c.every_minutes) return 'every ' + c.every_minutes + ' min';
+    if (c.once) return 'once at ' + c.once;
+    return daysLabel(c.days) + ' at ' + (c.at || '??:??');
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  // Form values -> the cron object the server stores.
+  function buildCron(form) {
+    const f = form || {};
+    if (f.kind === 'every') {
+      const n = Math.round(Number(f.every));
+      return { every_minutes: Math.max(1, Math.min(10080, n || 60)) };
+    }
+    if (f.kind === 'once') return { once: String(f.once || '').replace('T', ' ').slice(0, 16) };
+    const c = { at: /^\d{2}:\d{2}$/.test(String(f.at)) ? String(f.at) : '07:00' };
+    if (Array.isArray(f.days) && f.days.length > 0 && f.days.length < 7) c.days = f.days.slice();
+    return c;
+  }
+
+  // Returns an error string, or '' when the task can be sent.
+  function validateTask(t) {
+    if (!t || typeof t !== 'object') return 'task must be an object';
+    if (!String(t.name || '').trim()) return 'name is required';
+    if (!String(t.prompt || '').trim()) return 'prompt is required';
+    const c = t.cron || {};
+    if (c.every_minutes != null) {
+      const n = Number(c.every_minutes);
+      if (!(n >= 1 && n <= 10080)) return 'every N minutes must be 1..10080';
+      return '';
+    }
+    if ('once' in c) {
+      if (!/^\d{4}-\d{2}-\d{2} [0-2]\d:[0-5]\d$/.test(c.once)) return 'once needs a date and time';
+      return '';
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(c.at || ''))) return 'time must be HH:MM';
+    if (Array.isArray(c.days))
+      for (const d of c.days) if (!(d >= 0 && d <= 6)) return 'days must be 0..6';
+    return '';
+  }
+
+  const api = { DAY_NAMES, DAY_ORDER, daysLabel, cronSummary, buildCron, validateTask };
+  root.AulSched = api;
+  if (typeof document === 'undefined') return; // node test: helpers only
+
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const apiRoot = () =>
+    root.AulApp && root.AulApp.apiRoot ? root.AulApp.apiRoot()
+      : (location.protocol === 'http:' || location.protocol === 'https:' ? location.origin : '');
+  const toast = (m, bad) => {
+    if (root.AulApp && root.AulApp.toast) return root.AulApp.toast(m, bad);
+  };
+
+  let tasks = [];
+  let server = {};
+  let editing = null; // task id being edited, '' for a new task, null for closed
+  let pollTimer = null;
+
+  async function call(path, opts) {
+    const o = opts || {};
+    if (o.body) {
+      o.headers = { 'Content-Type': 'application/json' };
+      o.body = JSON.stringify(o.body);
+    }
+    const r = await fetch(apiRoot() + path, o);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    return j;
+  }
+
+  async function refresh() {
+    const list = $('#schedList');
+    if (!list) return;
+    try {
+      const j = await call('/api/schedules');
+      tasks = Array.isArray(j.tasks) ? j.tasks : [];
+      server = j.server || {};
+      renderStatus();
+      renderList();
+    } catch (e) {
+      list.innerHTML = '';
+      list.appendChild(el('div', 'muted-note bad-note', 'Cannot reach the server: ' + e.message));
+      const st = $('#schedStatus');
+      if (st) st.textContent = 'Start the aultrai server to manage scheduled tasks.';
+    }
+  }
+
+  function renderStatus() {
+    const st = $('#schedStatus');
+    if (!st) return;
+    st.classList.remove('bad-note');
+    if (server.scheduler === false) {
+      st.textContent = 'Scheduler is not running - restart the server.';
+      st.classList.add('bad-note');
+    } else if (server.loading) {
+      st.textContent = 'Model is loading… tasks wait for it.';
+    } else if (!server.model_loaded) {
+      st.textContent = 'No model loaded - due tasks are marked "missed". Load a model in Models.';
+      st.classList.add('bad-note');
+    } else {
+      st.textContent = 'Server running · model: ' + (server.model || 'loaded') + ' · tasks run even when this window is closed.';
+    }
+  }
+
+  function statusChip(t) {
+    const s = String(t.last_status || '');
+    if (!s) return el('span', 'sched-badge idle', 'never ran');
+    const cls = s === 'ok' ? 'ok' : (s === 'running' ? 'running' : 'bad');
+    const when = t.last_run ? ' · ' + t.last_run : '';
+    const ms = t.last_ms ? ' · ' + Math.round(t.last_ms) + ' ms' : '';
+    return el('span', 'sched-badge ' + cls, s + when + ms);
+  }
+
+  function renderList() {
+    const list = $('#schedList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!tasks.length) {
+      list.appendChild(el('div', 'muted-note', 'No scheduled tasks yet.'));
+      return;
+    }
+    for (const t of tasks) {
+      const card = el('div', 'sched-item');
+      card.dataset.id = t.id;
+      const head = el('div', 'sched-item-head');
+      const tog = el('label', 'switch sched-toggle');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.checked = t.enabled !== false;
+      cb.dataset.act = 'toggle';
+      tog.appendChild(cb);
+      tog.appendChild(el('span', 'sched-name', t.name || t.id));
+      head.appendChild(tog);
+      head.appendChild(el('span', 'chip ghost', cronSummary(t.cron)));
+      head.appendChild(statusChip(t));
+      card.appendChild(head);
+      card.appendChild(el('div', 'sched-prompt', t.prompt || ''));
+      const acts = el('div', 'sched-item-actions');
+      for (const [act, label] of [['run', 'Run now'], ['edit', 'Edit'], ['last', 'Last output'], ['del', 'Delete']]) {
+)HTML"
+R"HTML(        const b = el('button', 'ghost sched-btn', label);
+        b.dataset.act = act;
+        acts.appendChild(b);
+      }
+      acts.appendChild(el('span', 'muted-note sched-flags',
+        (t.tools === false ? 'tools off' : 'tools on') +
+        (t.mcp === false ? ' · mcp off' : ' · mcp on')));
+      card.appendChild(acts);
+      const out = el('pre', 'sched-out');
+      out.hidden = true;
+      card.appendChild(out);
+      list.appendChild(card);
+    }
+  }
+
+  function bindList() {
+    const list = $('#schedList');
+    if (!list) return;
+    list.addEventListener('change', async (e) => {
+      const cb = e.target;
+      if (!cb || cb.dataset.act !== 'toggle') return;
+      const id = cb.closest('.sched-item').dataset.id;
+      cb.disabled = true;
+      try {
+        await call('/api/schedules/' + encodeURIComponent(id), { method: 'PUT', body: { enabled: cb.checked } });
+        toast('Task ' + (cb.checked ? 'enabled' : 'disabled'));
+        refresh();
+      } catch (err) {
+        cb.checked = !cb.checked;
+        toast(err.message, true);
+      } finally {
+        cb.disabled = false;
+      }
+    });
+    list.addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-act]');
+      if (!b) return;
+      const card = b.closest('.sched-item');
+      const id = card.dataset.id;
+      const t = tasks.find((x) => x.id === id);
+      const act = b.dataset.act;
+      if (act === 'edit') return openEditor(t || null);
+      if (act === 'del') {
+        if (!confirm('Delete scheduled task "' + (t ? t.name : id) + '"?')) return;
+        try {
+          await call('/api/schedules/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('Task deleted');
+          refresh();
+        } catch (err) {
+          toast(err.message, true);
+        }
+        return;
+      }
+      if (act === 'run') {
+        try {
+          const before = t ? t.last_run : '';
+          await call('/api/schedules/' + encodeURIComponent(id) + '/run', { method: 'POST' });
+          toast('Task queued - it runs on the server');
+          watchRun(id, before, card);
+        } catch (err) {
+          toast(err.message, true);
+        }
+        return;
+      }
+      if (act === 'last') return showLast(id, card);
+    });
+  }
+
+  function watchRun(id, before, card) {
+    const out = card.querySelector('.sched-out');
+    let n = 0;
+    clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      n++;
+      try {
+        const j = await call('/api/schedules/' + encodeURIComponent(id) + '/last');
+        // The claim writes last_run with status "running"; wait for a final one.
+        if (j.last_status === 'running') return;
+        if (j.last_run && j.last_run !== before) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          if (out) {
+            out.hidden = false;
+            out.textContent = j.output || ('status: ' + j.last_status + (j.last_status === 'missed' ? ' (no model loaded or engine busy)' : ''));
+          }
+          refresh();
+        }
+      } catch (_) {
+        /* keep polling */
+      }
+      if (n > 60) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }, 3000);
+  }
+
+  async function showLast(id, card) {
+    const out = card.querySelector('.sched-out');
+    try {
+      const j = await call('/api/schedules/' + encodeURIComponent(id) + '/last');
+      out.hidden = false;
+      out.textContent = j.output || ('No output yet. status: ' + (j.last_status || 'never ran') +
+        (j.last_status === 'missed' ? ' (no model loaded, or the engine was busy for over 10 minutes)' : ''));
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  // ---------------------------------------------------------------- editor --
+  function dayPicker(days) {
+    const box = $('#schedDays');
+    if (!box) return;
+    box.innerHTML = '';
+    for (const d of DAY_ORDER) {
+      const lab = el('label', 'sched-day');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.value = String(d);
+      cb.checked = Array.isArray(days) ? days.indexOf(d) >= 0 : true;
+      cb.dataset.day = String(d);
+      lab.appendChild(cb);
+      lab.appendChild(el('span', null, DAY_NAMES[d]));
+      box.appendChild(lab);
+    }
+  }
+
+  function syncKind() {
+    const kind = $('#schedKind').value;
+    $('#schedDailyRow').hidden = kind !== 'daily';
+    $('#schedEveryRow').hidden = kind !== 'every';
+    $('#schedOnceRow').hidden = kind !== 'once';
+  }
+
+  function openEditor(t) {
+    editing = t ? t.id : '';
+    $('#schedEditor').hidden = false;
+    $('#schedName').value = t ? t.name || '' : '';
+    $('#schedPrompt').value = t ? t.prompt || '' : '';
+    const cron = (t && t.cron) || {};
+    const kind = cron.every_minutes ? 'every' : (cron.once ? 'once' : 'daily');
+    $('#schedKind').value = kind;
+    $('#schedAt').value = cron.at || '07:00';
+    $('#schedEvery').value = String(cron.every_minutes || 60);
+    $('#schedOnce').value = cron.once ? cron.once.replace(' ', 'T') : '';
+    dayPicker(cron.days);
+    $('#schedTools').checked = t ? t.tools !== false : true;
+    $('#schedMcp').checked = t ? t.mcp !== false : true;
+    $('#schedConv').value = t ? t.conv || '' : 'scheduled';
+    $('#schedEnabled').checked = t ? t.enabled !== false : true;
+    $('#schedEditorHint').textContent = editing
+      ? 'Editing ' + (t.name || t.id) + ' - the run history is kept.'
+      : 'The task runs on the server: keep the server running with a loaded model.';
+    syncKind();
+    $('#schedEditor').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function closeEditor() {
+    editing = null;
+    $('#schedEditor').hidden = true;
+  }
+
+  function formTask() {
+    const days = Array.from(document.querySelectorAll('#schedDays input[data-day]:checked'))
+      .map((c) => Number(c.dataset.day));
+    const t = {
+      name: $('#schedName').value.trim(),
+      prompt: $('#schedPrompt').value,
+      cron: buildCron({
+        kind: $('#schedKind').value,
+        at: $('#schedAt').value,
+        days,
+        every: $('#schedEvery').value,
+        once: $('#schedOnce').value
+      }),
+      tools: $('#schedTools').checked,
+      mcp: $('#schedMcp').checked,
+      conv: $('#schedConv').value.trim() || 'scheduled',
+      enabled: $('#schedEnabled').checked
+    };
+    return t;
+  }
+
+  async function saveEditor() {
+    const t = formTask();
+    const bad = validateTask(t);
+    const hint = $('#schedEditorHint');
+    if (bad) {
+      hint.textContent = bad;
+      hint.classList.add('bad-note');
+      return;
+    }
+    hint.classList.remove('bad-note');
+    try {
+      if (editing) await call('/api/schedules/' + encodeURIComponent(editing), { method: 'PUT', body: t });
+      else await call('/api/schedules', { method: 'POST', body: t });
+      toast(editing ? 'Task saved' : 'Task created');
+      closeEditor();
+      refresh();
+    } catch (e) {
+      hint.textContent = e.message;
+      hint.classList.add('bad-note');
+    }
+  }
+
+  function init() {
+    if (!$('#schedList')) return;
+    bindList();
+    $('#schedAdd').onclick = () => openEditor(null);
+    $('#schedRefresh').onclick = refresh;
+    $('#schedCancel').onclick = closeEditor;
+    $('#schedSave').onclick = saveEditor;
+    $('#schedKind').onchange = syncKind;
+    const gear = $('#settings');
+    if (gear) gear.addEventListener('click', refresh);
+    refresh();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
 <script>
@@ -4876,7 +5354,8 @@ R"HTML(    const pane = $('#hwPane');
     if (profile && !force) return profile;
     const r = await req('/api/profile', { cache: 'no-store' });
     if (!r.ok) throw new Error(await errText(r));
-    const j = await r.json();
+)HTML"
+R"HTML(    const j = await r.json();
     if (!j || typeof j !== 'object') throw new Error('bad profile');
     profile = j; profileBad = false;
     return j;
@@ -4948,8 +5427,7 @@ R"HTML(    const pane = $('#hwPane');
 .ext-body{overflow:auto;min-height:0} .ext-profile{font-size:11.5px;font-weight:700;color:var(--muted);white-space:nowrap} .ext-profile[data-mode=saved]{color:var(--ok)} .ext-profile[data-mode=offline],.ext-profile[data-mode=off]{color:var(--danger)}
 .ext-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px} .ext-grow{flex:1}
 .ext-btn{border:1px solid var(--line-2);border-radius:10px;padding:7px 11px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap} .ext-btn:hover{border-color:var(--accent);color:var(--accent)} .ext-primary{border:0;background:var(--accent);color:#fff} .ext-primary:hover{color:#fff;filter:brightness(1.08)}
-)HTML"
-R"HTML(.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
+.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums} .ext-crumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px} .ext-crumbs button{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:2px 3px;font:inherit} .ext-crumbs span{color:var(--muted)}
 .ext-table-wrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:48vh;background:var(--panel-2)} .ext-table{width:100%;border-collapse:collapse;font-size:12.5px} .ext-table th{position:sticky;top:0;background:var(--panel-2);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em} .ext-table td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top} .ext-table tr:last-child td{border-bottom:0}
 .ext-link{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0;font:inherit;text-align:left} .ext-link:hover{text-decoration:underline} .ext-ops{white-space:nowrap;text-align:right} .ext-ops .ext-link{margin-left:8px;color:var(--muted);font-size:11.5px} .ext-ops .ext-link:hover{color:var(--accent)}
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-badge{display:inline-block;font-size:10px;padding:2px 6px;border-radius:10px;background:var(--danger);color:#fff;margin-left:4px} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
@@ -5023,7 +5501,8 @@ R"HTML(.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
       '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
       '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
-      '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
+)HTML"
+R"HTML(      '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
       '<div class="ext-body" id="extBody"></div></div>';
     document.body.appendChild(modal);
     $('#extClose').onclick = closePanel;
@@ -5105,8 +5584,7 @@ R"HTML(.ext-usage{font-size:12px;color:var(--muted);font-variant-numeric:tabular
     const c = $('#wsCrumbs'); if (!c) return;
     const parts = (wsPath || '').split('/').filter(Boolean);
     let html = '<button data-p="">' + esc(baseName(wsRoot) || 'workspace') + '</button>', acc = '';
-)HTML"
-R"HTML(    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>/</span><button data-p="' + esc(acc) + '">' + esc(p) + '</button>'; });
+    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>/</span><button data-p="' + esc(acc) + '">' + esc(p) + '</button>'; });
     c.innerHTML = html;
     c.querySelectorAll('button').forEach((b) => { b.onclick = () => wsLoad(b.dataset.p || ''); });
   }
@@ -5226,7 +5704,8 @@ R"HTML(    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>
       '</div>' +
       '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
-      '<div id="mcpCatalog"></div>' +
+)HTML"
+R"HTML(      '<div id="mcpCatalog"></div>' +
       '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
       '<div class="ext-section" id="mcpToolsBox"><div class="ext-note">Press "Discover tools" to list tools.</div></div>' +
       '<div class="ext-note" id="mcpNote" hidden></div>';
@@ -5301,8 +5780,7 @@ R"HTML(    parts.forEach((p) => { acc = acc ? acc + '/' + p : p; html += '<span>
     const f = $('#mcpForm'); if (!f) return;
     const args = s && Array.isArray(s.args) ? JSON.stringify(s.args) : '[]';
     const env = s && s.env && typeof s.env === 'object' ? JSON.stringify(s.env) : '{}';
-)HTML"
-R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
+    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
       '<label class="ext-field"><span>id</span><input id="mcpId" spellcheck="false" value="' + esc(s ? s.id : '') + '"></label>' +
       '<label class="ext-field"><span>name</span><input id="mcpName" spellcheck="false" value="' + esc(s ? (s.name || '') : '') + '"></label>' +
       '<label class="ext-field"><span>command</span><input id="mcpCommand" spellcheck="false" value="' + esc(s ? (s.command || '') : '') + '"></label>' +
@@ -5412,7 +5890,8 @@ R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
     // is unreachable (the status dot already shows the same state).
     window.addEventListener('aultrai:server-state', (e) => {
       const on = !!(e.detail && e.detail.online);
-      const w = $('#wsBtn'), m = $('#mcpBtn');
+)HTML"
+R"HTML(      const w = $('#wsBtn'), m = $('#mcpBtn');
       if (w) w.disabled = !on;
       if (m) m.disabled = !on;
     });
@@ -5507,8 +5986,7 @@ R"HTML(    f.innerHTML = '<div class="ext-form"><div class="ext-form-grid">' +
     const all = loadStates();
     let s = all[id];
     if ((!s || typeof s !== 'object') && create) {
-)HTML"
-R"HTML(      // New conversations start with the workspace pane OPEN; a stored state
+      // New conversations start with the workspace pane OPEN; a stored state
       // (user closed it there) is never overwritten by this default.
       s = { open: true, width: 340, tabs: [], active: '', expanded: [], folder: '' };
       all[id] = s;
@@ -5667,7 +6145,8 @@ R"HTML(      // New conversations start with the workspace pane OPEN; a stored s
       .catch((e) => {
         if (e && e.name === 'TypeError') { online = false; renderError(''); }
         else {
-          const box = $('#wsTree');
+)HTML"
+R"HTML(          const box = $('#wsTree');
           if (box) box.innerHTML = '<div class="ws-error">' + esc(e.message || String(e)) + '</div>';
         }
       });
@@ -5768,8 +6247,7 @@ R"HTML(      // New conversations start with the workspace pane OPEN; a stored s
     const i = state.tabs.indexOf(rel);
     if (i < 0) return;
     state.tabs.splice(i, 1);
-)HTML"
-R"HTML(    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1)] || state.tabs[0] || '';
+    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1)] || state.tabs[0] || '';
     saveState(); renderTabs(); renderPreview();
   }
 
@@ -5911,7 +6389,8 @@ R"HTML(    if (state.active === rel) state.active = state.tabs[Math.max(0, i - 1
       const was = online;
       online = !!(e.detail && e.detail.online);
       if (!state || !state.open) return;
-      if (!online) renderError('');
+)HTML"
+R"HTML(      if (!online) renderError('');
       else if (!was) refresh();
     });
     window.addEventListener('aultrai:ws-changed', (e) => {
