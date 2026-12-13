@@ -13,15 +13,16 @@ this yet" and the rest of this manual still applies.
 1. [Getting started](#getting-started)
 2. [The window map](#the-window-map)
 3. [Chat](#chat)
-4. [Models](#models)
-5. [Settings — every field](#settings--every-field)
-6. [Tools](#tools)
-7. [Workspace pane (2.0)](#workspace-pane-20)
-8. [MCP panel (2.0)](#mcp-panel-20)
-9. [HTTP API](#http-api)
-10. [Command line](#command-line)
-11. [Keyboard and mouse](#keyboard-and-mouse)
-12. [Troubleshooting](#troubleshooting)
+4. [HW X-Ray pane](#hw-x-ray-pane)
+5. [Models](#models)
+6. [Settings — every field](#settings--every-field)
+7. [Tools](#tools)
+8. [Workspace pane (2.0)](#workspace-pane-20)
+9. [MCP panel (2.0)](#mcp-panel-20)
+10. [HTTP API](#http-api)
+11. [Command line](#command-line)
+12. [Keyboard and mouse](#keyboard-and-mouse)
+13. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -89,16 +90,17 @@ browser copy is synchronised up (`/api/profile`).
 ## The window map
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│ ☰  Aultra AI  [model] [ctx]  [Models] [📁][MCP] [EN|SK]   metrics │  app bar
-├───────────────┬────────────────────────────┬─────────────────────┤
-│ + New chat    │                            │  Workspace (2.0)    │
-│ search        │          chat              │  files · tabs ·     │
-│ conversations │                            │  preview            │
-│ API chip      ├────────────────────────────┤                     │
-│ status/model  │ composer: ctx bar, attach, │  (or the HTML       │
-│ ⚙ settings    │ textarea, Stop/Send, hint  │   answer preview)   │
-└───────────────┴────────────────────────────┴─────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────┐
+│ ☰  Aultra AI  [model] [ctx]  [Models] [HW] [EN|SK] [📁][MCP]  metrics   app bar│
+├────────────────┬──────────────────────────────┬────────────────────────────────┤
+│ + New chat     │                              │ Workspace (2.0)                │
+│ search         │ chat                         │ files · tabs ·                 │
+│ conversations  │                              │ preview                        │
+│ API chip       │                              │                                │
+│ status/model   ├──────────────────────────────┤ (or the HTML                   │
+│ ⚙ settings     │ composer: ctx bar, attach,   │  answer preview)               │
+│                │ textarea, Stop/Send, hint    │                                │
+└────────────────┴──────────────────────────────┴────────────────────────────────┘
 ```
 
 ### App bar
@@ -110,9 +112,10 @@ browser copy is synchronised up (`/api/profile`).
 | Model chip | Shows the loaded model name; click opens **Models** |
 | `ctx` chip | Shows the context size, or `used k / limit k` while generating |
 | **Models** | Opens the model chooser |
-| Folder icon (2.0) | Shows/hides the right-hand **Workspace** pane; pressed state = open |
-| MCP icon (2.0) | Opens the Tools sheet on its **MCP** tab (pressing it again closes it) |
+| **HW** | Shows/hides the **HW X-Ray** pane; pressed state = open - see [HW X-Ray pane](#hw-x-ray-pane) |
 | **EN / SK** | Switches the UI language (and the language the model is told to answer in) |
+| Folder icon (2.0) | Shows/hides the right-hand **Workspace** pane; pressed state = open (right edge, after the language switch) |
+| MCP icon (2.0) | Opens the Tools sheet on its **MCP** tab (pressing it again closes it) |
 | metrics (right) | `ttft … ms · prefill … t/s · decode … t/s · N req / M tok`, refreshed every 2.5 s |
 
 The folder and MCP icons are disabled while the server is unreachable; the
@@ -200,7 +203,8 @@ button that re-runs the last assistant turn with the same history.
 For models with a thinking channel the answer can carry a collapsible
 **Reasoning** block above the text. It opens once while the model thinks, stays
 rendered as markdown (code inside reasoning gets the normal code block), and you
-can collapse it.
+can collapse it. A horizontal resize handle on its edge sets its maximum width,
+from 60 px up to 50 % of the viewport width; the width belongs to that answer.
 
 Thinking is **on by default** for architectures that support it
 (`minicpm5_moe`, `qwen4exp`, `qwen3next`, `qwen3`, `qwen3moe`, `qwen35`,
@@ -263,10 +267,41 @@ right-hand pane.
 | "context length exceeded: prompt N tokens >= ctx M…" | History plus answer budget does not fit; grow or compact the context |
 | "The model tried to call a tool, but no tool was executed." | The model printed a raw tool-call tag instead of a structured call; turn Tools off for code tasks |
 | "The model kept calling tools without answering. Turn tools off or retry." | Six tool rounds produced no final text |
+| "The model answered in prose instead of calling ws_write; nothing was written." | A file request produced chat text, not a tool call; the UI already retried once and salvaged fenced code where it could. Retry, or ask for one file in a short message |
 | "this model has no vision projector loaded" | An image was sent to a model with no loaded mmproj (HTTP API; in the UI the chip shows `not sent - no vision tower (mmproj)` instead) |
 | "server offline" (side panel) / red dot | `/api/info` did not answer — see [Troubleshooting](#cannot-reach-the-server) |
 | "Cannot reach the server" (Workspace pane, Tools sheet) | The same failure, shown in the 2.0 panels |
 | "server build does not support this yet" | The route answered 404/405: a 1.0 build without the 2.0 panels |
+
+---
+
+## HW X-Ray pane
+
+The **HW** button in the app bar docks a 3D inspector of the silicon above the chat. It runs
+`web/aultrai_3d_silicon_hardware_x_ray_inspector.html` in a sandboxed iframe and is live while the engine generates.
+
+### Open, hide, resize
+
+- The preference is `auto` by default: the pane opens when a generation starts and closes when it ends. Pressing **HW** or the pane's `×` stores an explicit `open` / `closed` choice instead.
+- It can be hidden at any time, including in the middle of a generation - hiding it does not stop the request. `↻` reloads the inspector.
+- Drag the splitter between the pane and the chat to resize it: default 50 % of the chat column, minimum 120 px. The height is remembered.
+
+### Device selector
+
+| Blueprint | Hardware |
+|---|---|
+| `um790_pro` (default) | Ryzen 9 7940HS + Radeon 780M (Minisforum UM790 Pro) |
+| `strix_halo` | Ryzen AI Max+ 395 + Radeon 8060S (Strix Halo, 40 CU) |
+| `strix_point` | Ryzen AI 9 HX 370 + Radeon 890M (Strix Point, 16 CU) |
+| `ryzen_9950x3d` | Ryzen 9 9950X3D (dual-CCD Zen 5 with 3D V-Cache) |
+| `rx_9070xt` | Radeon RX 9070 XT (Navi 48, RDNA 4, 64 CU) |
+| `rx_7900xtx` | Radeon RX 7900 XTX (Navi 31 MCM, 96 CU) |
+
+The choice is remembered and passed to the inspector as `?hw=`; switching it reloads the view.
+
+### Live metrics
+
+Embedded in the UI, the inspector opens with `?live=1&metrics=<server>/metrics` and polls that endpoint: the decode and prefill rates it animates are the engine's last-request numbers from the `last` object of `/metrics` (`decode_tps`, `prefill_tps`). The standalone page has a **LIVE** button instead of the automatic connection. The pane is a visualization of the hardware, not a benchmark - the model it illustrates is in [HARDWARE.md](HARDWARE.md) and [UI.md](UI.md).
 
 ---
 
@@ -295,9 +330,16 @@ then the working directory, then `--models-dir`.
 
 Each card shows the file name, `architecture · quantization · size`, a
 qualifier for mixed-quant files, the reason when a file cannot be loaded, and
-badges: **active** for the loaded file, **unsupported** when the architecture
-is not implemented. Below the list are the loader options (context, weights in
+badges: **active** for the loaded file, **unsupported** when the engine cannot
+load it (unknown architecture, a `llama` file with an unknown tokenizer or a
+sliding window, a bad `head_dim`, missing tensors) - the card always carries
+the reason. Below the list are the loader options (context, weights in
 RAM, MTP); changing weights or MTP reloads at once, context waits for **Apply**.
+
+Support is decided by the engine, not the UI: `llama` counts only with a known
+dense tokenizer (`llama-bpe` / `llama3` / `llama-v3` or `minicpm5`), `qwen2`
+dense is supported, and `qwen2moe` is not. The architecture list and every
+exclusion are in [MODELS.md](MODELS.md).
 
 ### Loading and the loader
 
@@ -485,6 +527,27 @@ Behaviour worth knowing:
 - **Rounds.** Up to six tool rounds per answer. The trace panel under the
   answer lists every call with its arguments and the first 4000 characters of
   the result.
+- **Tool formats.** The streaming parser accepts what the model emits:
+  `<tool_call>{json}</tool_call>`, `<tool_call><function=name><parameter=…>`,
+  MiniCPM5 `<function name=…><param name=…>`, LFM, Inkling, and a bare or
+  fenced JSON object `{"name":…,"arguments":{…}}`. The JSON form needs a
+  non-empty name and one of `arguments` / `parameters` / `args` / `input`, so
+  ordinary JSON in prose stays text. Each architecture gets its own tool
+  instructions and chat template.
+- **Path mapping.** Before a `ws_*` call is executed, the UI maps the model's
+  path into `chats/<id>/`: backslashes are normalised, a drive letter and
+  leading slashes are stripped, `.` and `..` segments are dropped (never
+  popped), and repeated `chats/<id>/` or `workspace/` prefixes are collapsed.
+  An absolute Windows path or `..` therefore lands inside the conversation
+  sandbox instead of failing; the server still validates the final path.
+- **Prose retry and salvage.** When a file-creation request comes back as prose
+  instead of a `ws_write`, the UI retries once with a direct instruction. If
+  it still comes back as prose, fenced code blocks in the answer are written
+  into the workspace as real files (name from the fence info, a `file:`/`path:`
+  comment, nearby text, or the language default) and the answer reports what
+  was saved. The detector folds diacritics first, so Slovak requests ("napíš",
+  "vytvor", "hru") behave like English ones. It triggers only for file
+  requests, never for a plain question.
 - **Tool-round limits.** A request that carries tools runs at temperature
   capped at 0.3, whatever the temperature setting says (Settings is not
   rewritten; the final answer pass uses your setting again). Its `max_tokens`
@@ -602,6 +665,8 @@ second, whole-workspace view (the workspace root, not the conversation folder):
   folder under `chats/`.
 
 ### What it refuses
+
+For a request that reaches the server (the UI maps model-supplied paths into the sandbox first - see [Tools](#tools)):
 
 - Absolute paths and drive letters (`C:\…`).
 - Any `..` segment, and any path that escapes the root after
@@ -868,8 +933,8 @@ last one wins if you pass two.
 |---|---|
 | *(no argument)* | serve + open the browser + wait for a model pick |
 | `--serve` | HTTP server + UI |
-| `--info` | model and tokenizer facts (arch, layers, heads, vocab, size) |
-| `--list-models` | numbered `models/*.gguf` with size, quant, support |
+| `--info` | model and tokenizer facts (arch, layers, heads, vocab, size); the arch line is marked `[not supported by the engine]` when the file would not load |
+| `--list-models` | numbered `models/*.gguf` with size, quant, support; an unsupported file prints the reason |
 | `--chat "text"` | print the templated prompt and its token ids |
 | `--gen "text"` / `--gen-raw "text"` | generate once to stdout |
 | `--bench` | fixed-prompt benchmark |
@@ -952,6 +1017,8 @@ The UI has no global hotkeys. What exists:
 | Drag and drop | anywhere in the window | Attach files |
 | Double-click | a model card | Load that model |
 | Double-click | preview splitter | Reset the pane width |
+| Drag | think panel handle | Set the reasoning block's maximum width (up to 50 % of the window) |
+| Drag | HW X-Ray splitter | Resize the HW pane; the height is remembered |
 
 Settings and Models close with their `×` or by clicking outside the sheet;
 there is no Esc binding on those two.
@@ -1003,13 +1070,30 @@ The engine is AMD Vulkan only. If startup prints:
   the Tools sheet shows **Profile: offline**; the folder and MCP icons are
   disabled until the server answers again.
 
+### A model is marked unsupported
+
+The model card (and `--list-models`) names the reason:
+
+- `arch '…' not supported` - no engine row for the architecture. `llama` needs a
+  known dense tokenizer; `qwen2moe` has no row.
+- `llama.attention.sliding_window > 0` - Mistral-style sliding-window llama
+  files are refused; the dense llama graph has no SWA path.
+- `head_dim … (engine needs 128 or 256)` - the attention shape is not
+  implemented.
+- missing tensors, or `qkv biases are required` for `qwen2` - the file is not
+  the shape the row expects.
+
+`aultrai.exe --info --model FILE` prints the arch line (marked when it would not
+load) and the tensor facts; [MODELS.md](MODELS.md) has the full table.
+
 ### A tool call was refused
 
 - The server log names the reason: "absolute path", "path escapes the
   workspace", "reserved path", "file too large", "workspace quota exceeded
   (2 GiB)".
-- The model must use paths relative to `chats/<conversation id>/`; absolute
-  paths and `..` never work.
+- The model must use paths relative to `chats/<conversation id>/`. The UI maps
+  absolute paths and `..` into that folder before sending; a path that still
+  escapes it is refused by the server.
 - If the model printed a tool-call tag into the text instead of making a
   structured call, the answer says so — turn the Tools toggles off for that task
   or retry.

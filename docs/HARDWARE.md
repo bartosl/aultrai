@@ -47,6 +47,30 @@ sign unpacking - ALU and latency, not memory.
 That is also why the memory-side experiments above all measured as neutral: they
 optimised a subsystem that was never the constraint.
 
+## Seeing it: the HW X-Ray inspector
+
+The UI ships a 3D package inspector for the AMD silicon the engine targets.
+The **HW** button in the app bar docks it above the chat; it can be hidden at
+any time, even mid-generation, and resized by dragging the splitter. A device
+selector switches between six hardware blueprints:
+
+| Blueprint | Hardware |
+|---|---|
+| `um790_pro` (default) | Ryzen 9 7940HS + Radeon 780M (Minisforum UM790 Pro) |
+| `strix_halo` | Ryzen AI Max+ 395 + Radeon 8060S (Strix Halo, 40 CU) |
+| `strix_point` | Ryzen AI 9 HX 370 + Radeon 890M (Strix Point, 16 CU) |
+| `ryzen_9950x3d` | Ryzen 9 9950X3D (dual-CCD Zen 5 with 3D V-Cache) |
+| `rx_9070xt` | Radeon RX 9070 XT (Navi 48, RDNA 4, 64 CU) |
+| `rx_7900xtx` | Radeon RX 7900 XTX (Navi 31 MCM, 96 CU) |
+
+When embedded, the inspector polls the engine's `/metrics` endpoint and shows
+the live decode and prefill rates next to the selected package; the standalone
+page has its own **LIVE** button. It is a **visualization, not a benchmark**:
+the rates are the engine's own counters and the silicon view is a schematic
+blueprint, not a die shot. The page is
+`web/aultrai_3d_silicon_hardware_x_ray_inspector.html`; the UI walkthrough is in
+[UI.md](UI.md).
+
 ## Consequences for the design
 
 1. Do not add bytes per token. A new format only wins if it reads less.

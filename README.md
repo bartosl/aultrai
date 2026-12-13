@@ -18,6 +18,12 @@ hardware's memory-bandwidth ceiling.** No Python, no framework, no inference
 library underneath: the graph, the kernels, the quantization formats and the
 memory layout are all part of this engine.
 
+| | |
+|---|---|
+| **What it is** | one native C++20 / Vulkan executable - model graph, kernels, quantization codecs and memory layout in a single binary |
+| **What happens** | you point it at a GGUF: it repacks the weights once, imports them into the GPU, and serves the UI and an OpenAI-compatible API from the same process |
+| **What it is for** | running a 35B-class LLM on an integrated Radeon, or any supported GGUF on an AMD GPU, without Python, CUDA or a framework stack |
+
 It is built for the case where the model is bigger than the VRAM: weights can
 stay on disk and stream through the GPU, layers can be split between GPU and
 CPU, and a 35B model runs on an **integrated Radeon 780M**.
@@ -107,13 +113,45 @@ The full analysis is in [docs/HARDWARE.md](docs/HARDWARE.md).
 | Qwen4 / Qwen3.8-Flash-Next | `qwen4exp` | native, MTP, PLE/ngram, IQ2/IQ3/IQ4 |
 | Qwen3 / Qwen3-MoE / Qwen3-Next | `qwen3`, `qwen3moe`, `qwen3next` | native |
 | Qwen3.5 (hybrid SSM) | `qwen35`, `qwen35moe` | native, full + sliding attention |
-| MiniCPM5 | `minicpm5_moe` | native, DSpark draft |
+| MiniCPM5-15B-A2.5B | `minicpm5_moe` | native, DSpark draft |
 | Inkling-2 Mini | `inkling2_loop` | native, 128 experts |
 | LFM2 / Flint / Granite | `lfm2moe`, `flint`, `granite` | native |
+| Llama 3.x dense, MiniCPM5 2B, R1 distills | `llama` | supported, dense - tokenizer-gated |
+| Qwen2 / Qwen2.5 dense, R1 distills | `qwen2` | supported - QKV biases, no QK norm |
 | **Quantization** | Q4_K, Q5_K, Q6_K, Q8_0, Q2_K-Q3_K, IQ1_M/S, IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_XS/NL | mixed formats per tensor are fine |
 
-GGUF only. No model files are bundled - the engine is a runtime, not a
-downloader. Details: [docs/MODELS.md](docs/MODELS.md).
+`llama` files load only with a known dense tokenizer (`llama3` BPE family or
+`minicpm5`); Mistral-style sliding-window files are refused. `qwen2moe` and the
+very large MoE families (`llama4`, `deepseek2`, `deepseek4` / `deepseek41`,
+`glm4moe`) are not supported yet. GGUF only; no model files are bundled - the
+engine is a runtime, not a downloader. The full table and every exclusion:
+[docs/MODELS.md](docs/MODELS.md).
+
+## The UI
+
+The same executable serves the UI and the API - chat, model handling, tools and
+the HW X-Ray inspector:
+
+- **Chat** - streaming answers, markdown, code blocks with Copy / Download /
+  Preview, stop and retry, and a collapsible reasoning panel you can drag wider
+  (up to half the window).
+- **Tool calling** - the model can fetch URLs, search the web, read the time,
+  take an opt-in screenshot and read/write files in a per-conversation
+  workspace; XML and bare or fenced JSON call formats are executed.
+- **Workspace sandbox** - a right-hand file tree with tabs and HTML preview over
+  `chats/<id>/`; the model's file tools write into the same folder.
+- **MCP** - configure, test, discover and call MCP servers beside the model.
+- **HW X-Ray** - a 3D inspector of the CPU/GPU package with live decode and
+  prefill rates from the engine's `/metrics`, opened with the `HW` button.
+
+<p align="center">
+  <img src="docs/ui-hw-xray.png" alt="HW X-Ray inspector" width="820"><br>
+  <sub>HW X-Ray: the silicon inspector docked above the chat, with the device selector and live rates from <code>/metrics</code>.</sub>
+</p>
+
+Some small models and distills are weak at producing a valid tool call (the R1
+distills are not tool-trained), and thinking can hurt tool calling on some
+models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Documentation
 
@@ -123,7 +161,7 @@ downloader. Details: [docs/MODELS.md](docs/MODELS.md).
 | [docs/MODELS.md](docs/MODELS.md) | supported architectures, formats, what each needs |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | every measured number with command, ctx, build, date |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | the bandwidth model and where the remaining time goes |
-| [docs/UI.md](docs/UI.md) | web UI, HTTP API, screenshots |
+| [docs/UI.md](docs/UI.md) | web UI tour (chat, think panel, workspace, HW X-Ray), HTTP API, screenshots |
 | [docs/MANUAL.md](docs/MANUAL.md) | the complete user manual of the UI |
 | [docs/LIMITS.md](docs/LIMITS.md) | what is not supported, and the known gaps |
 | [VALIDATION.md](VALIDATION.md) | model files, setup, reference runs |
