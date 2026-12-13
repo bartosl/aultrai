@@ -59,6 +59,23 @@ ok(p.wantsFiles('what is html?') === false, 'files: plain question stays local')
 ok(p.wantsFiles('write a poem about the sea') === false, 'files: write without artifact');
 ok(p.wantsFiles('explain how a file system works') === false, 'files: no creation verb');
 ok(p.wantsFiles('make me a sandwich') === false, 'files: make without artifact');
+ok(p.wantsFiles('what is a file?') === false, 'files: file question stays local');
+ok(p.wantsFiles('vysvetli mi ako funguju subory') === false, 'files: SK explain without verb');
+ok(p.wantsFiles('kalkulacka je fajn') === false, 'files: SK noun without verb');
+
+// Slovak diacritics are folded and common synonyms are recognised.
+ok(p.wantsFiles('napíš mi hru v html') === true, 'files: SK napíš + artifact');
+ok(p.wantsFiles('napíš báseň o mori') === false, 'files: SK napíš without artifact');
+ok(p.wantsFiles('sprav mi kalkulačku') === true, 'files: SK sprav + kalkulacka');
+ok(p.wantsFiles('spravíš mi hru?') === true, 'files: SK spravíš + hra');
+ok(p.wantsFiles('pridaj súbor style.css') === true, 'files: SK pridaj + filename');
+ok(p.wantsFiles('nakóduj hadíka v html') === true, 'files: SK nakóduj + hadik');
+ok(p.wantsFiles('urob mi kalkulačku v html') === true, 'files: SK urob + kalkulacka');
+ok(p.wantsFiles('postav mi webstránku') === true, 'files: SK postav + webstranka');
+ok(p.wantsFiles('vyrob hadíka') === true, 'files: SK vyrob + hadik');
+ok(p.wantsFiles('vytvor index.html a style.css') === true, 'files: explicit filenames');
+ok(p.wantsFiles('create a small game in game.js') === true, 'files: explicit js filename');
+ok(p.wantsFiles('pridaj tlačidlo') === false, 'files: SK add without artifact');
 
 // Per-turn metrics accumulate across tool rounds (regression: bubble showed
 // "2 tok" while the server generated 1558 tokens over the rounds).
