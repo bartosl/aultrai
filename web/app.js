@@ -1736,24 +1736,85 @@
       if (!assistant.metrics)
         el.querySelector('.meta-line').textContent = label + ' · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s';
     }, 500);
-    const seenTools = new Set();
+    // Agent-loop policy lives in web/agent_loop.js (pure, node-tested).
+    const A = (typeof AulAgent !== 'undefined') ? AulAgent : null;
+    const BUDGET = A ? A.ROUND_BUDGET : 12;
+    const seenTools = new Map();   // callKey -> 'ok' | 'error' (only 'ok' blocks)
     let retried = false;
     let proseRetried = false;
     let usedTool = false;
     let salvageTried = false;
     let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
+    let lastFp = null, lastStatus = 'ok';      // no-progress guard
+    let lastToolError = '';
+    let verifyRounds = 0;
+    let lengthContinuationSent = false;
+    let planText = '', planMsg = null;
+    // Scratchpad: chats/<id>/.agent/PLAN.md records the request and one line
+    // per round so the agent can recover its own state after condensation.
+    const planOn = !!(A && A.PLAN_ENABLED && hasWs && wantsFiles(lastUser));
+    async function planPut() {
+      const full = wsResolve(c, '.agent/PLAN.md');
+      const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: planText, signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+    }
+    async function planStart() {
+      const dir = wsResolve(c, '.agent');
+      const r = await fetch(settings.api + '/api/ws/mkdir?path=' + encodeURIComponent(dir), {
+        method: 'POST', signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      planText = A.planHeader(lastUser);
+      await planPut();
+      notifyWsChanged(wsResolve(c, '.agent/PLAN.md'));
+    }
+    function planSync() {
+      if (!planText) return;
+      const tail = A.planTail(planText, A.PLAN_TAIL);
+      if (!tail) return;
+      const content = 'Agent scratchpad (' + wsResolve(c, '.agent/PLAN.md') + ', last lines):\n' + tail;
+      if (planMsg) planMsg.content = content;
+      else { planMsg = { role: 'system', content }; msgs.splice(1, 0, planMsg); }
+    }
+    async function planRound(round, names, status) {
+      if (!planText) return;
+      planText += A.planLine(round, names, status) + '\n';
+      try { await planPut(); } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        console.warn('agent scratchpad write failed:', e && e.message);
+        planText = '';   // stop trying; the loop itself continues
+      }
+    }
     try {
-    for (let round = 0; round < 6; round++) {
+    if (planOn) {
+      try { await planStart(); } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        console.warn('agent scratchpad disabled:', e && e.message);
+        planText = '';
+      }
+    }
+    for (let round = 0; round <= BUDGET; round++) {
       if (!ctrl || ctrl.signal.aborted) return;
-      label = round ? 'tool round ' + (round + 1) : 'preparing…';
-      $('#hint').textContent = round ? 'tool round ' + (round + 1) + '…' : '…';
+      if (round >= BUDGET && !finalAnswerPass) {
+        finalAnswerPass = true;
+        assistant.content = '';
+        assistant.reasoning = '';
+        updateTurn(el, assistant);
+      }
+      label = finalAnswerPass ? 'final answer…' : (round ? 'tool round ' + (round + 1) : 'preparing…');
+      $('#hint').textContent = finalAnswerPass ? (sk ? 'zaverecna odpoved…' : 'final answer…')
+        : (round ? 'tool round ' + (round + 1) + '…' : '…');
       // With samplingAuto on, omit the sampling fields so the server applies
       // the vendor defaults for the model and thinking mode. Tool-carrying
       // requests always carry the capped temperature; the final answer is a
       // request without tools and keeps the user's setting (the setting itself
       // is never modified).
       const toolRound = tools.length > 0 && !finalAnswerPass;
+      if (planOn && planText) planSync();
       const reqBody = {
         model: 'x', messages: msgs,
         max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
@@ -1822,6 +1883,36 @@
         }
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
+      // finish=length while writing a ws_write: the arguments were cut off.
+      // Never execute a truncated write; ask for a complete one instead.
+      if (fin === 'length' && toolRound && tcs.length) {
+        let truncated = '', kept = [];
+        for (const tc of tcs) {
+          const fn = (tc.function && tc.function.name) || '';
+          if (fn === 'ws_write') {
+            let okArgs = true;
+            try { JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch { okArgs = false; }
+            if (!okArgs) {
+              const m = String(tc.function.arguments || '').match(/"path"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              truncated = m ? m[1] : (truncated || 'ws_write');
+              continue;
+            }
+          }
+          kept.push(tc);
+        }
+        tcs = kept;
+        if (truncated && !lengthContinuationSent) {
+          lengthContinuationSent = true;
+          msgs.push({ role: 'user', content: sk
+            ? 'Zapis suboru "' + truncated + '" bol preruseny token limitom a nic sa nezapisalo. Posli cely obsah jednym ws_write volanim alebo subor rozdel na viac mensich suborov. Nevkladaj kod do chatu.'
+            : 'Your ws_write for "' + truncated + '" was cut off by the token limit; nothing was written. Send the complete file content in one ws_write call, or split the file into several smaller files. Do not paste the code into the chat.' });
+          assistant.content = '';
+          assistant.reasoning = '';
+          updateTurn(el, assistant);
+          $('#hint').textContent = sk ? 'dopisujem subor…' : 'continuing the file write…';
+          continue;
+        }
+      }
       if (!tcs.length) {
         const fileReq = hasWs && wantsFiles(lastUser) && !(assistant.wsWrites > 0);
         // A failed ws_write (nothing written) gets exactly one explicit retry
@@ -1844,6 +1935,42 @@
             : 'The workspace write failed (' + lastWriteError + ') and nothing was written. Raise max tokens or retry.');
           updateTurn(el, assistant);
           return;
+        }
+        // Workspace verification: a file request is not finished until the
+        // conversation workspace holds the output. The agent sees its own
+        // workspace state and gets up to VERIFY_ROUNDS corrective rounds.
+        if (!finalAnswerPass && toolRound && hasWs && wantsFiles(lastUser)) {
+          let v = { ok: true, missing: [] };
+          try {
+            const r = await fetch(settings.api + '/api/ws/list?path=' + encodeURIComponent(wsResolve(c, '')), {
+              signal: ctrl ? ctrl.signal : undefined, cache: 'no-store'
+            });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const j = await r.json();
+            if (A) v = A.verifyWorkspace({
+              convDir: AulWs.convDir(convIdOf(c)), entries: j.entries || [],
+              requested: A.requestedFiles(lastUser), wroteThisTurn: (assistant.wsWrites || 0) > 0
+            });
+          } catch (e) {
+            if (e && e.name === 'AbortError') return;
+            console.warn('workspace verification failed:', e && e.message);
+          }
+          const dec = A ? A.agentNextAction({
+            noCall: true, wantsFiles: true, wroteThisTurn: (assistant.wsWrites || 0) > 0,
+            workspaceHasFile: v.ok, verifyRounds: verifyRounds, maxVerify: A.VERIFY_ROUNDS
+          }) : 'finish';
+          if (dec === 'verify') {
+            verifyRounds++;
+            const missing = (v.missing && v.missing.length) ? v.missing.join(', ') : (sk ? 'ziadny subor' : 'any file');
+            msgs.push({ role: 'user', content: sk
+              ? 'Kontrola pracovneho priestoru: v chats/' + convIdOf(c) + '/ zatial nie je pozadovany vystup (' + missing + '). Vytvor chybajuce subory nastrojom ws_write s uplnym obsahom, potom odpovedz.'
+              : 'Workspace check: the requested output is not in chats/' + convIdOf(c) + '/ yet (missing: ' + missing + '). Create the missing files with ws_write and the full content, then answer.' });
+            assistant.content = '';
+            assistant.reasoning = '';
+            updateTurn(el, assistant);
+            $('#hint').textContent = sk ? 'kontrolujem pracovny priestor…' : 'checking the workspace…';
+            continue;
+          }
         }
         // After at least one tool ran, the no-call round is the answer; run one
         // final pass without tools so it uses the user's own temperature.
@@ -1925,34 +2052,65 @@
       }
       usedTool = true;
       msgs.push({ role: 'assistant', content: assistant.content || '', tool_calls: tcs });
+      const roundNames = [];
+      let roundError = false, noProgress = false;
       for (const tc of tcs) {
         const tname = (tc.function && tc.function.name) || 'tool';
-        const callKey = tname + '|' + ((tc.function && tc.function.arguments) || '');
-        if (seenTools.has(callKey)) {
+        const argsText = (tc.function && tc.function.arguments) || '';
+        const callKey = tname + '|' + (A ? A.normArgs(argsText) : argsText);
+        roundNames.push(tname);
+        // Only a call that already SUCCEEDED is blocked. A call whose previous
+        // result was an error may be retried (the model self-corrects).
+        if (seenTools.get(callKey) === 'ok') {
           msgs.push({ role: 'tool', tool_call_id: tc.id,
                       content: 'This exact call was already made. Use the previous result and answer the user without tools.' });
           continue;
         }
-        seenTools.add(callKey);
         label = '🔧 ' + tname + '…';
         $('#hint').textContent = label;
-        const entry = { name: tname, args: (tc.function && tc.function.arguments) || '', result: null };
+        const entry = { name: tname, args: argsText, result: null };
         if (!assistant.toolTrace) assistant.toolTrace = [];
         assistant.toolTrace.push(entry);
         updateTurn(el, assistant);
-        let out;
+        let out, status = 'ok';
         try { out = await runTool(tc, c, assistant); } catch (e) {
           if (e.name === 'AbortError') return;
-          out = 'tool error: ' + e.message;
-          if (tname === 'ws_write') { writeFailed = true; lastWriteError = e.message; }
+          status = 'error';
+          lastToolError = e.message || String(e);
+          out = 'tool error: ' + lastToolError;
+          if (tname === 'ws_write') { writeFailed = true; lastWriteError = lastToolError; }
         }
         if (!ctrl || ctrl.signal.aborted) return;
+        // No-progress guard: the same call failing the same way twice in a
+        // row stops the loop; a success resets the fingerprint.
+        const fp = A ? A.fingerprint(tname, argsText, status) : '';
+        if (A && A.agentNextAction({
+          round: round + 1, budget: BUDGET, fingerprint: fp, lastFingerprint: lastFp,
+          status: status, lastStatus: lastStatus
+        }) === 'stop-no-progress') noProgress = true;
+        if (status === 'error') { lastFp = fp; lastStatus = 'error'; roundError = true; }
+        else { lastFp = null; lastStatus = 'ok'; }
+        seenTools.set(callKey, status);
         entry.result = out.slice(0, 4000);
         updateTurn(el, assistant);
         const forModel = await condenseToolResult(tname, out);
         if (!ctrl || ctrl.signal.aborted) return;
-        msgs.push({ role: 'tool', tool_call_id: tc.id, content: forModel });
+        const toolMsg = { role: 'tool', tool_call_id: tc.id, content: String(out).slice(0, 16000) };
+        try { Object.defineProperty(toolMsg, 'condensed', { value: forModel, enumerable: false }); } catch {}
+        msgs.push(toolMsg);
       }
+      if (planOn && planText) await planRound(round + 1, roundNames, roundError ? 'error' : 'ok');
+      if (noProgress) {
+        assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+          ? 'Ten isty nastroj zlyhal dvakrat po sebe s tou istou chybou (' + lastToolError + '). Zastavujem slucku; nic dalsie sa nezapisalo.'
+          : 'The same tool call failed twice in a row with the same error (' + lastToolError + '). Stopping the loop; nothing else was written.');
+        updateTurn(el, assistant);
+        return;
+      }
+      // Context assembly: keep the full transcript, condense old tool results
+      // once the turn exceeds ~60% of the context budget (stored summaries).
+      if (A) A.trimMessages(msgs, { budget: ctxLimit || settings.ctx || 32768, ratio: A.CONTEXT_TRIM_RATIO });
+      $('#hint').textContent = 'agent round ' + (round + 1) + ' · ' + roundNames.join(', ') + ' · files written: ' + (assistant.wsWrites || 0);
       // next tool round streams a fresh answer into the same bubble
       assistant.content = '';
       assistant.reasoning = '';
