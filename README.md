@@ -33,6 +33,11 @@ CPU, and a 35B model runs on an **integrated Radeon 780M**.
   <sub>The web UI: chat with tool calling, the HW X-Ray silicon inspector, and the workspace sandbox.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/xray-view.png" alt="HW X-Ray view" width="820"><br>
+  <sub>HW X-Ray: the silicon inspector in close-up - package layers, dies and the memory bus.</sub>
+</p>
+
 ## Download
 
 | File | What it is |
