@@ -548,7 +548,7 @@ int real_main(int argc, char** argv) {
                     if (g.find(p + "ffn_gate_exps.weight") || g.find(p + "ffn_gate_up_exps.weight")) n_moe++;
                 }
                 printf("arch        : %s%s\n", arch.c_str(),
-                       engine_supports_arch(arch) ? "" : "   [not supported by the engine]");
+                       engine_supports_arch(arch, tok.pre_type) ? "" : "   [not supported by the engine]");
                 printf("name        : %s\n", g.get<std::string>("general.name", "?").c_str());
                 printf("file        : %s (%s)\n", model_path.c_str(), cli::fmt_bytes(g.file_size).c_str());
                 printf("tensors     : %zu\n", g.tensors.size());

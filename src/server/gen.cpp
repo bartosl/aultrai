@@ -209,23 +209,49 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         for (;;) {
             size_t p = buf.find("<tool_call>");
             size_t pf = find_fn_open(buf);
-            bool bare = false;
-            if (p == std::string::npos || (pf != std::string::npos && pf < p)) {
-                if (pf == std::string::npos) {
-                    size_t n = utf8_safe_len(buf);
-                    if (!final) {
-                        size_t hold = held_tag(buf, n);
-                        hold = std::max(hold, std::min(stop_hold, n));
-                        n -= hold;
-                    }
-                    if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
-                    return;
-                }
-                p = pf;
-                bare = true;
+            // Bare / fenced JSON calls (DeepSeek-R1 distills and similar). The
+            // scanner holds a '{' candidate until the object closes, so a
+            // token chunk never leaks a partial call as answer text.
+            JsonToolScan js = scan_json_tool_call(buf, final);
+            size_t pj = js.start;
+            size_t best = p;
+            int kind = 0; // 0 = <tool_call>, 1 = bare <function, 2 = JSON
+            if (pf != std::string::npos && (best == std::string::npos || pf < best)) {
+                best = pf;
+                kind = 1;
             }
-            if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
-            if (bare) {
+            if (pj != std::string::npos && (best == std::string::npos || pj < best)) {
+                best = pj;
+                kind = 2;
+            }
+            if (best == std::string::npos) {
+                size_t n = utf8_safe_len(buf);
+                if (!final) {
+                    size_t hold = held_tag(buf, n);
+                    // hold a trailing partial fence opener ("`" / "``") so a
+                    // split ```json is not emitted before its body arrives
+                    size_t bt = 0;
+                    while (bt < n && bt < 2 && buf[n - 1 - bt] == '`') bt++;
+                    hold = std::max(hold, bt);
+                    hold = std::max(hold, std::min(stop_hold, n));
+                    n -= hold;
+                }
+                if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                return;
+            }
+            if (best) {
+                emit(buf.substr(0, best));
+                buf.erase(0, best);
+                continue;
+            }
+            if (kind == 2) {
+                if (js.pending) return; // hold until the object closes / final
+                bool pushed = js.is_call && push_call(js.call);
+                if (!pushed) emit(buf.substr(0, js.end));
+                buf.erase(0, js.end);
+                continue;
+            }
+            if (kind == 1) {
                 // Some Qwen-family models emit the inner <function=..> block
                 // without the <tool_call> wrapper; accept it instead of leaking
                 // the raw XML into the answer.

@@ -1345,15 +1345,80 @@
   }
   // A file-creation request (creation verb + file/app artifact). Used to
   // retry once when the model answers such a request in prose instead of
-  // calling ws_write; plain questions must not trigger the retry.
+  // calling ws_write; plain questions must not trigger the retry. Diacritics
+  // are folded first because "\b" is ASCII-only and would miss Slovak endings
+  // such as "napíš".
+  function asciiFold(s) {
+    return String(s == null ? '' : s).toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
   function wantsFiles(text) {
-    const s = String(text || '').toLowerCase();
-    const verb = /\b(create|build|make|write|generate|develop|implement|vytvor|urob|napis|napíš|postav|vyrob|vyrob)\b/.test(s);
+    const s = asciiFold(text);
+    const verb = /\b(create|build|make|write|generate|develop|implement|code|sprav(?:i|it|is|te)?|pridaj(?:te)?|pridat|nakoduj(?:te)?|nakodovat|napis(?:i|it|is|te)?|vytvor(?:i|it|is|te)?|urob(?:i|it|is|te)?|postav(?:i|it|is|te)?|vyrob(?:i|it|is|te)?)\b/.test(s);
     if (!verb) return false;
-    return /\b(files?|html|games?|apps?|applications?|websites?|webpages?|pages?|scripts?|programs?|projects?|subory?|suboroch|stranky?|stranku|aplikacie|aplikaciu|hru|hier)\b/.test(s)
-      || /(súbor|stránku|aplikáci|hru)/.test(s);
+    return /\b(files?|html|games?|apps?|applications?|websites?|webpages?|webstrank\w*|pages?|scripts?|programs?|projects?|subory?|suboroch|subor|stranky?|stranku|aplikacie|aplikaciu|hru|hier|hra|hadik\w*|kalkulack\w*)\b/.test(s)
+      || /\b[\w-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml)\b/i.test(s);
   }
   // TOOL-POLICY-END
+
+  // SALVAGE-BEGIN (pure code-fence extraction; tests/web/salvage_test.mjs)
+  // When a file request still ends in prose, fenced code blocks are written
+  // into the conversation workspace instead of being lost. The helpers are
+  // pure so the node tests can exercise every filename hint.
+  const FENCE_LANG_DEFAULT = {
+    html: 'index.html', htm: 'index.html',
+    js: 'game.js', javascript: 'game.js', mjs: 'game.js',
+    css: 'style.css'
+  };
+  function fenceHint(value) {
+    return String(value || '').trim().replace(/^["'`]+|["'`]+$/g, '');
+  }
+  function hintFromInfo(info) {
+    const m = String(info || '').match(/(?:^|\s)(?:path|file(?:name)?)\s*[=:]\s*["'`]?([^\s"'`]+)/i);
+    return m ? fenceHint(m[1]) : '';
+  }
+  function hintFromFirstLine(code) {
+    const first = String(code || '').replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
+    let m = first.match(/^(?:\/\/|#|--|;)\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
+    if (m) return fenceHint(m[1]);
+    m = first.match(/^\/\*\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
+    if (m) return fenceHint(m[1]);
+    m = first.match(/^<!--\s*([\w./\\-]+\.[A-Za-z0-9]+)\s*-->/);
+    return m ? fenceHint(m[1]) : '';
+  }
+  function hintNearFence(text, start, end) {
+    const src = String(text || '');
+    const re = /(?:^|[^A-Za-z])(?:filename|file\s*name|file|path|subor)\s*[:=]\s*["'`]?([\w./\\-]+\.[A-Za-z0-9]+)/gi;
+    const before = src.slice(Math.max(0, start - 240), start);
+    let last = '', m;
+    while ((m = re.exec(before))) last = m[1];
+    if (last) return fenceHint(last);
+    const after = src.slice(end, Math.min(src.length, end + 120));
+    m = after.match(re);
+    return m ? fenceHint(m[1]) : '';
+  }
+  function extractCodeFiles(text) {
+    const src = String(text || '');
+    const out = [];
+    const used = new Set();
+    const re = /```([^\n`]*)\r?\n([\s\S]*?)```/g;
+    let m;
+    while ((m = re.exec(src))) {
+      const info = (m[1] || '').trim();
+      const code = m[2] || '';
+      const lang = ((info.match(/^[A-Za-z0-9_+#.-]+/) || [''])[0] || '').toLowerCase();
+      let p = hintFromInfo(info) || hintFromFirstLine(code) ||
+              hintNearFence(src, m.index, m.index + m[0].length) ||
+              FENCE_LANG_DEFAULT[lang] || '';
+      if (!p) continue;
+      const key = p.replace(/\\/g, '/').toLowerCase();
+      if (used.has(key)) continue;   // two fences without a hint are ambiguous
+      used.add(key);
+      out.push({ lang: lang, path: p, content: code });
+    }
+    return out;
+  }
+  // SALVAGE-END
 
   function enabledTools(lastUser) {
     const t = settings.tools || {};
@@ -1403,6 +1468,54 @@
 
   function notifyWsChanged(full) {
     try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
+  }
+
+  // Prose salvage: write fenced code blocks the model pasted into the chat
+  // instead of calling ws_write. Used only for file requests and only while
+  // no ws_write has succeeded yet. Each file keeps the model's exact content.
+  async function salvageFiles(c, assistant) {
+    const files = extractCodeFiles(assistant.content || '');
+    if (!files.length) return 0;
+    const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
+    const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
+      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
+      : sig;
+    let written = 0, lastErr = '';
+    for (const f of files) {
+      const full = wsResolve(c, f.path);
+      try {
+        const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: f.content, signal
+        });
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          lastErr = msg;
+          continue;
+        }
+        written++;
+        assistant.wsWrites = (assistant.wsWrites || 0) + 1;
+        if (!assistant.toolTrace) assistant.toolTrace = [];
+        assistant.toolTrace.push({
+          name: 'ws_write (salvaged)',
+          args: JSON.stringify({ path: f.path }),
+          result: 'wrote ' + full + ' (' + f.content.length + ' bytes)'
+        });
+        notifyWsChanged(full);
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        lastErr = (e && e.message) || String(e);
+      }
+    }
+    if (written > 0) {
+      assistant.wsNote = written + ' file' + (written > 1 ? 's' : '') +
+                         ' salvaged into chats/' + convIdOf(c) + '/';
+      if (lastErr) assistant.wsNote += ' (last error: ' + lastErr + ')';
+    } else if (lastErr) {
+      assistant.wsSalvageError = lastErr;
+    }
+    return written;
   }
 
   async function runTool(tc, c, assistant) {
@@ -1613,6 +1726,7 @@
     let retried = false;
     let proseRetried = false;
     let usedTool = false;
+    let salvageTried = false;
     let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
@@ -1695,6 +1809,7 @@
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       if (!tcs.length) {
+        const fileReq = hasWs && wantsFiles(lastUser) && !(assistant.wsWrites > 0);
         // A failed ws_write (nothing written) gets exactly one explicit retry
         // with the error spelled out; if that also fails, say so in the chat
         // instead of letting prose pretend a file was written.
@@ -1742,18 +1857,20 @@
             $('#hint').textContent = sk ? 'skusam znovu zavolat nastroj…' : 'retrying the tool call…';
             continue;
           }
-          const msg = hasWs
+          const salvaged = (fileReq && !salvageTried) ? await salvageFiles(c, assistant) : 0;
+          if (fileReq && !salvageTried) salvageTried = true;
+          const msg = salvaged ? '' : hasWs
             ? (sk ? 'Model odpovedal textom a nic nezapisal: odpoved narazila na token limit bez platneho volania nastroja. Zvys max tokens alebo skus znova.'
                   : 'The model answered in prose instead of calling a tool; nothing was written. The reply hit the token limit before a valid tool call. Raise max tokens or retry.')
             : (sk ? 'Model odpovedal textom: odpoved narazila na token limit bez platneho volania nastroja.'
                   : 'The model hit the token limit without making a valid tool call.');
-          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
+          if (msg) assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
           updateTurn(el, assistant);
         }
         // finish=stop with prose for a file-creation request: the model
         // answered in chat instead of calling ws_write. Retry once with a
-        // direct instruction; if it still answers in prose, say plainly
-        // that nothing was written instead of letting the prose pretend.
+        // direct instruction, then salvage any fenced code blocks; only when
+        // that writes nothing is the honest nothing-was-written note added.
         if (toolRound && hasWs && !usedTool && wantsFiles(lastUser) && !(assistant.wsWrites > 0)) {
           if (!proseRetried && !retried && fin !== 'length') {
             proseRetried = true;
@@ -1768,9 +1885,25 @@
             continue;
           }
           if (proseRetried) {
-            assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+            const salvaged = (fileReq && !salvageTried) ? await salvageFiles(c, assistant) : 0;
+            if (fileReq && !salvageTried) salvageTried = true;
+            if (!salvaged) assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
               ? 'Model odpovedal textom namiesto volania ws_write; nic sa nezapisalo. Skus znova alebo napis kratku poziadavku na jeden subor.'
-              : 'The model answered in prose instead of calling ws_write; nothing was written. Retry, or ask for a single file in a short message.');
+              : 'The model answered in prose instead of calling ws_write; nothing was written. Retry, or ask for a single file in a short message.') +
+              (assistant.wsSalvageError ? ' (' + assistant.wsSalvageError + ')' : '');
+            updateTurn(el, assistant);
+          }
+        }
+        // No prose retry applies (a tool already ran, or the answer is the
+        // final pass): still recover a clearly pasted code dump.
+        if (fileReq && !salvageTried) {
+          salvageTried = true;
+          const salvaged = await salvageFiles(c, assistant);
+          if (salvaged) updateTurn(el, assistant);
+          else if (assistant.wsSalvageError) {
+            assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+              ? 'Zapis vlozeneho kodu zlyhal (' + assistant.wsSalvageError + ') a nic sa neuložilo.'
+              : 'Writing the pasted code failed (' + assistant.wsSalvageError + '); nothing was saved.');
             updateTurn(el, assistant);
           }
         }

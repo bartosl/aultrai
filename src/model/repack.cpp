@@ -29,7 +29,7 @@ void Engine::repack_weights() {
         // index. Text prompts put the same position on every axis, so the only
         // effect is this frequency pattern.
         std::vector<int> sec;
-        if (const GGUFValue* v = gguf.find_kv(arch_ + ".rope.dimension_sections")) {
+        if (const GGUFValue* v = gguf.find_kv(meta_arch_ + ".rope.dimension_sections")) {
             for (const auto& e : v->as_a()) sec.push_back((int)e.as_i());
         }
         int sec_sum = 0;
@@ -129,8 +129,8 @@ void Engine::repack_weights() {
         return tt && tt->type == 14;
     };
     const bool dnq8 = getenv("AULTRAI_DN_Q8") != nullptr;  // sizing pass (weights.cpp) must match
-    const GGUFValue* rope_pat = gguf.find_kv(arch_ + ".attention.rope_pattern");
-    const GGUFValue* slide_pat = gguf.find_kv(arch_ + ".attention.sliding_window_pattern");
+    const GGUFValue* rope_pat = gguf.find_kv(meta_arch_ + ".attention.rope_pattern");
+    const GGUFValue* slide_pat = gguf.find_kv(meta_arch_ + ".attention.sliding_window_pattern");
     layers_.resize((size_t)layers_loaded_);
     int ssm_idx = 0, kv_idx = 0, conv_idx = 0;
     for (int i = 0; i < layers_loaded_; i++) {
@@ -265,10 +265,14 @@ void Engine::repack_weights() {
                 }
                 append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, !qkv_all_q4k);
                 {
-                    uint64_t qo, so;
+                    // Record the fused k/v slice offsets too: the graph reads
+                    // the blob contiguously, but selftest/debug/bench index
+                    // attn_k/attn_v through L.k_q/L.v_q (kept 0 before).
                     const bool force = !qkv_all_q4k;
-                    append_q8(p + "attn_k.weight", qo, so, nullptr, force);
-                    append_q8(p + "attn_v.weight", qo, so, nullptr, force);
+                    append_q8(p + "attn_k.weight", L.k_q, L.k_s, nullptr, force);
+                    append_q8(p + "attn_v.weight", L.v_q, L.v_s, nullptr, force);
+                    L.fmt_k = L.fmt_qkv;
+                    L.fmt_v = L.fmt_qkv;
                 }
             }
             {
@@ -295,6 +299,15 @@ void Engine::repack_weights() {
             if (!caps_.no_qk_norm) {
                 copy_float(p + "attn_q_norm.weight", L.q_norm, HD);
                 copy_float(p + "attn_k_norm.weight", L.k_norm, HD);
+            }
+            if (caps_.qkv_bias) {
+                // Fused [q|k|v bias] in QKV row order; bias_add adds it to the
+                // projection output. copy_f16 also accepts F32/F16 sources.
+                uint32_t boff = 0;
+                copy_f16(p + "attn_q.bias", boff, cfg.n_heads * HD);
+                L.qkv_bias = boff;
+                copy_f16(p + "attn_k.bias", boff, cfg.n_kv_heads * HD);
+                copy_f16(p + "attn_v.bias", boff, cfg.n_kv_heads * HD);
             }
             if (gguf.find(p + "attn_sinks.weight"))
                 copy_float(p + "attn_sinks.weight", L.attn_sinks, cfg.n_heads);

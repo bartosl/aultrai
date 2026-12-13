@@ -29,24 +29,31 @@
   }
 
   // Resolve a model-supplied path inside the conversation folder.
-  // Accepts "./x", "sub/x" and a repeated "chats/<id>/x" prefix; rejects
-  // ".." segments and drive-absolute paths. Leading "/" is treated as
-  // relative (it can never escape the sandbox).
+  // Models often emit absolute paths, ".." or the sandbox prefix itself, so
+  // the path is sanitised instead of rejected: separators are normalised, a
+  // drive letter and leading slashes are stripped, "." and ".." segments are
+  // dropped (a ".." can never escape), and repeated "chats/<id>/" or
+  // "workspace/" prefixes are collapsed. The result always stays under
+  // chats/<id>/.
   function resolve(convId, p) {
     const base = convDir(convId);
     let s = (p == null ? '' : String(p)).trim().replace(/\\/g, '/');
-    if (/^[A-Za-z]:/.test(s)) throw new Error('absolute paths are not allowed');
-    while (s.startsWith('./')) s = s.slice(2);
-    s = s.replace(/^\/+/, '');
+    s = s.replace(/^[A-Za-z]:/, '');      // drive-absolute -> sandbox-relative
+    s = s.replace(/^\/+/, '');            // leading "/" can never escape
     const segs = [];
     for (const seg of s.split('/')) {
       if (!seg || seg === '.') continue;
-      if (seg === '..') throw new Error('path traversal ("..") is not allowed');
+      if (seg === '..') continue;         // drop, never pop/escape
       segs.push(seg);
     }
     s = segs.join('/');
-    if (s === base) s = '';
-    else if (s.startsWith(base + '/')) s = s.slice(base.length + 1);
+    // Collapse repeated sandbox prefixes until none remain.
+    for (;;) {
+      if (s === base) { s = ''; break; }
+      if (s.startsWith(base + '/')) { s = s.slice(base.length + 1); continue; }
+      if (s.startsWith('workspace/')) { s = s.slice('workspace/'.length); continue; }
+      break;
+    }
     return s ? base + '/' + s : base;
   }
 

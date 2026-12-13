@@ -78,12 +78,31 @@ ModelInfo inspect_model(const std::string& path) {
         }
     }
 
-    // archs the engine can load: ask the engine, so the picker can never drift
-    if (!engine_supports_arch(mi.arch)) {
+    // archs the engine can load: ask the engine, so the picker can never drift.
+    // Pre-aware form: `llama` counts only with a known dense tokenizer pre
+    // (minicpm5 -> minicpm5_dense, llama-bpe -> llama_dense); a plain llama
+    // GGUF stays unsupported, exactly as the loader treats it.
+    const std::string pre = g.get<std::string>("tokenizer.ggml.pre", "");
+    if (!engine_supports_arch(mi.arch, pre)) {
         mi.reason = "arch '" + mi.arch + "' not supported (engine runs " + engine_arch_list() + ")";
         return mi;
     }
+    // Sliding-window llama files (e.g. Mistral) pass the pre gate but the
+    // loader refuses them (no SWA path); say so here too, not just at load.
+    if (mi.arch == "llama" && g.get<int64_t>("llama.attention.sliding_window", 0) > 0) {
+        mi.reason = "llama.attention.sliding_window > 0 (sliding-window attention) not supported";
+        return mi;
+    }
     int hd = (int)g.get<int64_t>(mi.arch + ".attention.key_length", 0);
+    if (!hd) {
+        // Some files omit key_length (DeepSeek-R1-Distill-Llama, qwen2):
+        // derive it from the first block's attn_q rows (rows = heads * head_dim),
+        // like load_config/--info do.
+        const int64_t nh = g.get<int64_t>(mi.arch + ".attention.head_count", 0);
+        if (const GGUFTensor* t = g.find("blk.0.attn_q.weight");
+            t && nh > 0 && t->ne.size() > 1)
+            hd = (int)(t->ne[1] / (uint64_t)nh);
+    }
     if (hd != 128 && hd != 256) {
         mi.reason = "head_dim " + std::to_string(hd) + " (engine needs 128 or 256)";
         return mi;

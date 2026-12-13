@@ -33,6 +33,14 @@ struct GenStats {
 // picker in server.cpp used a hardcoded copy and silently marked qwen35moe as
 // unsupported even though the engine runs it.
 bool engine_supports_arch(const std::string& name);
+// GGUF-aware form: generic `llama` support is gated on a known tokenizer
+// pre - "minicpm5" (MiniCPM5 dense, internal arch "minicpm5_dense") or the
+// llama3 BPE family "llama-bpe"/"llama3"/"llama-v3" (internal arch
+// "llama_dense", e.g. DeepSeek-R1-Distill-Llama, Llama 3.x); every other
+// llama GGUF (unknown pre, sliding-window attention) stays unsupported.
+// `qwen2` is supported only with a Qwen2-family tokenizer pre ("qwen2",
+// "gpt2", or the R1-distill "deepseek-r1-qwen"); `qwen2moe` stays unsupported.
+bool engine_supports_arch(const std::string& name, const std::string& pre);
 std::string engine_arch_list(); // "qwen3, qwen35, qwen3moe, qwen3next, qwen35moe"
 
 class NodeSampler; // NODE-SAMPLES capture (model/node_samples.cpp)
@@ -324,12 +332,18 @@ public:
         bool padded_vocab = false;  // token_embd/output rows exceed cfg.n_vocab
         bool gated_attn = false;    // separate attn_gate: out *= sigmoid(gate) before wo
         bool no_qk_norm = false;    // no attn_q_norm/attn_k_norm tensors
+        bool qkv_bias = false;      // attn_q/k/v.bias present: added after the QKV projection
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };
     std::vector<LayerKind> kind_;
     std::vector<uint8_t> moe_; // per layer: 1 = routed expert FFN, 0 = dense FFN
     std::string arch_;
+    // GGUF metadata prefix ("general.architecture" verbatim). Equals arch_
+    // for every arch except the dense-llama rows (minicpm5_dense, llama_dense),
+    // whose files say "llama" and store their KVs under llama.* - KV lookups
+    // must use this prefix.
+    std::string meta_arch_;
     int layers_loaded_ = 0;
 
 private:
@@ -578,7 +592,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
     p_attn_combine_ = VK_NULL_HANDLE,
                p_attn_pre2_ = VK_NULL_HANDLE, p_attn_pre3_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
-               p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE;
+               p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE, p_bias_add_ = VK_NULL_HANDLE;
     // qwen35: gated attention split, linear-attention (gated delta net) kernels
     VkPipeline p_split_ = VK_NULL_HANDLE, p_attn_gate_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q8_m8_ = VK_NULL_HANDLE;
@@ -651,6 +665,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint8_t fmt_ple_key = 0, fmt_ple_value = 0;
         uint32_t ple_norm_key = 0, ple_norm_query = 0, ple_norm_conv = 0, ple_conv_w = 0;
         uint32_t attn_norm = 0, ffn_norm = 0, q_norm = 0, k_norm = 0; // wf offsets (floats)
+        uint32_t qkv_bias = UINT32_MAX; // wf offset of fused [q|k|v bias] (caps_.qkv_bias)
         uint32_t attn_sinks = UINT32_MAX; // wf offset of per-head attention sinks (flint)
         bool sliding = false;             // flint sliding-attention layer (window mask)
         bool has_rope = true;             // flint full-attention layers are NoPE

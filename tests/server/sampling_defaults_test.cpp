@@ -61,6 +61,15 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail) {
     // non-thinking share the one published config).
     row("granite", true, 1.0f, 0.95f, 0, 0.0f, 1.0f, "defaults: granite thinking");
     row("granite", false, 1.0f, 0.95f, 0, 0.0f, 1.0f, "defaults: granite non-thinking");
+    // MiniCPM5-2B dense (`llama` GGUF + minicpm5 pre): one GGUF sampling
+    // config (1.0 / 0.95, no top-k) for both modes.
+    row("minicpm5_dense", true, 1.0f, 0.95f, 0, 0.0f, 1.0f, "defaults: minicpm5_dense thinking");
+    row("minicpm5_dense", false, 1.0f, 0.95f, 0, 0.0f, 1.0f, "defaults: minicpm5_dense non-thinking");
+    // DeepSeek-R1-Distill-Llama (`llama` GGUF + llama-bpe pre): the GGUF ships
+    // no general.sampling.*, so the published R1-distill 0.6/0.95 (no top-k)
+    // applies to both modes.
+    row("llama_dense", true, 0.6f, 0.95f, 0, 0.0f, 1.0f, "defaults: llama_dense thinking");
+    row("llama_dense", false, 0.6f, 0.95f, 0, 0.0f, 1.0f, "defaults: llama_dense non-thinking");
 
     // ---- every other / unknown arch keeps the legacy constants -------------
     for (const char* arch : {"qwen35moe", "", "not_a_real_arch"}) {

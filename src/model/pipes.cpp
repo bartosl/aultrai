@@ -128,6 +128,7 @@ void Engine::create_pipelines() {
     p_attn_ = vk.make_pipeline("attn_decode", 32);
     p_swiglu_ = vk.make_pipeline("swiglu", 32);
     p_add_ = vk.make_pipeline("add", 32);
+    p_bias_add_ = vk.make_pipeline("bias_add", 48);
     p_argmax_ = vk.make_pipeline("argmax", 32);
     p_gemm_ = vk.make_pipeline("gemm_q8_0", 32);
     p_gemv_q4k_ = vk.make_pipeline("gemv_q4k", 32);

@@ -1119,8 +1119,11 @@ void Engine::alloc_buffers() {
                 wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
             else if (kind_[(size_t)i] == LayerKind::CONV)
                 wf_floats += 3ull * (uint64_t)E; // shortconv.conv
-            else
+            else {
                 wf_floats += (uint64_t)(2 * HD);
+                if (caps_.qkv_bias) // fused [q|k|v bias] copied by repack.cpp
+                    wf_floats += (uint64_t)(cfg.n_heads + 2 * cfg.n_kv_heads) * (uint64_t)HD;
+            }
             if (gguf.find("blk." + std::to_string(i) + ".attn_sinks.weight"))
                 wf_floats += (uint64_t)cfg.n_heads;
             if (i < (int)moe_.size() && moe_[(size_t)i]) {
@@ -1188,7 +1191,7 @@ void Engine::alloc_buffers() {
         uint64_t fit = heap > fixed ? (heap - fixed) / kv_per_tok : 0;
         fit = (fit / 1024) * 1024;
         uint64_t cap = 131072;
-        const int64_t trained = gguf.get<int64_t>(arch_ + ".context_length", 0);
+        const int64_t trained = gguf.get<int64_t>(meta_arch_ + ".context_length", 0);
         if (trained > 0) cap = std::min<uint64_t>(cap, (uint64_t)trained);
         if (vk.max_alloc) cap = std::min<uint64_t>(cap, vk.max_alloc / (kv_per_tok / 2));
         cfg.ctx = (int)std::min<uint64_t>(cap, std::max<uint64_t>(4096, fit));

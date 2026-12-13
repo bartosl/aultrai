@@ -1779,24 +1779,31 @@ R"HTML(        w: pane.getBoundingClientRect().width,
   }
 
   // Resolve a model-supplied path inside the conversation folder.
-  // Accepts "./x", "sub/x" and a repeated "chats/<id>/x" prefix; rejects
-  // ".." segments and drive-absolute paths. Leading "/" is treated as
-  // relative (it can never escape the sandbox).
+  // Models often emit absolute paths, ".." or the sandbox prefix itself, so
+  // the path is sanitised instead of rejected: separators are normalised, a
+  // drive letter and leading slashes are stripped, "." and ".." segments are
+  // dropped (a ".." can never escape), and repeated "chats/<id>/" or
+  // "workspace/" prefixes are collapsed. The result always stays under
+  // chats/<id>/.
   function resolve(convId, p) {
     const base = convDir(convId);
     let s = (p == null ? '' : String(p)).trim().replace(/\\/g, '/');
-    if (/^[A-Za-z]:/.test(s)) throw new Error('absolute paths are not allowed');
-    while (s.startsWith('./')) s = s.slice(2);
-    s = s.replace(/^\/+/, '');
+    s = s.replace(/^[A-Za-z]:/, '');      // drive-absolute -> sandbox-relative
+    s = s.replace(/^\/+/, '');            // leading "/" can never escape
     const segs = [];
     for (const seg of s.split('/')) {
       if (!seg || seg === '.') continue;
-      if (seg === '..') throw new Error('path traversal ("..") is not allowed');
+      if (seg === '..') continue;         // drop, never pop/escape
       segs.push(seg);
     }
     s = segs.join('/');
-    if (s === base) s = '';
-    else if (s.startsWith(base + '/')) s = s.slice(base.length + 1);
+    // Collapse repeated sandbox prefixes until none remain.
+    for (;;) {
+      if (s === base) { s = ''; break; }
+      if (s.startsWith(base + '/')) { s = s.slice(base.length + 1); continue; }
+      if (s.startsWith('workspace/')) { s = s.slice('workspace/'.length); continue; }
+      break;
+    }
     return s ? base + '/' + s : base;
   }
 
@@ -1903,13 +1910,13 @@ R"HTML(        w: pane.getBoundingClientRect().width,
       modelsShort: 'Modely', modelsTitle: 'Modely',
       workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
-      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
+)HTML"
+R"HTML(      modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
       modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
       plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
-)HTML"
-R"HTML(      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
+      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: 'Prehliadať',
       browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
       browseError: 'Prehliadanie zlyhalo:',
       draftPath: 'Draft model (voliteľné)',
@@ -2130,7 +2137,8 @@ R"HTML(      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: '
     chats = chats.filter(k => k.id !== c.id);
     if (active === c.id) active = chats[0] ? chats[0].id : null;
     saveChats();
-    if (!active) newChat(); else { renderList(); renderChat(); }
+)HTML"
+R"HTML(    if (!active) newChat(); else { renderList(); renderChat(); }
   }
   function renderList() {
     const box = $('#chats');
@@ -2141,8 +2149,7 @@ R"HTML(      addFile: 'Pridať súbor', addFilePath: 'Cesta k modelu', browse: '
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
     });
-)HTML"
-R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
+    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().includes(q)) : sorted;
 
     if (!shown.length) {
       if (q) {
@@ -2424,7 +2431,8 @@ R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().inclu
     }
     if (btn) btn.disabled = !!on || busy;
     document.body.classList.toggle('model-loading', !!on);
-    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
+)HTML"
+R"HTML(    if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   }
 
   function updateLoadStrip(st) {
@@ -2438,8 +2446,7 @@ R"HTML(    const shown = q ? sorted.filter(c => chatLabel(c).toLowerCase().inclu
       el.hidden = false;
       if (spin) spin.hidden = false;
       if (retry) retry.hidden = true;
-)HTML"
-R"HTML(      const name = st.target || '';
+      const name = st.target || '';
       if (text) text.textContent = L().loadingModel + (name ? ' ' + name : '…');
       const secs = Math.max(0, Math.round((st.elapsed_ms || 0) / 1000));
       let extra = secs + ' s';
@@ -2714,7 +2721,8 @@ R"HTML(      const name = st.target || '';
 
   function openModels() {
     const inp = $('#modelsDir');
-    if (inp) inp.value = settings.modelsDir || modelsDir || '';
+)HTML"
+R"HTML(    if (inp) inp.value = settings.modelsDir || modelsDir || '';
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
@@ -2728,8 +2736,7 @@ R"HTML(      const name = st.target || '';
 
   async function pollMetrics() {
     try {
-)HTML"
-R"HTML(      const j = await (await fetch(settings.api + '/metrics')).json();
+      const j = await (await fetch(settings.api + '/metrics')).json();
       const last = j.last, tot = j.total;
       const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) {
@@ -2982,7 +2989,8 @@ R"HTML(      const j = await (await fetch(settings.api + '/metrics')).json();
           ]
         })
       });
-      const j = await res.json();
+)HTML"
+R"HTML(      const j = await res.json();
       const sum = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
       if (sum) {
         c.msgs = [
@@ -2991,8 +2999,7 @@ R"HTML(      const j = await (await fetch(settings.api + '/metrics')).json();
         ];
         saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
-)HTML"
-R"HTML(        showCtxBar(false);
+        showCtxBar(false);
       }
     } catch (e) { /* ignore */ }
     btn.disabled = false;
@@ -3157,15 +3164,80 @@ R"HTML(        showCtxBar(false);
   }
   // A file-creation request (creation verb + file/app artifact). Used to
   // retry once when the model answers such a request in prose instead of
-  // calling ws_write; plain questions must not trigger the retry.
+  // calling ws_write; plain questions must not trigger the retry. Diacritics
+  // are folded first because "\b" is ASCII-only and would miss Slovak endings
+  // such as "napíš".
+  function asciiFold(s) {
+    return String(s == null ? '' : s).toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
   function wantsFiles(text) {
-    const s = String(text || '').toLowerCase();
-    const verb = /\b(create|build|make|write|generate|develop|implement|vytvor|urob|napis|napíš|postav|vyrob|vyrob)\b/.test(s);
+    const s = asciiFold(text);
+    const verb = /\b(create|build|make|write|generate|develop|implement|code|sprav(?:i|it|is|te)?|pridaj(?:te)?|pridat|nakoduj(?:te)?|nakodovat|napis(?:i|it|is|te)?|vytvor(?:i|it|is|te)?|urob(?:i|it|is|te)?|postav(?:i|it|is|te)?|vyrob(?:i|it|is|te)?)\b/.test(s);
     if (!verb) return false;
-    return /\b(files?|html|games?|apps?|applications?|websites?|webpages?|pages?|scripts?|programs?|projects?|subory?|suboroch|stranky?|stranku|aplikacie|aplikaciu|hru|hier)\b/.test(s)
-      || /(súbor|stránku|aplikáci|hru)/.test(s);
+    return /\b(files?|html|games?|apps?|applications?|websites?|webpages?|webstrank\w*|pages?|scripts?|programs?|projects?|subory?|suboroch|subor|stranky?|stranku|aplikacie|aplikaciu|hru|hier|hra|hadik\w*|kalkulack\w*)\b/.test(s)
+      || /\b[\w-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml)\b/i.test(s);
   }
   // TOOL-POLICY-END
+
+  // SALVAGE-BEGIN (pure code-fence extraction; tests/web/salvage_test.mjs)
+  // When a file request still ends in prose, fenced code blocks are written
+  // into the conversation workspace instead of being lost. The helpers are
+  // pure so the node tests can exercise every filename hint.
+  const FENCE_LANG_DEFAULT = {
+    html: 'index.html', htm: 'index.html',
+    js: 'game.js', javascript: 'game.js', mjs: 'game.js',
+    css: 'style.css'
+  };
+  function fenceHint(value) {
+    return String(value || '').trim().replace(/^["'`]+|["'`]+$/g, '');
+  }
+  function hintFromInfo(info) {
+    const m = String(info || '').match(/(?:^|\s)(?:path|file(?:name)?)\s*[=:]\s*["'`]?([^\s"'`]+)/i);
+    return m ? fenceHint(m[1]) : '';
+  }
+  function hintFromFirstLine(code) {
+    const first = String(code || '').replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
+    let m = first.match(/^(?:\/\/|#|--|;)\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
+    if (m) return fenceHint(m[1]);
+    m = first.match(/^\/\*\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
+    if (m) return fenceHint(m[1]);
+    m = first.match(/^<!--\s*([\w./\\-]+\.[A-Za-z0-9]+)\s*-->/);
+    return m ? fenceHint(m[1]) : '';
+  }
+  function hintNearFence(text, start, end) {
+    const src = String(text || '');
+    const re = /(?:^|[^A-Za-z])(?:filename|file\s*name|file|path|subor)\s*[:=]\s*["'`]?([\w./\\-]+\.[A-Za-z0-9]+)/gi;
+    const before = src.slice(Math.max(0, start - 240), start);
+    let last = '', m;
+    while ((m = re.exec(before))) last = m[1];
+    if (last) return fenceHint(last);
+    const after = src.slice(end, Math.min(src.length, end + 120));
+    m = after.match(re);
+    return m ? fenceHint(m[1]) : '';
+  }
+  function extractCodeFiles(text) {
+    const src = String(text || '');
+    const out = [];
+    const used = new Set();
+    const re = /```([^\n`]*)\r?\n([\s\S]*?)```/g;
+    let m;
+    while ((m = re.exec(src))) {
+      const info = (m[1] || '').trim();
+      const code = m[2] || '';
+      const lang = ((info.match(/^[A-Za-z0-9_+#.-]+/) || [''])[0] || '').toLowerCase();
+      let p = hintFromInfo(info) || hintFromFirstLine(code) ||
+              hintNearFence(src, m.index, m.index + m[0].length) ||
+              FENCE_LANG_DEFAULT[lang] || '';
+      if (!p) continue;
+      const key = p.replace(/\\/g, '/').toLowerCase();
+      if (used.has(key)) continue;   // two fences without a hint are ambiguous
+      used.add(key);
+      out.push({ lang: lang, path: p, content: code });
+    }
+    return out;
+  }
+  // SALVAGE-END
 
   function enabledTools(lastUser) {
     const t = settings.tools || {};
@@ -3174,7 +3246,8 @@ R"HTML(        showCtxBar(false);
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
-      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
+)HTML"
+R"HTML(      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
@@ -3217,6 +3290,54 @@ R"HTML(        showCtxBar(false);
     try { window.dispatchEvent(new CustomEvent('aultrai:ws-changed', { detail: { path: full } })); } catch {}
   }
 
+  // Prose salvage: write fenced code blocks the model pasted into the chat
+  // instead of calling ws_write. Used only for file requests and only while
+  // no ws_write has succeeded yet. Each file keeps the model's exact content.
+  async function salvageFiles(c, assistant) {
+    const files = extractCodeFiles(assistant.content || '');
+    if (!files.length) return 0;
+    const sig = (ctrl && ctrl.signal) ? ctrl.signal : undefined;
+    const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
+      ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
+      : sig;
+    let written = 0, lastErr = '';
+    for (const f of files) {
+      const full = wsResolve(c, f.path);
+      try {
+        const r = await fetch(settings.api + '/api/ws/file?path=' + encodeURIComponent(full), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: f.content, signal
+        });
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = String(j.error); } catch {}
+          lastErr = msg;
+          continue;
+        }
+        written++;
+        assistant.wsWrites = (assistant.wsWrites || 0) + 1;
+        if (!assistant.toolTrace) assistant.toolTrace = [];
+        assistant.toolTrace.push({
+          name: 'ws_write (salvaged)',
+          args: JSON.stringify({ path: f.path }),
+          result: 'wrote ' + full + ' (' + f.content.length + ' bytes)'
+        });
+        notifyWsChanged(full);
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        lastErr = (e && e.message) || String(e);
+      }
+    }
+    if (written > 0) {
+      assistant.wsNote = written + ' file' + (written > 1 ? 's' : '') +
+                         ' salvaged into chats/' + convIdOf(c) + '/';
+      if (lastErr) assistant.wsNote += ' (last error: ' + lastErr + ')';
+    } else if (lastErr) {
+      assistant.wsSalvageError = lastErr;
+    }
+    return written;
+  }
+
   async function runTool(tc, c, assistant) {
     const name = tc.function && tc.function.name;
     let args = {};
@@ -3227,8 +3348,7 @@ R"HTML(        showCtxBar(false);
       : sig;
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
-)HTML"
-R"HTML(      const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
+      const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
       return stripHtml(await r.text()).slice(0, 12000);
     }
     if (name === 'web_search') {
@@ -3330,7 +3450,8 @@ R"HTML(      const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIC
       }
       if (name === 'ws_write') {
         if (!args.path) throw new Error('path is required: ws_write needs a relative path (e.g. "index.html") and the full file content');
-        const full = wsResolve(c, args.path);
+)HTML"
+R"HTML(        const full = wsResolve(c, args.path);
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
@@ -3426,8 +3547,8 @@ R"HTML(      const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIC
     let retried = false;
     let proseRetried = false;
     let usedTool = false;
-)HTML"
-R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
+    let salvageTried = false;
+    let writeFailed = false, writeRetried = false, lastWriteError = '';
     let finalAnswerPass = false;
     try {
     for (let round = 0; round < 6; round++) {
@@ -3509,6 +3630,7 @@ R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
       }
       tcs = tcs.filter(tc => tc && tc.function && String(tc.function.name || '').trim());
       if (!tcs.length) {
+        const fileReq = hasWs && wantsFiles(lastUser) && !(assistant.wsWrites > 0);
         // A failed ws_write (nothing written) gets exactly one explicit retry
         // with the error spelled out; if that also fails, say so in the chat
         // instead of letting prose pretend a file was written.
@@ -3538,7 +3660,8 @@ R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
           assistant.reasoning = '';
           updateTurn(el, assistant);
           $('#hint').textContent = sk ? 'zaverecna odpoved…' : 'final answer…';
-          continue;
+)HTML"
+R"HTML(          continue;
         }
         // finish=length with no valid call: the model wrote prose instead of
         // calling a tool. Retry once with a direct instruction, then tell the
@@ -3556,18 +3679,20 @@ R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
             $('#hint').textContent = sk ? 'skusam znovu zavolat nastroj…' : 'retrying the tool call…';
             continue;
           }
-          const msg = hasWs
+          const salvaged = (fileReq && !salvageTried) ? await salvageFiles(c, assistant) : 0;
+          if (fileReq && !salvageTried) salvageTried = true;
+          const msg = salvaged ? '' : hasWs
             ? (sk ? 'Model odpovedal textom a nic nezapisal: odpoved narazila na token limit bez platneho volania nastroja. Zvys max tokens alebo skus znova.'
                   : 'The model answered in prose instead of calling a tool; nothing was written. The reply hit the token limit before a valid tool call. Raise max tokens or retry.')
             : (sk ? 'Model odpovedal textom: odpoved narazila na token limit bez platneho volania nastroja.'
                   : 'The model hit the token limit without making a valid tool call.');
-          assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
+          if (msg) assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + msg;
           updateTurn(el, assistant);
         }
         // finish=stop with prose for a file-creation request: the model
         // answered in chat instead of calling ws_write. Retry once with a
-        // direct instruction; if it still answers in prose, say plainly
-        // that nothing was written instead of letting the prose pretend.
+        // direct instruction, then salvage any fenced code blocks; only when
+        // that writes nothing is the honest nothing-was-written note added.
         if (toolRound && hasWs && !usedTool && wantsFiles(lastUser) && !(assistant.wsWrites > 0)) {
           if (!proseRetried && !retried && fin !== 'length') {
             proseRetried = true;
@@ -3582,9 +3707,25 @@ R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
             continue;
           }
           if (proseRetried) {
-            assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+            const salvaged = (fileReq && !salvageTried) ? await salvageFiles(c, assistant) : 0;
+            if (fileReq && !salvageTried) salvageTried = true;
+            if (!salvaged) assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
               ? 'Model odpovedal textom namiesto volania ws_write; nic sa nezapisalo. Skus znova alebo napis kratku poziadavku na jeden subor.'
-              : 'The model answered in prose instead of calling ws_write; nothing was written. Retry, or ask for a single file in a short message.');
+              : 'The model answered in prose instead of calling ws_write; nothing was written. Retry, or ask for a single file in a short message.') +
+              (assistant.wsSalvageError ? ' (' + assistant.wsSalvageError + ')' : '');
+            updateTurn(el, assistant);
+          }
+        }
+        // No prose retry applies (a tool already ran, or the answer is the
+        // final pass): still recover a clearly pasted code dump.
+        if (fileReq && !salvageTried) {
+          salvageTried = true;
+          const salvaged = await salvageFiles(c, assistant);
+          if (salvaged) updateTurn(el, assistant);
+          else if (assistant.wsSalvageError) {
+            assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
+              ? 'Zapis vlozeneho kodu zlyhal (' + assistant.wsSalvageError + ') a nic sa neuložilo.'
+              : 'Writing the pasted code failed (' + assistant.wsSalvageError + '); nothing was saved.');
             updateTurn(el, assistant);
           }
         }
@@ -3626,8 +3767,7 @@ R"HTML(    let writeFailed = false, writeRetried = false, lastWriteError = '';
       updateTurn(el, assistant);
     }
     if (!assistant.content.trim() && !assistant.reasoning.trim())
-)HTML"
-R"HTML(      assistant.error = 'The model kept calling tools without answering. Turn tools off or retry.';
+      assistant.error = 'The model kept calling tools without answering. Turn tools off or retry.';
     } finally {
       clearInterval(timer);
       el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
@@ -3756,7 +3896,8 @@ R"HTML(      assistant.error = 'The model kept calling tools without answering. 
     } finally {
       if (!assistant.error && !assistant.content && !assistant.reasoning)
         assistant.error = L().emptyResponse;
-      busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+)HTML"
+R"HTML(      busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
       if (el) el.classList.remove('streaming');
       updateTurn(el, assistant);
       $('#hint').textContent = '';
@@ -3904,8 +4045,7 @@ R"HTML(      assistant.error = 'The model kept calling tools without answering. 
       if (j.path) {
         $('#modelPathInput').value = j.path;
         const af = $('#addFilePath');
-)HTML"
-R"HTML(        if (af) af.value = j.path;
+        if (af) af.value = j.path;
         startLoad(j.path, ctxLimit);
       }
     } catch (e) {
@@ -4037,7 +4177,8 @@ R"HTML(        if (af) af.value = j.path;
   function restorePaths() {
     const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
     if (af && lastModelPath) af.value = lastModelPath;
-    if (mp && lastModelPath) mp.value = lastModelPath;
+)HTML"
+R"HTML(    if (mp && lastModelPath) mp.value = lastModelPath;
     if (dp && lastDraftPath) dp.value = lastDraftPath;
     if (af && lastModelPath) { const p = $('#addFilePanel'); if (p) p.hidden = false; }
     const dn = $('#draftNote');
@@ -4199,8 +4340,7 @@ R"HTML(        if (af) af.value = j.path;
     if (/\/v1$/.test(raw)) raw = raw.slice(0, -3);
     return raw;
   }
-)HTML"
-R"HTML(  async function req(path, opts) {
+  async function req(path, opts) {
     let r;
     try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Cannot reach the server'); }
     if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
@@ -4317,7 +4457,8 @@ R"HTML(  async function req(path, opts) {
     const s = document.createElement('style');
     s.id = 'extStyle';
     s.textContent = `
-#toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
+)HTML"
+R"HTML(#toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
 .ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px} .ext-modal.open{display:grid} .ext-on-top{z-index:80}
 .ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden}
 .ext-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px} .ext-head h2{margin:0;font-size:19px;letter-spacing:-.02em} .ext-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
@@ -4363,8 +4504,7 @@ R"HTML(  async function req(path, opts) {
     const b = document.getElementById('mcpBtn'); if (!b) return;
     const m = $('#extModal');
     const tab = document.querySelector('#extModal .ext-tab.active');
-)HTML"
-R"HTML(    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
+    b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
   }
   function buildUI() {
     if ($('#toolsBtn') || $('#wsBtn')) return;
@@ -4453,7 +4593,8 @@ R"HTML(    b.setAttribute('aria-pressed', m && m.classList.contains('open') && t
     const st = readSettings();
     const filesOn = !(st.tools && st.tools.files === false);
     b.innerHTML =
-      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
+)HTML"
+R"HTML(      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
       '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
       '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
       '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +
@@ -4561,8 +4702,7 @@ R"HTML(    b.setAttribute('aria-pressed', m && m.classList.contains('open') && t
       if (!r.ok) throw new Error(await errText(r));
       if (r.headers.get('X-Aultrai-Binary') === '1') { toast('Binary file — open it locally or download the ZIP.', true); return; }
       showEditor(path, await r.text());
-)HTML"
-R"HTML(    } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
+    } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
   }
   function showEditor(path, text) {
     let m = $('#extFileModal');
@@ -4656,7 +4796,8 @@ R"HTML(    } catch (e) { wsNote(unsupported(e) ? 'server build does not support 
       });
     } else if (!cfg.length) {
       // No servers configured AND no catalog entries: modest note, not a silent empty section
-      cat.innerHTML = '<div class="ext-note">Add servers from the catalog to enable MCP tools.</div>';
+)HTML"
+R"HTML(      cat.innerHTML = '<div class="ext-note">Add servers from the catalog to enable MCP tools.</div>';
     } else {
       // Servers configured but no catalog entries matching: note
       cat.innerHTML = '<div class="ext-note">Catalog has no entries matching your current servers.</div>';
@@ -4752,8 +4893,7 @@ R"HTML(    } catch (e) { wsNote(unsupported(e) ? 'server build does not support 
         let schema = 'null';
         try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
         return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
-)HTML"
-R"HTML(      }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
+      }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
       const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
         '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
@@ -4842,7 +4982,8 @@ R"HTML(      }).join('') : '<div class="ext-empty">No tools discovered. Enable a
   let online = true, dragging = false, dragX = 0, dragW = 0, pvSeq = 0;
   let pane = null, splitter = null;
 
-  const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
+)HTML"
+R"HTML(  const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
   const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
   const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
   const root = () => 'chats/' + convId;
@@ -4983,8 +5124,7 @@ R"HTML(      }).join('') : '<div class="ext-empty">No tools discovered. Enable a
     };
     splitter.addEventListener('pointerup', endDrag);
     splitter.addEventListener('pointercancel', endDrag);
-)HTML"
-R"HTML(    applyLabels();
+    applyLabels();
   }
 
   function applyLabels() {
@@ -5106,7 +5246,8 @@ R"HTML(    applyLabels();
       }
     };
     walk(top, 0);
-    box.innerHTML = out.length ? out.join('') :
+)HTML"
+R"HTML(    box.innerHTML = out.length ? out.join('') :
       '<div class="ws-empty">' + esc(t(q ? 'noMatch' : 'emptyFolder')) + '</div>';
     box.querySelectorAll('.ws-row').forEach((row) => {
       row.onclick = () => {
@@ -5244,8 +5385,7 @@ R"HTML(    applyLabels();
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];
       box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
-)HTML"
-R"HTML(        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };
