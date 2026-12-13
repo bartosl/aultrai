@@ -21,6 +21,7 @@
     <span class="chip ghost" id="ctxChip">ctx -</span>
   </div>
   <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
+  <button id="hwBtn" class="chip ghost" aria-pressed="false" title="HW X-Ray">HW</button>
   <div class="langswitch" id="lang" role="group" aria-label="Language">
     <button type="button" data-lang="en" title="English">
       <svg class="flag" viewBox="0 0 20 14" aria-hidden="true">
@@ -103,6 +104,18 @@
         <div class="lb-bar"><i></i></div>
       </div>
     </div>
+
+  <div class="hw-pane" id="hwPane" hidden>
+    <div class="hw-bar">
+      <span class="hw-title">HW X-Ray</span>
+      <span class="hw-sub" id="hwSub">demo</span>
+      <div class="spacer"></div>
+      <button type="button" class="chip" id="hwReload" title="Reload">↻</button>
+      <button type="button" class="chip" id="hwClose" title="Hide">×</button>
+    </div>
+    <iframe id="hwFrame" title="HW X-Ray" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+  </div>
+  <div class="hw-splitter" id="hwSplitter" hidden></div>
 
   <main class="chat" id="chat"></main>
 

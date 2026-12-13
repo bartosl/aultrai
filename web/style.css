@@ -315,13 +315,15 @@ body.preview-open .main{min-width:0}
 .tok-op{color:var(--tok-op)}
 .bubble .body.stream-text{white-space:pre-wrap}
 
-.think{margin:0 0 10px;border:1px solid var(--line);background:var(--panel-2);border-radius:12px;overflow:hidden}
-.think summary{list-style:none;cursor:pointer;padding:8px 12px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;user-select:none}
+.think{margin:0 10px 0 0;border:1px solid var(--line);background:var(--panel-2);border-radius:12px;overflow:hidden;display:flex;flex-direction:row;max-width:50vw;min-width:60px}
+.think summary{list-style:none;cursor:pointer;padding:8px 12px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;user-select:none;flex:0 0 auto;white-space:nowrap}
 .think summary::-webkit-details-marker{display:none}
 .think summary::before{content:"▸";color:#a6abc4;transition:transform .15s}
 .think[open] summary::before{transform:rotate(90deg)}
 .think pre{margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 var(--mono);color:#6f7488}
-.think-body{padding:0 14px 12px;font-size:13px;line-height:1.55;color:#6f7488;max-height:420px;overflow:auto}
+.think-body{padding:0 14px 12px;font-size:13px;line-height:1.55;color:#6f7488;overflow:auto;flex:1 1 auto;min-width:0}
+.think-resize{width:6px;cursor:col-resize;background:var(--line);border-radius:0 12px 12px 0;touch-action:none;flex:0 0 auto}
+.think-resize:hover{background:var(--accent)}
 .think-body .code-block{margin:.5em 0}
 body.dark .think-body{color:#9aa7b5}
 .trace{margin:0 0 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);padding:8px 10px;font-size:12px;color:var(--muted)}
@@ -658,6 +660,20 @@ body.dark .empty-brand.corner{background:transparent;border-color:transparent}
 body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color:#21262d}
 
 .ctx-apply{margin-left:6px;flex:0 0 auto;font-size:12px;padding:6px 12px}
+
+/* ---------------- HW X-Ray pane (half of the chat column, hideable) ---------------- */
+.hw-pane{flex:0 0 auto;display:flex;flex-direction:column;min-height:120px;height:50%;border-bottom:1px solid var(--line);background:#05070b}
+.hw-pane[hidden]{display:none}
+.hw-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--panel-2);flex:0 0 auto}
+.hw-title{font:600 12px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
+.hw-sub{font:10.5px var(--mono);color:var(--muted)}
+.hw-bar .chip{padding:2px 8px;font-size:12px}
+.hw-pane iframe{flex:1;width:100%;min-height:0;border:0;background:#000}
+.hw-splitter{flex:0 0 6px;cursor:row-resize;position:relative;touch-action:none}
+.hw-splitter[hidden]{display:none}
+.hw-splitter::before{content:"";position:absolute;left:8px;right:8px;top:2px;bottom:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
+.hw-splitter:hover::before,.hw-splitter.drag::before{background:var(--accent);opacity:1}
+body.hw-resizing{cursor:row-resize;user-select:none}
 
 /* ---------------- app bar tool icons ---------------- */
 .appbar .appbar-tool{background:rgba(255,255,255,.07);color:#d7e4ee;flex:0 0 auto}

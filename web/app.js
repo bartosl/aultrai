@@ -405,7 +405,7 @@
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -470,6 +470,20 @@
         if (det && !wrap.dataset.opened) {
           det.open = true; // open once while thinking; the user can collapse it
           wrap.dataset.opened = '1';
+        }
+        // Resize handle for think panel (drag to adjust width up to 50vw)
+        const resize = wrap.querySelector('.think-resize');
+        if (resize && !resize.dataset.bound) {
+          resize.dataset.bound = '1';
+          let startX = 0, startW = 0;
+          const onMove = (e) => {
+            const dx = (e.touches ? e.touches[0].clientX : e.clientX) - startX;
+            const newW = Math.min(50 * window.innerWidth / 100, Math.max(60, startW + dx));
+            wrap.style.maxWidth = newW + 'px';
+          };
+          const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); window.removeEventListener('touchmove', onMove); window.removeEventListener('touchend', onUp); };
+          resize.addEventListener('mousedown', (e) => { startX = e.clientX; startW = wrap.offsetWidth; window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp); e.preventDefault(); });
+          resize.addEventListener('touchstart', (e) => { startX = e.touches[0].clientX; startW = wrap.offsetWidth; window.addEventListener('touchmove', onMove, {passive:false}); window.addEventListener('touchend', onUp); }, {passive:false});
         }
       } else {
         wrap.style.display = 'none';
@@ -2062,6 +2076,7 @@
 
     const el = $('#chat').lastElementChild;
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    hwAutoStart();
     await resumeStop();
     ctrl = new AbortController();
     if (el) el.classList.add('streaming');
@@ -2075,6 +2090,7 @@
       if (!assistant.error && !assistant.content && !assistant.reasoning)
         assistant.error = L().emptyResponse;
       busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+      hwAutoEnd();
       if (el) el.classList.remove('streaming');
       updateTurn(el, assistant);
       $('#hint').textContent = '';
@@ -2096,6 +2112,7 @@
     delete assistant.metricsAgg;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
+    hwAutoStart();
     if (el) el.classList.add('streaming');
     (async () => {
       await resumeStop();
@@ -2109,6 +2126,7 @@
         if (!assistant.error && !assistant.content && !assistant.reasoning)
           assistant.error = L().emptyResponse;
         busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+        hwAutoEnd();
         if (el) el.classList.remove('streaming');
         updateTurn(el, assistant);
         c.updated = Date.now();
@@ -2468,6 +2486,88 @@
   };
   $('#railApi').onclick = () => $('#apiChip').click();
   $('#railSettings').onclick = () => $('#settings').click();
+
+  /* ---------------- HW X-Ray pane ---------------- */
+  // The inspector is a standalone page served from web/. It runs its demo
+  // (simulation) mode by default; its own LIVE button can poll /metrics.
+  // Preference: 'auto' (open only while generating) | 'open' | 'closed'.
+  const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1';
+  let hwPref = 'auto';
+  try { hwPref = localStorage.getItem(HW_KEY) || 'auto'; } catch {}
+  if (!['auto', 'open', 'closed'].includes(hwPref)) hwPref = 'auto';
+  let hwAutoOpened = false;
+  function hwInspectorUrl() {
+    const base = String(settings.api || location.origin || '').replace(/\/+$/, '');
+    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html';
+  }
+  function hwEnsureSrc(force) {
+    const f = $('#hwFrame');
+    if (!f) return;
+    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
+  }
+  function hwSetOpen(open, opts) {
+    const pane = $('#hwPane'), splitter = $('#hwSplitter'), btn = $('#hwBtn');
+    if (!pane) return;
+    if (open) {
+      hwEnsureSrc();
+      pane.hidden = false;
+      try { const h = Number(localStorage.getItem(HW_H_KEY) || 0); if (h > 0) pane.style.height = h + 'px'; } catch {}
+    } else {
+      pane.hidden = true;
+    }
+    if (splitter) splitter.hidden = !open;
+    if (btn) btn.setAttribute('aria-pressed', open ? 'true' : 'false');
+    if (opts && opts.persist) {
+      hwPref = open ? 'open' : 'closed';
+      try { localStorage.setItem(HW_KEY, hwPref); } catch {}
+    }
+    if (opts && opts.auto) hwAutoOpened = open;
+  }
+  function hwAutoStart() {
+    if (hwPref !== 'auto') return;
+    const pane = $('#hwPane');
+    if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
+  }
+  function hwAutoEnd() {
+    if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpened = false; }
+  }
+  const hwBtn = $('#hwBtn');
+  if (hwBtn) hwBtn.onclick = () => {
+    const pane = $('#hwPane');
+    hwSetOpen(!pane || pane.hidden, { persist: true });
+  };
+  const hwClose = $('#hwClose');
+  if (hwClose) hwClose.onclick = () => hwSetOpen(false, { persist: true });
+  const hwReload = $('#hwReload');
+  if (hwReload) hwReload.onclick = () => hwEnsureSrc(true);
+  const hwSplitter = $('#hwSplitter');
+  if (hwSplitter) {
+    let hwDrag = false, hwY = 0, hwH = 0;
+    hwSplitter.addEventListener('pointerdown', (e) => {
+      const pane = $('#hwPane');
+      if (!pane || pane.hidden) return;
+      hwDrag = true; hwY = e.clientY; hwH = pane.getBoundingClientRect().height;
+      hwSplitter.classList.add('drag'); hwSplitter.setPointerCapture(e.pointerId);
+      document.body.classList.add('hw-resizing');
+    });
+    hwSplitter.addEventListener('pointermove', (e) => {
+      if (!hwDrag) return;
+      const pane = $('#hwPane');
+      const max = Math.max(120, $('#chat') ? $('#chat').getBoundingClientRect().height + hwH - 160 : hwH + 400);
+      const h = Math.max(120, Math.min(max, hwH + e.clientY - hwY));
+      pane.style.height = h + 'px';
+    });
+    const hwEnd = () => {
+      if (!hwDrag) return;
+      hwDrag = false; hwSplitter.classList.remove('drag');
+      document.body.classList.remove('hw-resizing');
+      const pane = $('#hwPane');
+      try { if (pane) localStorage.setItem(HW_H_KEY, String(Math.round(pane.getBoundingClientRect().height))); } catch {}
+    };
+    hwSplitter.addEventListener('pointerup', hwEnd);
+    hwSplitter.addEventListener('pointercancel', hwEnd);
+  }
+  if (hwPref === 'open') hwSetOpen(true);
 
   /* boot */
   if (!chats.length) newChat();
