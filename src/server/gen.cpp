@@ -2,6 +2,7 @@
 #include "server/gen.h"
 #include "server/json.h"
 #include "server/prefix_reuse.h"
+#include "server/reason_budget.h"
 #include "server/tools.h"
 #include "model.h"
 #include <algorithm>
@@ -89,6 +90,29 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     const int32_t ink_think = inkling ? e.tok.token_id("<|content_thinking|>") : -1;
     const int32_t ink_invoke = inkling ? e.tok.token_id("<|content_invoke_tool_json|>") : -1;
     const int32_t ink_end = inkling ? e.tok.token_id("<|end_message|>") : -1;
+    // Reasoning budget: a thinking model with tools can reason until
+    // max_tokens and never reach the answer or a tool call. Track the think
+    // block from the decoded text and, once the budget is spent, force the
+    // model's own close token; generation then continues with the rest of the
+    // budget, so the turn can still answer or call a tool.
+    int reason_budget = reason_budget_tokens(max_tokens);
+    if (const char* rb_env = getenv("AULTRAI_REASON_BUDGET")) {
+        const int v = atoi(rb_env);
+        if (v > 0) reason_budget = v;
+    }
+    std::vector<int32_t> think_close_ids;
+    if (tools && !inkling) {
+        const int32_t one = e.tok.token_id(think_close_tag());
+        if (one >= 0) think_close_ids.push_back(one);
+        else think_close_ids = e.tok.encode(think_close_tag());
+    }
+    const bool reason_on = tools && !inkling && !think_close_ids.empty();
+    const bool reason_starts_inside =
+        reason_on && starts_inside_think(e.tok.decode(ids));
+    ReasonBudget reason(reason_on, reason_starts_inside, reason_budget);
+    if (tools && getenv("AULTRAI_DBG_TOKENS"))
+        logi("[reason] on=%d starts_inside=%d close_ids=%zu budget=%d", reason_on ? 1 : 0,
+             reason_starts_inside ? 1 : 0, think_close_ids.size(), reason_budget);
     std::string buf; // decoded, not yet emitted/classified
     std::string rbuf; // Inkling reasoning, decoded but not yet flushed
     std::string ink_name, ink_args;
@@ -363,7 +387,12 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         }
         if (tools && getenv("AULTRAI_DBG_TOKENS"))
             logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
-        buf += e.tok.decode_stream(t); // raw bytes: may end mid-character
+        const std::string dec = e.tok.decode_stream(t); // raw bytes: may end mid-character
+        buf += dec;
+        if (reason.on_token(dec)) {
+            for (int32_t id : think_close_ids) e.set_forced_token(id);
+            logi("[reason] budget %d reached -> forced %s", reason_budget, think_close_tag());
+        }
         for (const auto& st : stops) {
             if (st.empty()) continue;
             size_t p = buf.find(st);

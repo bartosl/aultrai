@@ -17,6 +17,13 @@ void Engine::apply_penalties(float* lg, int n_vocab, const std::vector<int32_t>&
 }
 
 int32_t Engine::sample(float temp, int top_k, float top_p, uint64_t& rng) {
+    // A forced token (reasoning budget think-close) wins over the logits and is
+    // consumed once; the caller decodes it like any other sampled token.
+    if (!forced_.empty()) {
+        const int32_t t = forced_.front();
+        forced_.erase(forced_.begin());
+        return t;
+    }
     // Repeat/presence/frequency penalties. Without them this model falls into
     // "fruit = fruit = fruit" / byte-token loops. Applied on the host because the
     // GPU argmax ran before the penalties were applied.
@@ -184,9 +191,11 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             if (should_stop && should_stop()) break;
             // the verify batch writes vm rows of KV/state - refuse to run off the end
             if ((int)(pos_ + (uint32_t)spec_vm_) > cfg.ctx) spec_on = false;
-            if (!spec_on) {
+            if (!spec_on || !forced_.empty()) {
                 // Emit the pending token first (it was sampled by the previous step
                 // and never went through spec_round), then extend the trunk by it.
+                // A forced token (reasoning budget) takes this plain step once so
+                // it is ingested exactly like a normal decode token.
                 out.push_back(t);
                 push_recent(t);
                 if (on_token) on_token(t, first);
@@ -266,9 +275,10 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             // ctx window (the draft cache does not hold older positions).
             const int dspark_ctx_window = dspark_l_.ctx_window;
             const bool cooling = auto_mode && plain_cooldown > 0;
+            const bool forced_step = !forced_.empty(); // reasoning budget think-close
             if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx ||
                 (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window ||
-                cooling) {
+                cooling || forced_step) {
                 if (!dspark_window_logged_ &&
                     (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window &&
                     (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) <= cfg.ctx) {
@@ -287,9 +297,10 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 const uint32_t ppos = pos_;
                 ingest(t, true);
                 gpu_sum += gpu_ms_last_;
-                if (cooling) {
+                if (cooling || forced_step) {
                     // Keep the draft history and H_ctx aligned while asleep so
-                    // it can resume with the same context it would have had.
+                    // it can resume with the same context it would have had
+                    // (same for a forced token spent on the plain path).
                     dspark_hist_.push_back(t);
                     dspark_ctx_features((int)ppos, 0, 1);
                 }
