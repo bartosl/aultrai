@@ -683,6 +683,8 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 .hw-title{font:600 12px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
 .hw-sub{font:10.5px var(--mono);color:var(--muted)}
 .hw-bar .chip{padding:2px 8px;font-size:12px}
+.hw-device{max-width:220px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--ink-2);font:11px ui-sans-serif,system-ui,"Segoe UI",sans-serif;padding:3px 6px;outline:none;cursor:pointer}
+.hw-device:hover{border-color:var(--accent);color:var(--accent)}
 .hw-pane iframe{flex:1;width:100%;min-height:0;border:0;background:#000}
 .hw-splitter{flex:0 0 6px;cursor:row-resize;position:relative;touch-action:none}
 .hw-splitter[hidden]{display:none}
@@ -714,11 +716,11 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-small{font-size:10px;padding:3px 7px;margin-left:auto}
 .ws-back{margin:6px 8px;display:inline-block}
 .ws-tabs{display:flex;align-items:flex-end;gap:2px;padding:0 8px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin;flex:0 0 auto}
-.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
+)HTML"
+R"HTML(.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
 .ws-tab.active{background:var(--panel);border-color:var(--line);color:var(--ink);margin-bottom:-1px;padding-bottom:6px;font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
 .ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-)HTML"
-R"HTML(.ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
+.ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
 .ws-tab-x:hover{opacity:1;color:var(--danger)}
 .ws-tab-add{border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:2px 8px 5px;flex:0 0 auto}
 .ws-tab-add:hover{color:var(--accent)}
@@ -854,6 +856,14 @@ body.ws-resizing{cursor:col-resize;user-select:none}
     <div class="hw-bar">
       <span class="hw-title">HW X-Ray</span>
       <span class="hw-sub" id="hwSub">demo</span>
+      <select id="hwDevice" class="hw-device" title="Device">
+        <option value="um790_pro">Ryzen 9 7940HS + 780M</option>
+        <option value="strix_halo">Ryzen AI Max+ 395 + 8060S</option>
+        <option value="strix_point">Ryzen AI 9 HX 370 + 890M</option>
+        <option value="ryzen_9950x3d">Ryzen 9 9950X3D</option>
+        <option value="rx_9070xt">Radeon RX 9070 XT</option>
+        <option value="rx_7900xtx">Radeon RX 7900 XTX</option>
+      </select>
       <div class="spacer"></div>
       <button type="button" class="chip" id="hwReload" title="Reload">↻</button>
       <button type="button" class="chip" id="hwClose" title="Hide">×</button>
@@ -4344,15 +4354,20 @@ R"HTML(    for (const f of files) {
   // The inspector is a standalone page served from web/. It runs its demo
   // (simulation) mode by default; its own LIVE button can poll /metrics.
   // Preference: 'auto' (open only while generating) | 'open' | 'closed'.
-  const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1';
+  const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1', HW_DEV_KEY = 'aultrai_hw_device_v1';
   let hwPref = 'auto';
   try { hwPref = localStorage.getItem(HW_KEY) || 'auto'; } catch {}
   if (!['auto', 'open', 'closed'].includes(hwPref)) hwPref = 'auto';
   let hwAutoOpened = false;
+  function hwDevice() {
+    const el = $('#hwDevice');
+    if (el && el.value) return el.value;
+    try { return localStorage.getItem(HW_DEV_KEY) || 'um790_pro'; } catch { return 'um790_pro'; }
+  }
   function hwInspectorUrl() {
     const base = String(settings.api || location.origin || '').replace(/\/+$/, '');
-    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?live=1&metrics=' +
-      encodeURIComponent(base + '/metrics');
+    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?live=1&hw=' +
+      encodeURIComponent(hwDevice()) + '&metrics=' + encodeURIComponent(base + '/metrics');
   }
   function hwEnsureSrc(force) {
     const f = $('#hwFrame');
@@ -4394,6 +4409,14 @@ R"HTML(    for (const f of files) {
   if (hwClose) hwClose.onclick = () => hwSetOpen(false, { persist: true });
   const hwReload = $('#hwReload');
   if (hwReload) hwReload.onclick = () => hwEnsureSrc(true);
+  const hwDeviceSel = $('#hwDevice');
+  if (hwDeviceSel) {
+    try { const d = localStorage.getItem(HW_DEV_KEY); if (d) hwDeviceSel.value = d; } catch {}
+    hwDeviceSel.onchange = () => {
+      try { localStorage.setItem(HW_DEV_KEY, hwDeviceSel.value); } catch {}
+      hwEnsureSrc(true); // reload the inspector with the chosen device
+    };
+  }
   const hwSplitter = $('#hwSplitter');
   if (hwSplitter) {
     let hwDrag = false, hwY = 0, hwH = 0;
@@ -4463,7 +4486,8 @@ R"HTML(    for (const f of files) {
   }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function apiRoot() {
-    let s = {};
+)HTML"
+R"HTML(    let s = {};
     try { s = JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch (e) {}
     let raw = s.api || ((location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : 'http://127.0.0.1:8080');
     raw = String(raw).replace(/\/+$/, '');
@@ -4473,8 +4497,7 @@ R"HTML(    for (const f of files) {
   async function req(path, opts) {
     let r;
     try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Cannot reach the server'); }
-)HTML"
-R"HTML(    if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
+    if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
     return r;
   }
   async function errText(r) {
@@ -4628,7 +4651,8 @@ R"HTML(    if (r.status === 404 || r.status === 405) { const e = new Error('serv
   const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M3.5 7.5h5.8l1.7 2h9.5v9.1a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>';
   const MCP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
+)HTML"
+R"HTML(    '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
     '<rect x="4" y="17" width="16" height="3.5" rx="1.6"/><path d="M7.2 6.5h.01M7.2 13h.01"/></svg>';
   function syncMcpPressed() {
     const b = document.getElementById('mcpBtn'); if (!b) return;
@@ -4637,8 +4661,7 @@ R"HTML(    if (r.status === 404 || r.status === 405) { const e = new Error('serv
     b.setAttribute('aria-pressed', m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp' ? 'true' : 'false');
   }
   function buildUI() {
-)HTML"
-R"HTML(    if ($('#toolsBtn') || $('#wsBtn')) return;
+    if ($('#toolsBtn') || $('#wsBtn')) return;
     injectCSS();
     const bar = $('.appbar');
     const models = document.getElementById('modelsBtn');
@@ -4825,7 +4848,8 @@ R"HTML(    if ($('#toolsBtn') || $('#wsBtn')) return;
       toast('Restored ' + name); loadTrash();
     } catch (e) { toast(e.message, true); }
   }
-  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.classList.remove('open'); m.innerHTML = ''; }
+)HTML"
+R"HTML(  function closeFile() { const m = $('#extFileModal'); if (!m) return; m.classList.remove('open'); m.innerHTML = ''; }
   async function openFile(path) {
     try {
       const r = await req('/api/ws/file?path=' + enc(path), { cache: 'no-store' });
@@ -4835,8 +4859,7 @@ R"HTML(    if ($('#toolsBtn') || $('#wsBtn')) return;
     } catch (e) { wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
   }
   function showEditor(path, text) {
-)HTML"
-R"HTML(    let m = $('#extFileModal');
+    let m = $('#extFileModal');
     if (!m) {
       m = document.createElement('div'); m.id = 'extFileModal'; m.className = 'ext-modal ext-on-top';
       document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target === m) closeFile(); });
@@ -5017,15 +5040,15 @@ R"HTML(    let m = $('#extFileModal');
     const box = $('#mcpToolsBox'); if (!box) return;
     box.innerHTML = '<div class="ext-note">Discovering…</div>';
     try {
-      const j = await getJSON('/api/mcp/tools');
+)HTML"
+R"HTML(      const j = await getJSON('/api/mcp/tools');
       mcpTools = Array.isArray(j.tools) ? j.tools : [];
       const list = mcpTools.length ? mcpTools.map((t) => {
         let schema = 'null';
         try { schema = JSON.stringify(t.schema || null, null, 2); } catch (e) {}
         return '<div class="ext-tool"><b>' + esc(t.server) + '</b> · ' + esc(t.name) + '<details><summary>schema</summary><pre class="ext-pre">' + esc(schema) + '</pre></details></div>';
       }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
-)HTML"
-R"HTML(      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
+      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
         '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
         '<label class="ext-field"><span>Arguments (JSON object)</span><textarea id="mcpCallArgs" rows="3" spellcheck="false">{}</textarea></label>' +
@@ -5241,7 +5264,8 @@ R"HTML(      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + 
       dragging = true; dragX = e.clientX; dragW = pane.getBoundingClientRect().width;
       splitter.classList.add('drag'); splitter.setPointerCapture(e.pointerId);
       document.body.classList.add('ws-resizing');
-    });
+)HTML"
+R"HTML(    });
     splitter.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       const w = Math.max(MINW, Math.min(MAXW, dragW + dragX - e.clientX));
@@ -5258,8 +5282,7 @@ R"HTML(      const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + 
   }
 
   function applyLabels() {
-)HTML"
-R"HTML(    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
+    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
     document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
     const f = $('#wsFilter');
     if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
@@ -5499,7 +5522,8 @@ R"HTML(    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.tex
     try {
       const r = await req('/api/ws/mkdir?path=' + enc(full), { method: 'POST' });
       if (!r.ok) throw new Error(await errText(r));
-      state.folder = relOf(full); saveState();
+)HTML"
+R"HTML(      state.folder = relOf(full); saveState();
       await refresh(); notifyChanged(full);
     } catch (e) { toast(e.message, true); }
   }
@@ -5513,8 +5537,7 @@ R"HTML(    document.querySelectorAll('[data-ws-label]').forEach((el) => { el.tex
   async function loadTrash() {
     const box = $('#wsTree'); if (!box) return;
     try {
-)HTML"
-R"HTML(      const r = await req('/api/ws/trash');
+      const r = await req('/api/ws/trash');
       if (!r.ok) throw new Error(await errText(r));
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];

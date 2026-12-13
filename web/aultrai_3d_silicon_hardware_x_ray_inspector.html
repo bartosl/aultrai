@@ -3045,9 +3045,15 @@
       composer.setSize(window.innerWidth, window.innerHeight);
     });
 
-    // Initialize UI Customizer state & boot Minisforum UM790 Pro Processor X-Ray
+    // Initialize UI Customizer state & boot the requested (or default) device
     applyUIConfig();
-    buildHardwareScene('um790_pro', true);
+    {
+      const boot = hwQp.get('hw');
+      const key = boot && BLUEPRINTS[boot] ? boot : 'um790_pro';
+      const sel = document.getElementById('hw-select');
+      if (sel) sel.value = key;
+      buildHardwareScene(key, true);
+    }
     applyUIConfig();
     requestAnimationFrame(renderLoop);
   </script>

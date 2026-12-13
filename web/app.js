@@ -2491,15 +2491,20 @@
   // The inspector is a standalone page served from web/. It runs its demo
   // (simulation) mode by default; its own LIVE button can poll /metrics.
   // Preference: 'auto' (open only while generating) | 'open' | 'closed'.
-  const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1';
+  const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1', HW_DEV_KEY = 'aultrai_hw_device_v1';
   let hwPref = 'auto';
   try { hwPref = localStorage.getItem(HW_KEY) || 'auto'; } catch {}
   if (!['auto', 'open', 'closed'].includes(hwPref)) hwPref = 'auto';
   let hwAutoOpened = false;
+  function hwDevice() {
+    const el = $('#hwDevice');
+    if (el && el.value) return el.value;
+    try { return localStorage.getItem(HW_DEV_KEY) || 'um790_pro'; } catch { return 'um790_pro'; }
+  }
   function hwInspectorUrl() {
     const base = String(settings.api || location.origin || '').replace(/\/+$/, '');
-    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?live=1&metrics=' +
-      encodeURIComponent(base + '/metrics');
+    return base + '/aultrai_3d_silicon_hardware_x_ray_inspector.html?live=1&hw=' +
+      encodeURIComponent(hwDevice()) + '&metrics=' + encodeURIComponent(base + '/metrics');
   }
   function hwEnsureSrc(force) {
     const f = $('#hwFrame');
@@ -2541,6 +2546,14 @@
   if (hwClose) hwClose.onclick = () => hwSetOpen(false, { persist: true });
   const hwReload = $('#hwReload');
   if (hwReload) hwReload.onclick = () => hwEnsureSrc(true);
+  const hwDeviceSel = $('#hwDevice');
+  if (hwDeviceSel) {
+    try { const d = localStorage.getItem(HW_DEV_KEY); if (d) hwDeviceSel.value = d; } catch {}
+    hwDeviceSel.onchange = () => {
+      try { localStorage.setItem(HW_DEV_KEY, hwDeviceSel.value); } catch {}
+      hwEnsureSrc(true); // reload the inspector with the chosen device
+    };
+  }
   const hwSplitter = $('#hwSplitter');
   if (hwSplitter) {
     let hwDrag = false, hwY = 0, hwH = 0;
