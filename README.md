@@ -29,7 +29,8 @@ stay on disk and stream through the GPU, layers can be split between GPU and
 CPU, and a 35B model runs on an **integrated Radeon 780M**.
 
 <p align="center">
-  <img src="docs/webui.png" alt="Web UI" width="820">
+  <img src="docs/ui-hw-xray.png" alt="Aultrai web UI with the HW X-Ray inspector" width="820"><br>
+  <sub>The web UI: chat with tool calling, the HW X-Ray silicon inspector, and the workspace sandbox.</sub>
 </p>
 
 ## Download
@@ -150,8 +151,8 @@ the HW X-Ray inspector:
   prefill rates from the engine's `/metrics`, opened with the `HW` button.
 
 <p align="center">
-  <img src="docs/ui-hw-xray.png" alt="HW X-Ray inspector" width="820"><br>
-  <sub>HW X-Ray: the silicon inspector docked above the chat, with the device selector and live rates from <code>/metrics</code>.</sub>
+  <img src="docs/webui.png" alt="Web UI" width="820"><br>
+  <sub>The chat view: streaming answers, reasoning panel and the workspace pane.</sub>
 </p>
 
 Some small models and distills are weak at producing a valid tool call (the R1
