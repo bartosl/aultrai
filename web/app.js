@@ -18,7 +18,7 @@
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
     searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
-    tools: { fetch: true, search: true, time: true, files: true }
+    tools: { fetch: true, search: true, time: true, files: true, on: true }
   };
 
   const I18N = {
@@ -56,6 +56,7 @@
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
+      tools: 'Tools', toolsToggleTip: 'Send tool definitions with the request (off = shorter prompt, faster on big models)',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       ctxNearLimit: 'Context is approaching the limit - what next?', ctxGrow: 'Increase context', ctxCompact: 'Compact context',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
@@ -116,6 +117,7 @@
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
+      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
@@ -1102,6 +1104,21 @@
     renderAttach();
   }
   $('#attach').onclick = () => $('#file').click();
+  function syncToolsToggle() {
+    const b = $('#toolsToggle');
+    if (!b) return;
+    const on = !settings.tools || settings.tools.on !== false;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.classList.toggle('on', on);
+  }
+  if ($('#toolsToggle')) {
+    $('#toolsToggle').onclick = () => {
+      if (!settings.tools) settings.tools = { ...DEFAULTS.tools };
+      settings.tools.on = !(settings.tools.on !== false);
+      saveSettings();
+      syncToolsToggle();
+    };
+  }
   $('#file').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
   let dragDepth = 0;
   const dropOv = $('#dropOverlay');
@@ -1438,6 +1455,7 @@
 
   function enabledTools(lastUser) {
     const t = settings.tools || {};
+    if (t.on === false) return [];
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
@@ -2353,7 +2371,7 @@
       searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
       searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
       screenshot: $('#toolScreenshot') ? $('#toolScreenshot').checked : settings.screenshot === true,
-      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
+      tools: { on: settings.tools ? settings.tools.on !== false : true, fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
@@ -2364,7 +2382,7 @@
     }
     saveSettings();
     $('#modal').classList.remove('open');
-    applyI18n(); loadModels(); pollMetrics();
+    applyI18n(); syncToolsToggle(); loadModels(); pollMetrics();
   };
   $('#samplingAuto').onchange = syncSamplingInputs;
   $('#resetSettings').onclick = () => {

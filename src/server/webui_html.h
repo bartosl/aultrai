@@ -362,6 +362,13 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .box-row{display:flex;align-items:center;gap:8px;padding:4px 4px 0}
 .tool{border:0;background:#f2f3fb;color:var(--ink-2);border-radius:10px;padding:7px 10px;font-size:12.5px;cursor:pointer}
 .tool:hover{background:#e9eaf8}
+.tools-toggle{display:inline-flex;align-items:center;gap:6px}
+.tools-toggle .dot{width:8px;height:8px;border-radius:50%;background:#b7bdd1;display:inline-block}
+.tools-toggle.on .dot{background:#3a8f5a}
+.tools-toggle[aria-pressed="false"]{opacity:.7;background:transparent}
+body.dark .tool{background:#243041;color:#c9d6e5}
+body.dark .tool:hover{background:#2c3b50}
+body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .stop{border:0;background:#fff1f3;color:var(--danger);border-radius:10px;padding:8px 12px;font-weight:600;cursor:pointer}
 .stop:disabled{opacity:.45;cursor:default}
 .send{border:0;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-radius:11px;padding:9px 15px;font-weight:700;cursor:pointer;box-shadow:0 8px 18px rgba(31,111,235,.25)}
@@ -369,15 +376,15 @@ textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:
 .send .arrow{margin-left:4px}
 .hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
-.attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
+)HTML"
+R"HTML(.attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
 .attach-preview .meta b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .attach-preview .meta span{font-size:11px;color:var(--muted)}
 .attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
 
 /* ---------------- modal ---------------- */
-)HTML"
-R"HTML(.modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
+.modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
 .modal.open{display:grid}
 .sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px}
 .sheet-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:14px}
@@ -526,7 +533,8 @@ body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
 body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
-body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
+)HTML"
+R"HTML(body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
 body.dark .think{background:#0d131a;border-color:#1b222b}
 body.dark .think pre{color:#9aa7b5}
 body.dark .sheet{background:#0f151c}
@@ -534,8 +542,7 @@ body.dark .field input,body.dark .field select{background:#0b0f14;border-color:#
 body.dark .sheet-actions .ghost{background:#161b22;color:#c2ccd6}
 body.dark .modal{background:rgba(0,0,0,.55)}
 body.dark .wordmark .wm-a{filter:drop-shadow(0 4px 12px rgba(47,129,247,.35))}
-)HTML"
-R"HTML(body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff}
+body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff}
 body.dark .tag{color:#6e7b8b}
 
 /* ---------------- FORCECODE branding ---------------- */
@@ -712,12 +719,12 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-head-actions{display:flex;gap:4px}
 .ws-actions{display:flex;gap:4px;padding:0 10px 8px;flex-wrap:wrap}
 .ws-btn{border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:11px;padding:4px 8px;cursor:pointer;text-decoration:none;white-space:nowrap}
-.ws-btn:hover{border-color:var(--accent);color:var(--accent)}
+)HTML"
+R"HTML(.ws-btn:hover{border-color:var(--accent);color:var(--accent)}
 .ws-small{font-size:10px;padding:3px 7px;margin-left:auto}
 .ws-back{margin:6px 8px;display:inline-block}
 .ws-tabs{display:flex;align-items:flex-end;gap:2px;padding:0 8px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin;flex:0 0 auto}
-)HTML"
-R"HTML(.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
+.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
 .ws-tab.active{background:var(--panel);border-color:var(--line);color:var(--ink);margin-bottom:-1px;padding-bottom:6px;font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
 .ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
@@ -902,7 +909,8 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
     </div>
     <iframe id="hwFrame" title="HW X-Ray" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
   </div>
-  <div class="hw-splitter" id="hwSplitter" hidden></div>
+)HTML"
+R"HTML(  <div class="hw-splitter" id="hwSplitter" hidden></div>
 
   <main class="chat" id="chat"></main>
 
@@ -910,8 +918,7 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
       <div class="ctxbar" id="ctxBar">
         <span class="ctxmsg" data-i18n="ctxNearLimit">Context is approaching the limit - what next?</span>
         <button class="chip" id="ctxGrow" data-i18n="ctxGrow">Increase context</button>
-)HTML"
-R"HTML(        <button class="chip" id="ctxCompact" data-i18n="ctxCompact">Compact context</button>
+        <button class="chip" id="ctxCompact" data-i18n="ctxCompact">Compact context</button>
       </div>
       <div class="attach-preview" id="attachPreview"></div>
       <div class="load-strip" id="loadStrip" hidden aria-live="polite">
@@ -926,6 +933,7 @@ R"HTML(        <button class="chip" id="ctxCompact" data-i18n="ctxCompact">Compa
         <textarea id="input" rows="1" placeholder="Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok (Ctrl+V / drag&drop = príloha)"></textarea>
         <div class="box-row">
           <button class="tool" id="attach" title="Priložiť súbor">📎 Príloha</button>
+          <button class="tool tools-toggle" id="toolsToggle" aria-pressed="true" data-i18n-title="toolsToggleTip" data-i18n-aria="toolsToggleTip" title="Send tool definitions with the request (off = shorter prompt, faster on big models)"><span class="dot"></span><span data-i18n="tools">Tools</span></button>
           <div class="spacer"></div>
           <button class="stop" id="stop" disabled>Stop</button>
           <button class="send" id="send">Poslať <span class="arrow">↗</span></button>
@@ -2118,7 +2126,7 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
     modelsDir: '',
     searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
-    tools: { fetch: true, search: true, time: true, files: true }
+    tools: { fetch: true, search: true, time: true, files: true, on: true }
   };
 
   const I18N = {
@@ -2156,6 +2164,7 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
+      tools: 'Tools', toolsToggleTip: 'Send tool definitions with the request (off = shorter prompt, faster on big models)',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       ctxNearLimit: 'Context is approaching the limit - what next?', ctxGrow: 'Increase context', ctxCompact: 'Compact context',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
@@ -2215,9 +2224,10 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       qwenNote: 'Architektúra qwen4exp je podporovaná. Repo ISTA-DASLab ponúka delené GGUF súbory (IQ2_S ~12,5 GB, IQ3_XXS ~14,5 GB); vyber model a k nemu n-gram/PLE shard (--ple). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
-      manageModels: 'Spravovať modely',
 )HTML"
-R"HTML(      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
+R"HTML(      manageModels: 'Spravovať modely',
+      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
+      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
@@ -2459,7 +2469,8 @@ R"HTML(      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 
       pin.title = c.pinned ? L().unpin : L().pin;
       pin.setAttribute('aria-label', pin.title);
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
-      pin.onclick = (e) => {
+)HTML"
+R"HTML(      pin.onclick = (e) => {
         e.stopPropagation();
         c.pinned = !c.pinned;
         saveChats();
@@ -2467,8 +2478,7 @@ R"HTML(      toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 
       };
 
       const t = document.createElement('span');
-)HTML"
-R"HTML(      t.className = 't';
+      t.className = 't';
       t.textContent = chatLabel(c);
 
       // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
@@ -2739,13 +2749,13 @@ R"HTML(      t.className = 't';
   function updateLoadStrip(st) {
     const el = $('#loadStrip');
     if (!el) return;
-    const spin = el.querySelector('.ls-spinner');
+)HTML"
+R"HTML(    const spin = el.querySelector('.ls-spinner');
     const text = $('#loadStripText');
     const sub = $('#loadStripSub');
     const retry = $('#loadStripRetry');
     if (st && st.state === 'loading') {
-)HTML"
-R"HTML(      el.hidden = false;
+      el.hidden = false;
       if (spin) spin.hidden = false;
       if (retry) retry.hidden = true;
       const name = st.target || '';
@@ -3027,12 +3037,12 @@ R"HTML(      el.hidden = false;
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
-    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
+)HTML"
+R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
-)HTML"
-R"HTML(    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
+    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
   }
 
 
@@ -3206,6 +3216,21 @@ R"HTML(    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
     renderAttach();
   }
   $('#attach').onclick = () => $('#file').click();
+  function syncToolsToggle() {
+    const b = $('#toolsToggle');
+    if (!b) return;
+    const on = !settings.tools || settings.tools.on !== false;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.classList.toggle('on', on);
+  }
+  if ($('#toolsToggle')) {
+    $('#toolsToggle').onclick = () => {
+      if (!settings.tools) settings.tools = { ...DEFAULTS.tools };
+      settings.tools.on = !(settings.tools.on !== false);
+      saveSettings();
+      syncToolsToggle();
+    };
+  }
   $('#file').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
   let dragDepth = 0;
   const dropOv = $('#dropOverlay');
@@ -3284,7 +3309,8 @@ R"HTML(    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
+)HTML"
+R"HTML(          model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
           messages: [
             { role: 'system', content: 'Zhrn obsah rozhovoru v slovencine. Zachovaj fakty, mena, cisla, rozhodnutia a otvorene ulohy. Max 12 odrazok.' },
             { role: 'user', content: txt }
@@ -3298,8 +3324,7 @@ R"HTML(    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
           { role: 'user', content: '[Zhrnutie predchadzajuceho rozhovoru]\n' + sum },
           { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
-)HTML"
-R"HTML(        saveChats(); renderList(); renderChat();
+        saveChats(); renderList(); renderChat();
         $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
         showCtxBar(false);
       }
@@ -3543,14 +3568,15 @@ R"HTML(        saveChats(); renderList(); renderChat();
 
   function enabledTools(lastUser) {
     const t = settings.tools || {};
+    if (t.on === false) return [];
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
+)HTML"
+R"HTML(      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
-)HTML"
-R"HTML(      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
       t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
       settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
@@ -3741,7 +3767,8 @@ R"HTML(      t.files && { type: 'function', function: { name: 'ws_read', descrip
           return rel + (e.dir ? '/ [dir]' : '  ' + toolBytes(e.size));
         }).join('\n');
       }
-      if (name === 'ws_read') {
+)HTML"
+R"HTML(      if (name === 'ws_read') {
         const full = wsResolve(c, args.path || '');
         const r = await call('GET', '/api/ws/file?path=' + encodeURIComponent(full));
         const text = await r.text();
@@ -3756,8 +3783,7 @@ R"HTML(      t.files && { type: 'function', function: { name: 'ws_read', descrip
         const content = typeof args.content === 'string' ? args.content : (args.content == null ? '' : String(args.content));
         const j = await (await call('PUT', '/api/ws/file?path=' + encodeURIComponent(full), content)).json().catch(() => ({}));
         const n = (j && typeof j.bytes === 'number') ? j.bytes : content.length;
-)HTML"
-R"HTML(        if (assistant) {
+        if (assistant) {
           assistant.wsWrites = (assistant.wsWrites || 0) + 1;
           assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
                              ' written to chats/' + convIdOf(c) + '/';
@@ -3964,7 +3990,8 @@ R"HTML(        if (assistant) {
             const agg = accumulateTurnMetrics(assistant.metricsAgg, met);
             assistant.metricsAgg = agg;
             assistant.metrics = { ...met, prompt_tokens: agg.prompt_tokens, gen_tokens: agg.gen_tokens };
-            ntok = agg.gen_tokens;
+)HTML"
+R"HTML(            ntok = agg.gen_tokens;
             el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
             updateCtx(met);
             pollMetrics(); // refresh the app-bar stats as soon as a round lands
@@ -3985,8 +4012,7 @@ R"HTML(        if (assistant) {
             if (tc.id) cur.id = tc.id;
             if (tc.function) {
               if (tc.function.name) cur.function.name = tc.function.name;
-)HTML"
-R"HTML(              if (tc.function.arguments) cur.function.arguments += tc.function.arguments;
+              if (tc.function.arguments) cur.function.arguments += tc.function.arguments;
             }
           }
           if (ch.finish_reason) fin = ch.finish_reason;
@@ -4151,7 +4177,8 @@ R"HTML(              if (tc.function.arguments) cur.function.arguments += tc.fun
           salvageTried = true;
           const salvaged = await salvageFiles(c, assistant);
           if (salvaged) updateTurn(el, assistant);
-          else if (assistant.wsSalvageError) {
+)HTML"
+R"HTML(          else if (assistant.wsSalvageError) {
             assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
               ? 'Zapis vlozeneho kodu zlyhal (' + assistant.wsSalvageError + ') a nic sa neuložilo.'
               : 'Writing the pasted code failed (' + assistant.wsSalvageError + '); nothing was saved.');
@@ -4171,8 +4198,7 @@ R"HTML(              if (tc.function.arguments) cur.function.arguments += tc.fun
         roundNames.push(tname);
         // Only a call that already SUCCEEDED is blocked. A call whose previous
         // result was an error may be retried (the model self-corrects).
-)HTML"
-R"HTML(        if (seenTools.get(callKey) === 'ok') {
+        if (seenTools.get(callKey) === 'ok') {
           msgs.push({ role: 'tool', tool_call_id: tc.id,
                       content: 'This exact call was already made. Use the previous result and answer the user without tools.' });
           continue;
@@ -4424,7 +4450,8 @@ R"HTML(        if (seenTools.get(callKey) === 'ok') {
     $('#maxtok').value = settings.maxtok;
     updateMaxtokHint();
     // The switch is labelled "Reasoning": checked = thinking ON.
-    $('#nothink').checked = !settings.nothink;
+)HTML"
+R"HTML(    $('#nothink').checked = !settings.nothink;
     $('#samplingAuto').checked = settings.samplingAuto !== false;
     syncSamplingInputs();
     $('#raw').checked = !!settings.raw;
@@ -4442,8 +4469,7 @@ R"HTML(        if (seenTools.get(callKey) === 'ok') {
     document.body.classList.toggle('dark', settings.theme !== 'light');
     $('#modal').classList.add('open');
   }
-)HTML"
-R"HTML(  $('#settings').onclick = openSettings;
+  $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
   $('#saveSettings').onclick = () => {
@@ -4463,7 +4489,7 @@ R"HTML(  $('#settings').onclick = openSettings;
       searxngUrl: $('#searxngUrl') ? $('#searxngUrl').value.trim() : (settings.searxngUrl || ''),
       searchCustomUrl: $('#searchCustomUrl') ? $('#searchCustomUrl').value.trim() : (settings.searchCustomUrl || ''),
       screenshot: $('#toolScreenshot') ? $('#toolScreenshot').checked : settings.screenshot === true,
-      tools: { fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
+      tools: { on: settings.tools ? settings.tools.on !== false : true, fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
     document.body.classList.toggle('dark', settings.theme !== 'light');
@@ -4474,7 +4500,7 @@ R"HTML(  $('#settings').onclick = openSettings;
     }
     saveSettings();
     $('#modal').classList.remove('open');
-    applyI18n(); loadModels(); pollMetrics();
+    applyI18n(); syncToolsToggle(); loadModels(); pollMetrics();
   };
   $('#samplingAuto').onchange = syncSamplingInputs;
   $('#resetSettings').onclick = () => {
@@ -4706,7 +4732,8 @@ R"HTML(  $('#settings').onclick = openSettings;
     toast(L().copied + ': ' + url);
   };
 
-  /* ---------------------------------------------------------------- misc */
+)HTML"
+R"HTML(  /* ---------------------------------------------------------------- misc */
   function autoGrow() {
     const t = $('#input');
     t.style.height = 'auto';
@@ -4738,8 +4765,7 @@ R"HTML(  $('#settings').onclick = openSettings;
   /* sidebar collapse to a slim rail */
   const sideEl = document.querySelector('.side');
   const SIDE_KEY = 'aultrai_side_collapsed_v1';
-)HTML"
-R"HTML(  function setSideCollapsed(on) {
+  function setSideCollapsed(on) {
     sideEl.classList.toggle('collapsed', on);
     const t = $('#sideToggle');
     if (t) {
@@ -5012,7 +5038,8 @@ R"HTML(  function setSideCollapsed(on) {
   }
 
   function statusChip(t) {
-    const s = String(t.last_status || '');
+)HTML"
+R"HTML(    const s = String(t.last_status || '');
     if (!s) return el('span', 'sched-badge idle', 'never ran');
     const cls = s === 'ok' ? 'ok' : (s === 'running' ? 'running' : 'bad');
     const when = t.last_run ? ' · ' + t.last_run : '';
@@ -5041,8 +5068,7 @@ R"HTML(  function setSideCollapsed(on) {
       tog.appendChild(el('span', 'sched-name', t.name || t.id));
       head.appendChild(tog);
       head.appendChild(el('span', 'chip ghost', cronSummary(t.cron)));
-)HTML"
-R"HTML(      head.appendChild(statusChip(t));
+      head.appendChild(statusChip(t));
       card.appendChild(head);
       card.appendChild(el('div', 'sched-prompt', t.prompt || ''));
       const acts = el('div', 'sched-item-actions');
@@ -5324,7 +5350,8 @@ R"HTML(      head.appendChild(statusChip(t));
     const el = $('#toast');
     if (!el) return;
     el.textContent = msg; el.classList.toggle('bad', !!bad); el.classList.add('show');
-    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+)HTML"
+R"HTML(    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
   }
 
   /* ------------------------------------------------------------- profile */
@@ -5349,8 +5376,7 @@ R"HTML(      head.appendChild(statusChip(t));
     for (const k of PROFILE_KEYS) if (has(j, k) && localStorage.getItem(k) !== JSON.stringify(j[k])) changed = true;
     if (!changed) return false;
     for (const k of PROFILE_KEYS) if (has(j, k)) localStorage.setItem(k, JSON.stringify(j[k]));
-)HTML"
-R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
+    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIED, '1'); location.reload(); return true; }
     return false;
   }
   async function ensureProfile(force) {
@@ -5483,7 +5509,8 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
     });
     // Far right of the app bar, after the language switch (owner request):
     // ... language, folder (workspace), MCP -- not next to Models. Move the
-    // language switch into the right-hand cluster (before the flex spacer)
+)HTML"
+R"HTML(    // language switch into the right-hand cluster (before the flex spacer)
     // so the whole group sits at the edge; its buttons keep their handlers.
     const lang = document.getElementById('lang');
     const spacer = bar ? bar.querySelector('.spacer') : null;
@@ -5501,8 +5528,7 @@ R"HTML(    if (!sessionStorage.getItem(APPLIED)) { sessionStorage.setItem(APPLIE
     const modal = document.createElement('div'); modal.id = 'extModal'; modal.className = 'ext-modal';
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
-)HTML"
-R"HTML(      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
+      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
       '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
       '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
       '<div class="ext-body" id="extBody"></div></div>';
@@ -5677,7 +5703,8 @@ R"HTML(      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MC
       '<textarea id="extFileText" spellcheck="false"></textarea>' +
       '<div class="ext-actions"><button class="ext-btn" id="extFileClose">Close</button><button class="ext-btn ext-primary" id="extFileSave">Save</button></div></div>';
     m.classList.add('open');
-    const ta = $('#extFileText'); ta.value = text;
+)HTML"
+R"HTML(    const ta = $('#extFileText'); ta.value = text;
     $('#extFileX').onclick = closeFile; $('#extFileClose').onclick = closeFile;
     $('#extFileSave').onclick = async () => {
       try {
@@ -5702,8 +5729,7 @@ R"HTML(      '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MC
     const b = $('#extBody');
     b.innerHTML =
       '<div class="ext-bad" id="mcpWarningBanner">' +
-)HTML"
-R"HTML(      'MCP servers run outside the workspace sandbox with your user permissions. A server can read and write any file you can, use the network, and run commands.' +
+      'MCP servers run outside the workspace sandbox with your user permissions. A server can read and write any file you can, use the network, and run commands.' +
       '</div>' +
       '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
@@ -5863,7 +5889,8 @@ R"HTML(      'MCP servers run outside the workspace sandbox with your user permi
         '<button class="ext-btn ext-primary" id="mcpCallBtn"' + (mcpTools.length ? '' : ' disabled') + '>Call</button><pre class="ext-pre" id="mcpCallOut" hidden></pre></div>';
       $('#mcpCallBtn').onclick = callTool;
     } catch (e) {
-      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
+)HTML"
+R"HTML(      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
     }
   }
   async function callTool() {
@@ -5885,8 +5912,7 @@ R"HTML(      'MCP servers run outside the workspace sandbox with your user permi
     // A model ws_write/ws_mkdir refreshes the open workspace listing.
     window.addEventListener('aultrai:ws-changed', () => {
       const m = $('#extModal');
-)HTML"
-R"HTML(      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
+      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
       wsLoad(wsPath);
     });
     // Both app bar entry points need the local server; disable them while it
@@ -6103,7 +6129,8 @@ R"HTML(      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFi
     const avail = window.innerWidth - sideW - CHAT_MIN - 70;
     if (avail < MINW) { setOpen(false); return; }
     state.width = Math.max(MINW, Math.min(MAXW, Math.min(state.width || 340, avail)));
-    pane.style.flex = '0 0 ' + state.width + 'px';
+)HTML"
+R"HTML(    pane.style.flex = '0 0 ' + state.width + 'px';
     splitter.hidden = !state.open || isOverlay();
   }
 
@@ -6136,8 +6163,7 @@ R"HTML(      if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFi
       .then(async (r) => {
         if (!r.ok) {
           const msg = await errText(r);
-)HTML"
-R"HTML(          if (/not a directory/.test(msg)) { entries = []; online = true; renderTree(); return; }
+          if (/not a directory/.test(msg)) { entries = []; online = true; renderTree(); return; }
           throw new Error(msg);
         }
         const j = await r.json();
@@ -6354,7 +6380,8 @@ R"HTML(          if (/not a directory/.test(msg)) { entries = []; online = true;
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };
-      box.querySelectorAll('[data-restore]').forEach((b) => {
+)HTML"
+R"HTML(      box.querySelectorAll('[data-restore]').forEach((b) => {
         b.onclick = async () => {
           try {
             const rr = await req('/api/ws/restore?name=' + enc(b.dataset.restore), { method: 'POST' });
@@ -6382,8 +6409,7 @@ R"HTML(          if (/not a directory/.test(msg)) { entries = []; online = true;
       setOpen(!state.open);
     });
     window.addEventListener('aultrai:conv-changed', (e) => onConv(e.detail && e.detail.id));
-)HTML"
-R"HTML(    window.addEventListener('aultrai:lang-changed', () => {
+    window.addEventListener('aultrai:lang-changed', () => {
       lang = settings().lang === 'sk' ? 'sk' : 'en';
       pane.setAttribute('aria-label', t('workspace'));
       applyLabels(); renderTabs(); renderTree(); renderPreview();
