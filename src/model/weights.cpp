@@ -1561,9 +1561,20 @@ void Engine::alloc_buffers() {
     memcpy(iq3xxs_tbl_.ptr, kIq3xxsTbl, sizeof(kIq3xxsTbl));
     vk.flush(iq3xxs_tbl_);
     if (caps_.ds41) {
-        const uint64_t gpu_slot_budget = 3584ull << 20;
+        // VRAM expert cache. Default is conservative so the iGPU/host heaps never
+        // crowd out the activations; AULTRAI_DS41_GPU_CACHE=<MB> raises it (the
+        // streamer only uses as many whole slots as fit).
+        uint64_t gpu_slot_budget = 3584ull << 20;
+        if (const char* gc = getenv("AULTRAI_DS41_GPU_CACHE")) {
+            const uint64_t mb = strtoull(gc, nullptr, 10);
+            if (mb >= 512ull) gpu_slot_budget = mb << 20;
+        }
         const uint64_t total_ram = total_phys_bytes();
-        const uint64_t host_lru_budget = total_ram > (24ull << 30) ? (38ull << 30) : (total_ram / 2);
+        uint64_t host_lru_budget = total_ram > (24ull << 30) ? (38ull << 30) : (total_ram / 2);
+        if (const char* hc = getenv("AULTRAI_DS41_HOST_CACHE")) {
+            const uint64_t mb = strtoull(hc, nullptr, 10);
+            if (mb >= 512ull) host_lru_budget = mb << 20;
+        }
         ds41_slots_ = vk.alloc(gpu_slot_budget, "ds41_exp_slots");
         {
             uint32_t max_ratio = 1u;

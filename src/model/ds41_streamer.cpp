@@ -3,6 +3,7 @@
 #include "vk/iq3xxs_tables.h"
 #include <algorithm>
 #include <cstring>
+#include <thread>
 
 namespace aul {
 
@@ -234,6 +235,15 @@ void Ds41Streamer::stage_layer_experts(int layer,
         if (it != gpu_map_.end()) gpu_slots_[*it->second].pinned_this_step = true;
     }
     uint8_t* gpu_base = static_cast<uint8_t*>(slot_buf_->ptr);
+    struct StageJob {
+        uint32_t slot = 0;
+        uint32_t exp = 0;
+        const std::vector<uint8_t>* blob = nullptr;
+        std::vector<uint8_t> fetched;
+        bool need_fetch = false;
+    };
+    std::vector<StageJob> jobs;
+    jobs.reserve((size_t)k);
     for (int s = 0; s < k; s++) {
         const uint32_t exp_id = experts[s];
         const uint64_t key = make_exp_key(layer, exp_id);
@@ -254,15 +264,57 @@ void Ds41Streamer::stage_layer_experts(int layer,
             auto lit = std::find(gpu_lru_.begin(), gpu_lru_.end(), chosen_slot);
             gpu_lru_.splice(gpu_lru_.begin(), gpu_lru_, lit);
             gpu_map_[key] = gpu_lru_.begin();
-
-            const std::vector<uint8_t>& blob = fetch_expert_soa(layer, exp_id);
-            memcpy(gpu_base + (uint64_t)chosen_slot * slot_bytes_, blob.data(), blob.size());
+            jobs.push_back(StageJob{chosen_slot, exp_id});
         }
         const uint32_t base_uvec = (uint32_t)(((uint64_t)chosen_slot * slot_bytes_) / 16u);
         out_slots[s].slot        = chosen_slot;
         out_slots[s].ge_uvec_off = base_uvec;
         out_slots[s].ue_uvec_off = base_uvec + L.ge_stride;
         out_slots[s].de_uvec_off = base_uvec + L.ge_stride + L.ue_stride;
+    }
+    // Resolve host-LRU hits, then fetch all misses from disk in parallel (they are
+    // independent pread/repack jobs; previously 6 sequential reads per layer).
+    for (auto& j : jobs) {
+        auto it = ram_map_.find(make_exp_key(layer, j.exp));
+        if (it != ram_map_.end()) {
+            stat_ram_hits++;
+            ram_lru_.splice(ram_lru_.begin(), ram_lru_, it->second);
+            j.blob = &it->second->blob;
+        } else {
+            j.need_fetch = true;
+        }
+    }
+    {
+        const bool par = getenv("AULTRAI_DS41_NO_PARFETCH") == nullptr;
+        std::vector<std::thread> th;
+        for (auto& j : jobs) {
+            if (!j.need_fetch) continue;
+            if (!par) {
+                j.fetched.resize((size_t)L.total_bytes);
+                repack_single_expert(layer, j.exp, j.fetched);
+                continue;
+            }
+            th.emplace_back([this, layer, &j]() {
+                j.fetched.resize((size_t)layer_locs_[(size_t)layer].total_bytes);
+                repack_single_expert(layer, j.exp, j.fetched);
+            });
+        }
+        for (auto& t : th) t.join();
+    }
+    for (auto& j : jobs) {
+        const std::vector<uint8_t>* src = j.blob;
+        if (!src) {
+            const uint64_t key = make_exp_key(layer, j.exp);
+            if (ram_lru_.size() >= max_ram_entries_ && !ram_lru_.empty()) {
+                auto last = std::prev(ram_lru_.end());
+                ram_map_.erase(last->key);
+                ram_lru_.pop_back();
+            }
+            ram_lru_.push_front(RamEntry{key, std::move(j.fetched)});
+            ram_map_[key] = ram_lru_.begin();
+            src = &ram_lru_.front().blob;
+        }
+        memcpy(gpu_base + (uint64_t)j.slot * slot_bytes_, src->data(), src->size());
     }
     for (int s = 0; s < k; s++)
         gpu_slots_[out_slots[s].slot].pinned_this_step = false;

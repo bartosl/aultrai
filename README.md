@@ -149,14 +149,19 @@ The Engram shard auto-attaches as split part 6/6 - do not pass it with `--ple`.
 Vision is not supported for this architecture, so `--mmproj` is refused.
 
 Measured on AMD Radeon 780M (iGPU, uma), 64 GB RAM, ctx 4096, build 430,
-2026-12-14:
+2026-12-14, after the parallel expert-fetch fix:
 
 | Stage | Measured |
 |---|---|
-| Load | 3.95 s with a warm weight cache; ~19 s cold (one-time 5.3 GB cache write) |
-| Prefill | 0.4 tok/s (short prompt) |
-| Decode | 0.52-0.56 tok/s (~1.8 s/token) |
+| Load | 3.75 s with a warm weight cache; ~19 s cold (one-time 5.3 GB cache write) |
+| Prefill | 0.9 tok/s (short prompt) |
+| Decode | 0.90 tok/s (~1.1 s/token) |
 | Memory | 5.0 GB resident + 3.5 GiB GPU expert cache + 38 GiB host LRU; 170 GiB streamed from disk |
+
+The six experts a layer needs are read from the SSD in parallel (previously
+sequential), which is where most of the gain comes from - the run is SSD-bound,
+so growing the GPU expert cache (`AULTRAI_DS41_GPU_CACHE=<MB>`, up to ~4000 MB
+on this machine) did not move the numbers.
 
 Sanity runs (greedy): `The capital of Slovakia is` -> ` Bratislava.`,
 `The capital of France is` -> ` Paris.`. Quality at IQ2_XXS is what it is, and

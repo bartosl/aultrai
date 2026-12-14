@@ -74,8 +74,8 @@ public:
 
     uint64_t stat_gpu_hits = 0;
     uint64_t stat_ram_hits = 0;
-    uint64_t stat_ssd_reads = 0;
-    uint64_t stat_ssd_bytes = 0;
+    std::atomic<uint64_t> stat_ssd_reads{0};
+    std::atomic<uint64_t> stat_ssd_bytes{0};
 
 private:
     const GGUF* gguf_ = nullptr;
