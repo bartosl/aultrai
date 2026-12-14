@@ -1,0 +1,41 @@
+#version 450
+// F32 mat-vec over the resident wf blob: one workgroup per output row.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint w_off;   // wf offset of the [rows, cols] weight
+    uint x_off;   // act offset of the input [cols]
+    uint out_off; // act offset of the output [rows]
+    uint cols;
+    uint rows;
+    uint _a, _b, _c;
+} pc;
+
+shared float s_red[16];
+
+void main() {
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg  = gl_SubgroupID;
+    const uint sgi = gl_SubgroupInvocationID;
+    const uint nsg = gl_NumSubgroups;
+
+    float acc = 0.0;
+    const uint wbase = pc.w_off + row * pc.cols;
+    for (uint i = tid; i < pc.cols; i += 256u)
+        acc = fma(wf[wbase + i], act[pc.x_off + i], acc);
+    acc = subgroupAdd(acc);
+    if (sgi == 0u) s_red[sg] = acc;
+    barrier();
+    if (tid == 0u) {
+        float tot = 0.0;
+        for (uint g = 0u; g < nsg; g++) tot += s_red[g];
+        act[pc.out_off + row] = tot;
+    }
+}

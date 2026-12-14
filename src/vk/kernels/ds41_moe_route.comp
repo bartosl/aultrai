@@ -17,6 +17,7 @@ layout(push_constant) uniform PC {
     uint n_exp;       // 192
     uint k;           // 6
     uint scale_bits;  // floatBitsToUint(1.5)
+    uint mode;        // A/B: 0 = sqrtsoftplus (default), 1 = exp, 2 = sigmoid
 } pc;
 
 shared float s_score[256];
@@ -30,6 +31,12 @@ float sqrtsoftplus(float x) {
     float ax = abs(x);
     float r = (ax > 40.0) ? (ax + 2.0 / ax) : sqrt(fma(x, x, 4.0));
     return (x >= 0.0) ? (0.5 * (x + r)) : (2.0 / (r - x));
+}
+
+float route_score(float x) {
+    if (pc.mode == 1u) return exp(clamp(x, -40.0, 40.0));
+    if (pc.mode == 2u) return 1.0 / (1.0 + exp(-clamp(x, -40.0, 40.0)));
+    return sqrtsoftplus(x);
 }
 
 void main() {
@@ -51,7 +58,7 @@ void main() {
         acc = subgroupAdd(acc);
         if (sgi == 0u) {
             act[pc.logits_off + e] = acc;
-            float sc = sqrtsoftplus(acc);
+            float sc = route_score(acc);
             s_score[e] = sc;
             s_sel[e]   = sc + wf[pc.bias_wf_off + e];
         }

@@ -15,7 +15,7 @@ layout(push_constant) uniform PC {
     uint scale_off;   // [3] in wf
     uint n_embd;      // 5120
     uint sink_iters;  // 20 (eps = 1e-6)
-    uint dbg_off;     // AULTRAI_DBG_DS41: non-zero -> mirror the 24 coeffs here
+    uint prev_off;    // [4] pre-mix of the PREVIOUS sublayer (collapse weights)
 } pc;
 
 shared float s_sq[16];
@@ -111,14 +111,13 @@ void main() {
         }
         for (uint k = 0u; k < 16u; k++)
             act[pc.coeff_off + 8u + k] = s_mat[k];
-        if (pc.dbg_off != 0u) { // debug-only mirror (AULTRAI_DBG_DS41)
-            for (uint k = 0u; k < 24u; k++) act[pc.dbg_off + k] = act[pc.coeff_off + k];
-        }
     }
     barrier();
 
-    // 4) Mix 4 streams into single [E] branch input: out[d] = sum_s pre[s] * HC[s, d]
-    float p0 = s_pre[0], p1 = s_pre[1], p2 = s_pre[2], p3 = s_pre[3];
+    // 4) Mix 4 streams into single [E] branch input with the PREVIOUS sublayer's
+    // pre-mix (the reference lags the coefficients by one sublayer).
+    float p0 = act[pc.prev_off + 0u], p1 = act[pc.prev_off + 1u];
+    float p2 = act[pc.prev_off + 2u], p3 = act[pc.prev_off + 3u];
     uint E = pc.n_embd;
     for (uint d = tid; d < E; d += 256u) {
         act[pc.out_off + d] = p0 * act[pc.hc_off + d] +

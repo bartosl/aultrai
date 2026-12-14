@@ -35,7 +35,15 @@ void main() {
         return;
     }
 
+    // mode 3: collapse with the given pre-mix (the previous sublayer's coefficients)
+    if (pc.mode == 3u) {
+        act[pc.vec_off + d] = act[pc.coeff_off + 0u] * h0 + act[pc.coeff_off + 1u] * h1 +
+                              act[pc.coeff_off + 2u] * h2 + act[pc.coeff_off + 3u] * h3;
+        return;
+    }
+
     // mode 1: einsum("st,sd->td", comb, HC) + post[t] * branch[d]
+    // (reference: sum(comb[s][t] * residual[s]) + post[t] * branch[t])
     float br = act[pc.vec_off + d];
     uint cb = pc.coeff_off + 8u;
     for (uint t = 0u; t < 4u; t++) {

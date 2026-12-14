@@ -20,6 +20,7 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `granite` | Granite | explicit attention scale, embedding/residual/logit scales, no QK norm |
 | `llama` | Llama 3.x-style dense, DeepSeek-R1 distills on Llama, MiniCPM5 2B dense | plain dense transformer, all dimensions KV-driven; loads only with a known tokenizer pre (`llama-bpe` / `llama3` / `llama-v3` or `minicpm5`) |
 | `qwen2` | Qwen2 / Qwen2.5 dense, R1 distills on Qwen2 | GQA, RoPE, learned Q/K/V biases added by the `bias_add` kernel, no QK norm; the R1 distill chat template is detected from the file's own template |
+| `deepseek41` | DeepSeek-V4.1-Flash (GSQ-RCO, IQ2/IQ4) | multi-head latent attention (q_lora 1280, o_lora 8x1024), CSA2 sliding window + compressed KV shared by `kv_source` layers, hyper-connections (4 streams, Sinkhorn), 192-expert MoE streamed from disk, Engram n-gram table in a separate shard, untied head; text only |
 
 A `llama` file is mapped to an internal dense row by its tokenizer:
 `minicpm5` goes to the MiniCPM5 dense row, the llama3 BPE family to the generic
@@ -39,7 +40,7 @@ it never falls back silently.
 | `qwen2moe` | no sample file on disk, so no row and no claim |
 | `llama4` | no sample file on disk |
 | `deepseek2` | no sample file on disk |
-| `deepseek4`, `deepseek41` | no sample file on disk; their minimum file sizes are far beyond the test hardware |
+| `deepseek4` | no sample file on disk |
 | `glm4moe` | no sample file on disk |
 
 These are architecture-level answers, not a promise about a specific file: a

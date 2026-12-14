@@ -9,7 +9,7 @@
 namespace aul {
 
 // binding layout: 0=wq0 1=ws 2=wf 3=act 4=aq 5=asc 6=dyn 7=kc 8=vc, 9..15=wq1..wq7
-static const int kBindingCount = 33; // 24 = activation block sums (Q4_K)
+static const int kBindingCount = 34; // 24 = activation block sums (Q4_K)
 static const int kWqChunks = 16;
 static const int kWqChunkShift = 27; // 2 GiB in uvec4 units (16 B each)
 static const uint64_t kWqChunkBytes = 1ull << 31;

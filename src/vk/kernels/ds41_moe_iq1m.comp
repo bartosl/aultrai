@@ -19,7 +19,7 @@ layout(push_constant) uniform PC {
     uint rows;
     uint out_off;
     uint nslot;
-    uint flags;
+    uint flags; // bit0: +=, bit1: weight dyn[16+2*slot+1], bit2: per-slot out, bit3: dyn[slot_base+slot], bit4: per-slot aq/asc
     uint aq_off;
     uint asc_off;
 } pc;
@@ -40,10 +40,10 @@ void main() {
     float tot = 0.0;
 
     for (uint slot = 0u; slot < pc.nslot; slot++) {
-        const uint base_u = ((pc.flags & 8u) != 0u) ? dyn[32u + slot] : pc.slot_base_uvec4;
-        const uint row_off = base_u + row * sb_row * 5u; // 80 B = 5 uvec4 per 256-block
-        const uint aqo  = pc.aq_off  + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 16u) : 0u);
-        const uint asco = pc.asc_off + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 32u) : 0u);
+        const uint base_u  = ((pc.flags & 8u) != 0u) ? dyn[pc.slot_base_uvec4 + slot] : pc.slot_base_uvec4;
+        const uint row_off = base_u + row * sb_row * 5u;
+        const uint aqo     = pc.aq_off  + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 16u) : 0u);
+        const uint asco    = pc.asc_off + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 32u) : 0u);
         float acc = 0.0;
 
         for (uint base = 0u; base < pc.cols; base += 2048u) {

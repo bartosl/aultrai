@@ -8,13 +8,15 @@ layout(std430, binding = 3) buffer          ACT { float act[]; };
 
 layout(push_constant) uniform PC {
     uint hc_off;      // [4 * E] residual streams in act
-    uint kv_off;      // [2 * E] = [K_eng (E) | V_eng (E)] in act
+    uint kv_off;      // [5 * E] or [2 * E] in act
     uint gate_wf_off; // [4 * E] engram_gate.weight in wf
     uint n_embd;      // 5120
-    uint _a, _b, _c, _d;
+    uint kv_mult;     // 5 = [K_0..3 (4*E) | V (E)], 2 = [K (E) | V (E)]
+    uint flags;       // A/B: 1 = plain sigmoid(sim) alpha instead of sigmoid(|sim|)*sign(sim)
+    uint _c, _d;
 } pc;
 
-shared float s_red[3][16]; // [q_sq, k_sq, qk_dot][subgroup]
+shared float s_red[3][16];
 shared float s_alpha;
 
 void main() {
@@ -27,16 +29,17 @@ void main() {
 
     const uint hbase = pc.hc_off + s * E;
     const uint gbase = pc.gate_wf_off + s * E;
-    const uint kbase = pc.kv_off;
-    const uint vbase = pc.kv_off + E;
+    const uint kbase = (pc.kv_mult >= 5u) ? (pc.kv_off + s * E) : pc.kv_off;
+    const uint vbase = (pc.kv_mult >= 5u) ? (pc.kv_off + 4u * E) : (pc.kv_off + E);
 
     float q2 = 0.0, k2 = 0.0, qk = 0.0;
     for (uint d = tid; d < E; d += 256u) {
         float q = act[hbase + d];
-        float k = act[kbase + d] * wf[gbase + d];
+        float k = act[kbase + d];
+        float kw = k * wf[gbase + d];
         q2 = fma(q, q, q2);
         k2 = fma(k, k, k2);
-        qk = fma(q, k, qk);
+        qk = fma(q, kw, qk);
     }
     q2 = subgroupAdd(q2);
     k2 = subgroupAdd(k2);
@@ -55,14 +58,13 @@ void main() {
             tk  += s_red[1][g];
             tqk += s_red[2][g];
         }
-        // PyTorch F.normalize(x, dim=-1, eps=1e-12)
         float inv_q = 1.0 / max(sqrt(tq), 1.0e-12);
         float inv_k = 1.0 / max(sqrt(tk), 1.0e-12);
-        float sim   = (tqk * inv_q * inv_k) * sqrt(float(E));
-        float asim  = abs(sim);
-        float sig   = 1.0 / (1.0 + exp(-asim));
-        float sgn   = (sim > 0.0) ? 1.0 : ((sim < 0.0) ? -1.0 : 0.0);
-        s_alpha = sig * sgn;
+        float dot = (tqk * inv_q * inv_k) * sqrt(float(E));
+        // reference: gate = sigmoid(copysign(sqrt(clamp(|dot|)), dot))
+        float mag = sqrt(max(abs(dot), 1.0e-6));
+        float signed_mag = (dot < 0.0) ? -mag : mag;
+        s_alpha = 1.0 / (1.0 + exp(-signed_mag));
     }
     barrier();
 

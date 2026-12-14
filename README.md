@@ -124,14 +124,45 @@ The full analysis is in [docs/HARDWARE.md](docs/HARDWARE.md).
 | LFM2 / Flint / Granite | `lfm2moe`, `flint`, `granite` | native |
 | Llama 3.x dense, MiniCPM5 2B, R1 distills | `llama` | supported, dense - tokenizer-gated |
 | Qwen2 / Qwen2.5 dense, R1 distills | `qwen2` | supported - QKV biases, no QK norm |
+| DeepSeek-V4.1-Flash | `deepseek41` | native - MLA, CSA2 compressed KV, mHC, Engram; text only |
 | **Quantization** | Q4_K, Q5_K, Q6_K, Q8_0, Q2_K-Q3_K, IQ1_M/S, IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_XS/NL | mixed formats per tensor are fine |
 
 `llama` files load only with a known dense tokenizer (`llama3` BPE family or
 `minicpm5`); Mistral-style sliding-window files are refused. `qwen2moe` and the
-very large MoE families (`llama4`, `deepseek2`, `deepseek4` / `deepseek41`,
-`glm4moe`) are not supported yet. GGUF only; no model files are bundled - the
-engine is a runtime, not a downloader. The full table and every exclusion:
+very large MoE families (`llama4`, `deepseek2`, `deepseek4`, `glm4moe`) are not
+supported yet. GGUF only; no model files are bundled - the engine is a runtime,
+not a downloader. The full table and every exclusion:
 [docs/MODELS.md](docs/MODELS.md).
+
+### DeepSeek-V4.1-Flash on an iGPU
+
+The 170 GiB `ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder` GGUF
+(6 shards + the Engram shard) runs on a Radeon 780M with 64 GB RAM: the resident
+5.0 GB is repacked once into a cache next to the model, the 192 experts are
+streamed from the SSD through a 3.5 GiB GPU cache and a 38 GiB host LRU.
+
+```bat
+aultrai.exe --model "llm/deepseekV4.1-flash/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf" --ctx 32768 --serve --port 8080
+```
+
+The Engram shard auto-attaches as split part 6/6 - do not pass it with `--ple`.
+Vision is not supported for this architecture, so `--mmproj` is refused.
+
+Measured on AMD Radeon 780M (iGPU, uma), 64 GB RAM, ctx 4096, build 430,
+2026-12-14:
+
+| Stage | Measured |
+|---|---|
+| Load | 3.95 s with a warm weight cache; ~19 s cold (one-time 5.3 GB cache write) |
+| Prefill | 0.4 tok/s (short prompt) |
+| Decode | 0.52-0.56 tok/s (~1.8 s/token) |
+| Memory | 5.0 GB resident + 3.5 GiB GPU expert cache + 38 GiB host LRU; 170 GiB streamed from disk |
+
+Sanity runs (greedy): `The capital of Slovakia is` -> ` Bratislava.`,
+`The capital of France is` -> ` Paris.`. Quality at IQ2_XXS is what it is, and
+decode is one to two orders of magnitude below the smaller models - this is a
+"it fits and answers" configuration, not a speed one.
+
 
 **Recommended for large MoE models:** for the best size-to-performance ratio we
 recommend quantizations from [ISTA-DASLab](https://huggingface.co/ISTA-DASLab)

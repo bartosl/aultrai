@@ -574,6 +574,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_ds41_swiglu_clamp_ = VK_NULL_HANDLE;
     VkPipeline p_ds41_mla_qkv_ = VK_NULL_HANDLE, p_ds41_indexer_ = VK_NULL_HANDLE;
     VkPipeline p_ds41_mla_attn_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_compressor_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_f32mv_ = VK_NULL_HANDLE;
     VkPipeline p_ds41_moe_iq1m_ = VK_NULL_HANDLE, p_ds41_moe_iq2xxs_ = VK_NULL_HANDLE;
     VkPipeline p_ds41_moe_iq2xs_ = VK_NULL_HANDLE;
 
@@ -689,6 +691,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
             uint32_t comp_gate_wf = UINT32_MAX, comp_kv_wf = UINT32_MAX, comp_norm_wf = UINT32_MAX;
             uint32_t idx_proj_wf = UINT32_MAX, idx_qb_wf = UINT32_MAX, idx_k_wf = UINT32_MAX, idx_knorm_wf = UINT32_MAX;
             uint32_t eng_gate_wf = UINT32_MAX;
+            uint32_t eng_kv_cols = 0, eng_kv_rows = 0;
             int compress_ratio = 0, kv_slot = -1;
             bool is_kv_source = false, is_index_source = false;
         } ds41;
@@ -769,6 +772,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     std::vector<Layer> layers_;
     Ds41Streamer ds41_stream_;
     GpuBuffer ds41_slots_;
+    GpuBuffer ds41_comp_state_; // per-layer compressor partial-group state
+    std::vector<uint32_t> ds41_comp_slots_; // one shared compressed-KV slot per kv_source layer
     std::vector<int32_t> ds41_tok_hist_;
     Layer mtp_;                 // blk.<n_layers> (nextn / MTP block)
     // DSpark draft context (P4.2). Null unless --draft loaded successfully;

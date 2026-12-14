@@ -759,8 +759,16 @@ void Engine::alloc_buffers() {
     }
     // Inkling owns one KV slot per layer visit (48); every other arch keeps one
     // per attention layer (+ the MTP block when enabled).
-    const uint64_t kv_slots = caps_.inkling ? (uint64_t)cfg.ink.n_cache_slots
-                                            : (uint64_t)(n_attn + (has_mtp_ ? 1 : 0));
+    uint64_t kv_slots = caps_.inkling ? (uint64_t)cfg.ink.n_cache_slots
+                                     : (uint64_t)(n_attn + (has_mtp_ ? 1 : 0));
+    if (caps_.ds41) {
+        // one extra slot per kv_source layer: each source layer owns its compressed-KV
+        // cache, and every layer reads the most recent source at or before its index
+        const size_t nsrc = std::max<size_t>(1, cfg.ds41.kv_source_layers.size());
+        ds41_comp_slots_.clear();
+        for (size_t k = 0; k < nsrc; k++) ds41_comp_slots_.push_back((uint32_t)(kv_slots + k));
+        kv_slots += nsrc;
+    }
     if (caps_.inkling) {
         if (cfg.ink.n_cache_slots < cfg.n_layers)
             fail("inkling: n_cache_slots=%d < n_layers=%d", cfg.ink.n_cache_slots,
@@ -1557,6 +1565,16 @@ void Engine::alloc_buffers() {
         const uint64_t total_ram = total_phys_bytes();
         const uint64_t host_lru_budget = total_ram > (24ull << 30) ? (38ull << 30) : (total_ram / 2);
         ds41_slots_ = vk.alloc(gpu_slot_budget, "ds41_exp_slots");
+        {
+            uint32_t max_ratio = 1u;
+            for (int x : cfg.ds41.compress_ratios) max_ratio = std::max(max_ratio, (uint32_t)x);
+            const uint64_t state_bytes = (uint64_t)cfg.n_layers * max_ratio * (uint64_t)HD * 2u * 4u;
+            ds41_comp_state_ = vk.alloc(state_bytes, "ds41_comp_state");
+            logi("[ds41] compressor state %.0f KB (%d layers, max ratio %u), compressed KV slots %u..%u",
+                 (double)state_bytes / 1024.0, cfg.n_layers, max_ratio,
+                 ds41_comp_slots_.empty() ? 0u : ds41_comp_slots_.front(),
+                 ds41_comp_slots_.empty() ? 0u : ds41_comp_slots_.back());
+        }
         std::string serr;
         if (!ds41_stream_.init_experts(gguf, layers_loaded_, cfg.n_expert, cfg.n_embd,
                                        cfg.n_ff_exp, &ds41_slots_, host_lru_budget, serr))

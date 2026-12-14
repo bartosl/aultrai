@@ -11,7 +11,7 @@ layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 7) readonly buffer KC  { float16_t kc[]; };
 
 layout(push_constant) uniform PC {
-    uint q_off;       // [64 * 576] scaled Q in act
+    uint q_off;       // [64 * 512] scaled Q in act
     uint out_off;     // [64 * 512] attention output in act
     uint kv_slot;     // layer KV slot in KC
     uint ctx;         // max context
@@ -19,6 +19,9 @@ layout(push_constant) uniform PC {
     uint mode;        // 0 = dense/SWA range, 1 = sparse top-K from dyn[idx_dyn_off]
     uint idx_dyn_off; // dyn offset holding [cnt, t_0, t_1, ...] when mode == 1
     uint sinks_wf;    // wf offset of attn_sinks [64], or 0xFFFFFFFFu if none
+    uint rope_wf;     // wf offset of inv_freq for the inverse RoPE on the output
+    uint comp_slot;   // slot holding the shared compressed KV in KC
+    uint comp_len;    // number of compressed positions to attend
 } pc;
 
 shared float s_red[16];
@@ -32,10 +35,9 @@ void main() {
     const uint nsg = gl_NumSubgroups;
     const uint pos = dyn[0];
 
-    const uint qbase = pc.q_off + h * 576u;
+    const uint qbase = pc.q_off + h * 512u;
     const float q0 = act[qbase + tid];
     const float q1 = act[qbase + 256u + tid];
-    const float q2 = (tid < 64u) ? act[qbase + 512u + tid] : 0.0;
 
     uint n_steps = 0u;
     uint t_start = 0u;
@@ -53,14 +55,21 @@ void main() {
     float acc1  = 0.0;
 
     const uint slot_base = pc.kv_slot * pc.ctx;
-    for (uint s = 0u; s < n_steps; s++) {
-        const uint t = (pc.mode == 1u) ? dyn[pc.idx_dyn_off + 1u + s] : (t_start + s);
-        const uint kbase = (slot_base + t) * 576u;
+    const uint n_win = n_steps;
+    const uint n_all = n_win + pc.comp_len;
+    for (uint s = 0u; s < n_all; s++) {
+        uint kbase;
+        if (s < n_win) {
+            const uint t = (pc.mode == 1u) ? dyn[pc.idx_dyn_off + 1u + s] : (t_start + s);
+            kbase = (slot_base + t) * 512u;
+        } else {
+            // shared compressed KV: position j = s - n_win
+            kbase = (pc.comp_slot * pc.ctx + (s - n_win)) * 512u;
+        }
 
         float k0 = float(kc[kbase + tid]);
         float k1 = float(kc[kbase + 256u + tid]);
         float dot_p = fma(q0, k0, q1 * k1);
-        if (tid < 64u) dot_p = fma(q2, float(kc[kbase + 512u + tid]), dot_p);
 
         dot_p = subgroupAdd(dot_p);
         if (sgi == 0u) s_red[sg] = dot_p;
@@ -95,4 +104,16 @@ void main() {
     const uint obase = pc.out_off + h * 512u;
     act[obase + tid]        = acc0 * inv_l;
     act[obase + 256u + tid] = acc1 * inv_l;
+
+    // Inverse RoPE on the last 64 dims of the output (reference: the query's
+    // rotation is removed again before the grouped output projection).
+    barrier();
+    if (tid < 32u) {
+        float freq = float(pos) * wf[pc.rope_wf + tid];
+        float cs = cos(freq), sn = sin(freq);
+        float x0 = act[obase + 448u + 2u * tid];
+        float x1 = act[obase + 448u + 2u * tid + 1u];
+        act[obase + 448u + 2u * tid]      = x0 * cs + x1 * sn;
+        act[obase + 448u + 2u * tid + 1u] = -x0 * sn + x1 * cs;
+    }
 }

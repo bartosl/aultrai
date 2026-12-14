@@ -1,0 +1,97 @@
+#version 450
+// DeepSeek-V4.1 KV compressor: pools `ratio` consecutive tokens into one latent
+// with a learned softmax gate, RMS-norms it, rotates the last 64 dims at the
+// compressed position and stores it in the shared compressed KV cache.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+layout(std430, binding = 7) buffer          KC  { float16_t kc[]; };
+layout(std430, binding = 33) buffer         CST { float cst[]; };
+
+layout(push_constant) uniform PC {
+    uint kv_off;     // [HD] this token's compressor K (act)
+    uint gate_off;   // [HD] this token's compressor scores (act)
+    uint state_off;  // float base in cst: [ratio*HD kv][ratio*HD score]
+    uint norm_wf;    // [HD] compressor norm weight
+    uint rope_wf;    // inv_freq table
+    uint ratio;      // compress ratio
+    uint slot;       // pos % ratio
+    uint j;          // compressed index = pos / ratio
+    uint cache_base; // (comp_slot * ctx) element base in kc
+    uint rope_pos;   // j * ratio
+} pc;
+
+shared float s_sq[16];
+shared float s_inv;
+
+const uint HD = 512u;
+const uint NOPE = 448u;
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg  = gl_SubgroupID;
+    const uint sgi = gl_SubgroupInvocationID;
+    const uint nsg = gl_NumSubgroups;
+    const uint R   = pc.ratio;
+    const uint st_kv = pc.state_off;
+    const uint st_sc = pc.state_off + R * HD;
+
+    if (pc.slot + 1u < R) {
+        // partial group: park this token until the group completes
+        for (uint d = tid; d < HD; d += 256u) {
+            cst[st_kv + pc.slot * HD + d] = act[pc.kv_off + d];
+            cst[st_sc + pc.slot * HD + d] = act[pc.gate_off + d];
+        }
+        return;
+    }
+
+    // group complete: per-dim softmax over the R scores, weighted sum of K
+    float local_sq = 0.0;
+    for (uint d = tid; d < HD; d += 256u) {
+        float mx = act[pc.gate_off + d];
+        for (uint t = 0u; t < R - 1u; t++) mx = max(mx, cst[st_sc + t * HD + d]);
+        float sum = 0.0, acc = 0.0;
+        for (uint t = 0u; t < R - 1u; t++) {
+            float w = exp(cst[st_sc + t * HD + d] - mx);
+            sum += w;
+            acc = fma(w, cst[st_kv + t * HD + d], acc);
+        }
+        float w = exp(act[pc.gate_off + d] - mx);
+        sum += w;
+        acc = fma(w, act[pc.kv_off + d], acc);
+        float pooled = acc / sum;
+        act[pc.kv_off + d] = pooled; // reuse the scratch as the pooled latent
+        local_sq = fma(pooled, pooled, local_sq);
+    }
+    local_sq = subgroupAdd(local_sq);
+    if (sgi == 0u) s_sq[sg] = local_sq;
+    barrier();
+    if (tid == 0u) {
+        float tot = 0.0;
+        for (uint g = 0u; g < nsg; g++) tot += s_sq[g];
+        s_inv = inversesqrt(tot / float(HD) + 1.0e-20);
+    }
+    barrier();
+
+    // norm + rope(last 64) + fp16 store at the compressed position
+    const uint cbase = pc.cache_base + pc.j * HD;
+    for (uint d = tid; d < HD; d += 256u) {
+        float v = act[pc.kv_off + d] * s_inv * wf[pc.norm_wf + d];
+        act[pc.kv_off + d] = v;
+        if (d < NOPE) kc[cbase + d] = float16_t(v);
+    }
+    barrier();
+    if (tid < 32u) {
+        float freq = float(pc.rope_pos) * wf[pc.rope_wf + tid];
+        float cs = cos(freq), sn = sin(freq);
+        float x0 = act[pc.kv_off + NOPE + 2u * tid];
+        float x1 = act[pc.kv_off + NOPE + 2u * tid + 1u];
+        kc[cbase + NOPE + 2u * tid]      = float16_t(x0 * cs - x1 * sn);
+        kc[cbase + NOPE + 2u * tid + 1u] = float16_t(x0 * sn + x1 * cs);
+    }
+}

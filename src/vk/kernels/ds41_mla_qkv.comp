@@ -11,18 +11,23 @@ layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 7) buffer          KC  { float16_t kc[]; };
 
 layout(push_constant) uniform PC {
-    uint q_off;        // [64 * 576] in act
-    uint kv_off;       // [576] in act
+    uint q_off;        // [64 * 512] in act
+    uint kv_off;       // [512] in act
     uint kv_norm_wf;   // [512] attn_kv_a_norm.weight in wf
     uint rope_wf;      // [32] inv_freq in wf (standard or YaRN)
     uint kv_slot;      // layer kv cache slot
     uint ctx;          // max context
     uint q_scale_bits; // floatBitsToUint(softmax_scale)
     uint mscale_bits;  // floatBitsToUint(yarn_mscale)
+    uint flags;        // A/B bit0: RMSNorm only over the NoPE dims
 } pc;
 
 shared float s_sq[16];
 shared float s_inv;
+
+// attention.key_length = 512; rope.dimension_count = 64 is the LAST 64 dims.
+const uint HD = 512u;
+const uint NOPE = 448u; // HD - 64 rope dims
 
 void main() {
     const uint wg  = gl_WorkGroupID.x;
@@ -34,9 +39,17 @@ void main() {
 
     if (wg == 0u) {
         float sq = 0.0;
-        for (uint d = tid; d < 512u; d += 256u) {
-            float v = act[pc.kv_off + d];
-            sq = fma(v, v, sq);
+        const bool nope_only = (pc.flags & 1u) != 0u; // A/B: norm only the NoPE dims
+        if (nope_only) {
+            for (uint d = tid; d < NOPE; d += 256u) {
+                float v = act[pc.kv_off + d];
+                sq = fma(v, v, sq);
+            }
+        } else {
+            for (uint d = tid; d < HD; d += 256u) {
+                float v = act[pc.kv_off + d];
+                sq = fma(v, v, sq);
+            }
         }
         sq = subgroupAdd(sq);
         if (sgi == 0u) s_sq[sg] = sq;
@@ -44,44 +57,50 @@ void main() {
         if (tid == 0u) {
             float tot = 0.0;
             for (uint g = 0u; g < nsg; g++) tot += s_sq[g];
-            s_inv = inversesqrt(tot / 512.0 + 1.0e-20);
+            const uint nn = nope_only ? NOPE : HD;
+            s_inv = inversesqrt(tot / float(nn) + 1.0e-20);
         }
         barrier();
 
-        const uint kc_base = (pc.kv_slot * pc.ctx + pos) * 576u;
-        for (uint d = tid; d < 512u; d += 256u) {
-            float vn = act[pc.kv_off + d] * s_inv * wf[pc.kv_norm_wf + d];
+        const uint kc_base = (pc.kv_slot * pc.ctx + pos) * HD;
+        for (uint d = tid; d < HD; d += 256u) {
+            float vn = (nope_only && d >= NOPE)
+                           ? act[pc.kv_off + d]
+                           : act[pc.kv_off + d] * s_inv * wf[pc.kv_norm_wf + d];
             act[pc.kv_off + d] = vn;
             kc[kc_base + d]    = float16_t(vn);
         }
+        barrier(); // rope reads dims written by other invocations above
         if (tid < 32u) {
             float freq = float(pos) * wf[pc.rope_wf + tid];
             float cs = cos(freq), sn = sin(freq);
-            float x0 = act[pc.kv_off + 512u + 2u * tid];
-            float x1 = act[pc.kv_off + 512u + 2u * tid + 1u];
+            float x0 = act[pc.kv_off + NOPE + 2u * tid];
+            float x1 = act[pc.kv_off + NOPE + 2u * tid + 1u];
             float r0 = x0 * cs - x1 * sn;
             float r1 = x0 * sn + x1 * cs;
-            act[pc.kv_off + 512u + 2u * tid]      = r0;
-            act[pc.kv_off + 512u + 2u * tid + 1u] = r1;
-            kc[kc_base + 512u + 2u * tid]         = float16_t(r0);
-            kc[kc_base + 512u + 2u * tid + 1u]    = float16_t(r1);
+            act[pc.kv_off + NOPE + 2u * tid]      = r0;
+            act[pc.kv_off + NOPE + 2u * tid + 1u] = r1;
+            kc[kc_base + NOPE + 2u * tid]         = float16_t(r0);
+            kc[kc_base + NOPE + 2u * tid + 1u]    = float16_t(r1);
         }
         return;
     }
 
     const uint h = wg - 1u;
-    const uint qbase = pc.q_off + h * 576u;
+    const uint qbase = pc.q_off + h * HD;
     const float sc = uintBitsToFloat(pc.q_scale_bits) * uintBitsToFloat(pc.mscale_bits);
 
-    for (uint d = tid; d < 512u; d += 256u) {
+    for (uint d = tid; d < HD; d += 256u) {
         act[qbase + d] *= sc;
     }
+    barrier(); // rope reads dims written by other invocations above
     if (tid < 32u) {
         float freq = float(pos) * wf[pc.rope_wf + tid];
         float cs = cos(freq), sn = sin(freq);
-        float x0 = act[qbase + 512u + 2u * tid];
-        float x1 = act[qbase + 512u + 2u * tid + 1u];
-        act[qbase + 512u + 2u * tid]      = (x0 * cs - x1 * sn) * sc;
-        act[qbase + 512u + 2u * tid + 1u] = (x0 * sn + x1 * cs) * sc;
+        float x0 = act[qbase + NOPE + 2u * tid];
+        float x1 = act[qbase + NOPE + 2u * tid + 1u];
+        // q was already scaled by `sc` above; do not scale again here
+        act[qbase + NOPE + 2u * tid]      = x0 * cs - x1 * sn;
+        act[qbase + NOPE + 2u * tid + 1u] = x0 * sn + x1 * cs;
     }
 }

@@ -120,6 +120,7 @@ void Engine::ple_row(int32_t token, uint32_t out_off) {
     }
     if (token == eos) {
         ple_tok_.clear();
+    ds41_tok_hist_.clear();
     } else {
         ple_tok_.push_back(token);
         if ((int)ple_tok_.size() > ngram - 1) ple_tok_.erase(ple_tok_.begin());

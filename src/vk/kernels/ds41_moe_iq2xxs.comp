@@ -76,10 +76,10 @@ void main() {
     float tot = 0.0;
 
     for (uint slot = 0u; slot < pc.nslot; slot++) {
-        const uint base_u  = ((pc.flags & 8u) != 0u) ? dyn[32u + slot] : pc.slot_base_uvec4;
+        const uint base_u  = ((pc.flags & 8u) != 0u) ? dyn[pc.slot_base_uvec4 + slot] : pc.slot_base_uvec4;
         const uint row_off = base_u + row * sb_row * 5u;
-        const uint aqo  = pc.aq_off  + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 16u) : 0u);
-        const uint asco = pc.asc_off + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 32u) : 0u);
+        const uint aqo     = pc.aq_off  + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 16u) : 0u);
+        const uint asco    = pc.asc_off + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 32u) : 0u);
         float acc = 0.0;
 
         for (uint base = 0u; base < pc.cols; base += 2048u) {

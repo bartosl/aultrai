@@ -44,6 +44,7 @@ void main() {
         const uint ctx      = pc.idx_slot_ctx & 0xFFFFFFu;
 
         if (wg == 0u) {
+            if (pc.w0_wf != 0xFFFFFFFFu && pc.knorm_wf != 0xFFFFFFFFu) {
             for (uint r = sg; r < 128u; r += nsg) {
                 uint wb = pc.w0_wf + r * 512u;
                 float acc = 0.0;
@@ -80,6 +81,7 @@ void main() {
                 vc[vbase + 2u * tid + 1u] = float16_t(x0 * sn + x1 * cs);
             }
             if (tid >= 64u && tid < 128u) vc[vbase + tid] = float16_t(s_vec[tid]);
+            }
 
             const float w_scale = uintBitsToFloat(pc.mscale_bits);
             for (uint h = sg; h < 32u; h += nsg) {

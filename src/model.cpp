@@ -329,6 +329,7 @@ void Engine::init(const Options& opt) {
         bl.push_back(dspark_ ? &dspark_w_ : &wscratch_);     // binding 31 (fp16 weights/scratch)
         while ((int)bl.size() < 32) bl.push_back(&dyn_); // unused slots
         bl.push_back((caps_.ds41 && ds41_slots_.buf) ? &ds41_slots_ : &dyn_); // binding 32: SLOTS
+        bl.push_back((caps_.ds41 && ds41_comp_state_.buf) ? &ds41_comp_state_ : &dyn_); // binding 33: compressor state
         bind_list_ = bl;
         vk.bind_all(bl);
     }

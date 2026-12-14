@@ -69,6 +69,8 @@ public:
     void collect_engram(int engram_layer_idx, float* dst);
 
     void shutdown();
+    const Ds41ExpertLoc& layer_loc(int layer) const { return layer_locs_[(size_t)layer]; }
+    uint64_t slot_bytes() const { return slot_bytes_; }
 
     uint64_t stat_gpu_hits = 0;
     uint64_t stat_ram_hits = 0;
