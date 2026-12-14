@@ -1,0 +1,125 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint hc_off;      // [4 * E] residual streams in act
+    uint out_off;     // [E] mixed branch input in act
+    uint coeff_off;   // [24] scratch in act: pre[4], post[4], comb[16]
+    uint fn_off;      // [24 * 4 * E] in wf
+    uint base_off;    // [24] in wf
+    uint scale_off;   // [3] in wf
+    uint n_embd;      // 5120
+    uint sink_iters;  // 20 (eps = 1e-6)
+} pc;
+
+shared float s_sq[16];
+shared float s_dot[24][16];
+shared float s_inv_rms;
+shared float s_pre[4];
+shared float s_post[4];
+shared float s_mat[16];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg  = gl_SubgroupID;
+    const uint sgi = gl_SubgroupInvocationID;
+    const uint nsg = gl_NumSubgroups;
+    const uint N4  = 4u * pc.n_embd; // 20480
+
+    // 1) Global RMS over 4*E floats
+    float sq = 0.0;
+    for (uint i = tid; i < N4; i += 256u) {
+        float v = act[pc.hc_off + i];
+        sq = fma(v, v, sq);
+    }
+    sq = subgroupAdd(sq);
+    if (sgi == 0u) s_sq[sg] = sq;
+    barrier();
+
+    if (tid == 0u) {
+        float tot = 0.0;
+        for (uint g = 0u; g < nsg; g++) tot += s_sq[g];
+        s_inv_rms = inversesqrt(tot / float(N4) + 1.0e-20);
+    }
+    barrier();
+
+    // 2) 24 projections over normalized HC: raw[m] = dot(HC, W_m) * inv_rms
+    for (uint m = 0u; m < 24u; m++) {
+        uint wbase = pc.fn_off + m * N4;
+        float acc = 0.0;
+        for (uint i = tid; i < N4; i += 256u) {
+            acc = fma(act[pc.hc_off + i], wf[wbase + i], acc);
+        }
+        acc = subgroupAdd(acc);
+        if (sgi == 0u) s_dot[m][sg] = acc;
+    }
+    barrier();
+
+    // 3) Thread 0..23 reduces dots; thread 0 runs 20-iter 4x4 Sinkhorn-Knopp
+    if (tid < 24u) {
+        float sum = 0.0;
+        for (uint g = 0u; g < nsg; g++) sum += s_dot[tid][g];
+        float raw = sum * s_inv_rms;
+        float b = wf[pc.base_off + tid];
+        if (tid < 4u) {
+            float z = wf[pc.scale_off + 0u] * raw + b;
+            s_pre[tid] = 1.0 / (1.0 + exp(-z));
+        } else if (tid < 8u) {
+            float z = wf[pc.scale_off + 1u] * raw + b;
+            s_post[tid - 4u] = 2.0 / (1.0 + exp(-z));
+        } else {
+            float z = wf[pc.scale_off + 2u] * raw + b;
+            s_mat[tid - 8u] = z;
+        }
+    }
+    barrier();
+
+    if (tid == 0u) {
+        // Row-wise max stabilization before exp, matching sinkhorn_knopp()
+        for (uint r = 0u; r < 4u; r++) {
+            float mx = max(max(s_mat[r * 4u + 0u], s_mat[r * 4u + 1u]),
+                           max(s_mat[r * 4u + 2u], s_mat[r * 4u + 3u]));
+            for (uint c = 0u; c < 4u; c++)
+                s_mat[r * 4u + c] = exp(s_mat[r * 4u + c] - mx);
+        }
+        const float eps = 1.0e-6;
+        for (uint it = 0u; it < pc.sink_iters; it++) {
+            // Row normalize (axis = -1)
+            for (uint r = 0u; r < 4u; r++) {
+                float rs = s_mat[r * 4u + 0u] + s_mat[r * 4u + 1u] +
+                           s_mat[r * 4u + 2u] + s_mat[r * 4u + 3u] + eps;
+                float irs = 1.0 / rs;
+                for (uint c = 0u; c < 4u; c++) s_mat[r * 4u + c] *= irs;
+            }
+            // Column normalize (axis = -2)
+            for (uint c = 0u; c < 4u; c++) {
+                float cs = s_mat[0u * 4u + c] + s_mat[1u * 4u + c] +
+                           s_mat[2u * 4u + c] + s_mat[3u * 4u + c] + eps;
+                float ics = 1.0 / cs;
+                for (uint r = 0u; r < 4u; r++) s_mat[r * 4u + c] *= ics;
+            }
+        }
+        for (uint s = 0u; s < 4u; s++) {
+            act[pc.coeff_off + s]      = s_pre[s];
+            act[pc.coeff_off + 4u + s] = s_post[s];
+        }
+        for (uint k = 0u; k < 16u; k++)
+            act[pc.coeff_off + 8u + k] = s_mat[k];
+    }
+    barrier();
+
+    // 4) Mix 4 streams into single [E] branch input: out[d] = sum_s pre[s] * HC[s, d]
+    float p0 = s_pre[0], p1 = s_pre[1], p2 = s_pre[2], p3 = s_pre[3];
+    uint E = pc.n_embd;
+    for (uint d = tid; d < E; d += 256u) {
+        act[pc.out_off + d] = p0 * act[pc.hc_off + d] +
+                              p1 * act[pc.hc_off + E + d] +
+                              p2 * act[pc.hc_off + 2u * E + d] +
+                              p3 * act[pc.hc_off + 3u * E + d];
+    }
+}

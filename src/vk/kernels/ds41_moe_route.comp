@@ -1,0 +1,96 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+layout(std430, binding = 6) buffer          DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint x_off;       // [E] normalized FFN input in act
+    uint rt_wf_off;   // [n_exp * E] F32 router weights in wf
+    uint bias_wf_off; // [n_exp] exp_probs_b.bias in wf
+    uint logits_off;  // [n_exp] optional debug write in act
+    uint n_embd;      // 5120
+    uint n_exp;       // 192
+    uint k;           // 6
+    uint scale_bits;  // floatBitsToUint(1.5)
+} pc;
+
+shared float s_score[256];
+shared float s_sel[256];
+shared float s_red[16];
+shared uint  s_idx[16];
+shared float s_topk[16];
+
+float sqrtsoftplus(float x) {
+    // Numerically stable 0.5 * (x + sqrt(x^2 + 4)) without overflow for large |x|
+    float ax = abs(x);
+    float r = (ax > 40.0) ? (ax + 2.0 / ax) : sqrt(fma(x, x, 4.0));
+    return (x >= 0.0) ? (0.5 * (x + r)) : (2.0 / (r - x));
+}
+
+void main() {
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint sg   = gl_SubgroupID;
+    const uint sgi  = gl_SubgroupInvocationID;
+    const uint sgsz = gl_SubgroupSize;
+    const uint nsg  = gl_NumSubgroups;
+    const uint E    = pc.n_embd;
+    const uint NE   = min(pc.n_exp, 256u);
+
+    // Subgroup-cooperative GEMV: each subgroup computes rows sg, sg+nsg, ...
+    for (uint e = sg; e < NE; e += nsg) {
+        uint wbase = pc.rt_wf_off + e * E;
+        float acc = 0.0;
+        for (uint d = sgi; d < E; d += sgsz) {
+            acc = fma(wf[wbase + d], act[pc.x_off + d], acc);
+        }
+        acc = subgroupAdd(acc);
+        if (sgi == 0u) {
+            act[pc.logits_off + e] = acc;
+            float sc = sqrtsoftplus(acc);
+            s_score[e] = sc;
+            s_sel[e]   = sc + wf[pc.bias_wf_off + e];
+        }
+    }
+    barrier();
+
+    for (uint j = 0u; j < pc.k; j++) {
+        float best = (tid < NE) ? s_sel[tid] : -1.0e30;
+        uint  bi   = tid;
+        for (uint off = sgsz >> 1u; off >= 1u; off >>= 1u) {
+            float ov = subgroupShuffleXor(best, off);
+            uint  oi = subgroupShuffleXor(bi, off);
+            if (ov > best || (ov == best && oi < bi)) { best = ov; bi = oi; }
+        }
+        if (sgi == 0u) {
+            s_red[sg] = best;
+            s_idx[sg] = bi;
+        }
+        barrier();
+        if (tid == 0u) {
+            uint win = 0u;
+            for (uint g = 1u; g < nsg; g++) {
+                if (s_red[g] > s_red[win] || (s_red[g] == s_red[win] && s_idx[g] < s_idx[win]))
+                    win = g;
+            }
+            uint ix = s_idx[win];
+            dyn[16u + 2u * j] = ix;
+            s_topk[j] = s_score[ix];
+            s_sel[ix] = -1.0e30;
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        float ws = 1.0e-20;
+        for (uint j = 0u; j < pc.k; j++) ws += s_topk[j];
+        float scale = uintBitsToFloat(pc.scale_bits);
+        for (uint j = 0u; j < pc.k; j++) {
+            dyn[16u + 2u * j + 1u] = floatBitsToUint((s_topk[j] / ws) * scale);
+        }
+    }
+}

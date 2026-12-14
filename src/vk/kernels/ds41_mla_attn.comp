@@ -1,0 +1,98 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 7) readonly buffer KC  { float16_t kc[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;       // [64 * 576] scaled Q in act
+    uint out_off;     // [64 * 512] attention output in act
+    uint kv_slot;     // layer KV slot in KC
+    uint ctx;         // max context
+    uint window;      // SWA window (128) or 0 for full
+    uint mode;        // 0 = dense/SWA range, 1 = sparse top-K from dyn[idx_dyn_off]
+    uint idx_dyn_off; // dyn offset holding [cnt, t_0, t_1, ...] when mode == 1
+    uint sinks_wf;    // wf offset of attn_sinks [64], or 0xFFFFFFFFu if none
+} pc;
+
+shared float s_red[16];
+shared float s_score;
+
+void main() {
+    const uint h   = gl_WorkGroupID.x;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg  = gl_SubgroupID;
+    const uint sgi = gl_SubgroupInvocationID;
+    const uint nsg = gl_NumSubgroups;
+    const uint pos = dyn[0];
+
+    const uint qbase = pc.q_off + h * 576u;
+    const float q0 = act[qbase + tid];
+    const float q1 = act[qbase + 256u + tid];
+    const float q2 = (tid < 64u) ? act[qbase + 512u + tid] : 0.0;
+
+    uint n_steps = 0u;
+    uint t_start = 0u;
+    if (pc.mode == 1u) {
+        n_steps = dyn[pc.idx_dyn_off];
+    } else {
+        uint n_kv = pos + 1u;
+        t_start = (pc.window > 0u && n_kv > pc.window) ? (n_kv - pc.window) : 0u;
+        n_steps = n_kv - t_start;
+    }
+
+    float m_val = -1.0e30;
+    float l_val = 0.0;
+    float acc0  = 0.0;
+    float acc1  = 0.0;
+
+    const uint slot_base = pc.kv_slot * pc.ctx;
+    for (uint s = 0u; s < n_steps; s++) {
+        const uint t = (pc.mode == 1u) ? dyn[pc.idx_dyn_off + 1u + s] : (t_start + s);
+        const uint kbase = (slot_base + t) * 576u;
+
+        float k0 = float(kc[kbase + tid]);
+        float k1 = float(kc[kbase + 256u + tid]);
+        float dot_p = fma(q0, k0, q1 * k1);
+        if (tid < 64u) dot_p = fma(q2, float(kc[kbase + 512u + tid]), dot_p);
+
+        dot_p = subgroupAdd(dot_p);
+        if (sgi == 0u) s_red[sg] = dot_p;
+        barrier();
+        if (tid == 0u) {
+            float tot = 0.0;
+            for (uint g = 0u; g < nsg; g++) tot += s_red[g];
+            s_score = tot;
+        }
+        barrier();
+
+        float sc = s_score;
+        float m_new = max(m_val, sc);
+        float alpha = exp(m_val - m_new);
+        float p     = exp(sc - m_new);
+        l_val = l_val * alpha + p;
+        acc0  = fma(p, k0, acc0 * alpha);
+        acc1  = fma(p, k1, acc1 * alpha);
+        m_val = m_new;
+    }
+
+    if (pc.sinks_wf != 0xFFFFFFFFu) {
+        float sink = wf[pc.sinks_wf + h];
+        float m_new = max(m_val, sink);
+        float alpha = exp(m_val - m_new);
+        l_val = l_val * alpha + exp(sink - m_new);
+        acc0 *= alpha;
+        acc1 *= alpha;
+    }
+
+    float inv_l = (l_val > 0.0) ? (1.0 / l_val) : 0.0;
+    const uint obase = pc.out_off + h * 512u;
+    act[obase + tid]        = acc0 * inv_l;
+    act[obase + 256u + tid] = acc1 * inv_l;
+}

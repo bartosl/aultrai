@@ -1,0 +1,48 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint hc_off;     // [4 * E] in act
+    uint vec_off;    // mode 0: X [E] in; mode 1: branch [E] in; mode 2: X [E] out
+    uint coeff_off;  // [24] pre[4], post[4], comb[16]
+    uint n_embd;     // 5120
+    uint mode;       // 0 = init, 1 = combine+post, 2 = mean4
+    uint _a, _b, _c;
+} pc;
+
+void main() {
+    uint d = gl_GlobalInvocationID.x;
+    uint E = pc.n_embd;
+    if (d >= E) return;
+
+    if (pc.mode == 0u) {
+        float x = act[pc.vec_off + d];
+        act[pc.hc_off + d]          = x;
+        act[pc.hc_off + E + d]      = x;
+        act[pc.hc_off + 2u * E + d] = x;
+        act[pc.hc_off + 3u * E + d] = x;
+        return;
+    }
+
+    float h0 = act[pc.hc_off + d];
+    float h1 = act[pc.hc_off + E + d];
+    float h2 = act[pc.hc_off + 2u * E + d];
+    float h3 = act[pc.hc_off + 3u * E + d];
+
+    if (pc.mode == 2u) {
+        act[pc.vec_off + d] = 0.25 * (h0 + h1 + h2 + h3);
+        return;
+    }
+
+    // mode 1: einsum("st,sd->td", comb, HC) + post[t] * branch[d]
+    float br = act[pc.vec_off + d];
+    uint cb = pc.coeff_off + 8u;
+    for (uint t = 0u; t < 4u; t++) {
+        float mixed = act[cb + 0u * 4u + t] * h0 +
+                      act[cb + 1u * 4u + t] * h1 +
+                      act[cb + 2u * 4u + t] * h2 +
+                      act[cb + 3u * 4u + t] * h3;
+        act[pc.hc_off + t * E + d] = fma(act[pc.coeff_off + 4u + t], br, mixed);
+    }
+}

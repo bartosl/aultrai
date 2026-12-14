@@ -1,0 +1,73 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+
+layout(push_constant) uniform PC {
+    uint hc_off;      // [4 * E] residual streams in act
+    uint kv_off;      // [2 * E] = [K_eng (E) | V_eng (E)] in act
+    uint gate_wf_off; // [4 * E] engram_gate.weight in wf
+    uint n_embd;      // 5120
+    uint _a, _b, _c, _d;
+} pc;
+
+shared float s_red[3][16]; // [q_sq, k_sq, qk_dot][subgroup]
+shared float s_alpha;
+
+void main() {
+    const uint s   = gl_WorkGroupID.x; // 0..3
+    const uint tid = gl_LocalInvocationID.x;
+    const uint sg  = gl_SubgroupID;
+    const uint sgi = gl_SubgroupInvocationID;
+    const uint nsg = gl_NumSubgroups;
+    const uint E   = pc.n_embd;
+
+    const uint hbase = pc.hc_off + s * E;
+    const uint gbase = pc.gate_wf_off + s * E;
+    const uint kbase = pc.kv_off;
+    const uint vbase = pc.kv_off + E;
+
+    float q2 = 0.0, k2 = 0.0, qk = 0.0;
+    for (uint d = tid; d < E; d += 256u) {
+        float q = act[hbase + d];
+        float k = act[kbase + d] * wf[gbase + d];
+        q2 = fma(q, q, q2);
+        k2 = fma(k, k, k2);
+        qk = fma(q, k, qk);
+    }
+    q2 = subgroupAdd(q2);
+    k2 = subgroupAdd(k2);
+    qk = subgroupAdd(qk);
+    if (sgi == 0u) {
+        s_red[0][sg] = q2;
+        s_red[1][sg] = k2;
+        s_red[2][sg] = qk;
+    }
+    barrier();
+
+    if (tid == 0u) {
+        float tq = 0.0, tk = 0.0, tqk = 0.0;
+        for (uint g = 0u; g < nsg; g++) {
+            tq  += s_red[0][g];
+            tk  += s_red[1][g];
+            tqk += s_red[2][g];
+        }
+        // PyTorch F.normalize(x, dim=-1, eps=1e-12)
+        float inv_q = 1.0 / max(sqrt(tq), 1.0e-12);
+        float inv_k = 1.0 / max(sqrt(tk), 1.0e-12);
+        float sim   = (tqk * inv_q * inv_k) * sqrt(float(E));
+        float asim  = abs(sim);
+        float sig   = 1.0 / (1.0 + exp(-asim));
+        float sgn   = (sim > 0.0) ? 1.0 : ((sim < 0.0) ? -1.0 : 0.0);
+        s_alpha = sig * sgn;
+    }
+    barrier();
+
+    float alpha = s_alpha;
+    for (uint d = tid; d < E; d += 256u) {
+        act[hbase + d] = fma(alpha, act[vbase + d], act[hbase + d]);
+    }
+}

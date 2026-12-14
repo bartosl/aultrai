@@ -1,0 +1,176 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF  { float wf[]; };
+layout(std430, binding = 3) buffer          ACT { float act[]; };
+layout(std430, binding = 6) buffer          DYN { uint dyn[]; };
+layout(std430, binding = 8) buffer          VC  { float16_t vc[]; };
+
+layout(push_constant) uniform PC {
+    uint mode;         // 0 = project K_idx/Q_idx/weights, 1 = score & top-k
+    uint x_norm_off;   // mode 0: x_norm [5120] | mode 1: topk
+    uint qa_norm_off;  // mode 0: q_a_norm [1280] | mode 1: idx_slot
+    uint ckv_off;      // mode 0: c_kv_norm [512] | mode 1: ctx
+    uint scratch_off;  // [4096 q_idx | 32 w_h | ctx scores] in act
+    uint w0_wf;        // mode 0: idx_k_wf | mode 1: dyn_out_off
+    uint w1_wf;        // mode 0: idx_qb_wf
+    uint w2_wf;        // mode 0: idx_proj_wf
+    uint knorm_wf;     // mode 0: idx_knorm_wf
+    uint rope_wf;      // mode 0: inv_freq [32]
+    uint idx_slot_ctx; // mode 0: (idx_slot << 24) | ctx
+    uint mscale_bits;  // mode 0: floatBitsToUint(scale)
+} pc;
+
+shared float s_vec[128];
+shared float s_red[16];
+shared uint  s_uidx[16];
+
+void main() {
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint sg   = gl_SubgroupID;
+    const uint sgi  = gl_SubgroupInvocationID;
+    const uint sgsz = gl_SubgroupSize;
+    const uint nsg  = gl_NumSubgroups;
+    const uint pos  = dyn[0];
+
+    if (pc.mode == 0u) {
+        const uint wg = gl_WorkGroupID.x;
+        const uint idx_slot = pc.idx_slot_ctx >> 24u;
+        const uint ctx      = pc.idx_slot_ctx & 0xFFFFFFu;
+
+        if (wg == 0u) {
+            for (uint r = sg; r < 128u; r += nsg) {
+                uint wb = pc.w0_wf + r * 512u;
+                float acc = 0.0;
+                for (uint c = sgi; c < 512u; c += sgsz)
+                    acc = fma(wf[wb + c], act[pc.ckv_off + c], acc);
+                acc = subgroupAdd(acc);
+                if (sgi == 0u) s_vec[r] = acc;
+            }
+            barrier();
+
+            float sum = (tid < 128u) ? s_vec[tid] : 0.0;
+            sum = subgroupAdd(sum);
+            if (sgi == 0u) s_red[sg] = sum;
+            barrier();
+            float mean = 0.0;
+            for (uint g = 0u; g < nsg; g++) mean += s_red[g];
+            mean /= 128.0;
+            float df = (tid < 128u) ? (s_vec[tid] - mean) : 0.0;
+            float v2 = subgroupAdd(df * df);
+            if (sgi == 0u) s_red[sg] = v2;
+            barrier();
+            float var_sum = 0.0;
+            for (uint g = 0u; g < nsg; g++) var_sum += s_red[g];
+            float inv_std = inversesqrt(var_sum / 128.0 + 1.0e-6);
+            if (tid < 128u) s_vec[tid] = (s_vec[tid] - mean) * inv_std * wf[pc.knorm_wf + tid];
+            barrier();
+
+            const uint vbase = (idx_slot * ctx + pos) * 128u;
+            if (tid < 32u) {
+                float freq = float(pos) * wf[pc.rope_wf + tid];
+                float cs = cos(freq), sn = sin(freq);
+                float x0 = s_vec[2u * tid], x1 = s_vec[2u * tid + 1u];
+                vc[vbase + 2u * tid]      = float16_t(x0 * cs - x1 * sn);
+                vc[vbase + 2u * tid + 1u] = float16_t(x0 * sn + x1 * cs);
+            }
+            if (tid >= 64u && tid < 128u) vc[vbase + tid] = float16_t(s_vec[tid]);
+
+            const float w_scale = uintBitsToFloat(pc.mscale_bits);
+            for (uint h = sg; h < 32u; h += nsg) {
+                uint wb = pc.w2_wf + h * 5120u;
+                float acc = 0.0;
+                for (uint c = sgi; c < 5120u; c += sgsz)
+                    acc = fma(wf[wb + c], act[pc.x_norm_off + c], acc);
+                acc = subgroupAdd(acc);
+                if (sgi == 0u) act[pc.scratch_off + 4096u + h] = acc * w_scale;
+            }
+            return;
+        }
+
+        const uint h = wg - 1u;
+        for (uint r = sg; r < 128u; r += nsg) {
+            uint wb = pc.w1_wf + (h * 128u + r) * 1280u;
+            float acc = 0.0;
+            for (uint c = sgi; c < 1280u; c += sgsz)
+                acc = fma(wf[wb + c], act[pc.qa_norm_off + c], acc);
+            acc = subgroupAdd(acc);
+            if (sgi == 0u) s_vec[r] = acc;
+        }
+        barrier();
+
+        const uint qdst = pc.scratch_off + h * 128u;
+        if (tid < 32u) {
+            float freq = float(pos) * wf[pc.rope_wf + tid];
+            float cs = cos(freq), sn = sin(freq);
+            float x0 = s_vec[2u * tid], x1 = s_vec[2u * tid + 1u];
+            act[qdst + 2u * tid]      = x0 * cs - x1 * sn;
+            act[qdst + 2u * tid + 1u] = x0 * sn + x1 * cs;
+        }
+        if (tid >= 64u && tid < 128u) act[qdst + tid] = s_vec[tid];
+        return;
+    }
+
+    const uint topk        = pc.x_norm_off;
+    const uint idx_slot    = pc.qa_norm_off;
+    const uint ctx         = pc.ckv_off;
+    const uint dyn_out_off = pc.w0_wf;
+    const uint n_kv        = pos + 1u;
+    const uint scores_off  = pc.scratch_off + 4128u;
+
+    if (n_kv <= topk) {
+        if (tid == 0u) dyn[dyn_out_off] = n_kv;
+        for (uint t = tid; t < n_kv; t += 256u) dyn[dyn_out_off + 1u + t] = t;
+        return;
+    }
+
+    for (uint t = tid; t < n_kv; t += 256u) {
+        const uint kbase = (idx_slot * ctx + t) * 128u;
+        float tot = 0.0;
+        for (uint h = 0u; h < 32u; h++) {
+            const uint qbase = pc.scratch_off + h * 128u;
+            float dot_hk = 0.0;
+            for (uint d = 0u; d < 128u; d++)
+                dot_hk = fma(act[qbase + d], float(vc[kbase + d]), dot_hk);
+            tot = fma(max(dot_hk, 0.0), act[pc.scratch_off + 4096u + h], tot);
+        }
+        act[scores_off + t] = tot;
+    }
+    barrier();
+
+    if (tid == 0u) dyn[dyn_out_off] = topk;
+    for (uint j = 0u; j < topk; j++) {
+        float best = -1.0e30;
+        uint  bi   = 0u;
+        for (uint t = tid; t < n_kv; t += 256u) {
+            float v = act[scores_off + t];
+            if (v > best) { best = v; bi = t; }
+        }
+        for (uint off = sgsz >> 1u; off >= 1u; off >>= 1u) {
+            float ov = subgroupShuffleXor(best, off);
+            uint  oi = subgroupShuffleXor(bi, off);
+            if (ov > best || (ov == best && oi < bi)) { best = ov; bi = oi; }
+        }
+        if (sgi == 0u) {
+            s_red[sg]  = best;
+            s_uidx[sg] = bi;
+        }
+        barrier();
+        if (tid == 0u) {
+            uint win = 0u;
+            for (uint g = 1u; g < nsg; g++) {
+                if (s_red[g] > s_red[win] || (s_red[g] == s_red[win] && s_uidx[g] < s_uidx[win]))
+                    win = g;
+            }
+            uint ix = s_uidx[win];
+            dyn[dyn_out_off + 1u + j] = ix;
+            act[scores_off + ix] = -1.0e30;
+        }
+        barrier();
+    }
+}
