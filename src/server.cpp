@@ -142,7 +142,13 @@ static bool same_origin(const std::string& origin, const std::string& host_heade
     std::string oh, op, hh, hp;
     split_host_port(auth, scheme, oh, op);
     split_host_port(host_header, scheme, hh, hp);
-    return oh == hh && op == hp;
+    // localhost and 127.0.0.1 (and ::1) are the same loopback origin: the UI
+    // opened on one alias may talk to the API saved on the other.
+    auto loopback = [](const std::string& h) {
+        return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]";
+    };
+    const bool same_host = (oh == hh) || (loopback(oh) && loopback(hh));
+    return same_host && op == hp;
 }
 
 static bool is_json_content_type(const std::string& ct) {
