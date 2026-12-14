@@ -27,7 +27,7 @@ memory layout are all part of this engine.
 It is built for the case where the model is bigger than the VRAM: weights can
 stay on disk and stream through the GPU, layers can be split between GPU and
 CPU, and a 35B model runs on an **integrated Radeon 780M**. The same path has
-been verified with a **170 GiB** DeepSeek-V4.1-Flash GGUF on a 64 GB machine:
+been verified with a **182.7 GB** (170 GiB) DeepSeek-V4.1-Flash GGUF on a 64 GB machine:
 the 5 GB of resident weights stay in memory and the 192 experts stream from the
 SSD through a 3.5 GiB GPU cache and a 38 GiB host LRU - see
 [DeepSeek-V4.1-Flash on an iGPU](#deepseek-v41-flash-on-an-igpu).
@@ -140,10 +140,11 @@ not a downloader. The full table and every exclusion:
 
 ### DeepSeek-V4.1-Flash on an iGPU
 
-The 170 GiB `ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder` GGUF
+The 182.7 GB (170 GiB) `ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder` GGUF
 (6 shards + the Engram shard) runs on a Radeon 780M with 64 GB RAM: the resident
-5.0 GB is repacked once into a cache next to the model, the 192 experts are
-streamed from the SSD through a 3.5 GiB GPU cache and a 38 GiB host LRU.
+5.0 GB is repacked once into a cache next to the model (about 5 GB more on disk,
+so the model folder measures ~194 GB), the 192 experts are streamed from the SSD
+through a 3.5 GiB GPU cache and a 38 GiB host LRU.
 
 ```bat
 aultrai.exe --model "llm/deepseekV4.1-flash/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf" --ctx 32768 --serve --port 8080
@@ -160,7 +161,7 @@ Measured on AMD Radeon 780M (iGPU, uma), 64 GB RAM, ctx 4096, build 430,
 | Load | 3.75 s with a warm weight cache; ~19 s cold (one-time 5.3 GB cache write) |
 | Prefill | 0.9 tok/s (short prompt) |
 | Decode | 0.90 tok/s (~1.1 s/token) |
-| Memory | 5.0 GB resident + 3.5 GiB GPU expert cache + 38 GiB host LRU; 170 GiB streamed from disk |
+| Memory | 5.0 GB resident + 3.5 GiB GPU expert cache + 38 GiB host LRU; 182.7 GB streamed from disk |
 
 The six experts a layer needs are read from the SSD in parallel (previously
 sequential), which is where most of the gain comes from - the run is SSD-bound,
