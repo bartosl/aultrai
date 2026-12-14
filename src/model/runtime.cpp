@@ -137,6 +137,7 @@ bool Engine::kv_full() {
 
 void Engine::run_token(int32_t token, bool need_logits) {
     if (kv_full()) return; // never submit a KV write past the cache
+    if (caps_.ds41) { ds41_run_token(token, need_logits); return; }
     double t0 = now_ms();
     embed_row(token);
     if (caps_.qwen4) ple_row(token, act_off_.PLE_EMB);
@@ -244,6 +245,11 @@ bool Engine::moe_batch_ok() const {
 }
 
 void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
+    if (caps_.ds41) {
+        for (size_t i = 0; i < tokens.size(); i++)
+            ingest(tokens[i], need_logits && i + 1 == tokens.size());
+        return;
+    }
     if (caps_.inkling) {
         // Inkling has no batched prefill graph; the M=1 decode graph runs once
         // per prompt token so the KV/conv state matches the reference.

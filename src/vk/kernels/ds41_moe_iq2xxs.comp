@@ -1,0 +1,120 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3)  buffer          ACT   { float act[]; };
+layout(std430, binding = 4)  readonly buffer AQ    { uvec4 aq[]; };
+layout(std430, binding = 5)  readonly buffer ASC   { float16_t asc[]; };
+layout(std430, binding = 6)  readonly buffer DYN   { uint dyn[]; };
+layout(std430, binding = 28) readonly buffer TBL   { uint tbl[]; };
+layout(std430, binding = 32) readonly buffer SLOTS { uvec4 slots[]; };
+
+layout(push_constant) uniform PC {
+    uint slot_base_uvec4;
+    uint cols;
+    uint rows;
+    uint out_off;
+    uint nslot;
+    uint flags;
+    uint aq_off;
+    uint asc_off;
+} pc;
+
+shared uint s_grid[512];
+
+uint comp(uvec4 v, uint i) {
+    return i == 0u ? v.x : (i == 1u ? v.y : (i == 2u ? v.z : v.w));
+}
+
+void slot_rec2(uint blk, uint w, out uint a, out uint b) {
+    uvec4 ra = slots[blk + (w >> 2u)];
+    uint i = w & 3u;
+    a = comp(ra, i);
+    b = comp(ra, i + 1u);
+}
+
+#define PAIR_XXS(GI, SGB, A0, A1)                                                            \
+    {                                                                                        \
+        uint g0 = s_grid[2u * (GI)], g1 = s_grid[2u * (GI) + 1u];                          \
+        int v0 = int(g0 & 0xFFu), v1 = int((g0 >> 8u) & 0xFFu);                              \
+        int v2 = int((g0 >> 16u) & 0xFFu), v3 = int(g0 >> 24u);                              \
+        int v4 = int(g1 & 0xFFu), v5 = int((g1 >> 8u) & 0xFFu);                              \
+        int v6 = int((g1 >> 16u) & 0xFFu), v7 = int(g1 >> 24u);                              \
+        if (((SGB) & 1u) != 0u) v0 = -v0;                                                   \
+        if (((SGB) & 2u) != 0u) v1 = -v1;                                                   \
+        if (((SGB) & 4u) != 0u) v2 = -v2;                                                   \
+        if (((SGB) & 8u) != 0u) v3 = -v3;                                                   \
+        if (((SGB) & 16u) != 0u) v4 = -v4;                                                  \
+        if (((SGB) & 32u) != 0u) v5 = -v5;                                                  \
+        if (((SGB) & 64u) != 0u) v6 = -v6;                                                  \
+        if (((SGB) & 128u) != 0u) v7 = -v7;                                                 \
+        uint p0 = (uint(v0) & 0xFFu) | ((uint(v1) & 0xFFu) << 8u) |                          \
+                  ((uint(v2) & 0xFFu) << 16u) | ((uint(v3) & 0xFFu) << 24u);                 \
+        uint p1 = (uint(v4) & 0xFFu) | ((uint(v5) & 0xFFu) << 8u) |                          \
+                  ((uint(v6) & 0xFFu) << 16u) | ((uint(v7) & 0xFFu) << 24u);                 \
+        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));        \
+    }
+
+void main() {
+    for (uint i = gl_LocalInvocationID.x; i < 512u; i += 256u) {
+        s_grid[i] = tbl[292u + i];
+    }
+    barrier();
+
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row  = gl_WorkGroupID.x * 4u + wave;
+    if (row >= pc.rows) return;
+
+    const uint sb_row = pc.cols / 256u;
+    const uint sb     = lane / 8u;
+    const uint g      = lane % 8u;
+    float tot = 0.0;
+
+    for (uint slot = 0u; slot < pc.nslot; slot++) {
+        const uint base_u  = ((pc.flags & 8u) != 0u) ? dyn[32u + slot] : pc.slot_base_uvec4;
+        const uint row_off = base_u + row * sb_row * 5u;
+        const uint aqo  = pc.aq_off  + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 16u) : 0u);
+        const uint asco = pc.asc_off + (((pc.flags & 16u) != 0u) ? slot * (pc.cols / 32u) : 0u);
+        float acc = 0.0;
+
+        for (uint base = 0u; base < pc.cols; base += 2048u) {
+            const uint vbase = base + sb * 256u + g * 32u;
+            if (vbase < pc.cols) {
+                const uint blk = row_off + ((base / 256u) + sb) * 5u;
+                uint gridw, signw;
+                slot_rec2(blk, g * 2u, gridw, signw);
+                uvec4 dw = slots[blk + 4u];
+                float d = unpackHalf2x16(dw.z).x;
+                uint scl = ((((g >> 2u) == 0u) ? dw.x : dw.y) >> ((g & 3u) * 8u)) & 0xFFu;
+                float db = d * (0.5 + float(scl & 0xFu)) * 0.25;
+
+                uvec4 av = aq[aqo + vbase / 16u];
+                uvec4 bv = aq[aqo + vbase / 16u + 1u];
+                int dot = 0;
+                PAIR_XXS((gridw) & 0xFFu,        (signw) & 0xFFu,        av.x, av.y)
+                PAIR_XXS((gridw >> 8u) & 0xFFu,  (signw >> 8u) & 0xFFu,  av.z, av.w)
+                PAIR_XXS((gridw >> 16u) & 0xFFu, (signw >> 16u) & 0xFFu, bv.x, bv.y)
+                PAIR_XXS((gridw >> 24u) & 0xFFu, (signw >> 24u) & 0xFFu, bv.z, bv.w)
+                acc += float(dot) * db * float(asc[asco + vbase / 32u]);
+            }
+        }
+
+        float rw = ((pc.flags & 2u) != 0u) ? uintBitsToFloat(dyn[16u + 2u * slot + 1u]) : 1.0;
+        float contrib = subgroupAdd(acc) * rw;
+        if ((pc.flags & 4u) != 0u) {
+            if (lane == 0u) act[pc.out_off + slot * pc.rows + row] = contrib;
+        } else {
+            tot += contrib;
+        }
+    }
+
+    if ((pc.flags & 4u) == 0u && lane == 0u) {
+        if ((pc.flags & 1u) != 0u) act[pc.out_off + row] += tot;
+        else                      act[pc.out_off + row] = tot;
+    }
+}

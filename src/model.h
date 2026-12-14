@@ -414,6 +414,7 @@ private:
     void embed_row(int32_t token, int row = 0);
     void ple_row(int32_t token, uint32_t out_off); // qwen4exp n-gram PLE gather
     void run_token(int32_t token, bool need_logits);
+    void ds41_run_token(int32_t token, bool need_logits);
     // True once pos_ has reached cfg.ctx: logs the one-line refusal and tells
     // every decode/prefill loop to stop before a KV write would leave the cache.
     bool kv_full();
@@ -567,6 +568,15 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_gemv_q6k_moe_stream_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_c_moe_b_ = VK_NULL_HANDLE, p_gemv_iq3s_c_moe_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_moe_b_ = VK_NULL_HANDLE;
+    // DeepSeek-V4.1 compute pipelines
+    VkPipeline p_ds41_mhc_prep_ = VK_NULL_HANDLE, p_ds41_mhc_apply_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_engram_apply_ = VK_NULL_HANDLE, p_ds41_moe_route_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_swiglu_clamp_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_mla_qkv_ = VK_NULL_HANDLE, p_ds41_indexer_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_mla_attn_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_moe_iq1m_ = VK_NULL_HANDLE, p_ds41_moe_iq2xxs_ = VK_NULL_HANDLE;
+    VkPipeline p_ds41_moe_iq2xs_ = VK_NULL_HANDLE;
+
     VkPipeline p_gemm_iq2xxs_moe_g_ = VK_NULL_HANDLE, p_gemm_q4k_moe_g_ = VK_NULL_HANDLE,
                p_gemm_q5k_moe_g_ = VK_NULL_HANDLE,
                p_gemm_iq2xs_moe_g_ = VK_NULL_HANDLE,

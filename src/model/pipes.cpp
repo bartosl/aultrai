@@ -483,6 +483,19 @@ void Engine::create_pipelines() {
     p_gemv_iq2xs_moe_ = vk.make_pipeline_optional("gemv_iq2xs_moe", 32);
     p_gemv_iq2s_moe_ = vk.make_pipeline_optional("gemv_iq2s_moe", 32);
     p_gemv_iq2xxs_moe_ = vk.make_pipeline_optional("gemv_iq2xxs_moe", 32);
+    if (caps_.ds41) {
+        p_ds41_mhc_prep_     = vk.make_pipeline("ds41_mhc_prep", 32);
+        p_ds41_mhc_apply_    = vk.make_pipeline("ds41_mhc_apply", 32);
+        p_ds41_engram_apply_ = vk.make_pipeline("ds41_engram_apply", 32);
+        p_ds41_moe_route_    = vk.make_pipeline("ds41_moe_route", 32);
+        p_ds41_swiglu_clamp_ = vk.make_pipeline("ds41_swiglu_clamp", 32);
+        p_ds41_mla_qkv_      = vk.make_pipeline("ds41_mla_qkv", 32);
+        p_ds41_indexer_      = vk.make_pipeline("ds41_indexer", 48);
+        p_ds41_mla_attn_     = vk.make_pipeline("ds41_mla_attn", 32);
+        p_ds41_moe_iq1m_     = vk.make_pipeline("ds41_moe_iq1m", 32);
+        p_ds41_moe_iq2xxs_   = vk.make_pipeline("ds41_moe_iq2xxs", 32);
+        p_ds41_moe_iq2xs_    = vk.make_pipeline("ds41_moe_iq2xs", 32);
+    }
 }
 
 } // namespace aul
