@@ -26,7 +26,11 @@ memory layout are all part of this engine.
 
 It is built for the case where the model is bigger than the VRAM: weights can
 stay on disk and stream through the GPU, layers can be split between GPU and
-CPU, and a 35B model runs on an **integrated Radeon 780M**.
+CPU, and a 35B model runs on an **integrated Radeon 780M**. The same path has
+been verified with a **170 GiB** DeepSeek-V4.1-Flash GGUF on a 64 GB machine:
+the 5 GB of resident weights stay in memory and the 192 experts stream from the
+SSD through a 3.5 GiB GPU cache and a 38 GiB host LRU - see
+[DeepSeek-V4.1-Flash on an iGPU](#deepseek-v41-flash-on-an-igpu).
 
 <p align="center">
   <img src="docs/xray-ui-agent-folder.png" alt="Aultrai web UI with the HW X-Ray inspector" width="820"><br>

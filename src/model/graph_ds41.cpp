@@ -155,6 +155,7 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
 
     // AULTRAI_DBG_DS41=1: per-stage min/max/mean/NaN stats of act_ ranges.
     const bool dbg = getenv("AULTRAI_DBG_DS41") != nullptr;
+    static double s_stage_ms = 0.0;
     const bool dbg_early = dbg && getenv("AULTRAI_DBG_EARLY") != nullptr;
     int dbg_layer = -1;
     auto dbg_dump = [&](const char* tag, uint32_t off, uint32_t n) {
@@ -600,7 +601,9 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
         for (uint32_t j = 0; j < topk; j++) experts[j] = dyn[16u + 2u * j];
 
         Ds41GpuSlotInfo slots[16];
+        const double t_stage0 = now_ms();
         ds41_stream_.stage_layer_experts(li, experts, (int)topk, slots);
+        s_stage_ms += now_ms() - t_stage0;
         if (dbg && (li == 0 || li + 1 == layers_loaded_)) {
             std::string ex;
             for (uint32_t j = 0; j < topk; j++)
@@ -724,6 +727,12 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
     }
 
     gpu_ms_last_ = now_ms() - t0;
+    if (getenv("AULTRAI_DS41_TIMING")) {
+        logi("[ds41] pos %d: %.1f ms total, %.1f ms expert staging (%.0f%%)",
+             (int)pos_, gpu_ms_last_, s_stage_ms,
+             gpu_ms_last_ > 0.0 ? 100.0 * s_stage_ms / gpu_ms_last_ : 0.0);
+        s_stage_ms = 0.0;
+    }
     pos_++;
     rope_pos_++;
 }
