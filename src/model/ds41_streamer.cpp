@@ -100,24 +100,6 @@ void repack_expert_slice(uint32_t ggml_type, const uint8_t* src, uint32_t rows, 
 
 } // namespace
 
-Ds41Streamer::~Ds41Streamer() { shutdown(); }
-
-void Ds41Streamer::shutdown() {
-    if (eng_thread_.joinable()) {
-        {
-            std::lock_guard<std::mutex> lk(eng_mu_);
-            eng_stop_ = true;
-            eng_cv_.notify_all();
-        }
-        eng_thread_.join();
-    }
-    gpu_map_.clear();
-    gpu_lru_.clear();
-    gpu_slots_.clear();
-    ram_map_.clear();
-    ram_lru_.clear();
-}
-
 bool Ds41Streamer::init_experts(const GGUF& gguf,
                                  int n_layers,
                                  int n_experts,

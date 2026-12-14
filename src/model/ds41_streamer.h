@@ -12,6 +12,7 @@
 #include <list>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -35,7 +36,23 @@ struct Ds41GpuSlotInfo {
 
 class Ds41Streamer {
 public:
-    ~Ds41Streamer();
+    // Defined inline so header-only users (loader_check) do not need the .cpp.
+    ~Ds41Streamer() { shutdown(); }
+    void shutdown() {
+        if (eng_thread_.joinable()) {
+            {
+                std::lock_guard<std::mutex> lk(eng_mu_);
+                eng_stop_ = true;
+                eng_cv_.notify_all();
+            }
+            eng_thread_.join();
+        }
+        gpu_map_.clear();
+        gpu_lru_.clear();
+        gpu_slots_.clear();
+        ram_map_.clear();
+        ram_lru_.clear();
+    }
 
     // Initialize expert slot pool (in GPU buffer `slot_buf`) + Host RAM LRU cache.
     bool init_experts(const GGUF& gguf,
@@ -68,7 +85,6 @@ public:
     // `heads_per_layer * head_dim` floats into `dst`.
     void collect_engram(int engram_layer_idx, float* dst);
 
-    void shutdown();
     const Ds41ExpertLoc& layer_loc(int layer) const { return layer_locs_[(size_t)layer]; }
     uint64_t slot_bytes() const { return slot_bytes_; }
 

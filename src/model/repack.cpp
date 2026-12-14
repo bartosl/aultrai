@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace aul {
-static void repack_ds41_weights(Engine& eng) {
+void repack_ds41_weights(Engine& eng) {
     const int E = eng.cfg.n_embd, HD = eng.cfg.head_dim;
     const int qlr = eng.cfg.ds41.q_lora_rank;
     const int nexp = eng.cfg.n_expert;

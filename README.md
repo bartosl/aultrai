@@ -64,6 +64,24 @@ aultrai.exe --serve --model C:\models\your-model.gguf
 status and an OpenAI-compatible API. No install step, no runtime folder, no
 DLLs beyond the Vulkan driver you already have.
 
+### Launchers
+
+Small `.bat` (Windows, double-click) and `.sh` (Linux, after `./build_linux.sh`)
+wrappers; every path/port can be overridden through an environment variable.
+
+| Model | Launcher | Notes |
+|---|---|---|
+| DeepSeek-V4.1-Flash (182.7 GB) | `start_deepseek41_flash.bat` / `.sh` | `DS41_MODEL`, `DS41_EXE`, `DS41_CTX`, `DS41_PORT` |
+| Qwen4-35B-A3B (GSQ-RCO) | `start_qwen4_35b.bat` / `.sh` | `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_EXE`, `QWEN4_CTX`, `QWEN4_PORT` |
+| MiniCPM5-15B-A2.5B + DSpark | `start_minicpm5_15b.bat` / `.sh` | `MINI_MODEL`, `MINI_DRAFT`, `MINI_EXE`, `MINI_CTX`, `MINI_PORT` |
+
+Keep each model in its own folder with its sidecars: the engine auto-discovers
+`mmproj-*.gguf`, DSpark drafts and split-model sidecars **next to the model file**
+(DeepSeek's Engram shard auto-attaches there; Qwen4's Engram shard is passed with
+`--ple`, the launcher does that), so moving a model alone loses them. The defaults
+expect Qwen4 in `llm/`, MiniCPM5 in `llm/mini/` and DeepSeek in
+`llm/deepseekV4.1-flash/`.
+
 <p align="center">
   <img src="docs/ui-game.png" alt="Building a game through the UI" width="820"><br>
   <sub>A small 3D browser game written and iterated entirely through the built-in UI.</sub>
@@ -150,11 +168,27 @@ through a 3.5 GiB GPU cache and a 38 GiB host LRU.
 aultrai.exe --model "llm/deepseekV4.1-flash/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf" --ctx 32768 --serve --port 8080
 ```
 
+Or use the launchers that ship with the tree: `start_deepseek41_flash.bat` on
+Windows and `start_deepseek41_flash.sh` on Linux (both accept `DS41_MODEL`,
+`DS41_EXE`, `DS41_CTX`, `DS41_PORT`). Build for Linux with `./build_linux.sh`.
+
 The Engram shard auto-attaches as split part 6/6 - do not pass it with `--ple`.
 Vision is not supported for this architecture, so `--mmproj` is refused.
 
-Measured on AMD Radeon 780M (iGPU, uma), 64 GB RAM, ctx 4096, build 430,
-2026-12-14, after the parallel expert-fetch fix:
+**On other AMD machines.** The engine picks the model path by file, not by GPU,
+so any AMD GPU with a working Vulkan driver runs this - what changes is RAM and
+disk. The resident set is ~10 GB (weights 5.0 GB + activations + the expert slot
+buffer); the rest is cache:
+
+| RAM | What to expect |
+|---|---|
+| 64 GB | what the numbers below were measured on: 38 GiB host expert cache, mostly served from RAM |
+| 32 GB | runs, host cache shrinks to half the RAM, more SSD traffic, slower decode |
+| 16 GB | only with a tiny `--ctx` (2048-4096) and expect SSD-bound speed; `--weights-ram`/`AULTRAI_DS41_HOST_CACHE` help tune it |
+
+A fast NVMe is what makes this usable: every expert that is not in RAM is read
+from disk. Measured on AMD Radeon 780M (iGPU, uma), 64 GB RAM, ctx 4096,
+build 430, 2026-12-14, after the parallel expert-fetch fix:
 
 | Stage | Measured |
 |---|---|
