@@ -257,7 +257,7 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Project status
 
-**Version 2.0 (alpha).** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.0.0.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Prefill is the weakest area today
 (compute-bound on long prompts) and is the current focus; decode is already
