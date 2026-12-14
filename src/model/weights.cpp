@@ -830,6 +830,13 @@ void Engine::alloc_buffers() {
         act_off_.LOGITS = act_off_.PLE_HIST +
                           (uint32_t)((cfg.ple_conv - 1) * cfg.ple_ngram) *
                               (uint32_t)E * hc;
+    } else if (caps_.ds41) {
+        // ds41 mHC: 4 residual streams ([4 * E], E-stride single token) plus the
+        // 24-float Sinkhorn scratch. Without this they default to 0 and alias X/XB/QKV.
+        const uint32_t hc = (uint32_t)cfg.hc_count;
+        act_off_.HC = dnp_end;
+        act_off_.HC_LOW = act_off_.HC + (uint32_t)E * hc;
+        act_off_.LOGITS = act_off_.HC_LOW + 32u;
     } else {
         act_off_.LOGITS = dnp_end;
     }

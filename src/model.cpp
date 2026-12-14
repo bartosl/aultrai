@@ -300,19 +300,21 @@ void Engine::init(const Options& opt) {
             emb_host_ = emb_ram_.data();
             logi("[mem] token_embd: %.0f MB loaded to host RAM via streaming read (0 B VRAM)",
                  (double)emb_ram_.size() / 1048576.0);
-        } else         if (!temb || !plat::map_file(model_path_, emb_file_off_, temb->nbytes, 0, false, false,
-                                     emb_map_, merr))
+        } else if (!temb || !plat::map_file(model_path_, emb_file_off_, temb->nbytes, 0, false, false,
+                                     emb_map_, merr)) {
             fail("token_embd: host mmap failed (%s + %llu)", merr.c_str(),
                  (unsigned long long)emb_file_off_);
-        // A random 4 KiB row fault on a 12 GB mapping costs milliseconds on a cold
-        // cache. Copy the (small) table into anonymous RAM once: every later row
-        // read is a plain memory access. ~1 GB host RAM, still zero VRAM.
-        emb_ram_.resize((size_t)temb->nbytes);
-        memcpy(emb_ram_.data(), emb_map_.data, (size_t)temb->nbytes);
-        plat::unmap_file(emb_map_);
-        emb_host_ = emb_ram_.data();
-        logi("[mem] token_embd: copied %.0f MB to anonymous RAM (host, one row/token)",
-             (double)emb_ram_.size() / 1048576.0);
+        } else {
+            // A random 4 KiB row fault on a 12 GB mapping costs milliseconds on a cold
+            // cache. Copy the (small) table into anonymous RAM once: every later row
+            // read is a plain memory access. ~1 GB host RAM, still zero VRAM.
+            emb_ram_.resize((size_t)temb->nbytes);
+            memcpy(emb_ram_.data(), emb_map_.data, (size_t)temb->nbytes);
+            plat::unmap_file(emb_map_);
+            emb_host_ = emb_ram_.data();
+            logi("[mem] token_embd: copied %.0f MB to anonymous RAM (host, one row/token)",
+                 (double)emb_ram_.size() / 1048576.0);
+        }
     }
     {
         std::vector<GpuBuffer*> bl = {&wq_, &ws_, &wf_, &act_, &aq_, &asc_, &dyn_, &kc_, &vc_};

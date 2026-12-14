@@ -22,7 +22,19 @@ void Engine::repack_append(const std::string& name, uint64_t& qoff, uint64_t& so
     const bool use_wsc = compact && (t->type == 18 || t->type == 21);
     qoff = qcur;
     soff = use_wsc ? wsc_cur_ : scur;
-    repack_blob_at(name, gguf.tensor_data(*t), rows, cols, t->type, qoff, soff, fmt, force_q8,
+    const uint8_t* src_ptr = nullptr;
+    std::vector<uint8_t> stream_tmp;
+    if (gguf.streaming) {
+        const size_t be = gguf_type_block_elems(t->type);
+        const size_t bb = gguf_type_block_bytes(t->type);
+        const size_t nb = (size_t)(((uint64_t)rows * (uint64_t)cols / be) * bb);
+        stream_tmp.resize(nb);
+        gguf.read_tensor(*t, 0, stream_tmp.data(), nb);
+        src_ptr = stream_tmp.data();
+    } else {
+        src_ptr = gguf.tensor_data(*t);
+    }
+    repack_blob_at(name, src_ptr, rows, cols, t->type, qoff, soff, fmt, force_q8,
                    rows_mul > 1, compact, qb, sb);
     qcur += qb;
     if (use_wsc)

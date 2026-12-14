@@ -37,9 +37,10 @@ static void repack_ds41_weights(Engine& eng) {
                  (unsigned long long)t->n_elements);
         off = (uint32_t)wfcur;
         if (t->type == 0) {
-            memcpy(wf + wfcur, eng.gguf.tensor_data(*t), (size_t)count * 4);
+            eng.gguf.read_tensor(*t, 0, wf + wfcur, (size_t)count * 4);
         } else if (t->type == 30 || t->type == 1) {
-            const uint16_t* h = (const uint16_t*)eng.gguf.tensor_data(*t);
+            std::vector<uint16_t> h((size_t)count);
+            eng.gguf.read_tensor(*t, 0, h.data(), (size_t)count * 2);
             for (int i = 0; i < count; i++) {
                 if (t->type == 30) {
                     uint32_t bits = (uint32_t)h[i] << 16;
@@ -49,8 +50,12 @@ static void repack_ds41_weights(Engine& eng) {
                 }
             }
         } else {
+            const size_t be = gguf_type_block_elems(t->type);
+            const size_t bb = gguf_type_block_bytes(t->type);
+            std::vector<uint8_t> raw(((size_t)count / be) * bb);
+            eng.gguf.read_tensor(*t, 0, raw.data(), raw.size());
             std::vector<float> tmp((size_t)count);
-            dequant_blocks(t->type, eng.gguf.tensor_data(*t), count, tmp.data());
+            dequant_blocks(t->type, raw.data(), count, tmp.data());
             memcpy(wf + wfcur, tmp.data(), (size_t)count * 4);
         }
         wfcur += (uint64_t)count;
@@ -125,7 +130,7 @@ static void repack_ds41_weights(Engine& eng) {
         append_q8("output.weight", eng.head_q_, eng.head_s_, &eng.head_fmt_);
     if (const GGUFTensor* on = eng.gguf.find("output_norm.weight")) {
         eng.out_norm_ = (uint32_t)wfcur;
-        memcpy(wf + wfcur, eng.gguf.tensor_data(*on), (size_t)E * 4);
+        eng.gguf.read_tensor(*on, 0, wf + wfcur, (size_t)E * 4);
         wfcur += (uint64_t)E;
     }
 

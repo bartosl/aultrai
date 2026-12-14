@@ -15,6 +15,7 @@ layout(push_constant) uniform PC {
     uint scale_off;   // [3] in wf
     uint n_embd;      // 5120
     uint sink_iters;  // 20 (eps = 1e-6)
+    uint dbg_off;     // AULTRAI_DBG_DS41: non-zero -> mirror the 24 coeffs here
 } pc;
 
 shared float s_sq[16];
@@ -110,6 +111,9 @@ void main() {
         }
         for (uint k = 0u; k < 16u; k++)
             act[pc.coeff_off + 8u + k] = s_mat[k];
+        if (pc.dbg_off != 0u) { // debug-only mirror (AULTRAI_DBG_DS41)
+            for (uint k = 0u; k < 24u; k++) act[pc.dbg_off + k] = act[pc.coeff_off + k];
+        }
     }
     barrier();
 

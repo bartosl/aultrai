@@ -69,19 +69,47 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
     const uint32_t off_shd    = act_off_.MOE_SHD; // [E]
     const uint32_t off_idx    = act_off_.UP;      // [4096 + 32 + ctx]
 
+    // AULTRAI_DBG_DS41=1: per-stage stats (min/max/mean/non-zero/NaN) so a broken
+    // residual stream or head is visible without dumping tensors. Off by default.
+    const bool ds41_dbg = getenv("AULTRAI_DBG_DS41") != nullptr;
+    auto dbg_stats = [&](const char* tag, uint32_t off, uint32_t n) {
+        if (!ds41_dbg) return;
+        vk.invalidate_range(act_, (uint64_t)off * 4ull, (size_t)n * 4ull);
+        const float* p = (const float*)act_.ptr + off;
+        double mn = 0, mx = 0, sum = 0;
+        int nz = 0, nan = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const float v = p[i];
+            if (std::isnan(v)) { nan++; continue; }
+            if (i == 0) mn = mx = (double)v;
+            if (v != 0.0f) nz++;
+            mn = std::min(mn, (double)v);
+            mx = std::max(mx, (double)v);
+            sum += v;
+        }
+        logi("[ds41dbg] %-10s off=%u n=%u min=%+.4g max=%+.4g mean=%+.4g nz=%d nan=%d "
+             "first=[%+.4g %+.4g %+.4g %+.4g]",
+             tag, off, n, mn, mx, sum / (double)std::max(1, (int)(n - (uint32_t)nan)), nz, nan,
+             (double)p[0], (double)p[1], (double)p[2], (double)p[3]);
+    };
+
     auto emit_quant = [&](VkCommandBuffer cb, uint32_t src_off, uint32_t n) {
-        uint32_t pc[8] = {src_off, n, 0, 0, 0, 0, 0, 0};
-        ds41_dispatch(vk, cb, p_quant_, pc, 32, (n + 255u) / 256u);
+        // ABI {src, dstq, dsts, n, sums}: quantized activations live at aq[0]/asc[0].
+        uint32_t pc[8] = {src_off, 0u, 0u, n, 0u, 0, 0, 0};
+        ds41_dispatch(vk, cb, p_quant_, pc, 32, n / 64u);
     };
     auto emit_rms = [&](VkCommandBuffer cb, uint32_t x_in, uint32_t w_off, uint32_t x_out, uint32_t n) {
-        uint32_t pc[8] = {x_in, w_off, x_out, n, fbits(cfg.rms_eps), 0, 0, 0};
+        // ABI {in, out, w, n, rows, eps}: one row per dispatch.
+        uint32_t pc[8] = {x_in, x_out, w_off, n, 1u, fbits(cfg.rms_eps), 0, 0};
         ds41_dispatch(vk, cb, p_rms_, pc, 32, 1);
     };
     auto emit_gemv = [&](VkCommandBuffer cb, uint64_t qoff, uint64_t soff, uint8_t fmt,
                          uint32_t cols, uint32_t rows, uint32_t out_off, uint32_t acc) {
         VkPipeline p = gemv_pipe(fmt);
         if (fmt == 0) {
-            uint32_t pc[8] = {(uint32_t)(qoff >> 4), (uint32_t)(soff >> 1), cols, out_off, rows, acc, 0, 0};
+            // ABI {wq, ws, aq, asc, cols, out, rows, accumulate}
+            uint32_t pc[8] = {(uint32_t)(qoff >> 4), (uint32_t)(soff >> 1), 0u, 0u, cols, out_off,
+                               rows, acc};
             ds41_dispatch(vk, cb, p, pc, 32, (rows + 3u) / 4u);
         } else {
             uint32_t pc[8] = {(uint32_t)(qoff >> 4), out_off, cols, rows, acc, 0, 0, 0};
@@ -104,8 +132,60 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
         vk.wait();
         vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
     }
+    if (ds41_dbg) {
+        std::string offs;
+        for (int i = 0; i < layers_loaded_; i++) {
+            const auto& d = layers_[(size_t)i].ds41;
+            offs += std::to_string(d.hc_attn_fn) + "/" + std::to_string(d.hc_attn_base) + "/" +
+                    std::to_string(d.hc_attn_scale) + " ";
+        }
+        logi("[ds41dbg] hc offsets fn/base/scale per layer: %s", offs.c_str());
+    }
+    dbg_stats("emb_x", off_x, E);
+    dbg_stats("hc_init0", off_hc, E);
+    dbg_stats("hc_init3", off_hc + 3u * E, E);
+
+    if (ds41_dbg && layers_loaded_ > 0) {
+        // Extra prep-only pass: the prep writes the 24 coefficients into the stream-0
+        // head (see HC_LOW == HC), so mirror them to a spare slot and dump the mix
+        // output before the attention branch overwrites it.
+        const uint32_t dbg_off = act_off_.LOGITS + (uint32_t)n_vocab_;
+        {
+            VkCommandBuffer cb = vk.begin(true);
+            uint32_t pc[9] = {off_hc, off_x, off_coeff, layers_[0].ds41.hc_attn_fn,
+                              layers_[0].ds41.hc_attn_base, layers_[0].ds41.hc_attn_scale,
+                              E, 20u, dbg_off};
+            ds41_dispatch(vk, cb, p_ds41_mhc_prep_, pc, 36, 1);
+            vk.end(cb);
+            vk.submit(cb);
+            vk.wait();
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
+        }
+        vk.invalidate_range(act_, (uint64_t)dbg_off * 4ull, 24ull * 4ull);
+        const float* c = (const float*)act_.ptr + dbg_off;
+        logi("[ds41dbg] pre.coeff pre=[%+.4g %+.4g %+.4g %+.4g] post=[%+.4g %+.4g %+.4g %+.4g] "
+             "mat=[%+.4g %+.4g %+.4g %+.4g %+.4g %+.4g %+.4g %+.4g %+.4g %+.4g %+.4g %+.4g "
+             "%+.4g %+.4g %+.4g %+.4g]",
+             (double)c[0], (double)c[1], (double)c[2], (double)c[3], (double)c[4],
+             (double)c[5], (double)c[6], (double)c[7], (double)c[8], (double)c[9],
+             (double)c[10], (double)c[11], (double)c[12], (double)c[13], (double)c[14],
+             (double)c[15], (double)c[16], (double)c[17], (double)c[18], (double)c[19],
+             (double)c[20], (double)c[21], (double)c[22], (double)c[23]);
+        dbg_stats("pre.mix", off_x, E);
+        // RMS probe on the freshly mixed branch input.
+        {
+            VkCommandBuffer cb = vk.begin(true);
+            emit_rms(cb, off_x, layers_[0].ds41.attn_norm, off_xb, E);
+            vk.end(cb);
+            vk.submit(cb);
+            vk.wait();
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
+        }
+        dbg_stats("pre.xb", off_xb, E);
+    }
 
     const float base_scale = 1.0f / std::sqrt(576.0f);
+
     const float yarn_mscale = 0.1f * std::log(16.0f) + 1.0f;
 
     // 4) Per-layer execution with dynamic MoE expert staging
@@ -119,8 +199,9 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
 
             // mHC prep (Attention)
             {
-                uint32_t pc[8] = {off_hc, off_x, off_coeff, D.hc_attn_fn, D.hc_attn_base, D.hc_attn_scale, E, 20u};
-                ds41_dispatch(vk, cb, p_ds41_mhc_prep_, pc, 32, 1);
+                uint32_t pc[9] = {off_hc, off_x, off_coeff, D.hc_attn_fn, D.hc_attn_base,
+                                   D.hc_attn_scale, E, 20u, 0u};
+                ds41_dispatch(vk, cb, p_ds41_mhc_prep_, pc, 36, 1);
             }
             // RMSNorm(x) -> xb
             emit_rms(cb, off_x, D.attn_norm, off_xb, E);
@@ -197,8 +278,9 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
 
             // mHC prep (FFN)
             {
-                uint32_t pc[8] = {off_hc, off_x, off_coeff, D.hc_ffn_fn, D.hc_ffn_base, D.hc_ffn_scale, E, 20u};
-                ds41_dispatch(vk, cb, p_ds41_mhc_prep_, pc, 32, 1);
+                uint32_t pc[9] = {off_hc, off_x, off_coeff, D.hc_ffn_fn, D.hc_ffn_base,
+                                   D.hc_ffn_scale, E, 20u, 0u};
+                ds41_dispatch(vk, cb, p_ds41_mhc_prep_, pc, 36, 1);
             }
             // RMSNorm(x) -> xb
             emit_rms(cb, off_x, D.ffn_norm, off_xb, E);
@@ -217,8 +299,57 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
             vk.wait();
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
         }
+        if (ds41_dbg && li == 0) {
+            vk.invalidate(wf_);
+            const float* w = (const float*)wf_.ptr;
+            logi("[ds41dbg] l0 wf: attn_norm=%u w=[%+.4g %+.4g %+.4g] q_a_norm=%u w=[%+.4g %+.4g] "
+                 "ffn_norm=%u w=[%+.4g %+.4g] hc_attn_fn=%u fn0=[%+.4g %+.4g] base=%u "
+                 "base0=[%+.4g %+.4g] scale=%u scale0=[%+.4g]",
+                 D.attn_norm, (double)w[D.attn_norm], (double)w[D.attn_norm + 1],
+                 (double)w[D.attn_norm + 2], D.q_a_norm, (double)w[D.q_a_norm],
+                 (double)w[D.q_a_norm + 1], D.ffn_norm, (double)w[D.ffn_norm],
+                 (double)w[D.ffn_norm + 1], D.hc_attn_fn, (double)w[D.hc_attn_fn],
+                 (double)w[D.hc_attn_fn + 1], D.hc_attn_base, (double)w[D.hc_attn_base],
+                 (double)w[D.hc_attn_base + 1], D.hc_attn_scale, (double)w[D.hc_attn_scale]);
+            dbg_stats("l0.coeff", off_coeff, 24);
+            dbg_stats("l0.xb", off_xb, E);
+            dbg_stats("l0.qa", off_qa, qlr);
+            dbg_stats("l0.kv", off_kv, 576u);
+            dbg_stats("l0.q", off_q, nh * 576u);
+            {
+                const float* q = (const float*)act_.ptr + off_q;
+                std::string bad;
+                int cnt = 0, first_i = -1, last_i = -1;
+                for (uint32_t i = 0; i < nh * 576u; i++) {
+                    if (!std::isfinite(q[i])) {
+                        if (first_i < 0) first_i = (int)i;
+                        last_i = (int)i;
+                        if (bad.size() < 80) bad += std::to_string(i) + " ";
+                        cnt++;
+                    }
+                }
+                logi("[ds41dbg] l0.q fmt a/b/kv=%u/%u/%u q_b_q=%llu q_b_s=%llu bad=%d "
+                     "first=%d last=%d at=[%s]", (unsigned)D.fmt_q_a, (unsigned)D.fmt_q_b,
+                     (unsigned)D.fmt_kv, (unsigned long long)D.q_b_q,
+                     (unsigned long long)D.q_b_s, cnt, first_i, last_i, bad.c_str());
+                logi("[ds41dbg] l0 arena qa=%llu/%llu qb=%llu/%llu kv=%llu/%llu oa=%llu/%llu "
+                     "ob=%llu/%llu she=%llu shu=%llu shd=%llu next.qa=%llu",
+                     (unsigned long long)D.q_a_q, (unsigned long long)D.q_a_s,
+                     (unsigned long long)D.q_b_q, (unsigned long long)D.q_b_s,
+                     (unsigned long long)D.kv_q, (unsigned long long)D.kv_s,
+                     (unsigned long long)D.o_a_q, (unsigned long long)D.o_a_s,
+                     (unsigned long long)D.o_b_q, (unsigned long long)D.o_b_s,
+                     (unsigned long long)D.she_q, (unsigned long long)D.shu_q,
+                     (unsigned long long)D.shd_q,
+                     layers_loaded_ > 1 ? (unsigned long long)layers_[1].ds41.q_a_q : 0ull);
+            }
+            dbg_stats("l0.attn", off_attn, 64u * 512u);
+            dbg_stats("l0.oa", off_oa, 8192u);
+            dbg_stats("l0.resA", off_res, E);
+            dbg_stats("l0.hcA0", off_hc, E);
+            dbg_stats("l0.hcA3", off_hc + 3u * E, E);
+        }
 
-        // --- Host Bridge: Read top-k expert IDs & stage into GPU slot pool ---
         vk.invalidate_range(dyn_, 16u * 4u, (uint64_t)topk * 8u);
         uint32_t experts[16];
         for (uint32_t j = 0; j < topk; j++) experts[j] = dyn[16u + 2u * j];
@@ -296,6 +427,11 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
             vk.wait();
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
         }
+        if (ds41_dbg && li == 0) {
+            dbg_stats("l0.resB", off_res, E);
+            dbg_stats("l0.hcB0", off_hc, E);
+            dbg_stats("l0.hcB3", off_hc + 3u * E, E);
+        }
     }
 
     // 5) Final collapse (mean of 4 HC streams) + output_norm + lm_head + argmax
@@ -317,6 +453,27 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
         vk.wait();
         vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
         vk.invalidate_range(act_, (uint64_t)act_off_.LOGITS * 4, (size_t)n_vocab_ * 4);
+        if (ds41_dbg) {
+            vk.invalidate(wf_);
+            const float* w = (const float*)wf_.ptr;
+            logi("[ds41dbg] out_norm=%u head_q=%llu head_fmt=%u head_w=[%+.4g %+.4g %+.4g]",
+                 out_norm_, (unsigned long long)head_q_, (unsigned)head_fmt_,
+                 (double)w[out_norm_], (double)w[out_norm_ + 1], (double)w[out_norm_ + 2]);
+            dbg_stats("final.x", off_x, E);
+            dbg_stats("final.xb", off_xb, E);
+            const float* lg = (const float*)act_.ptr + act_off_.LOGITS;
+            int lnz = 0;
+            double lsum = 0;
+            for (uint32_t i = 0; i < (uint32_t)n_vocab_; i++) {
+                if (lg[i] != 0.0f) lnz++;
+                lsum += lg[i];
+            }
+            logi("[ds41dbg] logits n=%u nz=%d mean=%+.6g first=[%+.4g %+.4g %+.4g %+.4g "
+                 "%+.4g %+.4g %+.4g %+.4g]",
+                 (uint32_t)n_vocab_, lnz, lsum / (double)n_vocab_, (double)lg[0], (double)lg[1],
+                 (double)lg[2], (double)lg[3], (double)lg[4], (double)lg[5], (double)lg[6],
+                 (double)lg[7]);
+        }
     }
 
     gpu_ms_last_ = now_ms() - t0;
