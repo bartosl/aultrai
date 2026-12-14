@@ -507,7 +507,7 @@ int real_main(int argc, char** argv) {
         if (cmd == "info" || cmd == "dump" || cmd == "tokenize" || cmd == "tokenize-file" ||
             cmd == "chat" || cmd == "chatimage") {
             GGUF g;
-            g.open(model_path, false, !ple_path.empty());
+            g.open(model_path, false, !ple_path.empty(), true);
             Tokenizer tok;
             tok.load(g);
             if (cmd == "info") {
@@ -542,7 +542,7 @@ int real_main(int argc, char** argv) {
                 int n_attn = 0, n_ssm = 0, n_conv = 0, n_moe = 0;
                 for (int i = 0; i < nl; i++) {
                     std::string p = "blk." + std::to_string(i) + ".";
-                    if (g.find(p + "attn_q.weight")) n_attn++;
+                    if (g.find(p + "attn_q.weight") || g.find(p + "attn_q_a.weight")) n_attn++;
                     else if (g.find(p + "ssm_out.weight")) n_ssm++;
                     else if (g.find(p + "shortconv.in_proj.weight")) n_conv++;
                     if (g.find(p + "ffn_gate_exps.weight") || g.find(p + "ffn_gate_up_exps.weight")) n_moe++;
@@ -585,6 +585,20 @@ int real_main(int argc, char** argv) {
                     printf("dense lead  : %d\n", dc);
                 if (const int sc = (int)gi("shortconv.l_cache", 0))
                     printf("shortconv   : l_cache %d\n", sc);
+                if (arch == "deepseek41") {
+                    printf("moe         : %lld experts top-%lld (shared %lld, ff %lld, scale %.2f)\n",
+                           gi("expert_count", 0), gi("expert_used_count", 0),
+                           gi("expert_shared_count", 0), gi("expert_feed_forward_length", 0),
+                           gd("expert_weights_scale", 1.0));
+                    printf("mla / csa2  : q_lora %lld | o_lora %lldx%lld | swa %lld | idx %lldx%lld top-%lld\n",
+                           gi("attention.q_lora_rank", 0), gi("attention.output_group_count", 0),
+                           gi("attention.output_lora_rank", 0), gi("attention.sliding_window", 0),
+                           gi("attention.indexer.head_count", 0), gi("attention.indexer.key_length", 0),
+                           gi("attention.indexer.top_k", 0));
+                    printf("mhc / engram: %lld streams (sinkhorn %lld) | shards %zu (%s)\n",
+                           gi("hyper_connection.count", 0), gi("hyper_connection.sinkhorn_iterations", 0),
+                           g.shards.size(), g.streaming ? "disk-streaming, 0 B mmap" : "mapped");
+                }
                 printf("rope theta  : %.1f\n", gd("rope.freq_base", 10000.0));
                 printf("rms eps     : %.3g\n", gd("attention.layer_norm_rms_epsilon", 1e-6));
                 if (arch == "granite")

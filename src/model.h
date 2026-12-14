@@ -2,6 +2,7 @@
 #pragma once
 #include "common.h"
 #include "model/internal.h"
+#include "model/ds41_streamer.h"
 #include "gguf.h"
 #include "model/dspark_ctx.h"
 #include "model/dspark_graph.h"
@@ -52,6 +53,7 @@ struct ImageInput {
 };
 
 class Engine {
+    friend void repack_ds41_weights(Engine&);
 public:
     struct Options {
         std::string model;
@@ -296,6 +298,20 @@ public:
         float emb_scale = 1.0f, res_scale = 1.0f, logit_scale = 1.0f;
         // Inkling-2 loop extras (design §6.2). `ones_off`/`emb_norm_off` are wf
         // offsets filled by the loader (INK-002); UINT32_MAX = not loaded yet.
+        struct Ds41 {
+            int q_lora_rank = 0, o_lora_rank = 0, o_groups = 0;
+            int rope_orig_ctx = 0;
+            float yarn_factor = 1.0f, yarn_beta_fast = 32.0f, yarn_beta_slow = 1.0f;
+            float compress_rope_theta = 160000.0f;
+            int index_n_heads = 0, index_head_dim = 0, index_topk = 0;
+            int candidate_source_layer = -1, candidate_topk_blocks = 0, candidate_block_size = 0;
+            int hc_sinkhorn_iters = 20;
+            float hc_eps = 1e-6f;
+            int engram_pad_id = 2;
+            std::vector<int> compress_ratios, kv_source_layers, index_source_layers, ple_layers;
+            std::vector<float> swiglu_clamp_exp, swiglu_clamp_shexp;
+            std::vector<int32_t> engram_token_map;
+        } ds41;
         struct Inkling {
             int n_cache_slots = 0;     // KV/conv slots: physical layers + loop passes
             int n_layer_visits = 0;    // emit_layer() calls per token (= n_cache_slots)
@@ -339,6 +355,7 @@ public:
         bool gated_attn = false;    // separate attn_gate: out *= sigmoid(gate) before wo
         bool no_qk_norm = false;    // no attn_q_norm/attn_k_norm tensors
         bool qkv_bias = false;      // attn_q/k/v.bias present: added after the QKV projection
+        bool ds41 = false;          // DeepSeek-V4.1: Sinkhorn mHC + MLA/CSA2 + 2-layer Engram
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };
@@ -647,6 +664,24 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
 
     // per-layer weight offsets (bytes in wq_/ws_)
     struct Layer {
+        struct Ds41Layer {
+            uint64_t q_a_q = 0, q_a_s = 0, q_b_q = 0, q_b_s = 0;
+            uint64_t kv_q = 0, kv_s = 0;
+            uint64_t o_a_q = 0, o_a_s = 0, o_b_q = 0, o_b_s = 0;
+            uint64_t shg_q = 0, shg_s = 0, she_q = 0, she_s = 0, shu_q = 0, shu_s = 0, shd_q = 0, shd_s = 0;
+            uint64_t eng_kv_q = 0, eng_kv_s = 0;
+            uint8_t fmt_q_a = 0, fmt_q_b = 0, fmt_kv = 0, fmt_o_a = 0, fmt_o_b = 0;
+            uint8_t fmt_shg = 0, fmt_she = 0, fmt_shu = 0, fmt_shd = 0, fmt_eng_kv = 0;
+            uint32_t attn_norm = 0, q_a_norm = 0, kv_a_norm = 0, ffn_norm = 0, attn_sinks = UINT32_MAX;
+            uint32_t rt_wf = UINT32_MAX, exp_b_wf = UINT32_MAX, exp_b_vl_wf = UINT32_MAX;
+            uint32_t hc_attn_fn = 0, hc_attn_base = 0, hc_attn_scale = 0;
+            uint32_t hc_ffn_fn = 0, hc_ffn_base = 0, hc_ffn_scale = 0;
+            uint32_t comp_gate_wf = UINT32_MAX, comp_kv_wf = UINT32_MAX, comp_norm_wf = UINT32_MAX;
+            uint32_t idx_proj_wf = UINT32_MAX, idx_qb_wf = UINT32_MAX, idx_k_wf = UINT32_MAX, idx_knorm_wf = UINT32_MAX;
+            uint32_t eng_gate_wf = UINT32_MAX;
+            int compress_ratio = 0, kv_slot = -1;
+            bool is_kv_source = false, is_index_source = false;
+        } ds41;
         uint64_t qkv_q = 0, qkv_s = 0;  // attn: q(+gate) + k + v; ssm: attn_qkv
         uint64_t k_q = 0, k_s = 0, v_q = 0, v_s = 0; // qwen35 keeps q/k/v separate (own formats)
         uint8_t fmt_k = 0, fmt_v = 0;
@@ -722,6 +757,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint32_t ctrl_down[4] = {}, ctrl_gain[4] = {}, ctrl_forget[4] = {}; // Q,K,V,FFN
     };
     std::vector<Layer> layers_;
+    Ds41Streamer ds41_stream_;
+    GpuBuffer ds41_slots_;
+    std::vector<int32_t> ds41_tok_hist_;
     Layer mtp_;                 // blk.<n_layers> (nextn / MTP block)
     // DSpark draft context (P4.2). Null unless --draft loaded successfully;
     // destroying it is the unload path (host-side only for now).

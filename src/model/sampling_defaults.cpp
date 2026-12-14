@@ -95,6 +95,11 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
     // qwen35moe deliberately keeps the legacy row: two vendors ship the same arch
     // key with different recommendations (Ornith 0.6 vs upstream 1.0), so an
     // unconditional default would be wrong for one of them.
+    if (arch == "deepseek41") {
+        d.temp = thinking ? 1.0f : 0.7f;
+        d.top_p = 0.95f;
+        d.top_k = 0;
+    }
     return d; // everything else: legacy 0.7 / 0.9 / 40, neutral penalties
 }
 

@@ -1,92 +1,53 @@
 #include "gguf.h"
-#include "platform.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <functional>
 
 namespace aul {
+namespace fs = std::filesystem;
 
 size_t gguf_type_block_elems(uint32_t type) {
     switch (type) {
-        case 0: return 1;    // F32
-        case 1: return 1;    // F16
-        case 2: case 3:      // Q4_0, Q4_1
-        case 6: case 7:      // Q5_0, Q5_1
-        case 8: case 9:      // Q8_0, Q8_1
-            return 32;
-        case 10: case 11: case 12: case 13: case 14: case 15:
-            return 256;      // Q2_K .. Q8_K
-        case 20: return 32;  // IQ4_NL
-        case 42: return 64;  // Q2_0
-        case 16: case 17: case 18: case 19: case 21: case 22: case 23: case 29:
-            return 256;      // IQ1/IQ2/IQ3/IQ4_XS families
-        case 24: case 25: case 26: case 27: case 28:
-            return 1;        // I8/I16/I32/I64/F64 are elementwise
-        case 30: return 1;   // BF16
+        case 0: case 1: return 1;
+        case 2: case 3: case 6: case 7: case 8: case 9: return 32;
+        case 10: case 11: case 12: case 13: case 14: case 15: return 256;
+        case 20: return 32;
+        case 42: return 64;
+        case 16: case 17: case 18: case 19: case 21: case 22: case 23: case 29: return 256;
+        case 24: case 25: case 26: case 27: case 28: case 30: return 1;
         default: return 0;
     }
 }
 
 size_t gguf_type_block_bytes(uint32_t type) {
     switch (type) {
-        case 0: return 4;    // F32
-        case 1: return 2;    // F16
-        case 2: return 18;   // Q4_0
-        case 3: return 20;   // Q4_1
-        case 6: return 22;   // Q5_0
-        case 7: return 24;   // Q5_1
-        case 8: return 34;   // Q8_0
-        case 9: return 36;   // Q8_1
-        case 10: return 84;  // Q2_K
-        case 11: return 110; // Q3_K
-        case 12: return 144; // Q4_K
-        case 13: return 176; // Q5_K
-        case 14: return 210; // Q6_K
-        case 15: return 292; // Q8_K
-        case 16: return 66;  // IQ2_XXS
-        case 17: return 74;  // IQ2_XS
-        case 18: return 98;  // IQ3_XXS
-        case 19: return 50;  // IQ1_S
-        case 20: return 18;  // IQ4_NL
-        case 42: return 18;  // Q2_0
-        case 21: return 110; // IQ3_S
-        case 22: return 82;  // IQ2_S
-        case 23: return 136; // IQ4_XS
-        case 29: return 56;  // IQ1_M
-        case 30: return 2;   // BF16
+        case 0: return 4;   case 1: return 2;   case 2: return 18;  case 3: return 20;
+        case 6: return 22;  case 7: return 24;  case 8: return 34;  case 9: return 36;
+        case 10: return 84; case 11: return 110; case 12: return 144; case 13: return 176;
+        case 14: return 210; case 15: return 292; case 16: return 66; case 17: return 74;
+        case 18: return 98; case 19: return 50; case 20: return 18; case 42: return 18;
+        case 21: return 110; case 22: return 82; case 23: return 136; case 29: return 56;
+        case 30: return 2;
         default: return 0;
     }
 }
 
 const char* gguf_type_name(uint32_t type) {
     switch (type) {
-        case 0: return "F32";
-        case 1: return "F16";
-        case 2: return "Q4_0";
-        case 3: return "Q4_1";
-        case 6: return "Q5_0";
-        case 7: return "Q5_1";
-        case 8: return "Q8_0";
-        case 9: return "Q8_1";
-        case 10: return "Q2_K";
-        case 11: return "Q3_K";
-        case 12: return "Q4_K";
-        case 13: return "Q5_K";
-        case 14: return "Q6_K";
-        case 15: return "Q8_K";
-        case 16: return "IQ2_XXS";
-        case 17: return "IQ2_XS";
-        case 18: return "IQ3_XXS";
-        case 19: return "IQ1_S";
-        case 20: return "IQ4_NL";
-        case 21: return "IQ3_S";
-        case 22: return "IQ2_S";
-        case 23: return "IQ4_XS";
-        case 29: return "IQ1_M";
-        case 30: return "BF16";
-        case 39: return "MXFP4";
-        case 40: return "NVFP4";
-        case 41: return "Q1_0";
-        case 42: return "Q2_0";
-        case 43: return "F8_E4M3";
+        case 0: return "F32";     case 1: return "F16";     case 2: return "Q4_0";
+        case 3: return "Q4_1";    case 6: return "Q5_0";    case 7: return "Q5_1";
+        case 8: return "Q8_0";    case 9: return "Q8_1";    case 10: return "Q2_K";
+        case 11: return "Q3_K";   case 12: return "Q4_K";   case 13: return "Q5_K";
+        case 14: return "Q6_K";   case 15: return "Q8_K";   case 16: return "IQ2_XXS";
+        case 17: return "IQ2_XS"; case 18: return "IQ3_XXS"; case 19: return "IQ1_S";
+        case 20: return "IQ4_NL"; case 21: return "IQ3_S";  case 22: return "IQ2_S";
+        case 23: return "IQ4_XS"; case 29: return "IQ1_M";  case 30: return "BF16";
+        case 39: return "MXFP4";  case 40: return "NVFP4";  case 41: return "Q1_0";
+        case 42: return "Q2_0";   case 43: return "F8_E4M3";
         default: return "UNKNOWN";
     }
 }
@@ -98,8 +59,7 @@ const GGUFValue* GGUF::find_kv(const std::string& key) const {
 
 const GGUFTensor* GGUF::find(const std::string& name) const {
     auto it = index_.find(name);
-    if (it == index_.end()) return nullptr;
-    return &tensors[it->second];
+    return it == index_.end() ? nullptr : &tensors[it->second];
 }
 
 const GGUFTensor* GGUF::add_row_alias(const std::string& src, const std::string& alias,
@@ -122,115 +82,183 @@ const GGUFTensor* GGUF::add_row_alias(const std::string& src, const std::string&
     return &tensors.back();
 }
 
+const uint8_t* GGUF::tensor_data(const GGUFTensor& t) const {
+    if (t.shard < shards.size() && shards[t.shard].mapped.data)
+        return shards[t.shard].mapped.data + t.offset;
+    fail("GGUF::tensor_data(%s): shard %u ('%s') is in disk-streaming mode; use GGUF::read_tensor()",
+         t.name.c_str(), t.shard, t.shard < shards.size() ? shards[t.shard].path.c_str() : "?");
+}
+
+bool GGUF::try_read_tensor(const GGUFTensor& t, uint64_t byte_off, void* dst, size_t nbytes,
+                           std::string& err) const {
+    err.clear();
+    if (nbytes == 0) return true;
+    if (t.shard >= shards.size()) {
+        err = "tensor shard index out of range";
+        return false;
+    }
+    if (byte_off > t.nbytes || nbytes > t.nbytes - byte_off) {
+        err = "tensor read range out of bounds";
+        return false;
+    }
+    const GGUFShard& sh = shards[t.shard];
+    if (sh.mapped.data) {
+        memcpy(dst, sh.mapped.data + t.offset + byte_off, nbytes);
+        return true;
+    }
+    return plat::pread_file(sh.rfile, t.offset + byte_off, dst, nbytes, err);
+}
+
+void GGUF::read_tensor(const GGUFTensor& t, uint64_t byte_off, void* dst, size_t nbytes) const {
+    std::string err;
+    if (!try_read_tensor(t, byte_off, dst, nbytes, err))
+        fail("GGUF::read_tensor(%s + %llu, %zu B): %s",
+             t.name.c_str(), (unsigned long long)byte_off, nbytes, err.c_str());
+}
+
 GGUF::~GGUF() { close(); }
 
-void GGUF::close() {
-    // map_ owns a heap-allocated plat::MappedFile (gguf.h keeps an opaque void*
-    // so the public header stays platform-neutral). unmap_file() closes the fd
-    // or HANDLE and frees a POSIX reservation / Windows view; delete frees the
-    // small descriptor. idempotent.
-    if (map_) {
-        plat::MappedFile* mf = static_cast<plat::MappedFile*>(map_);
-        plat::unmap_file(*mf);
-        delete mf;
-        map_ = nullptr;
+void GGUF::release_data() {
+    for (auto& sh : shards) {
+        if (sh.mapped.base || sh.mapped.native != -1) plat::unmap_file(sh.mapped);
+        if (!streaming) plat::close_read_file(sh.rfile);
     }
-    file_contents_ = nullptr; // file data is owned by plat::map_file now
-    file_ = nullptr;
     data_ = nullptr;
 }
 
-void GGUF::release_data() {
-    // Metadata (kv/tensors) stays usable; only the mapping is dropped.
-    close();
+void GGUF::close() {
+    for (auto& sh : shards) {
+        if (sh.mapped.base || sh.mapped.native != -1) plat::unmap_file(sh.mapped);
+        plat::close_read_file(sh.rfile);
+    }
+    shards.clear();
+    data_ = nullptr;
 }
 
 namespace {
-struct Reader {
-    const uint8_t* p;
-    size_t size;
-    size_t off = 0;
 
-    void need(size_t n) {
-        if (off > size || n > size - off)
-            fail("GGUF: truncated file (need %zu at %zu, size %zu)", n, off, size);
+struct StreamReader {
+    const plat::ReadFile& rf;
+    const std::string& path;
+    bool quiet = false;
+    uint64_t off = 0;
+    uint64_t buf_base = 0;
+    std::vector<uint8_t> buf;
+    static constexpr size_t kChunk = 1u << 20;
+
+    [[noreturn]] void die(const std::string& msg) {
+        if (quiet) throw std::runtime_error(msg);
+        fail("%s", msg.c_str());
+    }
+    void read_bytes(void* dst, size_t n) {
+        if (off > rf.size || n > rf.size - off)
+            die("GGUF: truncated header in " + path);
+        uint8_t* out = static_cast<uint8_t*>(dst);
+        while (n > 0) {
+            if (buf.empty() || off < buf_base || off >= buf_base + buf.size()) {
+                buf_base = off;
+                size_t want = (size_t)std::min<uint64_t>(kChunk, rf.size - buf_base);
+                buf.resize(want);
+                std::string err;
+                if (!plat::pread_file(rf, buf_base, buf.data(), want, err))
+                    die("GGUF: pread failed on " + path + ": " + err);
+            }
+            size_t in_b = (size_t)(off - buf_base);
+            size_t take = std::min(n, buf.size() - in_b);
+            memcpy(out, buf.data() + in_b, take);
+            out += take;
+            off += take;
+            n -= take;
+        }
     }
     template <typename T>
-    T rd() {
-        need(sizeof(T));
-        T v;
-        memcpy(&v, p + off, sizeof(T));
-        off += sizeof(T);
-        return v;
-    }
+    T rd() { T v; read_bytes(&v, sizeof(T)); return v; }
     std::string rd_str() {
         uint64_t n = rd<uint64_t>();
-        need(n);
-        std::string s((const char*)(p + off), (size_t)n);
-        off += (size_t)n;
+        if (n > (1ull << 28) || off > rf.size || n > rf.size - off)
+            die("GGUF: invalid string length in " + path);
+        std::string s((size_t)n, '\0');
+        if (n) read_bytes(s.data(), (size_t)n);
         return s;
     }
 };
-} // namespace
 
-void GGUF::open(const std::string& path_in, bool quiet, bool allow_split) {
-    this->path = path_in;
-    close(); // drop any previous mapping (idempotent)
-    kv.clear();
-    tensors.clear();
-    index_.clear();
-    version = 0;
-    alignment = 32;
-    file_size = 0;
-    data_offset = 0;
+// Matches "...-00001-of-00006.gguf" -> prefix, part (1), count (6).
+bool parse_split_suffix(const std::string& p, std::string& prefix, int& part, int& count) {
+    if (p.size() < 20) return false;
+    const size_t n = p.size();
+    std::string tail = p.substr(n - 5);
+    for (char& c : tail) c = (char)std::tolower((unsigned char)c);
+    if (tail != ".gguf") return false;
+    // "-DDDDD-of-DDDDD.gguf" is 20 chars
+    const std::string seg = p.substr(n - 20, 15); // "-00001-of-00006"
+    if (seg[0] != '-' || seg.substr(6, 4) != "-of-") return false;
+    for (int i : {1, 2, 3, 4, 5, 10, 11, 12, 13, 14})
+        if (!std::isdigit((unsigned char)seg[(size_t)i])) return false;
+    part = std::atoi(seg.substr(1, 5).c_str());
+    count = std::atoi(seg.substr(10, 5).c_str());
+    prefix = p.substr(0, n - 20);
+    return part >= 1 && count >= 2 && part <= count;
+}
 
-    // Read-only whole-file map through the platform layer: mmap on POSIX/
-    // Windows, with plat::map_file's aligned pread/ReadFile fallback built in.
-    plat::MappedFile mapped;
-    std::string err;
-    if (!plat::map_file(path_in, 0, 0, 0, false, false, mapped, err)) {
-        if (quiet) throw std::runtime_error("cannot open model file");
-        fail("Cannot open model file: %s (%s)", path_in.c_str(), err.c_str());
-    }
-    // Unmap on any throw before ownership moves into map_.
-    struct UnmapGuard {
-        plat::MappedFile* m;
-        ~UnmapGuard() {
-            if (m) plat::unmap_file(*m);
+std::string find_engram_sibling(const std::string& shard1_path) {
+    std::error_code ec;
+    fs::path p1 = fs::path(shard1_path);
+    fs::path d0 = p1.parent_path();
+    if (d0.empty()) d0 = ".";
+    std::vector<fs::path> dirs = {d0};
+    if (d0.has_parent_path() && d0.parent_path() != d0) dirs.push_back(d0.parent_path());
+    for (const auto& d : dirs) {
+        if (!fs::is_directory(d, ec)) continue;
+        std::vector<fs::path> cands;
+        for (const auto& de : fs::directory_iterator(d, ec)) {
+            if (!de.is_regular_file(ec)) continue;
+            std::string fn = de.path().filename().string();
+            std::string low = fn;
+            for (char& c : low) c = (char)std::tolower((unsigned char)c);
+            if (low.size() > 5 && low.substr(low.size() - 5) == ".gguf" &&
+                low.find("engram") != std::string::npos) {
+                cands.push_back(de.path());
+            }
         }
-    } guard{&mapped};
-
-    // Size and mtime come from the platform layer (UTF-8 paths on Windows).
-    // GGUF does not cache on mtime; LIN-004 uses it for the weight cache.
-    uint64_t stat_size = 0, stat_mtime = 0;
-    if (!plat::file_size(path_in, stat_size) || !plat::file_mtime_ns(path_in, stat_mtime)) {
-        if (quiet) throw std::runtime_error("cannot stat model file");
-        fail("Cannot stat model file: %s", path_in.c_str());
+        std::sort(cands.begin(), cands.end());
+        if (!cands.empty()) return cands[0].string();
     }
-    (void)stat_mtime;
-    file_size = mapped.size ? mapped.size : stat_size; // mapping snapshot wins
-    if (file_size == 0) fail("GGUF: empty file: %s", path_in.c_str());
-    if (file_size > (uint64_t)SIZE_MAX) fail("GGUF: file too large for this build");
+    return {};
+}
 
-    map_ = new plat::MappedFile(mapped);
-    guard.m = nullptr; // ownership moved to map_/close()
-    data_ = static_cast<plat::MappedFile*>(map_)->data;
-    if (!data_) fail("GGUF: file mapping returned no data: %s", path_in.c_str());
-
-    Reader r{data_, (size_t)file_size};
+void parse_one_shard(const std::string& spath, uint32_t shard_idx, bool merge_kv, bool quiet,
+                     uint32_t& out_ver, uint64_t& out_align,
+                     std::unordered_map<std::string, GGUFValue>& kv,
+                     std::vector<GGUFTensor>& tensors,
+                     std::unordered_map<std::string, size_t>& index,
+                     GGUFShard& sh) {
+    sh.path = spath;
+    std::string err;
+    if (!plat::open_read_file(spath, sh.rfile, err)) {
+        if (quiet) throw std::runtime_error("cannot open " + spath + ": " + err);
+        fail("Cannot open GGUF file: %s (%s)", spath.c_str(), err.c_str());
+    }
+    sh.file_size = sh.rfile.size;
+    if (sh.file_size == 0) {
+        if (quiet) throw std::runtime_error("empty GGUF file: " + spath);
+        fail("GGUF: empty file: %s", spath.c_str());
+    }
+    StreamReader r{sh.rfile, spath, quiet};
     uint32_t magic = r.rd<uint32_t>();
-    if (magic != 0x46554747) fail("Not a GGUF file (magic 0x%08X)", magic);
-    version = r.rd<uint32_t>();
-    if (version < 2 || version > 3) fail("Unsupported GGUF version %u", version);
+    if (magic != 0x46554747u) r.die("Not a GGUF file: " + spath);
+    uint32_t ver = r.rd<uint32_t>();
+    if (ver < 2 || ver > 3) r.die("Unsupported GGUF version in " + spath);
+    if (shard_idx == 0) out_ver = ver;
     uint64_t n_tensors = r.rd<uint64_t>();
     uint64_t n_kv = r.rd<uint64_t>();
 
+    uint64_t local_align = 32;
     for (uint64_t i = 0; i < n_kv; i++) {
         std::string key = r.rd_str();
         uint32_t type = r.rd<uint32_t>();
         GGUFValue v;
-        std::function<void(GGUFValue&, uint32_t)> read_val;
-        read_val = [&](GGUFValue& out, uint32_t t) {
+        std::function<void(GGUFValue&, uint32_t)> read_val = [&](GGUFValue& out, uint32_t t) {
             out.type = t;
             switch (t) {
                 case GGUF_U8: out.i = r.rd<uint8_t>(); break;
@@ -248,42 +276,32 @@ void GGUF::open(const std::string& path_in, bool quiet, bool allow_split) {
                 case GGUF_ARRAY: {
                     uint32_t et = r.rd<uint32_t>();
                     uint64_t n = r.rd<uint64_t>();
-                    if (n > (1ull << 32)) fail("GGUF: absurd array length %llu", (unsigned long long)n);
+                    if (n > (1ull << 30)) r.die("GGUF: absurd array length in " + key);
                     out.arr.resize((size_t)n);
                     for (uint64_t k = 0; k < n; k++) read_val(out.arr[(size_t)k], et);
                     break;
                 }
-                default: fail("GGUF: unknown value type %u for key %s", t, key.c_str());
+                default: r.die("GGUF: unknown KV value type in " + key);
             }
         };
         read_val(v, type);
-        kv[key] = std::move(v);
+        if (key == "general.alignment") local_align = (uint64_t)v.as_i();
+        if (merge_kv && (shard_idx == 0 || !kv.count(key))) kv[key] = std::move(v);
     }
+    if (shard_idx == 0) out_align = local_align;
+    if (local_align == 0) local_align = 32;
 
-    alignment = (uint64_t)get<int64_t>("general.alignment", 32);
-    // The GGUF format writes split models as -00001-of-0000N.gguf; this engine reads a
-    // single file, so fail early with an actionable message instead of loading
-    // the first shard and producing garbage.
-    const int64_t split_count = get<int64_t>("split.count", 1);
-    if (split_count > 1) {
-        const int64_t split_no = get<int64_t>("split.no", 1);
-        if (!allow_split)
-            fail("GGUF: split model (%lld parts) is not supported - merge the shards first, "
-                 "or pass the n-gram shard with --ple",
-                 (long long)split_count);
-        logi("[gguf] split model: reading shard %lld/%lld (tensors in the other shard come from --ple)",
-             (long long)split_no, (long long)split_count);
-    }
-
-    tensors.reserve((size_t)n_tensors);
+    const size_t first_t = tensors.size();
+    tensors.reserve(first_t + (size_t)n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {
         GGUFTensor t;
         t.name = r.rd_str();
         uint32_t nd = r.rd<uint32_t>();
-        if (nd == 0 || nd > 8) fail("GGUF: bad rank %u for %s", nd, t.name.c_str());
+        if (nd == 0 || nd > 8) r.die("GGUF: bad tensor rank for " + t.name);
         t.ne.resize(nd);
         for (uint32_t d = 0; d < nd; d++) t.ne[d] = r.rd<uint64_t>();
         t.type = r.rd<uint32_t>();
+        t.shard = shard_idx;
         t.offset = r.rd<uint64_t>();
         uint64_t elems = 1;
         for (auto v : t.ne) elems *= v;
@@ -292,23 +310,112 @@ void GGUF::open(const std::string& path_in, bool quiet, bool allow_split) {
         size_t bb = gguf_type_block_bytes(t.type);
         if (be == 0) {
             char msg[512];
-            snprintf(msg, sizeof msg, "GGUF: unsupported tensor type %u (%s) in %s", t.type,
-                     gguf_type_name(t.type), t.name.c_str());
-            if (quiet) throw std::runtime_error(msg);
-            fail("%s", msg);
+            snprintf(msg, sizeof msg, "GGUF: unsupported tensor type %u (%s) in %s",
+                     t.type, gguf_type_name(t.type), t.name.c_str());
+            r.die(msg);
         }
         t.nbytes = (elems / be) * bb;
-        index_[t.name] = tensors.size();
+        index[t.name] = tensors.size();
         tensors.push_back(std::move(t));
     }
 
-    // align data section
-    uint64_t off = r.off;
-    data_offset = (off + alignment - 1) / alignment * alignment;
-    if (data_offset > file_size) fail("GGUF: data offset beyond file");
-    // data_ points to the file start; tensor offsets are relative to data section
-    // store base adjusted pointer by adding data_offset to every tensor offset
-    for (auto& t : tensors) t.offset += data_offset;
+    sh.data_offset = (r.off + local_align - 1) / local_align * local_align;
+    if (sh.data_offset > sh.file_size) r.die("GGUF: data offset beyond EOF in " + spath);
+    for (size_t ti = first_t; ti < tensors.size(); ti++)
+        tensors[ti].offset += sh.data_offset;
+}
+
+} // namespace
+
+void GGUF::open(const std::string& path_in, bool quiet, bool allow_split, bool header_only) {
+    this->path = path_in;
+    close();
+    kv.clear();
+    tensors.clear();
+    index_.clear();
+    version = 0;
+    alignment = 32;
+    file_size = 0;
+    data_offset = 0;
+    streaming = false;
+    missing_ple_shard = false;
+
+    GGUFShard sh0;
+    parse_one_shard(path_in, 0, true, quiet, version, alignment, kv, tensors, index_, sh0);
+    data_offset = sh0.data_offset;
+    file_size = sh0.file_size;
+    shards.push_back(std::move(sh0));
+
+    const int64_t split_count = get<int64_t>("split.count", 1);
+    const int64_t split_no = get<int64_t>("split.no", 0);
+    std::string prefix;
+    int name_part = 0, name_count = 0;
+    const bool has_split_name = parse_split_suffix(path_in, prefix, name_part, name_count);
+
+    if (split_count > 1) {
+        const bool is_primary = (split_no == 0) && (!has_split_name || name_part == 1);
+        if (!is_primary) {
+            if (!allow_split)
+                fail("GGUF: '%s' is split shard %lld/%lld - pass the 00001 shard instead",
+                     path_in.c_str(), (long long)(split_no + 1), (long long)split_count);
+        } else if (has_split_name && name_count == (int)split_count) {
+            std::error_code ec;
+            for (int p = 2; p <= (int)split_count; p++) {
+                char suf[32];
+                snprintf(suf, sizeof(suf), "-%05d-of-%05d.gguf", p, (int)split_count);
+                std::string cand = prefix + suf;
+                if (!fs::exists(cand, ec)) {
+                    if (p == (int)split_count) {
+                        std::string eng = allow_split ? std::string() : find_engram_sibling(path_in);
+                        if (!eng.empty() && fs::exists(eng, ec)) {
+                            cand = eng;
+                            if (!quiet)
+                                logi("[gguf] auto-attached Engram shard %d/%d: %s",
+                                     p, (int)split_count, cand.c_str());
+                        } else {
+                            missing_ple_shard = true;
+                            if (!allow_split && !header_only && !quiet)
+                                fail("GGUF: split shard %d/%d missing (%s) - place the Engram GGUF "
+                                     "next to the shards or pass it with --ple",
+                                     p, (int)split_count, cand.c_str());
+                            continue;
+                        }
+                    } else {
+                        std::string msg = "missing split shard " + std::to_string(p) + "/" +
+                                          std::to_string((int)split_count) + " (" + cand + ")";
+                        if (quiet) throw std::runtime_error(msg);
+                        fail("GGUF: %s", msg.c_str());
+                    }
+                }
+                GGUFShard sh;
+                parse_one_shard(cand, (uint32_t)shards.size(), false, quiet, version, alignment,
+                                kv, tensors, index_, sh);
+                file_size += sh.file_size;
+                shards.push_back(std::move(sh));
+            }
+            if (!quiet && shards.size() > 1)
+                logi("[gguf] assembled %zu/%lld split shards (%.2f GiB, %zu tensors)",
+                     shards.size(), (long long)split_count,
+                     (double)file_size / (1024.0 * 1024.0 * 1024.0), tensors.size());
+        } else if (!allow_split) {
+            fail("GGUF: split model (%lld parts) cannot resolve sibling filenames from '%s'",
+                 (long long)split_count, path_in.c_str());
+        }
+    }
+
+    const bool force_no_mmap = getenv("AULTRAI_GGUF_NO_MMAP") != nullptr;
+    const uint64_t kMaxAutoMmap = 24ull << 30; // 24 GiB: single-file models keep mmap
+    if (header_only || force_no_mmap || shards.size() > 1 || file_size > kMaxAutoMmap) {
+        streaming = true;
+        data_ = nullptr;
+    } else {
+        std::string err;
+        if (!plat::map_file(shards[0].path, 0, 0, 0, false, false, shards[0].mapped, err)) {
+            if (quiet) throw std::runtime_error("cannot map model file: " + err);
+            fail("Cannot map model file: %s (%s)", shards[0].path.c_str(), err.c_str());
+        }
+        data_ = shards[0].mapped.data;
+    }
 }
 
 } // namespace aul

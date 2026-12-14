@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "model.h"
 #include "model/internal.h"
+#include "model/ds41_streamer.h"
 #include "model/load_error.h"
 #include "model/ctx_budget.h"
 #include "model/inkling_layout.h"
@@ -682,6 +683,64 @@ void Engine::wq_release() {
         if (wqx_[c].mem) vk.release(wqx_[c]);
 }
 
+static void add_ds41_weights_size(const GGUF& gguf, const Engine::Cfg& cfg,
+                                  int layers_loaded, uint64_t& q8_bytes,
+                                  uint64_t& s_bytes, uint64_t& wf_floats) {
+    const uint64_t E = (uint64_t)cfg.n_embd;
+    const uint64_t qlr = (uint64_t)cfg.ds41.q_lora_rank;
+    const uint64_t hd = (uint64_t)cfg.head_dim;
+    const uint64_t nh = (uint64_t)cfg.n_heads;
+    const uint64_t nexp = (uint64_t)cfg.n_expert;
+    const uint64_t hc = (uint64_t)std::max(1, cfg.hc_count);
+    const uint64_t mix_hc = (2ull + hc) * hc;
+
+    auto add_t = [&](const std::string& nm, bool allow_native) {
+        const GGUFTensor* t = gguf.find(nm);
+        if (!t || t->ne.empty()) return;
+        const uint64_t cols = t->ne[0];
+        uint64_t rows = 1;
+        for (size_t d = 1; d < t->ne.size(); d++) rows *= std::max<uint64_t>(1, t->ne[d]);
+        const uint32_t nrb = allow_native ? native_row_bytes(t->type) : 0u;
+        if (nrb && (cols % 256u) == 0u) {
+            q8_bytes += rows * (cols / 256u) * (uint64_t)nrb;
+            if (t->type == 14) s_bytes += rows * (cols / 256u) * 2ull;
+        } else {
+            q8_bytes += rows * cols;
+            s_bytes += rows * (cols / 32u) * 2ull;
+        }
+    };
+
+    for (int i = 0; i < layers_loaded; i++) {
+        const std::string p = "blk." + std::to_string(i) + ".";
+        add_t(p + "attn_q_a.weight", true);
+        add_t(p + "attn_q_b.weight", true);
+        add_t(p + "attn_kv.weight", true);
+        add_t(p + "attn_output_a.weight", true);
+        add_t(p + "attn_output_b.weight", true);
+        add_t(p + "ffn_gate_shexp.weight", true);
+        add_t(p + "ffn_up_shexp.weight", true);
+        add_t(p + "ffn_down_shexp.weight", true);
+        if (gguf.find(p + "engram_kv.weight")) add_t(p + "engram_kv.weight", true);
+
+        wf_floats += E + qlr + hd + E;
+        if (gguf.find(p + "attn_sinks.weight")) wf_floats += nh;
+        if (gguf.find(p + "ffn_gate_inp.weight")) wf_floats += nexp * E;
+        if (gguf.find(p + "exp_probs_b.bias")) wf_floats += nexp;
+        if (gguf.find(p + "exp_probs_b_vl.bias")) wf_floats += nexp;
+        wf_floats += 2ull * (mix_hc * hc * E + mix_hc + 3ull);
+        if (gguf.find(p + "attn_compressor_gate.weight")) wf_floats += E * hd;
+        if (gguf.find(p + "attn_compressor_kv.weight")) wf_floats += E * hd;
+        if (gguf.find(p + "attn_compressor_norm.weight")) wf_floats += hd;
+        if (gguf.find(p + "indexer.proj.weight")) wf_floats += E * (uint64_t)cfg.ds41.index_n_heads;
+        if (gguf.find(p + "indexer.attn_q_b.weight")) wf_floats += qlr * (uint64_t)cfg.ds41.index_n_heads * (uint64_t)cfg.ds41.index_head_dim;
+        if (gguf.find(p + "indexer.attn_k.weight")) wf_floats += hd * (uint64_t)cfg.ds41.index_head_dim;
+        if (gguf.find(p + "indexer.k_norm.weight")) wf_floats += (uint64_t)cfg.ds41.index_head_dim;
+        if (gguf.find(p + "engram_gate.weight")) wf_floats += E * hc;
+    }
+    add_t("output.weight", true);
+    wf_floats += E;
+}
+
 void Engine::alloc_buffers() {
     const int E = cfg.n_embd, F = cfg.n_ff, HD = cfg.head_dim;
     const bool q35 = caps_.hybrid;
@@ -880,6 +939,7 @@ void Engine::alloc_buffers() {
     // weight blob sizes: Q4_K may stay 4-bit (native kernels), everything else is Q8_0
     uint64_t q8_bytes = 0, s_bytes = 0;
     {
+    if (!caps_.ds41) {
         auto add_size = [&](const GGUFTensor* tt, uint64_t rows, uint64_t cols, bool force_q8,
                             bool expert, bool compact) {
             if (compact && (tt->type == 18 || tt->type == 21)) {
@@ -1099,9 +1159,12 @@ void Engine::alloc_buffers() {
             add("output_hc_down.weight", false);
         }
     }
+    }
 
     // float side: inv_freq + per-layer norms + SSM parameters + output_norm + test scratch
     uint64_t wf_floats = (uint64_t)(cfg.n_rot / 2);
+    if (caps_.ds41)
+        add_ds41_weights_size(gguf, cfg, layers_loaded_, q8_bytes, s_bytes, wf_floats);
     if (caps_.inkling) {
         for (int i = 0; i < layers_loaded_; i++)
             wf_floats += inkling_layer_wf(gguf, cfg, i).total;
@@ -1482,6 +1545,21 @@ void Engine::alloc_buffers() {
     iq3xxs_tbl_ = vk.alloc(sizeof(kIq3xxsTbl), "iq3x");
     memcpy(iq3xxs_tbl_.ptr, kIq3xxsTbl, sizeof(kIq3xxsTbl));
     vk.flush(iq3xxs_tbl_);
+    if (caps_.ds41) {
+        const uint64_t gpu_slot_budget = 3584ull << 20;
+        const uint64_t total_ram = total_phys_bytes();
+        const uint64_t host_lru_budget = total_ram > (24ull << 30) ? (38ull << 30) : (total_ram / 2);
+        ds41_slots_ = vk.alloc(gpu_slot_budget, "ds41_exp_slots");
+        std::string serr;
+        if (!ds41_stream_.init_experts(gguf, layers_loaded_, cfg.n_expert, cfg.n_embd,
+                                       cfg.n_ff_exp, &ds41_slots_, host_lru_budget, serr))
+            fail("Ds41Streamer::init_experts: %s", serr.c_str());
+        if (!cfg.ds41.ple_layers.empty()) {
+            if (!ds41_stream_.init_engram(gguf, (int)cfg.ds41.ple_layers.size(),
+                                          cfg.ple_n_heads, cfg.ple_head_dim, serr))
+                fail("Ds41Streamer::init_engram: %s", serr.c_str());
+        }
+    }
     uint64_t kv_bytes = kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2;
     kc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "kc");
     vc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "vc");

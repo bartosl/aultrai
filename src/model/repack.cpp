@@ -8,9 +8,141 @@
 #include <vector>
 
 namespace aul {
+static void repack_ds41_weights(Engine& eng) {
+    const int E = eng.cfg.n_embd, HD = eng.cfg.head_dim;
+    const int qlr = eng.cfg.ds41.q_lora_rank;
+    const int nexp = eng.cfg.n_expert;
+    const int hc = std::max(1, eng.cfg.hc_count);
+    const int mix_hc = (2 + hc) * hc;
+    float* wf = (float*)eng.wf_.ptr;
+    uint64_t qcur = 0, scur = 0, wfcur = 0;
+
+    {
+        const int nrot = eng.cfg.n_rot;
+        std::vector<float> inv((size_t)(nrot / 2));
+        for (int j = 0; j < nrot / 2; j++)
+            inv[(size_t)j] = 1.0f / powf(eng.cfg.rope_theta, (float)(2 * j) / (float)nrot);
+        memcpy(wf + eng.invfreq_off_, inv.data(), inv.size() * 4);
+        wfcur = (uint64_t)(nrot / 2);
+    }
+
+    auto append_q8 = [&](const std::string& name, uint64_t& qoff, uint64_t& soff, uint8_t* fmt) {
+        eng.repack_append(name, qoff, soff, fmt, false, 1u, false, qcur, scur);
+    };
+    auto try_copy_f = [&](const std::string& name, uint32_t& off, int count) {
+        const GGUFTensor* t = eng.gguf.find(name);
+        if (!t) return;
+        if ((int)t->n_elements != count)
+            fail("Tensor %s: expected %d values, got %llu", name.c_str(), count,
+                 (unsigned long long)t->n_elements);
+        off = (uint32_t)wfcur;
+        if (t->type == 0) {
+            memcpy(wf + wfcur, eng.gguf.tensor_data(*t), (size_t)count * 4);
+        } else if (t->type == 30 || t->type == 1) {
+            const uint16_t* h = (const uint16_t*)eng.gguf.tensor_data(*t);
+            for (int i = 0; i < count; i++) {
+                if (t->type == 30) {
+                    uint32_t bits = (uint32_t)h[i] << 16;
+                    memcpy(wf + wfcur + (uint64_t)i, &bits, 4);
+                } else {
+                    wf[wfcur + (uint64_t)i] = half_to_float(h[i]);
+                }
+            }
+        } else {
+            std::vector<float> tmp((size_t)count);
+            dequant_blocks(t->type, eng.gguf.tensor_data(*t), count, tmp.data());
+            memcpy(wf + wfcur, tmp.data(), (size_t)count * 4);
+        }
+        wfcur += (uint64_t)count;
+    };
+
+    eng.layers_.resize((size_t)eng.layers_loaded_);
+    int kv_idx = 0;
+    for (int i = 0; i < eng.layers_loaded_; i++) {
+        if ((i % 4) == 0)
+            logi("[mem] ds41 repack layer %d/%d (%.1f MB wq, %.1f MB wf)",
+                 i, eng.layers_loaded_, (double)qcur / 1048576.0, (double)(wfcur * 4) / 1048576.0);
+        Engine::Layer& L = eng.layers_[(size_t)i];
+        L.is_ssm = false;
+        L.is_conv = false;
+        L.is_moe = true;
+        L.kv_slot = kv_idx++;
+        L.ds41.kv_slot = L.kv_slot;
+        L.ds41.compress_ratio = (i < (int)eng.cfg.ds41.compress_ratios.size())
+                                    ? eng.cfg.ds41.compress_ratios[(size_t)i] : 0;
+        L.ds41.is_kv_source = std::find(eng.cfg.ds41.kv_source_layers.begin(),
+                                            eng.cfg.ds41.kv_source_layers.end(), i) !=
+                                  eng.cfg.ds41.kv_source_layers.end();
+        L.ds41.is_index_source = std::find(eng.cfg.ds41.index_source_layers.begin(),
+                                               eng.cfg.ds41.index_source_layers.end(), i) !=
+                                     eng.cfg.ds41.index_source_layers.end();
+
+        const std::string p = "blk." + std::to_string(i) + ".";
+        append_q8(p + "attn_q_a.weight",      L.ds41.q_a_q,    L.ds41.q_a_s,    &L.ds41.fmt_q_a);
+        append_q8(p + "attn_q_b.weight",      L.ds41.q_b_q,    L.ds41.q_b_s,    &L.ds41.fmt_q_b);
+        append_q8(p + "attn_kv.weight",       L.ds41.kv_q,     L.ds41.kv_s,     &L.ds41.fmt_kv);
+        append_q8(p + "attn_output_a.weight", L.ds41.o_a_q,    L.ds41.o_a_s,    &L.ds41.fmt_o_a);
+        append_q8(p + "attn_output_b.weight", L.ds41.o_b_q,    L.ds41.o_b_s,    &L.ds41.fmt_o_b);
+        append_q8(p + "ffn_gate_shexp.weight",L.ds41.she_q,    L.ds41.she_s,    &L.ds41.fmt_she);
+        append_q8(p + "ffn_up_shexp.weight",  L.ds41.shu_q,    L.ds41.shu_s,    &L.ds41.fmt_shu);
+        append_q8(p + "ffn_down_shexp.weight",L.ds41.shd_q,    L.ds41.shd_s,    &L.ds41.fmt_shd);
+        if (eng.gguf.find(p + "engram_kv.weight"))
+            append_q8(p + "engram_kv.weight", L.ds41.eng_kv_q, L.ds41.eng_kv_s, &L.ds41.fmt_eng_kv);
+
+        try_copy_f(p + "attn_norm.weight",           L.ds41.attn_norm,   E);
+        try_copy_f(p + "attn_q_a_norm.weight",         L.ds41.q_a_norm,    qlr);
+        try_copy_f(p + "attn_kv_a_norm.weight",        L.ds41.kv_a_norm,   HD);
+        try_copy_f(p + "ffn_norm.weight",              L.ds41.ffn_norm,    E);
+        try_copy_f(p + "attn_sinks.weight",            L.ds41.attn_sinks,  eng.cfg.n_heads);
+        try_copy_f(p + "ffn_gate_inp.weight",          L.ds41.rt_wf,       nexp * E);
+        try_copy_f(p + "exp_probs_b.bias",             L.ds41.exp_b_wf,    nexp);
+        try_copy_f(p + "exp_probs_b_vl.bias",          L.ds41.exp_b_vl_wf, nexp);
+        try_copy_f(p + "hc_attn_fn.weight",            L.ds41.hc_attn_fn,  mix_hc * hc * E);
+        try_copy_f(p + "hc_attn_base.weight",          L.ds41.hc_attn_base,mix_hc);
+        try_copy_f(p + "hc_attn_scale.weight",         L.ds41.hc_attn_scale,3);
+        try_copy_f(p + "hc_ffn_fn.weight",             L.ds41.hc_ffn_fn,   mix_hc * hc * E);
+        try_copy_f(p + "hc_ffn_base.weight",           L.ds41.hc_ffn_base, mix_hc);
+        try_copy_f(p + "hc_ffn_scale.weight",          L.ds41.hc_ffn_scale,3);
+        try_copy_f(p + "attn_compressor_gate.weight",  L.ds41.comp_gate_wf,E * HD);
+        try_copy_f(p + "attn_compressor_kv.weight",    L.ds41.comp_kv_wf,  E * HD);
+        try_copy_f(p + "attn_compressor_norm.weight",  L.ds41.comp_norm_wf,HD);
+        try_copy_f(p + "indexer.proj.weight",          L.ds41.idx_proj_wf, E * eng.cfg.ds41.index_n_heads);
+        try_copy_f(p + "indexer.attn_q_b.weight",        L.ds41.idx_qb_wf,   qlr * eng.cfg.ds41.index_n_heads * eng.cfg.ds41.index_head_dim);
+        try_copy_f(p + "indexer.attn_k.weight",          L.ds41.idx_k_wf,    HD * eng.cfg.ds41.index_head_dim);
+        try_copy_f(p + "indexer.k_norm.weight",        L.ds41.idx_knorm_wf,eng.cfg.ds41.index_head_dim);
+        try_copy_f(p + "engram_gate.weight",         L.ds41.eng_gate_wf, E * hc);
+    }
+
+    if (const GGUFTensor* t = eng.gguf.find("token_embd.weight")) {
+        const uint64_t rb = (t->ne[0] / gguf_type_block_elems(t->type)) * gguf_type_block_bytes(t->type);
+        eng.emb_q_ = 0; eng.emb_s_ = 0; eng.emb_fmt_ = 2;
+        eng.emb_type_ = (uint8_t)t->type;
+        eng.emb_rowbytes_ = (uint32_t)rb;
+        eng.emb_file_off_ = t->offset;
+        eng.emb_host_ = nullptr;
+    }
+    if (eng.gguf.find("output.weight"))
+        append_q8("output.weight", eng.head_q_, eng.head_s_, &eng.head_fmt_);
+    if (const GGUFTensor* on = eng.gguf.find("output_norm.weight")) {
+        eng.out_norm_ = (uint32_t)wfcur;
+        memcpy(wf + wfcur, eng.gguf.tensor_data(*on), (size_t)E * 4);
+        wfcur += (uint64_t)E;
+    }
+
+    eng.wq_flush();
+    eng.vk.flush(eng.ws_);
+    eng.vk.flush(eng.wf_);
+    logi("[mem] ds41 resident repacked: %.1f MB wq, %.1f MB ws, %.1f MB wf (experts & engram streamed from SSD)",
+         (double)qcur / 1048576.0, (double)scur / 1048576.0, (double)(wfcur * 4) / 1048576.0);
+}
+
 void Engine::repack_weights() {
     if (caps_.inkling) { // Inkling-2 has a dedicated manifest + gate_up split loader
         repack_inkling();
+        return;
+    }
+    if (caps_.ds41) {
+        repack_ds41_weights(*this);
         return;
     }
     const int E = cfg.n_embd, HD = cfg.head_dim;

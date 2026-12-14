@@ -39,6 +39,7 @@ struct ArchDesc {
     bool gated_attn;    // attention output *= sigmoid(attn_gate . attn_norm(x)) before wo
     bool no_qk_norm;    // no per-head q/k RMSNorm tensors
     bool qkv_bias;      // attn_q/k/v.bias tensors, added to the QKV projection output
+    bool ds41;          // DeepSeek-V4.1 MLA/CSA2 + Sinkhorn mHC + disk-streamed experts
 };
 
 static const ArchDesc kArchs[] = {
@@ -106,6 +107,7 @@ static const ArchDesc kArchs[] = {
     // attn_k_norm). Dims/rope theta/eps all come from the qwen2.* KVs.
     {"qwen2", false, false, false, false, false, false, false, false, false,
      false, false, false, false, false, false, false, false, false, true, true},
+    {"deepseek41", false, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, false, true},
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -177,6 +179,7 @@ void Engine::load_config() {
     caps_.padded_vocab = ad->padded_vocab;
     caps_.gated_attn = ad->gated_attn;
     caps_.no_qk_norm = ad->no_qk_norm;
+    caps_.ds41 = ad->ds41;
     caps_.qkv_bias = ad->qkv_bias;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
@@ -486,9 +489,75 @@ void Engine::load_config() {
              ple_ram && !ple_ram_.empty() ? "host RAM" :
              (ple_external_ ? "external mmap" : "main GGUF"));
     }
+    if (caps_.ds41) {
+        cfg.hc_count = gi("hyper_connection.count", 4);
+        cfg.ds41.hc_sinkhorn_iters = gi("hyper_connection.sinkhorn_iterations", 20);
+        cfg.ds41.hc_eps = (float)gd("hyper_connection.epsilon", 1e-6);
+        cfg.ds41.q_lora_rank = gi("attention.q_lora_rank", 1280);
+        cfg.ds41.o_lora_rank = gi("attention.output_lora_rank", 1024);
+        cfg.ds41.o_groups = gi("attention.output_group_count", 8);
+        cfg.ds41.yarn_factor = (float)gd("rope.scaling.factor", 16.0);
+        cfg.ds41.rope_orig_ctx = gi("rope.scaling.original_context_length", 65536);
+        cfg.ds41.yarn_beta_fast = (float)gd("rope.scaling.yarn_beta_fast", 32.0);
+        cfg.ds41.yarn_beta_slow = (float)gd("rope.scaling.yarn_beta_slow", 1.0);
+        cfg.ds41.compress_rope_theta = (float)gd("attention.compress_rope_freq_base", 160000.0);
+        cfg.ds41.index_n_heads = gi("attention.indexer.head_count", 32);
+        cfg.ds41.index_head_dim = gi("attention.indexer.key_length", 128);
+        cfg.ds41.index_topk = gi("attention.indexer.top_k", 512);
+        cfg.ds41.candidate_source_layer = gi("attention.indexer.candidate_source_layer", -1);
+        cfg.ds41.candidate_topk_blocks = gi("attention.indexer.candidate_top_k_blocks", 2048);
+        cfg.ds41.candidate_block_size = gi("attention.indexer.candidate_block_size", 8);
+        cfg.ds41.engram_pad_id = gi("engram.pad_token_id", 2);
+        auto rd_ints = [&](const char* suf, std::vector<int>& out) {
+            if (const GGUFValue* v = gguf.find_kv(arch_ + "." + suf); v && v->type == GGUF_ARRAY) {
+                out.resize(v->as_a().size());
+                for (size_t i = 0; i < out.size(); i++) out[i] = (int)v->as_a()[i].as_i();
+            }
+        };
+        auto rd_flts = [&](const char* suf, std::vector<float>& out) {
+            if (const GGUFValue* v = gguf.find_kv(arch_ + "." + suf); v && v->type == GGUF_ARRAY) {
+                out.resize(v->as_a().size());
+                for (size_t i = 0; i < out.size(); i++) out[i] = (float)v->as_a()[i].as_f();
+            }
+        };
+        rd_ints("attention.compress_ratios", cfg.ds41.compress_ratios);
+        rd_ints("attention.kv_source_layers", cfg.ds41.kv_source_layers);
+        rd_ints("attention.indexer.source_layers", cfg.ds41.index_source_layers);
+        rd_ints("ple.layers", cfg.ds41.ple_layers);
+        rd_flts("swiglu_clamp_exp", cfg.ds41.swiglu_clamp_exp);
+        rd_flts("swiglu_clamp_shexp", cfg.ds41.swiglu_clamp_shexp);
+        if (const GGUFValue* tm = gguf.find_kv(arch_ + ".engram.token_map"); tm && tm->type == GGUF_ARRAY) {
+            cfg.ds41.engram_token_map.resize(tm->as_a().size());
+            for (size_t i = 0; i < tm->as_a().size(); i++)
+                cfg.ds41.engram_token_map[i] = (int32_t)tm->as_a()[i].as_i();
+        }
+        cfg.ple_ngram = gi("ple.ngram_size", 4);
+        cfg.ple_heads_per_ngram = gi("ple.heads_per_ngram", 8);
+        cfg.ple_head_dim = gi("embedding_length_per_layer_input", 256);
+        cfg.ple_n_heads = (cfg.ple_ngram - 1) * cfg.ple_heads_per_ngram;
+        const size_t n_el = cfg.ds41.ple_layers.size();
+        if (const GGUFValue* mv = gguf.find_kv(arch_ + ".ple.layer_multipliers"); mv && mv->type == GGUF_ARRAY) {
+            cfg.ple_mult.resize(mv->as_a().size());
+            for (size_t i = 0; i < mv->as_a().size(); i++) cfg.ple_mult[i] = mv->as_a()[i].as_i();
+        }
+        if (const GGUFValue* ov = gguf.find_kv(arch_ + ".ple.head_offsets"); ov && ov->type == GGUF_ARRAY) {
+            cfg.ple_off.resize(ov->as_a().size());
+            for (size_t i = 0; i < ov->as_a().size(); i++) cfg.ple_off[i] = (uint32_t)ov->as_a()[i].as_i();
+        }
+        if (const GGUFValue* vv = gguf.find_kv(arch_ + ".ple.head_vocab_sizes"); vv && vv->type == GGUF_ARRAY) {
+            cfg.ple_vocab.resize(vv->as_a().size());
+            for (size_t i = 0; i < vv->as_a().size(); i++) cfg.ple_vocab[i] = (uint32_t)vv->as_a()[i].as_i();
+        }
+        logi("[model] deepseek41: mHC %d streams (Sinkhorn %d), MLA q_lora=%d o_lora=%dx%d, "
+             "CSA2 kv_src=%zu idx_src=%zu top-%d, Engram %zu layers (%zu heads/layer)",
+             cfg.hc_count, cfg.ds41.hc_sinkhorn_iters, cfg.ds41.q_lora_rank, cfg.ds41.o_groups,
+             cfg.ds41.o_lora_rank, cfg.ds41.kv_source_layers.size(),
+             cfg.ds41.index_source_layers.size(), cfg.ds41.index_topk,
+             n_el, (size_t)cfg.ple_n_heads);
+    }
     if (!cfg.n_layers || !cfg.n_embd || !cfg.n_heads || !cfg.head_dim || !cfg.n_kv_heads)
         fail("Bad %s metadata", arch_.c_str());
-    if (cfg.head_dim != 64 && cfg.head_dim != 128 && cfg.head_dim != 256)
+    if (cfg.head_dim != 64 && cfg.head_dim != 128 && cfg.head_dim != 256 && cfg.head_dim != 512)
         fail("Unsupported head_dim=%d (engine supports 64, 128 and 256)", cfg.head_dim);
     if (cfg.n_heads % cfg.n_kv_heads)
         fail("attention.head_count %d is not a multiple of head_count_kv %d", cfg.n_heads,
@@ -502,7 +571,7 @@ void Engine::load_config() {
     int n_attn = 0, n_ssm = 0, n_conv = 0, n_moe_eff = 0;
     for (int i = 0; i < cfg.n_layers; i++) {
         std::string p = "blk." + std::to_string(i) + ".";
-        bool has_attn = gguf.find(p + "attn_q.weight") != nullptr;
+        bool has_attn = gguf.find(p + "attn_q.weight") != nullptr || gguf.find(p + "attn_q_a.weight") != nullptr;
         bool has_ssm = gguf.find(p + "ssm_out.weight") != nullptr;
         bool has_conv = gguf.find(p + "shortconv.in_proj.weight") != nullptr;
         const int kinds = (int)has_attn + (int)has_ssm + (int)has_conv;

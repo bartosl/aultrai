@@ -37,6 +37,15 @@ bool map_file(const std::string& path, uint64_t offset, uint64_t size,
 
 void unmap_file(MappedFile&);
 
+struct ReadFile {
+    intptr_t native = -1; // OVERLAPPED HANDLE on Windows, fd on POSIX
+    uint64_t size   = 0;
+};
+
+bool open_read_file(const std::string& path, ReadFile& out, std::string& err);
+void close_read_file(ReadFile&);
+bool pread_file(const ReadFile& f, uint64_t offset, void* dst, size_t size, std::string& err);
+
 // msync(MS_SYNC)+fsync on POSIX, FlushViewOfFile+FlushFileBuffers on Windows.
 bool flush_file(MappedFile&, std::string& err);
 

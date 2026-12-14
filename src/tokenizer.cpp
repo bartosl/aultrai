@@ -1,3 +1,4 @@
+#include "model/ds41_chat.h"
 #include "tokenizer.h"
 #include "lfm_sysprompt.h"
 #include "server/json.h"
@@ -217,7 +218,7 @@ void Tokenizer::load(const GGUF& g) {
     // Qwen2 rules below (E-9). Keep the warning so a wrong split is diagnosable.
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
-        "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "minicpm5",
+        "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "joyai-llm", "deepseek3-llm", "minicpm5",
         "granite-docling", "deepseek-r1-qwen",
     };
     bool known_pre = false;
@@ -285,6 +286,7 @@ void Tokenizer::load(const GGUF& g) {
                 llama3_chat = true; // no/foreign template: canonical llama3 header
         }
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
+        ds41 = (arch == "deepseek41" || pre_type == "joyai-llm");
         granite = (arch == "granite");
         granite_docling = (pre_type == "granite-docling");
         // DeepSeek-R1 distills on the Qwen2 base ship the R1 GGUF chat template
@@ -360,6 +362,7 @@ bool Tokenizer::is_eog(int32_t id) const {
 }
 
 void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size_t, size_t>>& spans) const {
+    if (ds41) { pre_tokenize_ds3(text, spans); return; }
     // decode to codepoints with byte offsets
     std::vector<CP> cps;
     cps.reserve(text.size());
@@ -800,7 +803,8 @@ std::string Tokenizer::decode_stream(int32_t id) const {
         const bool lfm_marker = s == "<|tool_call_start|>" || s == "<|tool_call_end|>";
         const bool minicpm5_tag = minicpm5 && (s == "<function" || s == "</function>" ||
                                                s == "<param" || s == "</param>");
-        if (!lfm_marker && !minicpm5_tag) return {};
+        const bool ds41_tag = ds41 && (s == "<think>" || s == "</think>" || s.find("DSML") != std::string::npos);
+        if (!lfm_marker && !minicpm5_tag && !ds41_tag) return {};
     }
     return decode({id}, false);
 }
@@ -1360,6 +1364,8 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
                                   bool enable_thinking, const std::string& system_block,
                                   const std::vector<ChatTool>& tools,
                                   const std::string& reasoning_effort) const {
+    if (ds41)
+        return chat_prompt_ds41(msgs, add_generation_prompt, enable_thinking, system_block, tools, reasoning_effort);
     if (inkling)
         return chat_prompt_inkling(msgs, tools, reasoning_effort);
     if (granite) return chat_prompt_granite(msgs, add_generation_prompt);
@@ -1434,3 +1440,4 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
 }
 
 } // namespace aul
+#include "model/ds41_chat.inc"

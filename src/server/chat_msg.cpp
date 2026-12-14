@@ -1,3 +1,4 @@
+#include "model/ds41_chat.h"
 #include "server/chat_msg.h"
 #include "server/tools.h"
 

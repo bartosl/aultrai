@@ -294,7 +294,13 @@ void Engine::init(const Options& opt) {
         // one row per token instead of pinning ~1 GB of VRAM.
         const GGUFTensor* temb = gguf.find("token_embd.weight");
         std::string merr;
-        if (!temb || !plat::map_file(model_path_, emb_file_off_, temb->nbytes, 0, false, false,
+        if (gguf.streaming && temb) {
+            emb_ram_.resize((size_t)temb->nbytes);
+            gguf.read_tensor(*temb, 0, emb_ram_.data(), (size_t)temb->nbytes);
+            emb_host_ = emb_ram_.data();
+            logi("[mem] token_embd: %.0f MB loaded to host RAM via streaming read (0 B VRAM)",
+                 (double)emb_ram_.size() / 1048576.0);
+        } else         if (!temb || !plat::map_file(model_path_, emb_file_off_, temb->nbytes, 0, false, false,
                                      emb_map_, merr))
             fail("token_embd: host mmap failed (%s + %llu)", merr.c_str(),
                  (unsigned long long)emb_file_off_);
@@ -451,6 +457,7 @@ void Engine::init(const Options& opt) {
 
 
 void Engine::shutdown() {
+    ds41_stream_.shutdown();
     stop_ram_guard();
     delete ns_;
     ns_ = nullptr;

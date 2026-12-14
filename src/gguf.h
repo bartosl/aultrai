@@ -1,6 +1,7 @@
-// GGUF v3 reader with memory mapping (no copies of tensor data).
+// GGUF v3 reader with multi-shard assembly and disk-streaming positioned reads.
 #pragma once
 #include "common.h"
+#include "platform.h"
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -31,12 +32,20 @@ struct GGUFTensor {
     std::string name;
     std::vector<uint64_t> ne;   // dims, ne[0] = fastest
     uint32_t type = 0;
-    uint64_t offset = 0;        // relative to data section
+    uint32_t shard = 0;         // index into GGUF::shards
+    uint64_t offset = 0;        // absolute byte offset inside shards[shard]
     uint64_t nbytes = 0;
     uint64_t n_elements = 0;
 };
 
-// GGUF tensor type helpers
+struct GGUFShard {
+    std::string path;
+    uint64_t file_size = 0;
+    uint64_t data_offset = 0;
+    plat::MappedFile mapped{};  // populated only for single-file models <= 24 GiB
+    plat::ReadFile   rfile{};   // always open for lock-free concurrent pread_file()
+};
+
 size_t gguf_type_block_elems(uint32_t type);
 size_t gguf_type_block_bytes(uint32_t type);
 const char* gguf_type_name(uint32_t type);
@@ -44,7 +53,8 @@ const char* gguf_type_name(uint32_t type);
 class GGUF {
 public:
     ~GGUF();
-    void open(const std::string& path, bool quiet = false, bool allow_split = false);
+    void open(const std::string& path, bool quiet = false, bool allow_split = false,
+              bool header_only = false);
 
     template <typename T>
     T get(const std::string& key, T def) const {
@@ -58,32 +68,37 @@ public:
 
     bool has(const std::string& key) const { return kv.find(key) != kv.end(); }
     const GGUFValue* find_kv(const std::string& key) const;
-
     const GGUFTensor* find(const std::string& name) const;
-    // Register a row-range view of an existing tensor under another name. Used
-    // for checkpoints that fuse tensors the engine keeps separate (qwen4exp).
     const GGUFTensor* add_row_alias(const std::string& src, const std::string& alias,
                                     uint64_t row_start, uint64_t rows);
-    const uint8_t* tensor_data(const GGUFTensor& t) const { return data_ + t.offset; }
-    // Unmap the file data (metadata stays usable). Call after repack_weights():
-    // a 27B GGUF otherwise keeps ~17.5 GB of the address space/page cache alive.
+
+    bool is_mapped(const GGUFTensor& t) const {
+        return t.shard < shards.size() && shards[t.shard].mapped.data != nullptr;
+    }
+    const uint8_t* tensor_data(const GGUFTensor& t) const;
+    void read_tensor(const GGUFTensor& t, uint64_t byte_off, void* dst, size_t nbytes) const;
+    bool try_read_tensor(const GGUFTensor& t, uint64_t byte_off, void* dst, size_t nbytes,
+                         std::string& err) const;
+
+    // Drops virtual-memory mappings. In streaming mode (`streaming == true`),
+    // lightweight OS file handles in `shards[i].rfile` stay open until close().
     void release_data();
+    void close();
 
     std::string path;
     uint32_t version = 0;
     uint64_t alignment = 32;
     std::unordered_map<std::string, GGUFValue> kv;
     std::vector<GGUFTensor> tensors;
+    std::vector<GGUFShard> shards;
     uint64_t file_size = 0;
     uint64_t data_offset = 0;
+    bool streaming = false;
+    bool missing_ple_shard = false;
 
 private:
     const uint8_t* data_ = nullptr;
-    void* map_ = nullptr;
-    void* file_ = nullptr;
-    void* file_contents_ = nullptr; // if not mapped
     std::unordered_map<std::string, size_t> index_;
-    void close();
 };
 
 } // namespace aul

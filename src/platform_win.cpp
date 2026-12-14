@@ -365,6 +365,91 @@ void unmap_file(MappedFile& m) {
     m = MappedFile{};
 }
 
+bool open_read_file(const std::string& path, ReadFile& out, std::string& err) {
+    out = ReadFile{};
+    err.clear();
+    std::wstring wpath = widen(path);
+    HANDLE h = ::CreateFileW(wpath.c_str(), GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS,
+                             nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err(err, "CreateFileW(OVERLAPPED)", path, ::GetLastError());
+        return false;
+    }
+    LARGE_INTEGER fsz{};
+    if (!::GetFileSizeEx(h, &fsz)) {
+        set_err(err, "GetFileSizeEx", path, ::GetLastError());
+        ::CloseHandle(h);
+        return false;
+    }
+    out.native = (intptr_t)h;
+    out.size = (uint64_t)fsz.QuadPart;
+    return true;
+}
+
+void close_read_file(ReadFile& f) {
+    if (f.native != -1 && (HANDLE)f.native != INVALID_HANDLE_VALUE)
+        ::CloseHandle((HANDLE)f.native);
+    f = ReadFile{};
+}
+
+bool pread_file(const ReadFile& f, uint64_t offset, void* dst, size_t size, std::string& err) {
+    err.clear();
+    if (size == 0) return true;
+    if (f.native == -1 || (HANDLE)f.native == INVALID_HANDLE_VALUE) {
+        err = "pread_file: file handle is not open";
+        return false;
+    }
+    if (offset > f.size || size > f.size - offset) {
+        err = "pread_file: read past end of file";
+        return false;
+    }
+    struct TlsEvent {
+        HANDLE ev = nullptr;
+        TlsEvent() { ev = ::CreateEventW(nullptr, TRUE, FALSE, nullptr); }
+        ~TlsEvent() { if (ev) ::CloseHandle(ev); }
+    };
+    thread_local TlsEvent tls;
+    if (!tls.ev) {
+        set_err_code(err, "CreateEventW", ::GetLastError());
+        return false;
+    }
+    HANDLE h = (HANDLE)f.native;
+    uint8_t* p = static_cast<uint8_t*>(dst);
+    uint64_t cur = offset;
+    size_t rem = size;
+    while (rem > 0) {
+        DWORD want = (DWORD)(rem > (1u << 28) ? (1u << 28) : rem);
+        ::ResetEvent(tls.ev);
+        OVERLAPPED ov{};
+        ov.Offset = (DWORD)(cur & 0xFFFFFFFFull);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+        ov.hEvent = tls.ev;
+        BOOL ok = ::ReadFile(h, p, want, nullptr, &ov);
+        if (!ok) {
+            DWORD e = ::GetLastError();
+            if (e != ERROR_IO_PENDING) {
+                set_err_code(err, "ReadFile(OVERLAPPED)", e);
+                return false;
+            }
+        }
+        DWORD got = 0;
+        if (!::GetOverlappedResult(h, &ov, &got, TRUE)) {
+            set_err_code(err, "GetOverlappedResult", ::GetLastError());
+            return false;
+        }
+        if (got == 0) {
+            err = "pread_file: unexpected EOF";
+            return false;
+        }
+        p += got;
+        cur += got;
+        rem -= got;
+    }
+    return true;
+}
+
 bool flush_file(MappedFile& m, std::string& err) {
     err.clear();
     if (m.native == -1) return true; // heap-backed read-only copy

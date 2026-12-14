@@ -1,3 +1,4 @@
+#include "model/ds41_chat.h"
 // Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
 #include "server/routes.h"
 #include "server/app.h"
@@ -208,6 +209,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             xml_tools = app.engine->tok.xml_tools;
             lfm_tools = app.engine->tok.lfm2;
             inkling = app.engine->tok.inkling;
+            const bool ds41_flag = app.engine->tok.ds41; (void)ds41_flag;
             lfm2 = app.engine->tok.lfm2;
             qwen35moe = app.engine->tok.qwen35moe;
             qwen35_template = app.engine->tok.qwen35_template;
@@ -277,7 +279,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         }
         const bool tools_enabled = !tools.empty();
         std::vector<ChatTool> chat_tools;
-        if (inkling) {
+        if (inkling || (app.engine && app.engine->tok.ds41)) {
             for (const auto& ts : tools) {
                 ChatTool ct;
                 ct.name = ts.name;
@@ -288,7 +290,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
         }
         std::string system_block;
-        if (tools_enabled && !inkling) {
+        if (tools_enabled && !inkling && !(app.engine && app.engine->tok.ds41)) {
             std::string sys;
             if (!msgs.empty() && msgs[0].role == "system") sys = msgs[0].content;
             if (lfm2) {
@@ -341,7 +343,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
             Engine& e = *app.engine;
             std::string prompt =
-                inkling ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
+                (inkling || e.tok.ds41) ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
                         : e.tok.chat_prompt(msgs, true, !no_think, system_block);
             if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", prompt.c_str());
             v1_trace_request(req.body, prompt);  // no-op unless AULTRAI_V1_TRACE
@@ -483,7 +485,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 }
                 Engine& e = *app.engine;
                 std::string pr =
-                    inkling ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
+                    (inkling || e.tok.ds41) ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
                             : e.tok.chat_prompt(*st, true, !no_think, system_block);
                 if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", pr.c_str());
                 std::vector<int32_t> ids = e.tok.encode(pr);

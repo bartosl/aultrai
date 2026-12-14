@@ -294,6 +294,61 @@ void unmap_file(MappedFile& m) {
     m = MappedFile{};
 }
 
+bool open_read_file(const std::string& path, ReadFile& out, std::string& err) {
+    out = ReadFile{};
+    err.clear();
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        set_err(err, "open", path, errno);
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        set_err(err, "fstat", path, errno ? errno : EINVAL);
+        ::close(fd);
+        return false;
+    }
+    out.native = (intptr_t)fd;
+    out.size = (uint64_t)st.st_size;
+    return true;
+}
+
+void close_read_file(ReadFile& f) {
+    if (f.native != -1) ::close((int)f.native);
+    f = ReadFile{};
+}
+
+bool pread_file(const ReadFile& f, uint64_t offset, void* dst, size_t size, std::string& err) {
+    err.clear();
+    if (size == 0) return true;
+    if (f.native == -1) {
+        err = "pread_file: fd is not open";
+        return false;
+    }
+    if (offset > f.size || size > f.size - offset) {
+        err = "pread_file: read past end of file";
+        return false;
+    }
+    int fd = (int)f.native;
+    uint8_t* p = static_cast<uint8_t*>(dst);
+    size_t got = 0;
+    while (got < size) {
+        size_t want = (size - got) > (1u << 28) ? (1u << 28) : (size - got);
+        ssize_t n = ::pread(fd, p + got, want, (off_t)(offset + got));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            set_errno(err, "pread", errno);
+            return false;
+        }
+        if (n == 0) {
+            err = "pread_file: unexpected EOF";
+            return false;
+        }
+        got += (size_t)n;
+    }
+    return true;
+}
+
 bool flush_file(MappedFile& m, std::string& err) {
     err.clear();
     if (!m.base) return true;

@@ -22,13 +22,19 @@ ModelInfo inspect_model(const std::string& path) {
 
     GGUF g;
     try {
-        g.open(path, true, true);
+        g.open(path, true, true, true);
     } catch (const std::exception& ex) {
         mi.reason = ex.what();
         return mi;
     }
     // The n-gram/PLE table is a standalone GGUF (one per_layer_token_embd.weight
     // tensor, usually no token_embd). It is not a model: pass it with --ple.
+    if (g.get<int64_t>("split.count", 1) > 1 && g.get<int64_t>("split.no", 0) > 0) {
+        mi.shard = true;
+        mi.reason = "split GGUF shard (load part 00001)";
+        return mi;
+    }
+    mi.gb = (double)g.file_size / (1024.0 * 1024.0 * 1024.0);
     const bool has_tok = g.find("token_embd.weight") != nullptr;
     if (!has_tok && g.find("per_layer_token_embd.weight") != nullptr) {
         mi.shard = true;
@@ -38,7 +44,7 @@ ModelInfo inspect_model(const std::string& path) {
     // Split models ship the n-gram table as the second file. They are loadable
     // only together with --ple, so mark them supported with that hint instead of
     // failing the scan (the old path logged FATAL and showed "unsupported").
-    if (g.get<int64_t>("split.count", 1) > 1) {
+    if (g.missing_ple_shard) {
         mi.needs_ple = true;
         mi.reason = "split GGUF: also pass the n-gram/PLE shard with --ple";
     }
@@ -103,11 +109,11 @@ ModelInfo inspect_model(const std::string& path) {
             t && nh > 0 && t->ne.size() > 1)
             hd = (int)(t->ne[1] / (uint64_t)nh);
     }
-    if (hd != 128 && hd != 256) {
+    if (hd != 64 && hd != 128 && hd != 256 && hd != 512) {
         mi.reason = "head_dim " + std::to_string(hd) + " (engine needs 128 or 256)";
         return mi;
     }
-    static const char* need[] = {"attn_q.weight",     "attn_k.weight",    "attn_v.weight",
+    static const char* need[] = {"attn_q.weight", "attn_q_a.weight", "attn_output_b.weight",     "attn_k.weight",    "attn_v.weight",
                                  "attn_qkv.weight",   "attn_gate.weight", "attn_output.weight",
                                  "ssm_out.weight",    "ffn_gate.weight",  "ffn_up.weight",
                                  "ffn_down.weight",   "ffn_gate_up_exps.weight",

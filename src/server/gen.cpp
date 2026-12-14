@@ -1,3 +1,4 @@
+#include "model/ds41_chat.h"
 // Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
 #include "server/gen.h"
 #include "server/json.h"
@@ -170,6 +171,50 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             if (!final) n -= std::min(stop_hold, n);
             if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
             return;
+        }
+        if (e.tok.ds41) {
+            for (;;) {
+                size_t p = find_ds41_calls_open(buf);
+                if (p == std::string::npos) {
+                    size_t n = utf8_safe_len(buf);
+                    if (!final) {
+                        size_t hold = std::max(held_ds41_tag(buf, n), std::min(stop_hold, n));
+                        n -= hold;
+                    }
+                    if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                    return;
+                }
+                if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
+                size_t qend = find_ds41_calls_close(buf, 0);
+                if (qend == std::string::npos) {
+                    if (final) {
+                        std::vector<ToolCallOut> calls;
+                        if (parse_ds41_tool_calls(buf, calls)) {
+                            for (auto& tc : calls) {
+                                tc.id = "call_" + std::to_string(++n_calls);
+                                g.calls.push_back(tc);
+                                if (on_tool && !on_tool(tc)) g.aborted = true;
+                            }
+                        } else {
+                            emit(buf);
+                        }
+                        buf.clear();
+                    }
+                    return;
+                }
+                std::string block = buf.substr(0, qend);
+                buf.erase(0, qend);
+                std::vector<ToolCallOut> calls;
+                if (parse_ds41_tool_calls(block, calls)) {
+                    for (auto& tc : calls) {
+                        tc.id = "call_" + std::to_string(++n_calls);
+                        g.calls.push_back(tc);
+                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                    }
+                } else {
+                    emit(block);
+                }
+            }
         }
         if (lfm) {
             static const char kStart[] = "<|tool_call_start|>";

@@ -100,6 +100,7 @@ public:
     bool granite = false;         // IBM Granite 4.x: ChatML turns, no  thinking
     bool r1_qwen_template = false; // DeepSeek-R1-distill template (<｜User｜> turns, no ChatML)
     bool granite_docling = false; // `granite-docling`: the GPT-2 pre-tokenizer rules
+    bool ds41 = false;            // DeepSeek-V4.1 (`joyai-llm` + DSML tools)
     bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)
     bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab
     bool add_bos = false;         // GGUF tokenizer.ggml.add_bos_token; encode() is BOS-free
