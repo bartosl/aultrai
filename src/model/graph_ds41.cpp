@@ -157,6 +157,7 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
     const bool dbg = getenv("AULTRAI_DBG_DS41") != nullptr;
     static double s_stage_ms = 0.0;
     const bool dbg_early = dbg && getenv("AULTRAI_DBG_EARLY") != nullptr;
+    const bool dbg_all = dbg && getenv("AULTRAI_DBG_ALL") != nullptr; // dump every layer
     int dbg_layer = -1;
     auto dbg_dump = [&](const char* tag, uint32_t off, uint32_t n) {
         if (!dbg || n == 0) return;
@@ -172,12 +173,14 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
             sum += v;
         }
         const uint32_t good = n - nan;
-        logi("[dbg] %-12s off %-6u n %-6u | min %+.4f max %+.4f mean %+.4f bad %u | %+.4f %+.4f %+.4f",
-             tag, off, n, good ? mn : 0.0f, good ? mx : 0.0f, good ? sum / (float)good : 0.0f, nan,
-             a[0], a[1], a[2]);
+        if (dbg_layer < 0 || dbg_layer == 0 || dbg_layer + 1 == layers_loaded_)
+            logi("[dbg] %-12s off %-6u n %-6u | min %+.4f max %+.4f mean %+.4f bad %u | %+.4f %+.4f %+.4f",
+                 tag, off, n, good ? mn : 0.0f, good ? mx : 0.0f, good ? sum / (float)good : 0.0f, nan,
+                 a[0], a[1], a[2]);
         if (const char* dp = getenv("AULTRAI_DUMP_DS41")) {
             std::string fn = std::string(dp) + "." + tag +
-                             (dbg_layer >= 0 ? ".L" + std::to_string(dbg_layer) : std::string()) + ".f32";
+                             (dbg_layer >= 0 ? ".L" + std::to_string(dbg_layer) : std::string()) +
+                             ".p" + std::to_string((int)pos_) + ".f32";
             FILE* f = fopen(fn.c_str(), "wb");
             if (f) { fwrite(a, 4, n, f); fclose(f); }
         }
@@ -447,7 +450,7 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
                     off_ckv, off_cgt, (uint32_t)li * max_cratio * HD * 2u,
                     D.comp_norm_wf, layer_rope_wf, cratio,
                     (uint32_t)(pos_ % (int)cratio), (uint32_t)(pos_ / (int)cratio),
-                    comp_slot_of[(size_t)li] * ctx, (uint32_t)((pos_ / (int)cratio) * (int)cratio)
+                    comp_slot_of[(size_t)li] * ctx * HD, (uint32_t)((pos_ / (int)cratio) * (int)cratio)
                 };
                 ds41_dispatch(vk, cb, p_ds41_compressor_, cpc, 40, 1u);
             }
@@ -559,7 +562,7 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
             vk.submit(cb);
             vk.wait();
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
-            if (li == 0 || li + 1 == layers_loaded_) {
+            if (dbg_all || li == 0 || li + 1 == layers_loaded_) {
                 dbg_dump("xb-attn", off_xb, E);
                 dbg_dump("coeff-A", off_coeffA, 24);
                 dbg_dump("coeff-B", off_coeffB, 24);
@@ -677,7 +680,7 @@ void Engine::ds41_run_token(int32_t token, bool need_logits) {
             vk.submit(cb);
             vk.wait();
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cb);
-            if (li == 0 || li + 1 == layers_loaded_) {
+            if (dbg_all || li == 0 || li + 1 == layers_loaded_) {
                 dbg_dump("res-moe", off_res, E);
                 dbg_dump("gu", off_m_gu, topk * nff);
                 dbg_dump("hc-b", off_hc, 4u * E);
