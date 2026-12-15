@@ -20,8 +20,8 @@ layout(push_constant) uniform PC {
     uint mode;        // A/B: 0 = sqrtsoftplus (default), 1 = exp, 2 = sigmoid
 } pc;
 
-shared float s_score[256];
-shared float s_sel[256];
+shared float s_score[512];
+shared float s_sel[512];
 shared float s_red[16];
 shared uint  s_idx[16];
 shared float s_topk[16];
@@ -46,7 +46,7 @@ void main() {
     const uint sgsz = gl_SubgroupSize;
     const uint nsg  = gl_NumSubgroups;
     const uint E    = pc.n_embd;
-    const uint NE   = min(pc.n_exp, 256u);
+    const uint NE   = min(pc.n_exp, 512u);
 
     // Subgroup-cooperative GEMV: each subgroup computes rows sg, sg+nsg, ...
     for (uint e = sg; e < NE; e += nsg) {
@@ -66,8 +66,13 @@ void main() {
     barrier();
 
     for (uint j = 0u; j < pc.k; j++) {
-        float best = (tid < NE) ? s_sel[tid] : -1.0e30;
-        uint  bi   = tid;
+        // up to 512 experts: each of the 256 threads checks tid and tid+256
+        float best = -1.0e30;
+        uint  bi   = 0xFFFFFFFFu;
+        for (uint e = tid; e < NE; e += 256u) {
+            float v = s_sel[e];
+            if (v > best || (v == best && e < bi)) { best = v; bi = e; }
+        }
         for (uint off = sgsz >> 1u; off >= 1u; off >>= 1u) {
             float ov = subgroupShuffleXor(best, off);
             uint  oi = subgroupShuffleXor(bi, off);

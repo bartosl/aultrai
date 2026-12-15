@@ -490,6 +490,8 @@ void Engine::load_config() {
              (ple_external_ ? "external mmap" : "main GGUF"));
     }
     if (caps_.ds41) {
+        if (cfg.n_expert > 512)
+            fail("deepseek41: expert_count %d exceeds the 512-expert router limit", cfg.n_expert);
         cfg.hc_count = gi("hyper_connection.count", 4);
         cfg.ds41.hc_sinkhorn_iters = gi("hyper_connection.sinkhorn_iterations", 20);
         cfg.ds41.hc_eps = (float)gd("hyper_connection.epsilon", 1e-6);

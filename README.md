@@ -175,6 +175,12 @@ Windows and `start_deepseek41_flash.sh` on Linux (both accept `DS41_MODEL`,
 The Engram shard auto-attaches as split part 6/6 - do not pass it with `--ple`.
 Vision is not supported for this architecture, so `--mmproj` is refused.
 
+Other `deepseek41` GGUFs use the same path: the full-size non-Coder quant
+`ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF` (384 experts, IQ2_XXS:
+5 shards + the Engram shard, ~249 GB) and the 7-shard `-1214` quants (no
+MTP/DSpark draft support yet; a `*-DSpark.gguf` next to the model is skipped
+automatically). The 384-expert router is supported up to 512 experts.
+
 **On other AMD machines.** The engine picks the model path by file, not by GPU,
 so any AMD GPU with a working Vulkan driver runs this - what changes is RAM and
 disk. The resident set is ~10 GB (weights 5.0 GB + activations + the expert slot
