@@ -1,6 +1,9 @@
 #version 450
-// Q8_0 activation quantizer, extended with per-16 integer sums, optional dyn[4]
-// active-row clamping (pc.row_len != 0), and optional FP16 mirror write (pc.flags bit0).
+// Q8_0 activation quantizer with:
+// - Zero-barrier register packing via subgroupShuffleXor (eliminates LDS + 2 barriers).
+// - Optional dyn[4] active-row clamping (pc.row_len != 0).
+// - Optional FP16 mirror write (pc.flags bit0).
+// - Optional fused attention sigmoid gate (pc.gate_off != 0: x *= sigmoid(act[gate_off + idx])).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -8,7 +11,7 @@
 #extension GL_EXT_shader_16bit_storage : require
 
 layout(local_size_x = 64) in;
-layout(std430, binding = 3) readonly buffer ACT { float act[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
@@ -23,11 +26,8 @@ layout(push_constant) uniform PC {
     uint sums_off; // int units, same block order as asc
     uint row_len;  // 0 = legacy flat pc.n; else clamp to dyn[4] * row_len
     uint flags;    // bit0: also write Q8-rounded FP16 to af[idx]
-    uint _d;
+    uint gate_off; // 0 = off; else fuse act[src_off+idx] *= sigmoid(act[gate_off+idx])
 } pc;
-
-shared int sb[64];
-shared uint words[16];
 
 float max32(float v) {
     v = max(v, subgroupShuffleXor(v, 1u));
@@ -45,35 +45,41 @@ void main() {
     uint blk = gl_WorkGroupID.x * 2u + half_;
     uint idx = blk * 32u + li;
     uint limit = (pc.row_len != 0u) ? min(pc.n, dyn[4] * pc.row_len) : pc.n;
-    if (idx >= limit) return;
+    bool live = idx < limit;
 
-    float x = act[pc.src_off + idx];
+    float x = 0.0;
+    if (live) {
+        x = act[pc.src_off + idx];
+        if (pc.gate_off != 0u) {
+            float g = act[pc.gate_off + idx];
+            x *= 1.0 / (1.0 + exp(-g));
+            act[pc.src_off + idx] = x;
+        }
+    }
+
     float amax = max32(abs(x));
     float d = amax / 127.0;
     float id = (d > 0.0) ? (1.0 / d) : 0.0;
     int q = int(round(clamp(x * id, -127.0, 127.0)));
-    sb[lane] = q;
-    if (li == 0u) asc[pc.dsts_off + blk] = float16_t(d);
-    if ((pc.flags & 1u) != 0u) af[idx] = float16_t(d * float(q));
+    if (li == 0u && live) asc[pc.dsts_off + blk] = float16_t(d);
+    if (live && (pc.flags & 1u) != 0u) af[idx] = float16_t(d * float(q));
 
     int s16 = q;
     s16 += int(subgroupShuffleXor(s16, 1u));
     s16 += int(subgroupShuffleXor(s16, 2u));
     s16 += int(subgroupShuffleXor(s16, 4u));
     s16 += int(subgroupShuffleXor(s16, 8u));
-    if ((li & 15u) == 0u) asum[pc.sums_off + (idx >> 4u)] = s16;
-    barrier();
+    if ((li & 15u) == 0u && live) asum[pc.sums_off + (idx >> 4u)] = s16;
 
-    if (li < 8u) {
-        uint b = half_ * 32u + li * 4u;
-        uint w = (uint(uint(sb[b]) & 0xFFu)) | ((uint(sb[b + 1u]) & 0xFFu) << 8u) |
-                 ((uint(sb[b + 2u]) & 0xFFu) << 16u) | ((uint(sb[b + 3u]) & 0xFFu) << 24u);
-        words[half_ * 8u + li] = w;
-    }
-    barrier();
-
-    if (li < 2u) {
-        uint base = half_ * 8u + li * 4u;
-        aq[pc.dstq_off + blk * 2u + li] = uvec4(words[base], words[base + 1u], words[base + 2u], words[base + 3u]);
+    uint b0 = uint(q) & 0xFFu;
+    uint b1 = uint(subgroupShuffleXor(q, 1u)) & 0xFFu;
+    uint b2 = uint(subgroupShuffleXor(q, 2u)) & 0xFFu;
+    uint b3 = uint(subgroupShuffleXor(q, 3u)) & 0xFFu;
+    uint w0 = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+    uint w1 = subgroupShuffleXor(w0, 4u);
+    uint w2 = subgroupShuffleXor(w0, 8u);
+    uint w3 = subgroupShuffleXor(w0, 12u);
+    if (live && (li & 15u) == 0u) {
+        aq[pc.dstq_off + blk * 2u + (li >> 4u)] = uvec4(w0, w1, w2, w3);
     }
 }

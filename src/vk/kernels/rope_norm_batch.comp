@@ -1,10 +1,20 @@
 #version 450
-// NORM-style RoPE for a batch of token rows, in place (adjacent pairs).
-// Token row address: base + row * row_stride + head * head_dim.
+// NORM-style RoPE for a batch of token rows (adjacent pairs).
+// - pc.eps_bits == 0: legacy NORM-RoPE in place.
+// - pc.eps_bits != 0: fused per-head Q/K RMSNorm + optional NORM-RoPE (n_rot > 0
+//   on SWA layers, n_rot == 0 on global NoPE layers) + FP16 KV-cache store!
+//   Replaces 5 dispatches + 3 barriers per layer with 1 bit-identical dispatch.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
 layout(local_size_x = 64) in;
 layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 7) writeonly buffer KC { float16_t kc[]; };
+layout(std430, binding = 8) writeonly buffer VC { float16_t vc[]; };
 
 layout(push_constant) uniform PC {
     uint q_off;
@@ -14,7 +24,11 @@ layout(push_constant) uniform PC {
     uint head_dim;
     uint invfreq_off;
     uint row_stride; // floats between token rows
-    uint n_rot;      // rotated dims (partial RoPE)
+    uint n_rot;      // rotated dims (0 = NoPE in fused mode)
+    uint q_norm_off;
+    uint k_norm_off;
+    uint eps_bits;   // nonzero selects fused QK-norm + RoPE + KV-store mode
+    uint kv_cfg;     // (kv_slot << 20) | ctx
 } pc;
 
 void main() {
@@ -27,17 +41,60 @@ void main() {
     bool is_q = hidx < pc.n_heads;
     uint head = is_q ? hidx : (hidx - pc.n_heads);
     uint base = (is_q ? pc.q_off : pc.k_off) + row * pc.row_stride + head * pc.head_dim;
-    uint halfd = pc.n_rot / 2u; // number of rotated pairs
+    uint halfd = pc.n_rot / 2u;
     uint pos = dyn[0] + row;
     uint lane = gl_LocalInvocationID.x;
 
-    for (uint j = lane; j < halfd; j += 64u) {
-        float angle = float(pos) * wf[pc.invfreq_off + j];
-        float c = cos(angle);
-        float s = sin(angle);
-        float x0 = act[base + 2u * j];
-        float x1 = act[base + 2u * j + 1u];
-        act[base + 2u * j] = x0 * c - x1 * s;
-        act[base + 2u * j + 1u] = x1 * c + x0 * s;
+    if (pc.eps_bits == 0u) {
+        for (uint j = lane; j < halfd; j += 64u) {
+            float angle = float(pos) * wf[pc.invfreq_off + j];
+            float c = cos(angle);
+            float s = sin(angle);
+            float x0 = act[base + 2u * j];
+            float x1 = act[base + 2u * j + 1u];
+            act[base + 2u * j] = x0 * c - x1 * s;
+            act[base + 2u * j + 1u] = x1 * c + x0 * s;
+        }
+        return;
+    }
+
+    // Fused Q/K RMSNorm (exact 64-lane summation order of rmsnorm_heads.comp).
+    float eps = uintBitsToFloat(pc.eps_bits);
+    float ss = 0.0;
+    for (uint i = lane; i < pc.head_dim; i += 64u) {
+        float v = act[base + i];
+        ss += v * v;
+    }
+    ss = subgroupAdd(ss);
+    float rstd = inversesqrt(fma(ss, 1.0 / float(pc.head_dim), eps));
+
+    uint w_off = is_q ? pc.q_norm_off : pc.k_norm_off;
+    uint layer = pc.kv_cfg >> 20u;
+    uint ctx = pc.kv_cfg & 0xFFFFFu;
+    uint vbase = pc.k_off + row * pc.row_stride + (pc.n_kv_heads + head) * pc.head_dim;
+    uint kv_head_base = ((layer * pc.n_kv_heads + head) * ctx + pos) * pc.head_dim;
+
+    for (uint j = lane; j < (pc.head_dim >> 1u); j += 64u) {
+        uint d0 = 2u * j;
+        float x0 = act[base + d0] * rstd * wf[w_off + d0];
+        float x1 = act[base + d0 + 1u] * rstd * wf[w_off + d0 + 1u];
+        if (j < halfd) {
+            float angle = float(pos) * wf[pc.invfreq_off + j];
+            float c = cos(angle);
+            float s = sin(angle);
+            float nx0 = x0 * c - x1 * s;
+            float nx1 = x1 * c + x0 * s;
+            x0 = nx0;
+            x1 = nx1;
+        }
+        if (is_q) {
+            act[base + d0] = x0;
+            act[base + d0 + 1u] = x1;
+        } else if (pos < ctx) {
+            kc[kv_head_base + d0] = float16_t(x0);
+            kc[kv_head_base + d0 + 1u] = float16_t(x1);
+            vc[kv_head_base + d0] = float16_t(act[vbase + d0]);
+            vc[kv_head_base + d0 + 1u] = float16_t(act[vbase + d0 + 1u]);
+        }
     }
 }

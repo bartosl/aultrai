@@ -1,26 +1,17 @@
 #version 450
 // Compact 66 B/block IQ2_XXS mat-vec (M=1). 16 lanes per row, 4 rows per warp,
-// 4 warps per workgroup (16 rows/WG). Each lane loads one 8 B record (gridw |
-// auxw = one 32-value group) from wq: lanes 0..7 cover superblock A, lanes
-// 8..15 superblock B (512 columns per step).
-// Layout per 256-value block (fmt 14): 64 B records in wq (8 x [gridw 4 B |
-// auxw 4 B], auxw = 4 x 7-bit sign indices + 4-bit scale) and 2 B d in ws_.
-// Grid bytes are positive odd 1..127, so bytewise negation via SWAR
-// ((g ^ m) + (m & 0x01010101)) is carry-free with m = 0xFF/0x00 from the
-// packed sign mask. Shared memory: s_tbl2[256] (8 grid bytes/entry) and
-// s_mask2[128] (uvec2 low/high 4-byte masks), 3 KB total; PAIR does 2 LDS
-// (uvec2 g, uvec2 m) + 2 SWAR + 2 dp4a instead of 5 LDS.
-// Note (2026-12-15): the 8-lanes-per-row / 32-rows-per-WG mapping of the
-// original v2 proposal was measured ~13 ms/token SLOWER on Muse (the 8 rows
-// per warp scatter each weight load across 8 DRAM rows; profile down/wo
-// +11/+4 ms), so the SWAR/shared-table win is kept with the 16-lane mapping.
-// AULTRAI_IQ2_ACC64=1 selects the 64-lane single-row diagnostic kernel.
+// 4 warps per workgroup (16 rows/WG).
+// Restores V3's flat wq_load2 and unbroken 5-load VMEM clause (zero subgroupShuffle
+// in the K-loop), with loop-free prologue s_mask2 init.
+// Optional A/B knob: set UNROLL2 to 1 to test 2x K-unroll (10-load VMEM clause).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
+
+#define UNROLL2 0
 
 layout(local_size_x = 256) in;
 layout(std430, binding = 0) readonly buffer WQ0 { uvec2 wq0[]; };
@@ -94,13 +85,10 @@ void main() {
     const uint tid0 = gl_LocalInvocationID.x;
     s_tbl2[tid0] = uvec2(tbl[292u + 2u * tid0], tbl[293u + 2u * tid0]);
     if (tid0 < 128u) {
-        uint sb = (tbl[256u + (tid0 >> 2u)] >> ((tid0 & 3u) * 8u)) & 0xFFu;
-        uint m0 = 0u, m1 = 0u;
-        for (uint b = 0u; b < 4u; b++) {
-            if (((sb >> b) & 1u) != 0u) m0 |= 0xFFu << (8u * b);
-            if (((sb >> (b + 4u)) & 1u) != 0u) m1 |= 0xFFu << (8u * b);
-        }
-        s_mask2[tid0] = uvec2(m0, m1);
+        uint sb = tid0 | ((uint(bitCount(tid0)) & 1u) << 7u);
+        uint t0 = ((sb & 0xFu) * 0x00204081u) & 0x01010101u;
+        uint t1 = ((sb >> 4u)  * 0x00204081u) & 0x01010101u;
+        s_mask2[tid0] = uvec2(t0 * 0xFFu, t1 * 0xFFu);
     }
     barrier();
 
@@ -119,7 +107,53 @@ void main() {
     const uint d_base = pc.ws_off + rr * nblk;           // f16 units (2 B/block)
 
     float acc = 0.0;
-    for (uint it = 0u; it < iters; it++) {
+#if UNROLL2
+    uint it = 0u;
+    if ((pc.cols & 511u) == 0u) {
+        const uint g = l & 7u;
+        for (; it + 1u < iters; it += 2u) {
+            const uint k0 = it * 16u + l;
+            const uint sb0 = it * 2u + (l >> 3u);
+            const uint k1 = k0 + 16u;
+            const uint sb1 = sb0 + 2u;
+
+            uvec2 rec0 = wq_load2(row_w2 + sb0 * 8u + g);
+            float d0 = float(ws[d_base + sb0]);
+            uvec4 av0 = aq[k0 * 2u];
+            uvec4 bv0 = aq[k0 * 2u + 1u];
+            float da0 = float(asc[k0]);
+
+            uvec2 rec1 = wq_load2(row_w2 + sb1 * 8u + g);
+            float d1 = float(ws[d_base + sb1]);
+            uvec4 av1 = aq[k1 * 2u];
+            uvec4 bv1 = aq[k1 * 2u + 1u];
+            float da1 = float(asc[k1]);
+
+            {
+                uint gridw = rec0.x, auxw = rec0.y;
+                int dot = 0;
+                PAIR(gridw & 0xFFu,          auxw & 127u,          av0.x, av0.y)
+                PAIR((gridw >> 8u) & 0xFFu,  (auxw >> 7u) & 127u,  av0.z, av0.w)
+                PAIR((gridw >> 16u) & 0xFFu, (auxw >> 14u) & 127u, bv0.x, bv0.y)
+                PAIR((gridw >> 24u) & 0xFFu, (auxw >> 21u) & 127u, bv0.z, bv0.w)
+                acc += (float(dot) * (d0 * (0.5 + float((auxw >> 28u) & 0xFu)) * 0.25)) * da0;
+            }
+            {
+                uint gridw = rec1.x, auxw = rec1.y;
+                int dot = 0;
+                PAIR(gridw & 0xFFu,          auxw & 127u,          av1.x, av1.y)
+                PAIR((gridw >> 8u) & 0xFFu,  (auxw >> 7u) & 127u,  av1.z, av1.w)
+                PAIR((gridw >> 16u) & 0xFFu, (auxw >> 14u) & 127u, bv1.x, bv1.y)
+                PAIR((gridw >> 24u) & 0xFFu, (auxw >> 21u) & 127u, bv1.z, bv1.w)
+                acc += (float(dot) * (d1 * (0.5 + float((auxw >> 28u) & 0xFu)) * 0.25)) * da1;
+            }
+        }
+    }
+    for (; it < iters; it++)
+#else
+    for (uint it = 0u; it < iters; it++)
+#endif
+    {
         const uint k = it * 16u + l;
         const bool live = k < ngroups;
         const uint kk = live ? k : 0u;

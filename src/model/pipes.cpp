@@ -126,7 +126,7 @@ void Engine::create_pipelines() {
     p_rms_ = vk.make_pipeline("rmsnorm", 32);
     p_rope_ = vk.make_pipeline("rope", 32);
     p_rope_norm_ = vk.make_pipeline("rope_norm", 32);
-    p_rope_norm_b_ = vk.make_pipeline("rope_norm_batch", 32);
+    p_rope_norm_b_ = vk.make_pipeline("rope_norm_batch", 48);
     // qwen4 + projector: same math as rope/rope_batch in mode 0, mRoPE positions
     // for prompts that contain image tokens.
     p_rope_md_ = vk.make_pipeline("rope_mrope_dec", 32);

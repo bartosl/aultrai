@@ -1,11 +1,11 @@
 #version 450
-// Native Q5_K mat-vec (M=1), 4 output rows per warp (16 rows/WG, grid
-// (rows+15)/16). All 64 lanes keep the gemv_q5k.comp single-row mapping
-// (8 superblocks x 8 qs groups) and load the activation tile / asc / asum
-// ONCE per 2048-column step, then reuse it across the 4 rows (sharing the aq
-// registers). Per-row arithmetic order is identical to gemv_q5k.comp.
+// Native Q5_K mat-vec (M=1), 4 output rows per warp (16 rows/WG, grid (rows+15)/16).
+// - Broadcasts hdr (u==0) and qh (u==1,2) via subgroupShuffle; issues all 4 qs concurrently.
+// - pc.softcap_bits != 0: applies cap * tanh(x / cap) in registers before storing
+//   LOGITS, eliminating softcap.comp's 1.6 MB DRAM round-trip + dispatch + barrier.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -32,20 +32,21 @@ uvec4 wq_load(uint off) {
     uint c = off >> 27u;
     uint o = off & 0x7FFFFFFu;
     if (c == 0u) return wq0[o];
-    if (c == 1u) return wq1[o];
-    if (c == 2u) return wq2[o];
-    if (c == 3u) return wq3[o];
-    if (c == 4u) return wq4[o];
-    if (c == 5u) return wq5[o];
-    if (c == 6u) return wq6[o];
-    if (c == 7u) return wq7[o];
-    if (c == 8u) return wq8[o];
-    if (c == 9u) return wq9[o];
-    if (c == 10u) return wq10[o];
-    if (c == 11u) return wq11[o];
-    if (c == 12u) return wq12[o];
-    if (c == 13u) return wq13[o];
-    if (c == 14u) return wq14[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
     return wq0[o];
 }
 
@@ -55,12 +56,13 @@ layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
 layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
 
 layout(push_constant) uniform PC {
-    uint wq_off;   // uvec4 units
-    uint out_off;  // float units
-    uint cols;     // K (multiple of 256)
-    uint rows;     // N
+    uint wq_off;       // uvec4 units
+    uint out_off;      // float units
+    uint cols;         // K (multiple of 256)
+    uint rows;         // N
     uint accumulate;
-    uint _a, _b, _c;
+    uint softcap_bits; // nonzero = apply cap * tanh(x / cap) before storing
+    uint _b, _c;
 } pc;
 
 uint sbyte(uvec4 hw, uint j) {
@@ -68,7 +70,6 @@ uint sbyte(uvec4 hw, uint j) {
     return (w >> ((j & 3u) * 8u)) & 0xFFu;
 }
 
-// packed 6-bit scale/min pair j (0..7) of a Q4_K/Q5_K superblock
 void kmins(uvec4 hw, uint j, out uint d, out uint m) {
     if (j < 4u) {
         d = sbyte(hw, j) & 63u;
@@ -79,90 +80,129 @@ void kmins(uvec4 hw, uint j, out uint d, out uint m) {
     }
 }
 
-// One output row contribution for this lane's column tile; reads the row's
-// weights and combines with the already-loaded activation tile.
-float row_term(uint row, uint sb_row, uint sboff_col, uint u, uvec4 al, uvec4 ah,
-               float da1, float da2, int as1, int as2) {
-    uint sboff = pc.wq_off + row * sb_row * 11u + sboff_col * 11u;
-    uvec4 hdr = wq_load(sboff);
-    uvec4 qh = wq_load(sboff + 1u + (u % 2u));
-    uvec4 qs = wq_load(sboff + 3u + u);
-    float d = unpackHalf2x16(hdr.x).x;
-    float dmin = unpackHalf2x16(hdr.x).y;
+float eval_q5k(uvec4 hdr, uvec4 qh, uvec4 qs, uint shl, ivec4 vl, ivec4 vh,
+               float da1, float da2, float as1, float as2) {
+    vec2 dm = unpackHalf2x16(hdr.x);
     uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
     uint s1, m1, s2, m2;
-    kmins(hw, (u / 2u) * 2u, s1, m1);
-    kmins(hw, (u / 2u) * 2u + 1u, s2, m2);
+    kmins(hw, shl, s1, m1);
+    kmins(hw, shl + 1u, s2, m2);
 
-    uint shl = (u / 2u) * 2u;
     uvec4 ml = ((qh >> shl) & uvec4(0x01010101u)) * 16u;
     uvec4 mh = ((qh >> (shl + 1u)) & uvec4(0x01010101u)) * 16u;
-    uvec4 lo = uvec4(qs.x & 0x0F0F0F0Fu, qs.y & 0x0F0F0F0Fu, qs.z & 0x0F0F0F0Fu, qs.w & 0x0F0F0F0Fu) | ml;
-    uvec4 hi = uvec4((qs.x >> 4u) & 0x0F0F0F0Fu, (qs.y >> 4u) & 0x0F0F0F0Fu,
-                     (qs.z >> 4u) & 0x0F0F0F0Fu, (qs.w >> 4u) & 0x0F0F0F0Fu) | mh;
-    ivec4 il = ivec4(lo), ih = ivec4(hi);
-    ivec4 vl = ivec4(al), vh = ivec4(ah);
+    ivec4 il = ivec4((qs.x & 0x0F0F0F0Fu) | ml.x, (qs.y & 0x0F0F0F0Fu) | ml.y,
+                     (qs.z & 0x0F0F0F0Fu) | ml.z, (qs.w & 0x0F0F0F0Fu) | ml.w);
+    ivec4 ih = ivec4(((qs.x >> 4u) & 0x0F0F0F0Fu) | mh.x, ((qs.y >> 4u) & 0x0F0F0F0Fu) | mh.y,
+                     ((qs.z >> 4u) & 0x0F0F0F0Fu) | mh.z, ((qs.w >> 4u) & 0x0F0F0F0Fu) | mh.w);
     int dot1 = dotPacked4x8EXT(il.x, vl.x) + dotPacked4x8EXT(il.y, vl.y) +
                dotPacked4x8EXT(il.z, vl.z) + dotPacked4x8EXT(il.w, vl.w);
     int dot2 = dotPacked4x8EXT(ih.x, vh.x) + dotPacked4x8EXT(ih.y, vh.y) +
                dotPacked4x8EXT(ih.z, vh.z) + dotPacked4x8EXT(ih.w, vh.w);
-    float t1 = d * float(s1) * float(dot1) - dmin * float(m1) * float(as1);
-    float t2 = d * float(s2) * float(dot2) - dmin * float(m2) * float(as2);
+    float t1 = dm.x * float(s1) * float(dot1) - dm.y * float(m1) * as1;
+    float t2 = dm.x * float(s2) * float(dot2) - dm.y * float(m2) * as2;
     return t1 * da1 + t2 * da2;
 }
 
-void main() {
-    uint wave = gl_SubgroupID;
-    uint lane = gl_SubgroupInvocationID;
-    uint row0 = gl_WorkGroupID.x * 16u + wave * 4u;
-    if (row0 >= pc.rows) return;
+float apply_cap(float x, float cap) {
+    float z = x / cap;
+    float e = exp(-2.0 * abs(z));
+    float t = (1.0 - e) / (1.0 + e);
+    return cap * (z < 0.0 ? -t : t);
+}
 
-    uint sb_row = pc.cols / 256u;
-    uint sb = lane / 8u;
-    uint u = lane % 8u;
+void main() {
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row0 = gl_WorkGroupID.x * 16u + wave * 4u;
+    if (row0 >= pc.rows) return;
+    const bool ok1 = (row0 + 1u) < pc.rows;
+    const bool ok2 = (row0 + 2u) < pc.rows;
+    const bool ok3 = (row0 + 3u) < pc.rows;
+
+    const uint sb_row = pc.cols >> 8u;
+    const uint rstride = sb_row * 11u;
+    const uint base0 = pc.wq_off + row0 * rstride;
+    const uint base1 = base0 + rstride;
+    const uint base2 = base1 + rstride;
+    const uint base3 = base2 + rstride;
+
+    const uint sb = lane >> 3u;
+    const uint u = lane & 7u;
+    const uint lb = lane & ~7u;
+    const uint qh_src = lb + 1u + (u & 1u);
+    const uint shl = (u >> 1u) * 2u;
+    const uint rel = sb * 256u + (u >> 1u) * 64u + (u & 1u) * 16u;
 
     float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
     for (uint base = 0u; base < pc.cols; base += 2048u) {
-        uint vbase = base + sb * 256u + (u / 2u) * 64u + (u % 2u) * 16u;
-        if (vbase < pc.cols) {
-            uint b1 = vbase / 16u;
-            uvec4 al = aq[b1];
-            uvec4 ah = aq[b1 + 2u];
+        const uint blk = (base >> 8u) + sb;
+        const bool live = blk < sb_row;
+        const uint blk_off = blk * 11u;
+
+        uvec4 aux0 = (live && u < 3u)        ? wq_load(base0 + blk_off + u) : uvec4(0u);
+        uvec4 qs0  = live                    ? wq_load(base0 + blk_off + 3u + u) : uvec4(0u);
+        uvec4 aux1 = (live && ok1 && u < 3u) ? wq_load(base1 + blk_off + u) : uvec4(0u);
+        uvec4 qs1  = (live && ok1)           ? wq_load(base1 + blk_off + 3u + u) : uvec4(0u);
+        uvec4 aux2 = (live && ok2 && u < 3u) ? wq_load(base2 + blk_off + u) : uvec4(0u);
+        uvec4 qs2  = (live && ok2)           ? wq_load(base2 + blk_off + 3u + u) : uvec4(0u);
+        uvec4 aux3 = (live && ok3 && u < 3u) ? wq_load(base3 + blk_off + u) : uvec4(0u);
+        uvec4 qs3  = (live && ok3)           ? wq_load(base3 + blk_off + 3u + u) : uvec4(0u);
+
+        uvec4 h0 = uvec4(subgroupShuffle(aux0.x, lb), subgroupShuffle(aux0.y, lb),
+                         subgroupShuffle(aux0.z, lb), subgroupShuffle(aux0.w, lb));
+        uvec4 qh0 = uvec4(subgroupShuffle(aux0.x, qh_src), subgroupShuffle(aux0.y, qh_src),
+                          subgroupShuffle(aux0.z, qh_src), subgroupShuffle(aux0.w, qh_src));
+        uvec4 h1 = uvec4(subgroupShuffle(aux1.x, lb), subgroupShuffle(aux1.y, lb),
+                         subgroupShuffle(aux1.z, lb), subgroupShuffle(aux1.w, lb));
+        uvec4 qh1 = uvec4(subgroupShuffle(aux1.x, qh_src), subgroupShuffle(aux1.y, qh_src),
+                          subgroupShuffle(aux1.z, qh_src), subgroupShuffle(aux1.w, qh_src));
+        uvec4 h2 = uvec4(subgroupShuffle(aux2.x, lb), subgroupShuffle(aux2.y, lb),
+                         subgroupShuffle(aux2.z, lb), subgroupShuffle(aux2.w, lb));
+        uvec4 qh2 = uvec4(subgroupShuffle(aux2.x, qh_src), subgroupShuffle(aux2.y, qh_src),
+                          subgroupShuffle(aux2.z, qh_src), subgroupShuffle(aux2.w, qh_src));
+        uvec4 h3 = uvec4(subgroupShuffle(aux3.x, lb), subgroupShuffle(aux3.y, lb),
+                         subgroupShuffle(aux3.z, lb), subgroupShuffle(aux3.w, lb));
+        uvec4 qh3 = uvec4(subgroupShuffle(aux3.x, qh_src), subgroupShuffle(aux3.y, qh_src),
+                          subgroupShuffle(aux3.z, qh_src), subgroupShuffle(aux3.w, qh_src));
+
+        if (live) {
+            const uint b1 = (base + rel) >> 4u;
+            ivec4 vl = ivec4(aq[b1]);
+            ivec4 vh = ivec4(aq[b1 + 2u]);
             float da1 = float(asc[b1 >> 1u]);
             float da2 = float(asc[(b1 >> 1u) + 1u]);
-            int as1 = asum[b1];
-            int as2 = asum[b1 + 2u];
-            uint sboff_col = base / 256u + sb;
-            if (row0 + 0u < pc.rows)
-                acc0 += row_term(row0 + 0u, sb_row, sboff_col, u, al, ah, da1, da2, as1, as2);
-            if (row0 + 1u < pc.rows)
-                acc1 += row_term(row0 + 1u, sb_row, sboff_col, u, al, ah, da1, da2, as1, as2);
-            if (row0 + 2u < pc.rows)
-                acc2 += row_term(row0 + 2u, sb_row, sboff_col, u, al, ah, da1, da2, as1, as2);
-            if (row0 + 3u < pc.rows)
-                acc3 += row_term(row0 + 3u, sb_row, sboff_col, u, al, ah, da1, da2, as1, as2);
+            float as1 = float(asum[b1]);
+            float as2 = float(asum[b1 + 2u]);
+
+            acc0 += eval_q5k(h0, qh0, qs0, shl, vl, vh, da1, da2, as1, as2);
+            if (ok1) acc1 += eval_q5k(h1, qh1, qs1, shl, vl, vh, da1, da2, as1, as2);
+            if (ok2) acc2 += eval_q5k(h2, qh2, qs2, shl, vl, vh, da1, da2, as1, as2);
+            if (ok3) acc3 += eval_q5k(h3, qh3, qs3, shl, vl, vh, da1, da2, as1, as2);
         }
     }
+
     acc0 = subgroupAdd(acc0);
     acc1 = subgroupAdd(acc1);
     acc2 = subgroupAdd(acc2);
     acc3 = subgroupAdd(acc3);
     if (lane == 0u) {
-        if (row0 + 0u < pc.rows) {
-            if (pc.accumulate != 0u) act[pc.out_off + row0 + 0u] += acc0;
-            else act[pc.out_off + row0 + 0u] = acc0;
+        if (pc.softcap_bits != 0u) {
+            float cap = uintBitsToFloat(pc.softcap_bits);
+            acc0 = apply_cap(acc0, cap);
+            if (ok1) acc1 = apply_cap(acc1, cap);
+            if (ok2) acc2 = apply_cap(acc2, cap);
+            if (ok3) acc3 = apply_cap(acc3, cap);
         }
-        if (row0 + 1u < pc.rows) {
-            if (pc.accumulate != 0u) act[pc.out_off + row0 + 1u] += acc1;
-            else act[pc.out_off + row0 + 1u] = acc1;
-        }
-        if (row0 + 2u < pc.rows) {
-            if (pc.accumulate != 0u) act[pc.out_off + row0 + 2u] += acc2;
-            else act[pc.out_off + row0 + 2u] = acc2;
-        }
-        if (row0 + 3u < pc.rows) {
-            if (pc.accumulate != 0u) act[pc.out_off + row0 + 3u] += acc3;
-            else act[pc.out_off + row0 + 3u] = acc3;
+        if (pc.accumulate != 0u) {
+            act[pc.out_off + row0 + 0u] += acc0;
+            if (ok1) act[pc.out_off + row0 + 1u] += acc1;
+            if (ok2) act[pc.out_off + row0 + 2u] += acc2;
+            if (ok3) act[pc.out_off + row0 + 3u] += acc3;
+        } else {
+            act[pc.out_off + row0 + 0u] = acc0;
+            if (ok1) act[pc.out_off + row0 + 1u] = acc1;
+            if (ok2) act[pc.out_off + row0 + 2u] = acc2;
+            if (ok3) act[pc.out_off + row0 + 3u] = acc3;
         }
     }
 }

@@ -158,7 +158,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         dispatch(p_rms_, (uint32_t)M, pc, "pre post_rmsnorm");
     };
     auto quantize = [&](uint32_t src_off, uint32_t n, uint32_t row_len = 0u,
-                        bool write_f16 = false) {
+                        bool write_f16 = false, uint32_t gate_off = 0u) {
         if (skip_quant) return; // AULTRAI_SKIP_QUANT: timing gate (stale aq_)
         af16_fresh = false;
         PC pc{};
@@ -169,6 +169,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[4] = 0; // block sums always go to asum[0]
         pc.u[5] = row_len;
         pc.u[6] = write_f16 ? 1u : 0u;
+        pc.u[7] = gate_off;
         dispatch(p_quant_, n / 64, pc, "pre quantize");
         if (write_f16 && row_len != 0u) {
             af16_fresh = true;
@@ -409,6 +410,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // independent weight streams per warp.
                 gv.u[6] = 1u;
                 dispatch(p_gemv_q6k_, (n_rows + 7u) / 8u, gv, label);
+            } else if (fmt == 10) {
+                // 2 rows/warp (8 rows/WG) for Q2_K dense FFN layers.
+                gv.u[5] = 1u;
+                dispatch(p_gemv_q2k_, (n_rows + 7u) / 8u, gv, label);
             } else if (fmt == 6 && n_rows >= 32u &&
                        getenv("AULTRAI_NO_IQ3_R8") == nullptr) {
                 // 8 rows per warp: the activation slice and the code-grid
@@ -679,7 +684,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                              p_post_rms_q8_ != VK_NULL_HANDLE && !no_post_rms_q8;
     auto post_rms_q8 = [&](uint32_t res_off, uint32_t post_w, float eps_post,
                            uint32_t next_w, float eps_next, uint32_t n, uint32_t x_off,
-                           uint32_t xb_off, bool f16_only = false) {
+                           uint32_t xb_off, bool f16_only = false, uint32_t scale_bits = 0u) {
         af16_fresh = false;
         PC pc{};
         pc.u[0] = res_off;
@@ -691,6 +696,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[6] = x_off;
         pc.u[7] = xb_off;
         pc.u[8] = f16_only ? 1u : 0u;
+        pc.u[9] = scale_bits;
         dispatch(p_post_rms_q8_, (uint32_t)M, pc, "pre post+rms+q8");
         if (M > 1) {
             af16_fresh = true;
@@ -1450,6 +1456,29 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dispatch(p_bias_add_, (uint32_t)M * (((uint32_t)qkv_rows + 255u) / 256u), pc,
                          "pre qkv_bias");
             }
+            const bool fuse_qkrkv = !caps_.no_qk_norm && caps_.rope_norm && !mrope_ &&
+                                    qstride == (uint32_t)qkv_rows &&
+                                    vsrc == ksrc + (uint32_t)k_rows &&
+                                    (uint32_t)cfg.ctx < (1u << 20u) &&
+                                    getenv("AULTRAI_NO_FUSE_QKRKV") == nullptr;
+            if (fuse_qkrkv) {
+                PC pc{};
+                pc.u[0] = qsrc;
+                pc.u[1] = ksrc;
+                pc.u[2] = (uint32_t)cfg.n_heads;
+                pc.u[3] = (uint32_t)cfg.n_kv_heads;
+                pc.u[4] = (uint32_t)HD;
+                pc.u[5] = invfreq_off_;
+                pc.u[6] = (uint32_t)qkv_rows;
+                pc.u[7] = L.has_rope ? (uint32_t)cfg.n_rot : 0u;
+                pc.u[8] = L.q_norm;
+                pc.u[9] = L.k_norm;
+                memcpy(&pc.u[10], &cfg.rms_eps, 4);
+                pc.u[11] = ((uint32_t)L.kv_slot << 20u) | (uint32_t)cfg.ctx;
+                dispatch(p_rope_norm_b_,
+                         (uint32_t)M * (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc,
+                         "pre qk_norm+rope+kv");
+            } else {
             if (!caps_.no_qk_norm) {
             if (allow_sib) hold_barrier = true; // q_norm vs k_norm (disjoint)
             {
@@ -1529,6 +1558,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dispatch(p_kvstore_b_, (uint32_t)M * (((uint32_t)(cfg.n_kv_heads * HD) + 255) / 256),
                          pc, "pre kv_store");
             }
+            } // fuse_qkrkv
             {
                 PC pc{};
                 pc.u[0] = qsrc;
@@ -1653,14 +1683,18 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 }
             } else if (q35 || caps_.gated_attn) {
                 const bool gate_f16 = (M >= 16) && is_fused_cm(L.fmt_wo, (uint32_t)E, (uint32_t)q_rows);
-                apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows,
-                           (M > 1) ? (uint32_t)q_rows : 0u, gate_f16);
-                if (gate_f16) {
-                    af16_fresh = true;
-                    af16_cols = (uint32_t)q_rows;
+                if (M == 1 && !skip_quant) {
+                    quantize(act_off_.ATTN, (uint32_t)q_rows, 0u, false, act_off_.GATE);
                 } else {
-                    quantize(act_off_.ATTN, (uint32_t)M * q_rows, (M > 1) ? (uint32_t)q_rows : 0u,
-                             M >= 16 && coopmat_);
+                    apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows,
+                               (M > 1) ? (uint32_t)q_rows : 0u, gate_f16);
+                    if (gate_f16) {
+                        af16_fresh = true;
+                        af16_cols = (uint32_t)q_rows;
+                    } else {
+                        quantize(act_off_.ATTN, (uint32_t)M * q_rows, (M > 1) ? (uint32_t)q_rows : 0u,
+                                 M >= 16 && coopmat_);
+                    }
                 }
             } else {
                 quantize(act_off_.ATTN, (uint32_t)M * q_rows, (M > 1) ? (uint32_t)q_rows : 0u,
@@ -1785,8 +1819,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // Defer post_ffw_norm + residual into the start of layer i+1 (fused with
         // attn_norm). The last layer keeps the existing path so the head norm
         // still sees the final residual.
+        const bool fuse_tail_head =
+            post_rms_ok && (i + 1 == n_layers) && M == 1 && with_head && !getenv("AULTRAI_SKIP_HEAD");
         const bool defer_post_ffn =
-            post_rms_ok && (i + 1 < n_layers) && !(dspark_ && dspark_->plane_of(i) >= 0) &&
+            post_rms_ok && ((i + 1 < n_layers) || fuse_tail_head) &&
+            !(dspark_ && dspark_->plane_of(i) >= 0) &&
             !(act_off_.TRACE && getenv("AULTRAI_X_TRACE_OLD"));
         if (caps_.sandwich_norm && !defer_post_ffn) // post_ffw_norm on the block output, before the residual add
             rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_ffn_norm, (uint32_t)E, cfg.post_rms_eps);
@@ -1846,6 +1883,15 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             c.u[5] = 0xFFFFFFFFu; // dyn[3]
             dispatch(p_copy_row_, ((uint32_t)E + 255) / 256, c, "pre hc head row");
             quantize(act_off_.RES, (uint32_t)E);
+        } else if (pending_post_ffn && M == 1 && n_layers > 0) {
+            const Layer& P = layers_[(size_t)(n_layers - 1)];
+            uint32_t sc_bits = 0;
+            if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
+                !getenv("AULTRAI_NO_LOGIT_SCALE"))
+                memcpy(&sc_bits, &cfg.logit_scale, 4);
+            post_rms_q8(act_off_.RES, P.post_ffn_norm, cfg.post_rms_eps, out_norm_,
+                        cfg.rms_eps, (uint32_t)E, act_off_.X, act_off_.XB, false, sc_bits);
+            pending_post_ffn = false;
         } else {
             PC pc{};
             pc.u[0] = act_off_.X;
@@ -1862,6 +1908,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             dispatch(p_rms_last_, 1, pc, "pre out_norm");
             quantize(act_off_.XB, (uint32_t)E);
         }
+        const bool want_softcap = cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP");
+        bool softcap_done = false;
         if (head_fmt_) {
             PC g{};
             g.u[0] = (uint32_t)(head_q_ / 16);
@@ -1884,6 +1932,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             } else if (head_fmt_ == 2 && p_gemv_q5k_r4_ != VK_NULL_HANDLE &&
                        getenv("AULTRAI_NO_Q5K_R4") == nullptr) {
                 // 4 rows/warp Q5_K head: activations loaded once per 4 rows.
+                if (want_softcap) {
+                    memcpy(&g.u[5], &cfg.final_logit_softcap, 4);
+                    softcap_done = true;
+                }
                 dispatch(p_gemv_q5k_r4_, ((uint32_t)cfg.n_vocab + 15u) / 16u, g,
                          "pre head gemv r4");
             } else {
@@ -1903,7 +1955,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             g.u[7] = 0;
             dispatch(p_gemv_, ((uint32_t)cfg.n_vocab + 3) / 4, g, "pre head gemv");
         }
-        if (cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP")) {
+        if (want_softcap && !softcap_done) {
             if (p_softcap_ == VK_NULL_HANDLE)
                 fail("%s: final_logit_softcap=%.1f requires the 'softcap' shader",
                      arch_.c_str(), (double)cfg.final_logit_softcap);
