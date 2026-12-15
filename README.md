@@ -202,10 +202,12 @@ sequential), which is where most of the gain comes from - the run is SSD-bound,
 so growing the GPU expert cache (`AULTRAI_DS41_GPU_CACHE=<MB>`, up to ~4000 MB
 on this machine) did not move the numbers.
 
-Sanity runs (greedy): `The capital of Slovakia is` -> ` Bratislava.`,
-`The capital of France is` -> ` Paris.`. Quality at IQ2_XXS is what it is, and
-decode is one to two orders of magnitude below the smaller models - this is a
-"it fits and answers" configuration, not a speed one.
+Sanity runs (greedy, IQ2_XXS is a very lossy 2-bit quant): `The capital of France is`
+-> ` Paris. Paris...` - the layer-0/1/2 pipeline and the MoE were checked against the
+reference implementation and agree to quantization noise, but answer quality at this
+quant is limited (some factual questions come out wrong). Decode is one to two orders
+of magnitude below the smaller models - this is a "it fits and answers" configuration,
+not a speed one.
 
 
 **Recommended for large MoE models:** for the best size-to-performance ratio we
