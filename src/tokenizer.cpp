@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <unordered_set>
 
 namespace aul {
@@ -802,6 +804,12 @@ std::string Tokenizer::decode_stream(int32_t id) const {
             s.rfind("<|content_", 0) == 0 || s.rfind("<|unused_", 0) == 0)
             return {};
     }
+    if (muse) {
+        // Muse Onyx turn delimiters are handled by token id in gen_run; hide
+        // them here so they never leak into visible text even if non-control.
+        if (s == "<|start|>" || s == "<|message|>" || s == "<|eom|>" || s == "<|eot|>")
+            return {};
+    }
     if (token_type_[(size_t)id] == 3) {
         // CONTROL tokens are normally invisible, but LFM2's tool-call markers are
         // control tokens too and the server needs to see them to parse the call.
@@ -1249,6 +1257,203 @@ static std::string chat_prompt_inkling(const std::vector<ChatMsg>& msgs,
     return out;
 }
 
+// ---- Meta Muse Glimmer (`muse-glimmer`) Onyx/ATEM chat template ----
+// Clean C++ port of the GGUF `tokenizer.chat_template`:
+//   [bos] + default-or-custom system block + turns (<|start|>role<|message|>...)
+//   + generation prompt `<|start|>assistant`.
+// When `add_bos` is true (Muse GGUF default), `encode()` prepends BOS 200000,
+// so `bos_prefix` is empty and BOS is never duplicated.
+static std::string muse_current_date() {
+    if (const char* env = getenv("AULTRAI_MUSE_DATE")) {
+        if (!*env || std::strcmp(env, "none") == 0) return {};
+        return std::string(env);
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &now);
+#else
+    localtime_r(&now, &tmv);
+#endif
+    char buf[32];
+    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tmv) == 0)
+        return "2026-12-15";
+    return std::string(buf);
+}
+
+static std::string muse_render_content(const ChatMsg& m) {
+    if (m.parts.empty()) return m.content;
+    std::string o;
+    for (const ChatPart& p : m.parts) {
+        if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+            o += p.text;
+        } else if (p.type == "image" || p.type == "input_image" || p.type == "image_url") {
+            o += "<|patch|>";
+        } else if (p.type == "video" || p.type == "input_video" || p.type == "video_url") {
+            o += "<|video|>";
+        } else {
+            fail("Unsupported Muse content part type: %s", p.type.c_str());
+        }
+    }
+    return o;
+}
+
+static std::vector<std::string> muse_tool_namespaces(const std::vector<ChatTool>& tools) {
+    std::vector<std::string> seen;
+    for (const ChatTool& t : tools) {
+        const size_t dot = t.name.find('.');
+        const std::string tns = (dot == std::string::npos) ? t.name : t.name.substr(0, dot);
+        if (std::find(seen.begin(), seen.end(), tns) == seen.end())
+            seen.push_back(tns);
+    }
+    return seen;
+}
+
+static std::string muse_render_tool_defs(const std::vector<ChatTool>& tools) {
+    std::string o;
+    o += "In this environment you have access to a set of tools you can use to answer the user's question.\n\n";
+    o += "You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n";
+    o += "<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n";
+    o += "<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n...\n";
+    o += "</atem:invoke>\n</atem:function_calls>\n\n";
+    o += "String and scalar parameters should be specified as is, while lists and objects should use JSON format. "
+         "Note that spaces for string values are not stripped. The output is not expected to be valid XML and is "
+         "parsed with regular expressions.\n";
+    o += "Here are the functions available in JSONSchema format:\n";
+    o += "// Tool metadata\n";
+    for (const std::string& tns : muse_tool_namespaces(tools))
+        o += "{\"name\": " + jstr(tns) + ", \"description\": \"\"}\n";
+    o += "// Function schemas";
+    for (const ChatTool& t : tools) {
+        const std::string params = t.parameters_json.empty() ? "{}" : t.parameters_json;
+        o += "\n{\"name\": " + jstr(t.name) + ", \"description\": " + jstr(t.description) +
+             ", \"parameters\": " + params + "}";
+    }
+    o += "\n\nHere's an example of how to call a function in the tool set:\n";
+    o += "(If the tool namespace is not specified, invoke the function directly as `example_function_name` "
+         "rather than `example_tool_name.example_function_name`)\n\n";
+    o += "to=example_tool_name.example_function_name\n\n";
+    o += "<atem:function_calls>\n<atem:invoke name=\"example_tool_name.example_function_name\">\n";
+    o += "<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n";
+    o += "<atem:parameter name=\"example_parameter_2\">This is the value for the second parameter\n"
+         "that can span\n\"multiple\" lines\n</atem:parameter>\n";
+    o += "</atem:invoke>\n</atem:function_calls>";
+    return o;
+}
+
+static std::string muse_render_system_meta(const std::vector<ChatTool>& tools) {
+    std::string o = "# Valid recipients: \"self\"";
+    if (!tools.empty()) {
+        for (const std::string& tns : muse_tool_namespaces(tools))
+            o += ", \"" + tns + ".*\"";
+    }
+    o += ", \"user\".";
+    return o;
+}
+
+static std::string muse_render_atem(const ChatToolCall& tc) {
+    std::string o = "<atem:function_calls>\n<atem:invoke name=\"" + tc.name + "\">\n";
+    for (const ChatToolArg& a : tc.args) {
+        o += "<atem:parameter name=\"" + a.key + "\">";
+        JV v;
+        if (json_parse_full(a.value_json, v)) {
+            if (v.type == JV::STR) o += v.str;
+            else if (v.type == JV::BOOL) o += v.b ? "true" : "false";
+            else if (v.type == JV::NUL) o += "null";
+            else o += jv_json(v);
+        } else {
+            o += a.value_json;
+        }
+        o += "</atem:parameter>\n";
+    }
+    o += "</atem:invoke>\n</atem:function_calls>";
+    return o;
+}
+
+static std::string muse_resolve_tool_name(const std::vector<ChatMsg>& msgs, const ChatMsg& m) {
+    if (!m.name.empty()) return m.name;
+    if (m.tool_call_id.empty()) return {};
+    std::string resolved = m.tool_call_id;
+    for (const ChatMsg& prev : msgs) {
+        for (const ChatToolCall& tc : prev.calls) {
+            if (!tc.id.empty() && tc.id == m.tool_call_id)
+                resolved = tc.name;
+        }
+    }
+    return resolved;
+}
+
+static std::string chat_prompt_muse(const std::vector<ChatMsg>& msgs,
+                                    bool add_generation_prompt,
+                                    bool enable_thinking,
+                                    const std::vector<ChatTool>& tools,
+                                    const std::string& reasoning_effort,
+                                    const std::string& bos_prefix) {
+    const std::string eff = trim_ws_tok(reasoning_effort);
+    const std::string rs = !eff.empty() ? eff : (enable_thinking ? "high" : "none");
+    const std::string reasoning_line = "Reasoning strength: " + rs + ".";
+
+    bool has_system = false;
+    for (const ChatMsg& m : msgs) {
+        if (m.role == "system" || m.role == "developer") {
+            has_system = true;
+            break;
+        }
+    }
+
+    std::string out = bos_prefix;
+    if (!has_system) {
+        out += "<|start|>system<|message|>You are a helpful AI assistant.\n"
+               "Knowledge cutoff: 2026-01-04.";
+        const std::string cd = muse_current_date();
+        if (!cd.empty()) out += "\nCurrent date: " + cd + ".";
+        out += "\n\n" + reasoning_line;
+        if (!tools.empty()) out += "\n\n" + muse_render_tool_defs(tools);
+        out += "\n\n" + muse_render_system_meta(tools) + "<|eot|>";
+    }
+
+    for (size_t i = 0; i < msgs.size(); i++) {
+        const ChatMsg& m = msgs[i];
+        const std::string role = (m.role == "developer") ? "system" : m.role;
+        const std::string next_role =
+            (i + 1 < msgs.size())
+                ? (msgs[i + 1].role == "developer" ? std::string("system") : msgs[i + 1].role)
+                : std::string();
+        const char* end_token = (i + 1 < msgs.size() && next_role == role) ? "<|eom|>" : "<|eot|>";
+
+        if (role == "system") {
+            out += "<|start|>system<|message|>" + muse_render_content(m);
+            out += "\n\n" + reasoning_line;
+            if (!tools.empty()) out += "\n\n" + muse_render_tool_defs(tools);
+            out += "\n\n" + muse_render_system_meta(tools) + "<|eot|>";
+        } else if (role == "user") {
+            out += "<|start|>user<|message|>" + muse_render_content(m) + "<|eot|>";
+        } else if (role == "tool") {
+            const std::string tname = muse_resolve_tool_name(msgs, m);
+            out += "<|start|>tool " + tname + "<|message|><tool_output name=\"" + tname + "\">\n";
+            out += muse_render_content(m);
+            out += "\n</tool_output><|eot|>";
+        } else if (role == "assistant") {
+            if (!m.reasoning_content.empty())
+                out += "<|start|>assistant to=self<|message|>" + m.reasoning_content + "<|eom|>";
+            if (!m.calls.empty()) {
+                for (size_t k = 0; k < m.calls.size(); k++) {
+                    const ChatToolCall& tc = m.calls[k];
+                    out += "<|start|>assistant to=" + tc.name + "<|message|>";
+                    out += muse_render_atem(tc);
+                    out += (k + 1 == m.calls.size()) ? end_token : "<|eom|>";
+                }
+            } else {
+                out += "<|start|>assistant to=user<|message|>" + muse_render_content(m) + "<|eot|>";
+            }
+        }
+    }
+
+    if (add_generation_prompt)
+        out += "<|start|>assistant";
+    return out;
+}
+
 // IBM Granite 4.x: plain ChatML turns using the tokenizer's <|im_start|> /
 // <|im_end|> control tokens. No reasoning-effort block and no  thinking wrapper.
 static std::string chat_prompt_granite(const std::vector<ChatMsg>& msgs, bool gen) {
@@ -1375,6 +1580,10 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
         return chat_prompt_ds41(msgs, add_generation_prompt, enable_thinking, system_block, tools, reasoning_effort);
     if (inkling)
         return chat_prompt_inkling(msgs, tools, reasoning_effort);
+    if (muse)
+        return chat_prompt_muse(msgs, add_generation_prompt, enable_thinking, tools,
+                                reasoning_effort,
+                                (!add_bos && bos_id >= 0) ? token_str(bos_id) : std::string());
     if (granite) return chat_prompt_granite(msgs, add_generation_prompt);
     if (r1_qwen_template)
         return chat_prompt_r1_qwen(msgs, add_generation_prompt, system_block,

@@ -71,6 +71,82 @@ static size_t find_fn_open(const std::string& s) {
     return std::string::npos;
 }
 
+// Extract the `to=<recipient>` target from a Muse turn header (e.g.
+// "assistant to=self" -> "self", "assistant to=user" -> "user").
+static std::string muse_header_recipient(const std::string& hdr) {
+    const size_t p = hdr.find("to=");
+    if (p == std::string::npos) return {};
+    size_t b = p + 3;
+    size_t e = b;
+    while (e < hdr.size() && hdr[e] != ' ' && hdr[e] != '\t' && hdr[e] != '\r' && hdr[e] != '\n')
+        e++;
+    return hdr.substr(b, e - b);
+}
+
+// Parse Onyx ATEM function call blocks (`<atem:invoke name="..."><atem:parameter name="...">...`).
+// Scalar strings stay raw in ATEM; structured JSON values (booleans, numbers, arrays, objects, null)
+// are kept as compact JSON when assembling OpenAI `ToolCallOut::arguments`.
+static bool parse_muse_atem_calls(const std::string& s, const std::string& fallback_name,
+                                  std::vector<ToolCallOut>& out) {
+    static const std::string kInvOpen = "<atem:invoke";
+    static const std::string kInvClose = "</atem:invoke>";
+    static const std::string kParOpen = "<atem:parameter";
+    static const std::string kParClose = "</atem:parameter>";
+    size_t pos = 0;
+    bool any = false;
+    while ((pos = s.find(kInvOpen, pos)) != std::string::npos) {
+        const size_t gt = s.find('>', pos + kInvOpen.size());
+        if (gt == std::string::npos) break;
+        const std::string tag = s.substr(pos + kInvOpen.size(), gt - (pos + kInvOpen.size()));
+        std::string fn_name = fallback_name;
+        size_t np = tag.find("name=\"");
+        if (np != std::string::npos) {
+            np += 6;
+            const size_t nq = tag.find('\"', np);
+            if (nq != std::string::npos) fn_name = tag.substr(np, nq - np);
+        }
+        const size_t iend = s.find(kInvClose, gt + 1);
+        if (iend == std::string::npos) break;
+        const std::string body = s.substr(gt + 1, iend - (gt + 1));
+        pos = iend + kInvClose.size();
+
+        std::string args = "{";
+        bool first = true;
+        size_t ppos = 0;
+        while ((ppos = body.find(kParOpen, ppos)) != std::string::npos) {
+            const size_t pgt = body.find('>', ppos + kParOpen.size());
+            if (pgt == std::string::npos) break;
+            const std::string ptag = body.substr(ppos + kParOpen.size(), pgt - (ppos + kParOpen.size()));
+            std::string pkey;
+            size_t kp = ptag.find("name=\"");
+            if (kp != std::string::npos) {
+                kp += 6;
+                const size_t kq = ptag.find('\"', kp);
+                if (kq != std::string::npos) pkey = ptag.substr(kp, kq - kp);
+            }
+            const size_t pend = body.find(kParClose, pgt + 1);
+            if (pend == std::string::npos) break;
+            const std::string pval = body.substr(pgt + 1, pend - (pgt + 1));
+            ppos = pend + kParClose.size();
+            if (pkey.empty()) continue;
+            if (!first) args += ",";
+            first = false;
+            JV parsed;
+            if (json_parse_full(pval, parsed)) args += jstr(pkey) + ":" + jv_json(parsed);
+            else args += jstr(pkey) + ":" + jstr(pval);
+        }
+        args += "}";
+        if (!trim_ws(fn_name).empty()) {
+            ToolCallOut tc;
+            tc.name = fn_name;
+            tc.arguments = std::move(args);
+            out.push_back(std::move(tc));
+            any = true;
+        }
+    }
+    return any;
+}
+
 void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float temp,
                int top_k, float top_p, uint64_t seed, const std::vector<std::string>& stops,
                const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools,
@@ -91,6 +167,11 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     const int32_t ink_think = inkling ? e.tok.token_id("<|content_thinking|>") : -1;
     const int32_t ink_invoke = inkling ? e.tok.token_id("<|content_invoke_tool_json|>") : -1;
     const int32_t ink_end = inkling ? e.tok.token_id("<|end_message|>") : -1;
+    const bool muse = e.tok.muse;
+    const int32_t muse_start = muse ? e.tok.token_id("<|start|>") : -1;
+    const int32_t muse_msg = muse ? e.tok.token_id("<|message|>") : -1;
+    const int32_t muse_eom = muse ? e.tok.token_id("<|eom|>") : -1;
+    const int32_t muse_eot = muse ? e.tok.eot_id : -1;
     // Reasoning budget: a thinking model with tools can reason until
     // max_tokens and never reach the answer or a tool call. Track the think
     // block from the decoded text and, once the budget is spent, force the
@@ -102,12 +183,12 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         if (v > 0) reason_budget = v;
     }
     std::vector<int32_t> think_close_ids;
-    if (tools && !inkling) {
+    if (tools && !inkling && !muse) {
         const int32_t one = e.tok.token_id(think_close_tag());
         if (one >= 0) think_close_ids.push_back(one);
         else think_close_ids = e.tok.encode(think_close_tag());
     }
-    const bool reason_on = tools && !inkling && !think_close_ids.empty();
+    const bool reason_on = tools && !inkling && !muse && !think_close_ids.empty();
     const bool reason_starts_inside =
         reason_on && starts_inside_think(e.tok.decode(ids));
     ReasonBudget reason(reason_on, reason_starts_inside, reason_budget);
@@ -115,10 +196,34 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         logi("[reason] on=%d starts_inside=%d close_ids=%zu budget=%d", reason_on ? 1 : 0,
              reason_starts_inside ? 1 : 0, think_close_ids.size(), reason_budget);
     std::string buf; // decoded, not yet emitted/classified
-    std::string rbuf; // Inkling reasoning, decoded but not yet flushed
+    std::string rbuf; // Inkling/Muse reasoning, decoded but not yet flushed
     std::string ink_name, ink_args;
     enum class Ink { NONE, HEADER, THINK, TEXT, INVOKE };
     Ink ink = Ink::NONE;
+    enum class Muse { HEADER, THINK, TEXT, INVOKE, WAIT_START };
+    Muse muse_st = Muse::TEXT;
+    std::string muse_hdr, muse_recipient, muse_invoke_buf;
+    if (muse) {
+        // Chat prompts end with an open `<|start|>assistant` header waiting for
+        // `<|message|>`; raw completion prompts have no trailing open `<|start|>`
+        // and therefore begin directly in TEXT mode.
+        size_t last_open = SIZE_MAX;
+        for (size_t i = ids.size(); i > 0; i--) {
+            const int32_t id = ids[i - 1];
+            if (id == muse_msg || id == muse_eom || id == muse_eot) break;
+            if (id == muse_start) {
+                last_open = i - 1;
+                break;
+            }
+        }
+        if (last_open != SIZE_MAX) {
+            muse_st = Muse::HEADER;
+            if (last_open + 1 < ids.size()) {
+                std::vector<int32_t> tail(ids.begin() + (long)(last_open + 1), ids.end());
+                muse_hdr = e.tok.decode(tail, true);
+            }
+        }
+    }
     int n_calls = 0;
     size_t stop_hold = 0;
     for (const auto& st : stops) stop_hold = std::max(stop_hold, st.empty() ? 0 : st.size() - 1);
@@ -127,16 +232,15 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         g.text += s;
         if (on_delta && !on_delta(s)) g.aborted = true;
     };
-    // Inkling reasoning: same utf8-safe prefix rule as text, but never stop-matched.
+    // Structured reasoning (Inkling/Muse): same utf8-safe prefix rule as text, never stop-matched.
     auto flush_reason = [&](bool final) {
-        size_t n = utf8_safe_len(rbuf);
+        size_t n = final ? rbuf.size() : utf8_safe_len(rbuf);
         if (n) {
             std::string s = rbuf.substr(0, n);
             rbuf.erase(0, n);
             g.reasoning += s;
             if (on_reason && !on_reason(s)) g.aborted = true;
         }
-        (void)final;
     };
     // trailing bytes that could still become "<tool_call>"
     auto held_tag = [](const std::string& s, size_t n) -> size_t {
@@ -157,10 +261,10 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         return 0;
     };
     std::function<void(bool)> flush = [&](bool final) {
-        if (inkling) {
-            // Inkling never runs the Qwen XML / LFM tool parsers: markers are
-            // already dropped by decode_stream and the state machine splits
-            // reasoning from text, so only the utf8/stop hold applies here.
+        if (inkling || muse) {
+            // Inkling and Muse never run the Qwen XML / LFM tool parsers:
+            // control markers are stripped and their state machines split
+            // reasoning/tools from text, so only the utf8/stop hold applies.
             size_t n = utf8_safe_len(buf);
             if (!final) n -= std::min(stop_hold, n);
             if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
@@ -360,10 +464,31 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 emit("<tool_call>" + body + "</tool_call>");
         }
     };
+    auto finalize_muse_invoke = [&]() {
+        if (!muse || muse_st != Muse::INVOKE || muse_invoke_buf.empty()) return;
+        std::vector<ToolCallOut> calls;
+        if (tools && parse_muse_atem_calls(muse_invoke_buf, muse_recipient, calls)) {
+            for (auto& tc : calls) {
+                tc.id = "call_" + std::to_string(++n_calls);
+                g.calls.push_back(tc);
+                if (on_tool && !on_tool(tc)) g.aborted = true;
+            }
+        } else {
+            emit(muse_invoke_buf);
+        }
+        muse_invoke_buf.clear();
+    };
     auto on_token = [&](int32_t t, bool) {
         if (t == inkling_model_end) {
             // model ended the turn; no text after this token
             if (inkling) { flush_reason(true); flush(true); }
+            g.aborted = true;
+            return;
+        }
+        if (muse && muse_eot >= 0 && t == muse_eot) {
+            finalize_muse_invoke();
+            flush_reason(true);
+            flush(true);
             g.aborted = true;
             return;
         }
@@ -430,6 +555,69 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             }
             // TEXT (and NONE, e.g. stray text after end_message): normal path.
         }
+        if (muse) {
+            // Onyx/ATEM segmentation:
+            //   <|start|>assistant to=self<|message|>...reasoning...<|eom|>
+            //   <|start|>assistant to=user<|message|>...answer...<|eot|>
+            // `<|eom|>` and `<|start|>` close a sub-message inside the turn and
+            // MUST NOT stop generation; `<|eot|>` stops via eog_ids_.
+            if (t == muse_eom) {
+                finalize_muse_invoke();
+                flush_reason(true);
+                flush(true);
+                muse_hdr.clear();
+                muse_recipient.clear();
+                muse_st = Muse::WAIT_START;
+                return;
+            }
+            if (t == muse_start) {
+                finalize_muse_invoke();
+                flush_reason(true);
+                flush(true);
+                muse_hdr.clear();
+                muse_recipient.clear();
+                muse_st = Muse::HEADER;
+                return;
+            }
+            if (t == muse_msg) {
+                flush_reason(true);
+                flush(true);
+                muse_recipient = muse_header_recipient(muse_hdr);
+                if (muse_recipient == "self") {
+                    muse_st = Muse::THINK;
+                } else if (tools && !muse_recipient.empty() && muse_recipient != "user") {
+                    muse_invoke_buf.clear();
+                    muse_st = Muse::INVOKE;
+                } else {
+                    muse_st = Muse::TEXT;
+                }
+                return;
+            }
+            if (muse_st == Muse::WAIT_START) {
+                // Ignore inter-segment whitespace; if the model continues
+                // emitting a header directly without `<|start|>`, collect it.
+                const std::string piece = e.tok.decode({t}, false);
+                if (!trim_ws(piece).empty()) {
+                    muse_hdr = piece;
+                    muse_st = Muse::HEADER;
+                }
+                return;
+            }
+            if (muse_st == Muse::HEADER) {
+                muse_hdr += e.tok.decode({t}, false);
+                return;
+            }
+            if (muse_st == Muse::THINK) {
+                rbuf += e.tok.decode_stream(t);
+                flush_reason(false);
+                return;
+            }
+            if (muse_st == Muse::INVOKE) {
+                muse_invoke_buf += e.tok.decode_stream(t);
+                return;
+            }
+            // Muse::TEXT falls through to the normal utf8/stops text path below.
+        }
         if (tools && getenv("AULTRAI_DBG_TOKENS"))
             logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
         const std::string dec = e.tok.decode_stream(t); // raw bytes: may end mid-character
@@ -488,6 +676,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     // The full prompt is now written: positions < resume_from came from the slot,
     // the suffix from this run. Remember it for the next turn.
     if (prefix_eligible) prefix_cache().remember(ids, ids.size(), pchunk, prefix_key);
+    finalize_muse_invoke();
     flush_reason(true);
     flush(true);
     g.hit_limit = !g.aborted && g.n_out >= max_tokens;

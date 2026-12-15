@@ -140,7 +140,7 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
         {
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
             if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) {
-                reasoning = app.engine->tok.qwen35_template;
+                reasoning = app.engine->tok.qwen35_template || app.engine->tok.muse;
                 vision = app.engine->vision_capable();
             }
         }
@@ -191,8 +191,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             return;
         }
         std::vector<ChatMsg> msgs;
-        bool xml_tools = false, lfm_tools = false, inkling = false, lfm2 = false, qwen35moe = false,
-             qwen35_template = false, minicpm5 = false, vision = false, r1_qwen = false;
+        bool xml_tools = false, lfm_tools = false, inkling = false, muse = false, ds41 = false,
+             lfm2 = false, qwen35moe = false, qwen35_template = false, minicpm5 = false,
+             vision = false, r1_qwen = false;
         std::string arch;
         VendorSampling vs; // GGUF general.sampling.* (granite only)
         {
@@ -209,7 +210,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             xml_tools = app.engine->tok.xml_tools;
             lfm_tools = app.engine->tok.lfm2;
             inkling = app.engine->tok.inkling;
-            const bool ds41_flag = app.engine->tok.ds41; (void)ds41_flag;
+            muse = app.engine->tok.muse;
+            ds41 = app.engine->tok.ds41;
             lfm2 = app.engine->tok.lfm2;
             qwen35moe = app.engine->tok.qwen35moe;
             qwen35_template = app.engine->tok.qwen35_template;
@@ -219,7 +221,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             arch = app.engine->arch();
             if (arch == "granite") vs = read_vendor_sampling(app.engine->gguf);
         }
-        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling, minicpm5, vision, r1_qwen);
+        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling || muse, minicpm5, vision, r1_qwen);
         int max_tokens = 512;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
@@ -227,6 +229,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
           max_tokens = std::max(1, std::min(cap, max_tokens)); }
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
+        bool include_usage = false;
+        if (auto* so = j.get("stream_options"))
+            if (auto* iu = so->get("include_usage")) include_usage = iu->flag(false);
         // Thinking is ON by default; the server-wide --no-think (app.opt) is the
         // only other default. Per-request no_think / enable_thinking=false wins.
         bool no_think = app.opt.no_think;
@@ -279,7 +284,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         }
         const bool tools_enabled = !tools.empty();
         std::vector<ChatTool> chat_tools;
-        if (inkling || (app.engine && app.engine->tok.ds41)) {
+        if (inkling || ds41 || muse) {
             for (const auto& ts : tools) {
                 ChatTool ct;
                 ct.name = ts.name;
@@ -290,7 +295,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
         }
         std::string system_block;
-        if (tools_enabled && !inkling && !(app.engine && app.engine->tok.ds41)) {
+        if (tools_enabled && !inkling && !ds41 && !muse) {
             std::string sys;
             if (!msgs.empty() && msgs[0].role == "system") sys = msgs[0].content;
             if (lfm2) {
@@ -343,8 +348,9 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
             Engine& e = *app.engine;
             std::string prompt =
-                (inkling || e.tok.ds41) ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
-                        : e.tok.chat_prompt(msgs, true, !no_think, system_block);
+                (inkling || e.tok.ds41 || e.tok.muse)
+                    ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
+                    : e.tok.chat_prompt(msgs, true, !no_think, system_block);
             if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", prompt.c_str());
             v1_trace_request(req.body, prompt);  // no-op unless AULTRAI_V1_TRACE
             std::vector<int32_t> ids = e.tok.encode(prompt);
@@ -390,7 +396,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             const long long ts = (long long)std::time(nullptr);
             const long long tid = (long long)now_ms();
             std::string content = g.text, reasoning;
-            if (inkling) {
+            if (inkling || e.tok.muse) {
                 reasoning = g.reasoning;
             } else {
                 size_t tp = content.find("</think>");
@@ -437,8 +443,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         res.set_chunked_content_provider(
             "text/event-stream",
             [&app, st, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, no_think,
-             system_block, tools_enabled, inkling, chat_tools, reasoning_effort, presence, frequency,
-             repetition](
+             system_block, tools_enabled, inkling, muse, include_usage, chat_tools,
+             reasoning_effort, presence, frequency, repetition](
                 size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& delta, const char* fin,
                                                const std::string& extra = std::string()) {
@@ -484,9 +490,11 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     return finish_stream(sink);
                 }
                 Engine& e = *app.engine;
+                const bool structured_reason = inkling || muse || e.tok.muse;
                 std::string pr =
-                    (inkling || e.tok.ds41) ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
-                            : e.tok.chat_prompt(*st, true, !no_think, system_block);
+                    (inkling || e.tok.ds41 || e.tok.muse)
+                        ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
+                        : e.tok.chat_prompt(*st, true, !no_think, system_block);
                 if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", pr.c_str());
                 std::vector<int32_t> ids = e.tok.encode(pr);
                 std::vector<ImageInput> images;
@@ -529,7 +537,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     std::string pend;
                     auto on_d = [&](const std::string& d) {
                         ka_stop(); // first real data: stop the keepalive pings
-                        if (inkling)
+                        if (structured_reason)
                             return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
                         if (think_done)
                             return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
@@ -565,14 +573,15 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                         return true;
                     };
                     auto on_t = [&](const ToolCallOut& tc) {
+                        ka_stop();
                         std::string delta = "{\"tool_calls\":[{\"index\":" +
                                             std::to_string(g.calls.size() - 1) + ",\"id\":" + jstr(tc.id) +
                                             ",\"type\":\"function\",\"function\":{\"name\":" + jstr(tc.name) +
                                             ",\"arguments\":" + jstr(tc.arguments) + "}}]}";
                         return chunk(delta, nullptr);
                     };
-                    // Only Inkling invokes this: reasoning arrives as its own
-                    // content type, so the generic <think> splitter is bypassed.
+                    // Inkling and Muse invoke this: reasoning arrives as its own
+                    // segment type, so the generic <think> splitter is bypassed.
                     auto on_reason = [&](const std::string& r) {
                         ka_stop();
                         return chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr);
@@ -585,13 +594,22 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                          g.n_out, g.calls.size(),
                          !g.calls.empty() ? "tool_calls" : (g.hit_limit ? "length" : "stop"),
                          g.text.size());
-                    if (!think_done && !pend.empty()) {
+                    if (!structured_reason && !think_done && !pend.empty()) {
                         size_t q = pend.find("<think>");
                         if (q != std::string::npos) pend.erase(0, q + 7);
                         chunk(std::string(R"({"content":)") + jstr(pend) + R"(})", nullptr);
                     }
                     chunk(R"({})", !g.calls.empty() ? "tool_calls" : (g.hit_limit ? "length" : "stop"),
                           metrics_json(g));
+                    if (include_usage) {
+                        std::string u = "data: {\"id\":" + jstr(rid) +
+                                        ",\"object\":\"chat.completion.chunk\",\"model\":" + jstr(mdl) +
+                                        ",\"choices\":[],\"usage\":{\"prompt_tokens\":" +
+                                        std::to_string(ids.size()) + ",\"completion_tokens\":" +
+                                        std::to_string(g.n_out) + ",\"total_tokens\":" +
+                                        std::to_string(ids.size() + (size_t)g.n_out) + "}}\n\n";
+                        sink.write(u.data(), u.size());
+                    }
                 } catch (const std::exception& ex) {
                     chunk(std::string(R"({"content":)") + jstr(std::string("\n[error] ") + ex.what()) +
                               R"(})",
@@ -756,4 +774,3 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
 }
 
 } // namespace aul
-

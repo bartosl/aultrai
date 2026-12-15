@@ -34,17 +34,20 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             return;
         }
         ChatReq rq;
+        std::string reasoning_effort;
         JV j;
         const bool inkling = app.engine->tok.inkling;
+        const bool muse = app.engine->tok.muse;
         if (json_parse(req.body, j)) {
             std::vector<ChatMsg> parsed;
             parse_chat_messages(j, parsed, app.engine->tok.lfm2,
-                                app.engine->tok.xml_tools, inkling, app.engine->tok.minicpm5,
+                                app.engine->tok.xml_tools, inkling || muse, app.engine->tok.minicpm5,
                                 false, app.engine->tok.r1_qwen_template);
             for (auto& cm : parsed) {
-                const bool keep = inkling ? (!cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
-                                             !cm.reasoning_content.empty())
-                                          : !cm.content.empty();
+                const bool keep = (inkling || muse)
+                                      ? (!cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
+                                         !cm.reasoning_content.empty())
+                                      : !cm.content.empty();
                 if (keep) rq.msgs.push_back(std::move(cm));
             }
             if (auto* v = j.get("n_predict")) { const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000; rq.n_predict = std::max(1, std::min(cap, (int)v->n(512))); }
@@ -68,11 +71,14 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             if (auto* k = j.get("chat_template_kwargs"))
                 if (auto* e2 = k->get("enable_thinking")) rq.no_think = !e2->flag(true);
             if (auto* v = j.get("raw")) rq.raw = v->flag(false);
+            if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
+            else if (auto* k = j.get("chat_template_kwargs"))
+                if (auto* v = k->get("reasoning_effort")) reasoning_effort = v->s();
         }
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         auto req_ptr = std::make_shared<ChatReq>(std::move(rq));
-        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk](size_t,
+        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk, reasoning_effort](size_t,
                                                                              httplib::DataSink& sink) {
             // keep the SSE connection alive while waiting for the engine and during
             // the prefill (a long prompt can take tens of seconds with no bytes)
@@ -101,9 +107,9 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             } ka_guard{ka, ka_on};
             Engine& e = *app.engine;
             try {
-                if (e.tok.inkling) {
-                    // Inkling: reasoning and text are separate content types, so
-                    // drive gen_run (not the raw token loop) even for raw=true and
+                if (e.tok.inkling || e.tok.muse) {
+                    // Inkling / Muse: reasoning and text are separate content types,
+                    // so drive gen_run (not the raw token loop) even for raw=true and
                     // split them into `think` / `tok` events.
                     std::string raw_text =
                         req_ptr->msgs.empty() ? std::string() : req_ptr->msgs.back().content;
@@ -114,9 +120,10 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                                 break;
                             }
                     std::vector<int32_t> ids =
-                        e.tok.encode(req_ptr->raw ? raw_text
-                                                  : e.tok.chat_prompt(req_ptr->msgs, true,
-                                                                      !req_ptr->no_think));
+                        e.tok.encode(req_ptr->raw
+                                         ? raw_text
+                                         : e.tok.chat_prompt(req_ptr->msgs, true, !req_ptr->no_think,
+                                                             "", {}, reasoning_effort));
                     if (ids.empty()) {
                         sse(sink, "error", "{\"error\":\"empty prompt\"}");
                         return finish_stream(sink);
@@ -132,8 +139,8 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                         return finish_stream(sink);
                     }
                     if (req_ptr->n_predict > room) req_ptr->n_predict = room;
-                    logi("[api] chat(inkling): prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx,
-                         req_ptr->n_predict);
+                    logi("[api] chat(%s): prompt=%zu ctx=%d max=%d",
+                         e.tok.muse ? "muse" : "inkling", ids.size(), app.opt.ctx, req_ptr->n_predict);
                     sse(sink, "meta",
                         "{\"prompt_tokens\":" + std::to_string(ids.size()) + ",\"model\":" +
                             jstr(app.current_model()) + "}");
