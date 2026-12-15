@@ -363,7 +363,12 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             } else if (fmt == 14 && p_gemv_iq2xxs_c66_ != VK_NULL_HANDLE) {
                 // Compact 66 B/block IQ2_XXS: d lives in ws_ (f16 units).
                 gv.u[5] = (uint32_t)(ws_off / 2);
-                dispatch(p_gemv_iq2xxs_c66_, (n_rows + 15u) / 16u, gv, label);
+                // AULTRAI_IQ2_ACC64=1: diagnostic 64-lane single-row mapping
+                // (old reduction order, grid rows/4).
+                if (p_gemv_iq2xxs_c66_acc64_ != VK_NULL_HANDLE && getenv("AULTRAI_IQ2_ACC64"))
+                    dispatch(p_gemv_iq2xxs_c66_acc64_, (n_rows + 3u) / 4u, gv, label);
+                else
+                    dispatch(p_gemv_iq2xxs_c66_, (n_rows + 15u) / 16u, gv, label);
             } else if (fmt == 7 && p_gemv_iq2xxs_r16_ != VK_NULL_HANDLE &&
                        getenv("AULTRAI_NO_IQ2_R16") == nullptr) {
                 dispatch(p_gemv_iq2xxs_r16_, (n_rows + 15u) / 16u, gv, label);
@@ -571,6 +576,25 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     // ms/token and decode 38.33 -> 37.74 ms/token, so the fused path is now the
     // default at M=1. M > 1 keeps the split path (prefill-neutral). AULTRAI_FUSE_RQ
     // forces on, AULTRAI_RMSQ8_OLD=1 forces off. res == UINT32_MAX skips the add.
+    // Fused post-norm sandwich + residual + next RMSNorm + Q8 quantize (M=1,
+    // sandwich-norm dense blocks). AULTRAI_NO_POST_RMS_Q8=1 restores the split path.
+    const bool no_post_rms_q8 = getenv("AULTRAI_NO_POST_RMS_Q8") != nullptr;
+    const bool post_rms_ok = caps_.sandwich_norm && !caps_.qwen4 && M == 1 &&
+                             p_post_rms_q8_ != VK_NULL_HANDLE && !no_post_rms_q8;
+    auto post_rms_q8 = [&](uint32_t res_off, uint32_t post_w, float eps_post,
+                           uint32_t next_w, float eps_next, uint32_t n, uint32_t x_off,
+                           uint32_t xb_off) {
+        PC pc{};
+        pc.u[0] = res_off;
+        pc.u[1] = post_w;
+        memcpy(&pc.u[2], &eps_post, 4);
+        pc.u[3] = next_w;
+        memcpy(&pc.u[4], &eps_next, 4);
+        pc.u[5] = n;
+        pc.u[6] = x_off;
+        pc.u[7] = xb_off;
+        dispatch(p_post_rms_q8_, 1, pc, "pre post+rms+q8");
+    };
     auto rms_q8 = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n,
                       uint32_t res) {
         static const bool force_on = getenv("AULTRAI_FUSE_RQ") != nullptr;
@@ -1104,6 +1128,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[4] = (uint32_t)M;
         dispatch(p_hc_init_, ((uint32_t)M * (uint32_t)E + 255) / 256, pc, "pre hc init");
     }
+    bool pending_post_ffn = false; // layer i-1 deferred its post_ffn norm + residual
     for (int i = 0; i < n_layers; i++) {
         cap_layer = i;
         // record layer 0 AND the first attention layer: layer 0 of qwen35moe is SSM,
@@ -1111,13 +1136,21 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // old 1.8 s vs 1.06 s accounting gap
         prof_l0 = profile_; // full per-dispatch table (pool holds ~4000)
         const Layer& L = layers_[(size_t)i];
+        bool ffn_q8_done = false;
         if (caps_.qwen4 && i == cfg.ple_layer && !getenv("AULTRAI_Q4_NO_PLE")) ple_step(L);
         if (caps_.qwen4 && i == cfg.ple_layer) dbg_copy(act_off_.HC, 128 + 8192, 8192); // HC after PLE
         if (caps_.qwen4)
             hc_mix_step(L.hca_up_q, L.hca_up_s, L.hca_dn_q, L.hca_dn_s, L.fmt_hca_up, L.fmt_hca_dn,
                         L.hca_norm, act_off_.HC_INJA);
-        else
+        else if (pending_post_ffn) {
+            // Fused deferred post_ffw_norm(layer i-1) + residual + attn_norm(layer i).
+            const Layer& P = layers_[(size_t)(i - 1)];
+            post_rms_q8(act_off_.RES, P.post_ffn_norm, cfg.post_rms_eps, L.attn_norm,
+                        cfg.rms_eps, (uint32_t)E, act_off_.X, act_off_.XB);
+            pending_post_ffn = false;
+        } else {
             rms_q8(act_off_.X, act_off_.XB, L.attn_norm, (uint32_t)E, UINT32_MAX);
+        }
         if (i == 0) { // DEBUG: layer-0 HC mix values (AULTRAI_DBG_HC)
             dbg_copy(act_off_.HC_XN, 0, 8);
             for (int s = 0; s < cfg.hc_count; s++) dbg_copy(act_off_.HC_XN + (uint32_t)s * (uint32_t)E,
@@ -1197,6 +1230,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 } else if (s3 && M == 1 && L.fmt_qkv == 1 && L.fmt_k == 1 &&
                            p_gemv_q4k_r8_ != VK_NULL_HANDLE &&
                            ((uint32_t)(q_rows + k_rows) % 8u) == 0u) {
+                    // Q|K and V read the same XB/aq and write disjoint QKV
+                    // ranges; the attn_gate projection (below) is the third
+                    // sibling. Hold the barrier across all of them.
+                    if (allow_sib && M <= 5) hold_barrier = true;
                     PC g{};
                     g.u[0] = (uint32_t)(L.qkv_q / 16);
                     g.u[1] = act_off_.QKV;
@@ -1251,9 +1288,18 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 caps_.gated_attn && !q35 && M == 1 && s3 &&
                 ((L.fmt_ag == 0 && p_gemv_q8_s3_ != VK_NULL_HANDLE) ||
                  (L.fmt_ag == 1 && p_gemv_q4k_r8_ != VK_NULL_HANDLE));
-            if (caps_.gated_attn && !gate_fused)
+            if (caps_.gated_attn && !gate_fused) {
+                // Last of the Q|K - V - gate sibling trio: releasing here makes
+                // this dispatch emit the barrier that orders all three.
+                if (hold_barrier) hold_barrier = false;
                 gemm(L.ag_q, L.ag_s, (uint32_t)q_rows, (uint32_t)E, act_off_.GATE,
                      (uint32_t)q_rows, "pre attn gate", L.fmt_ag);
+            } else if (hold_barrier) {
+                // gate fused after attention: close the Q|K/V hold explicitly
+                // before q_norm/rope read QKV.
+                hold_barrier = false;
+                if (!nobarrier_) vk.barrier(cb);
+            }
             uint32_t qsrc = act_off_.QKV, ksrc = act_off_.QKV + (uint32_t)q_rows;
             uint32_t vsrc = ksrc + (uint32_t)k_rows;
             uint32_t qstride = (uint32_t)qkv_rows;
@@ -1499,9 +1545,15 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 gemm(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, (uint32_t)E,
                      "pre gemm wo", L.fmt_wo);
             }
-            if (caps_.sandwich_norm) // post_attention_norm on the block output, before the residual add
+            if (post_rms_ok) {
+                // Fused post_attention_norm + residual add + ffn_norm + quantize.
+                post_rms_q8(act_off_.RES, L.post_attn_norm, cfg.post_rms_eps, L.ffn_norm,
+                            cfg.rms_eps, (uint32_t)E, act_off_.X, act_off_.XB);
+                ffn_q8_done = true;
+            } else if (caps_.sandwich_norm) { // post_attention_norm on the block output, before the residual add
                 rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_attn_norm, (uint32_t)E,
                             cfg.post_rms_eps);
+            }
         }
         uint32_t xb_dup_blk = 0;
         if (caps_.qwen4) {
@@ -1524,7 +1576,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dispatch(p_dbg_aq_, ((uint32_t)E + 255) / 256, pc, "dbg aq");
             }
             if (i == 0) { dbg_copy(act_off_.XB, 104, 8); dbg_copy(act_off_.XB, 128 + 3 * 8192, 2048); } // FFN mixed
-        } else {
+        } else if (!ffn_q8_done) {
             rms_q8(act_off_.X, act_off_.XB, L.ffn_norm, (uint32_t)E, act_off_.RES);
         }
         if (L.is_moe) {
@@ -1538,25 +1590,46 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dbg_copy(act_off_.MOE_UP, 28800 + na, na);
             }
         } else {
+        if (allow_sib && M <= 5) hold_barrier = true; // gate/up share XB, disjoint outputs
         gemm(L.gu_q, L.gu_s, (uint32_t)F, (uint32_t)E, act_off_.GU, (uint32_t)F, "pre gemm gate",
              L.fmt_gu);
+        if (hold_barrier) hold_barrier = false;
         gemm(L.gu2_q, L.gu2_s, (uint32_t)F, (uint32_t)E, act_off_.UP, (uint32_t)F, "pre gemm up",
              L.fmt_gu2);
-        {
+        if (M == 1 && !skip_quant && p_swiglu_q8_ != VK_NULL_HANDLE &&
+            getenv("AULTRAI_NO_FUSED_SWIGLU_Q8") == nullptr) {
             PC pc{};
             pc.u[0] = act_off_.GU;
             pc.u[1] = act_off_.UP;
             pc.u[2] = (uint32_t)F;
-            pc.u[3] = (uint32_t)F;
-            pc.u[4] = (uint32_t)F;
-            dispatch(p_swiglu_b_, (uint32_t)M * (((uint32_t)F + 255) / 256), pc, "pre swiglu");
+            pc.u[3] = 0; // dstq_off (aq)
+            pc.u[4] = 0; // dsts_off (asc)
+            pc.u[5] = 0; // sums_off (asum)
+            dispatch(p_swiglu_q8_, ((uint32_t)F + 63u) / 64u, pc, "pre swiglu+q8");
+        } else {
+            {
+                PC pc{};
+                pc.u[0] = act_off_.GU;
+                pc.u[1] = act_off_.UP;
+                pc.u[2] = (uint32_t)F;
+                pc.u[3] = (uint32_t)F;
+                pc.u[4] = (uint32_t)F;
+                dispatch(p_swiglu_b_, (uint32_t)M * (((uint32_t)F + 255) / 256), pc, "pre swiglu");
+            }
+            quantize(act_off_.GU, (uint32_t)M * F);
         }
-        quantize(act_off_.GU, (uint32_t)M * F);
         gemm(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.RES, (uint32_t)E, "pre gemm down",
              L.fmt_wd);
-        if (caps_.sandwich_norm) // post_ffw_norm on the block output, before the residual add
+        // Defer post_ffw_norm + residual into the start of layer i+1 (fused with
+        // attn_norm). The last layer keeps the existing path so the head norm
+        // still sees the final residual.
+        const bool defer_post_ffn =
+            post_rms_ok && (i + 1 < n_layers) && !(dspark_ && dspark_->plane_of(i) >= 0) &&
+            !(act_off_.TRACE && getenv("AULTRAI_X_TRACE_OLD"));
+        if (caps_.sandwich_norm && !defer_post_ffn) // post_ffw_norm on the block output, before the residual add
             rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_ffn_norm, (uint32_t)E, cfg.post_rms_eps);
-        if (!caps_.qwen4) residual((uint32_t)E);
+        if (!caps_.qwen4 && !defer_post_ffn) residual((uint32_t)E);
+        if (defer_post_ffn) pending_post_ffn = true;
         }
         if (dspark_) { // P4.2 DSpark hidden-state capture (post-layer residual X)
             const int plane = dspark_->plane_of(i);
@@ -1638,9 +1711,24 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             const bool q6k_r2 = (head_fmt_ == 4);
             if (q6k_r2) g.u[6] = 1u; // 2 rows/warp for the 130k lm_head
             VkPipeline hp = gemv_pipe(head_fmt_);
-            dispatch(hp, q6k_r2 ? (((uint32_t)cfg.n_vocab + 7u) / 8u)
-                                : (((uint32_t)cfg.n_vocab + 3u) / 4u),
-                     g, "pre head gemv");
+            if (head_fmt_ == 14 && p_gemv_iq2xxs_c66_ != VK_NULL_HANDLE) {
+                // Compact 66 B/block IQ2_XXS head (16-lane mapping, grid rows/16).
+                if (p_gemv_iq2xxs_c66_acc64_ != VK_NULL_HANDLE && getenv("AULTRAI_IQ2_ACC64"))
+                    dispatch(p_gemv_iq2xxs_c66_acc64_, ((uint32_t)cfg.n_vocab + 3u) / 4u, g,
+                             "pre head gemv");
+                else
+                    dispatch(p_gemv_iq2xxs_c66_, ((uint32_t)cfg.n_vocab + 15u) / 16u, g,
+                             "pre head gemv");
+            } else if (head_fmt_ == 2 && M == 1 && p_gemv_q5k_r4_ != VK_NULL_HANDLE &&
+                       getenv("AULTRAI_NO_Q5K_R4") == nullptr) {
+                // 4 rows/warp Q5_K head: activations loaded once per 4 rows.
+                dispatch(p_gemv_q5k_r4_, ((uint32_t)cfg.n_vocab + 15u) / 16u, g,
+                         "pre head gemv r4");
+            } else {
+                dispatch(hp, q6k_r2 ? (((uint32_t)cfg.n_vocab + 7u) / 8u)
+                                    : (((uint32_t)cfg.n_vocab + 3u) / 4u),
+                         g, "pre head gemv");
+            }
         } else {
             PC g{};
             g.u[0] = (uint32_t)(head_q_ / 16);

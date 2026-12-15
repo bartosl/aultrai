@@ -166,6 +166,14 @@ void Engine::run_token(int32_t token, bool need_logits) {
     dyn[9] = pos_;
     dyn[10] = rope_pos_;
     dyn[11] = prompt_mrope_ ? 2u : 0u;
+    // Active Split-K attention chunks for this decode position (attn_prefill
+    // tile_k = 32 for head_dim 256, 64 otherwise; capped at ATTN_S_MAX=48).
+    // dyn[6] is free; dyn[5] holds the MoE compact-list offset set at allocation.
+    const uint32_t chunk_k = (cfg.head_dim == 256) ? 32u : 64u;
+    uint32_t active_splits = (pos_ + 1u + chunk_k - 1u) / chunk_k;
+    if (active_splits < 1u) active_splits = 1u;
+    if (active_splits > 48u) active_splits = 48u;
+    dyn[6] = active_splits;
     vk.flush(dyn_);
     double t2 = now_ms();
     // Decode runs through the M=1 batched graph: bit-consistent with prefill,
@@ -377,6 +385,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         dyn[4] = (uint32_t)m;       // token rows actually valid in this chunk
         dyn[10] = rope_pos_;        // text position of the first row
         dyn[11] = prompt_mrope_ ? 1u : 0u;
+        dyn[6] = 0u;                // prefill/verify: legacy 48-split attention
         if (prompt_mrope_) {
             const uint32_t cap = 65536u;
             for (int r = 0; r < m; r++) {

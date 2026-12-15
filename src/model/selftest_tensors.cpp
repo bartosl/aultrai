@@ -80,16 +80,19 @@ void Engine::selftest_q4k_layer(int li, int embd) {
         PC pc{};
         VkPipeline pipe = p_gemv_;
         if (c.fmt) {
+            // fmt 14 (compact IQ2_XXS) uses 64 B records/block, not the 80 B
+            // legacy block size of the GGUF type.
+            const uint64_t blk_bytes =
+                (c.fmt == 14) ? 64ull : (uint64_t)native_row_bytes(t->type);
             const uint64_t roff =
-                c.off + (uint64_t)row * (uint64_t)(cols / 256) * native_row_bytes(t->type);
+                c.off + (uint64_t)row * (uint64_t)(cols / 256) * blk_bytes;
             pc.u[0] = (uint32_t)(roff / 16);
             pc.u[1] = scratch;
             pc.u[2] = (uint32_t)cols;
             pc.u[3] = 1;
             pc.u[4] = 0;
-            // Q6_K keeps its f16 block scales in the SoA array (all other native
-            // formats carry them in the block header).
-            if (c.fmt == 4)
+            // Q6_K and fmt 14 keep their f16 side array in ws_.
+            if (c.fmt == 4 || c.fmt == 14)
                 pc.u[5] = (uint32_t)((c.soff + (uint64_t)row * (uint64_t)(cols / 256) * 2u) / 2u);
             pipe = gemv_pipe(c.fmt);
         } else {
@@ -136,11 +139,13 @@ void Engine::selftest_q4k_layer(int li, int embd) {
                 g.u[5] = (uint32_t)cols;
             } else {
                 // native 32-token kernels: {wq_off, out_off, cols, rows, ostride, t_off}
+                // fmt 14 adds ws_off in u[6].
                 g.u[1] = gs;
                 g.u[2] = (uint32_t)cols;
                 g.u[3] = (uint32_t)rows;
                 g.u[4] = (uint32_t)cols;
                 g.u[5] = 0;
+                if (c.fmt == 14) g.u[6] = (uint32_t)(c.soff / 2);
             }
             VkPipeline gp = gemm_pipe(c.fmt);
             vkCmdBindPipeline(cb2, VK_PIPELINE_BIND_POINT_COMPUTE, gp);
@@ -193,6 +198,7 @@ void Engine::selftest_q4k_layer(int li, int embd) {
                     g3.u[3] = (uint32_t)rows;
                     g3.u[4] = (uint32_t)rows;
                     g3.u[5] = 0;
+                    if (c.fmt == 14) g3.u[6] = (uint32_t)(c.soff / 2);
                 }
                 vkCmdBindPipeline(cb3, VK_PIPELINE_BIND_POINT_COMPUTE, gemm_pipe(c.fmt));
                 vkCmdPushConstants(cb3, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, g3.u);
@@ -278,7 +284,14 @@ void Engine::selftest_full_tensor(const std::string& name) {
         if (!found && name == "output.weight") { off = head_q_; soff = head_s_; found = true; }
         if (!found && name == "token_embd.weight") { off = emb_q_; soff = emb_s_; found = true; }
         if (!found) { logi("[full] %s: offset not mapped", name.c_str()); return; }
-        if (!fmt_known) fmt = native_fmt_of(t->type);
+        if (!fmt_known) {
+            fmt = native_fmt_of(t->type);
+            // Dense IQ2_XXS is stored as fmt 14 (compact 66 B) unless this is
+            // one of the excluded custom-loader archs.
+            if (t->type == 16 && (cols % 256) == 0 && !caps_.ds41 && !caps_.inkling &&
+                name.find("_exps.") == std::string::npos)
+                fmt = 14;
+        }
     }
 
     const uint32_t scratch = act_off_.LOGITS;
@@ -488,7 +501,10 @@ void Engine::selftest_full_tensor(const std::string& name) {
                           use_gemm ? gemm_pipe((uint8_t)fmt) : gemv_pipe((uint8_t)fmt));
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc.u);
-        vkCmdDispatch(cb, use_gemm ? (uint32_t)((rows + 7) / 8) : (uint32_t)((rows + 3) / 4), 1, 1);
+        const uint32_t dense_gx =
+            use_gemm ? (uint32_t)((rows + 7) / 8)
+                     : (fmt == 14 ? (uint32_t)((rows + 15) / 16) : (uint32_t)((rows + 3) / 4));
+        vkCmdDispatch(cb, dense_gx, 1, 1);
     }
     vk.end(cb);
     vk.submit(cb);

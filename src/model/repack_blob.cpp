@@ -129,7 +129,11 @@ void Engine::repack_blob_at(const std::string& name, const uint8_t* src, uint32_
         done();
         return;
     }
-    if (caps_.iq2_c66 && type == 16 && !force_q8 && (cols % 256) == 0 && !expert) {
+    // Dense IQ2_XXS -> compact 66 B/block (fmt 14) for every arch (matching
+    // weights.cpp add_size). MoE experts stay on 80 B fmt 7; the Inkling and
+    // DeepSeek-V4.1 custom loaders/streamers keep the 80 B fmt 7 layout.
+    if (type == 16 && !force_q8 && (cols % 256) == 0 && !expert &&
+        !caps_.ds41 && !caps_.inkling) {
         // Compact IQ2_XXS: 66 B per 256-value block split into
         //   64 B records (8 x [gridw 4 B | auxw 4 B]) in wq, 2 B d per block in ws_.
         // auxw carries 4 x 7-bit sign indices + the 4-bit scale code (same bits

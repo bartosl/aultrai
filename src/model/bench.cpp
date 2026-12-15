@@ -42,11 +42,14 @@ void Engine::bench_gemv(const std::string& name, int iters) {    const GGUFTenso
     }
     if (!found) fail("bench_gemv: %s not mapped", name.c_str());
     fmt = native_fmt_of(t->type);
+    if (caps_.iq2_c66 && t->type == 16 && (cols % 256) == 0 && !caps_.ds41 &&
+        !caps_.inkling && name.find("_exps.") == std::string::npos)
+        fmt = 14;
     if (!native_row_bytes(t->type)) fail("bench_gemv: %s is stored as Q8_0, use a native tensor", name.c_str());
 
-    const double rowb = (fmt == 20 || fmt == 22) ? 96.0 : (double)native_row_bytes(t->type);
+    const double rowb = (fmt == 14) ? 66.0 : ((fmt == 20 || fmt == 22) ? 96.0 : (double)native_row_bytes(t->type));
     const double bytes = (double)rows * (double)(cols / 256) * rowb;
-    const uint32_t gx = (uint32_t)((rows + 3) / 4);
+    const uint32_t gx = (fmt == 14) ? (uint32_t)((rows + 15) / 16) : (uint32_t)((rows + 3) / 4);
     const uint32_t out = act_off_.LOGITS;
 
     auto run = [&](bool barriers) -> double {
@@ -244,3 +247,4 @@ void Engine::lz4_bench(const std::string& path, const std::string& rawpath) {
 }
 
 } // namespace aul
+

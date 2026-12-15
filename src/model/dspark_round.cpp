@@ -26,14 +26,15 @@ namespace aul {
 
 void Engine::build_dspark_verify() {
     if (!dspark_ || has_mtp_) return;
-    if (head_fmt_ != 0 && head_fmt_ != 4) {
+    if (head_fmt_ != 0 && head_fmt_ != 4 && head_fmt_ != 14) {
         if (dspark_auto_) {
-            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0/Q6_K/IQ2_XXS-c66",
                  (unsigned)head_fmt_);
             dspark_.reset();
             return;
         }
-        fail("dspark verify: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
+        fail("dspark verify: the target lm_head must be Q8_0, Q6_K or fmt 14 (head_fmt_=%d)",
+             head_fmt_);
     }
     // A 7-wide block reads the expert union of up to 8 rows; on this MoE target
     // that can cost more than the extra accepted tokens. AULTRAI_DSPARK_K picks
@@ -108,6 +109,15 @@ void Engine::build_dspark_verify() {
                 h.u[4] = (uint32_t)V;
                 h.u[5] = (uint32_t)V;
                 disp(p_gemm_q6k_, ((uint32_t)V + 3u) / 4u, h);
+            } else if (head_fmt_ == 14) {
+                // Compact IQ2_XXS batch GEMM: {wq, out, cols, rows, ostride, t_off, ws}
+                h.u[1] = dspark_l_.DLOGITS;
+                h.u[2] = (uint32_t)E;
+                h.u[3] = (uint32_t)V;
+                h.u[4] = (uint32_t)V;
+                h.u[5] = 0;
+                h.u[6] = (uint32_t)(head_s_ / 2);
+                disp(p_gemm_iq2xxs_c66_, ((uint32_t)V + 7u) / 8u, h);
             } else {
                 h.u[1] = (uint32_t)(head_s_ / 2);
                 h.u[2] = dspark_l_.DLOGITS;

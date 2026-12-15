@@ -208,7 +208,11 @@ void Engine::load_config() {
     caps_.sep_qkv = ad->sep_qkv;
     caps_.swa_nope = ad->swa_nope;
     caps_.rope_norm = ad->rope_norm;
-    caps_.iq2_c66 = ad->iq2_c66;
+    // Compact 66 B/block IQ2_XXS is now the global dense layout for every arch
+    // (the ArchDesc column is kept for source compatibility and ignored here).
+    // The custom Inkling and DeepSeek-V4.1 loaders/streamers explicitly keep the
+    // 80 B fmt 7 layout; see weights.cpp / repack_blob.cpp.
+    caps_.iq2_c66 = true;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name

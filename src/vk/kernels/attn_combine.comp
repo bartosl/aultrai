@@ -45,6 +45,13 @@ void main() {
     if (h >= pc.n_heads) return;
     const uint lane = gl_LocalInvocationID.x;
 
+    // Active split cap for M=1 decode (dyn[6], set by Engine::run_token; dyn[5]
+    // is the MoE compact-list offset). Prefill / MTP verify keep the old path.
+    const uint active_splits =
+        (gl_NumWorkGroups.y == 1u && gl_NumWorkGroups.z == 1u && pc.row_cfg == 0u)
+            ? ((dyn[6] != 0u && dyn[6] < ATTN_S_MAX) ? dyn[6] : ATTN_S_MAX)
+            : ATTN_S_MAX;
+
     const uint pos = dyn[0] + row;
     const uint n_kv = pos + 1u;
     const uint p0 = (pc.window != 0u && n_kv > pc.window) ? (n_kv - pc.window) : 0u;
@@ -53,7 +60,8 @@ void main() {
     const uint tile_k = (pc.head_dim == 256u) ? 32u : 64u;
     const uint raw_kpc = (total_keys + ATTN_S_MAX - 1u) / ATTN_S_MAX;
     const uint keys_per_chunk = max(tile_k, ((raw_kpc + tile_k - 1u) / tile_k) * tile_k);
-    const uint S = (total_keys + keys_per_chunk - 1u) / keys_per_chunk;
+    const uint S_raw = (total_keys + keys_per_chunk - 1u) / keys_per_chunk;
+    const uint S = (S_raw < active_splits) ? S_raw : active_splits;
 
     const uint ostride = pc.n_heads * pc.head_dim;
     const uint ml_head_off = pc.out_off + (scratch_row0 + ATTN_S_MAX) * ostride + h * ATTN_S_MAX * 2u;

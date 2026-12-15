@@ -90,6 +90,13 @@ void run_split_k_gqa() {
     const uint chunk_id = gl_WorkGroupID.y;
     const uint s_max = gl_NumWorkGroups.y; // ATTN_S_MAX (48)
 
+    // Active split cap for M=1 decode (dyn[6], set by Engine::run_token; dyn[5]
+    // is the MoE compact-list offset). Only in the single-row decode shape:
+    // prefill / MTP verify (z>1 or row_cfg) keep the legacy 48-split behavior.
+    const uint active_splits =
+        (gl_NumWorkGroups.z == 1u && pc.row_cfg == 0u) ? dyn[6] : 0u;
+    if (active_splits != 0u && chunk_id >= active_splits) return;
+
     // Subgroup-size agnostic 16-lane cluster mapping (works on Wave64 and Wave32)
     const uint tid = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
     const uint sub_id = tid >> 4u;                 // 0..3

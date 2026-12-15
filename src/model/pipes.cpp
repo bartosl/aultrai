@@ -66,6 +66,7 @@ VkPipeline Engine::moe_pipe_decode(uint8_t fmt) const {
 VkPipeline Engine::gemv_pipe(uint8_t fmt) const {
     switch (fmt) {
         case 7: return p_gemv_iq2xxs_;
+        case 14: return p_gemv_iq2xxs_c66_;
         case 8: return p_gemv_iq2xs_;
         case 9: return p_gemv_iq2s_;
         case 10: return p_gemv_q2k_;
@@ -88,6 +89,7 @@ VkPipeline Engine::gemm_pipe(uint8_t fmt) const {
         case 0: return p_gemm_; // Q8_0 batch GEMV (its push-constant layout differs,
                                 // but gemm() fills the matching one)
         case 7: return p_gemm_iq2xxs_;
+        case 14: return p_gemm_iq2xxs_c66_;
         case 8: return p_gemm_iq2xs_;
         case 9: return p_gemm_iq2s_;
         case 10: return p_gemm_q2k_;
@@ -117,6 +119,9 @@ void Engine::create_pipelines() {
     }
     p_quant_ = vk.make_pipeline("quantize_q8_0", 32);
     p_rms_q8_ = vk.make_pipeline("rms_q8", 32);
+    // Fused post-norm sandwich + residual + next RMSNorm + Q8 quantize (M=1).
+    // Optional: a stale shader blob falls back to the split path.
+    p_post_rms_q8_ = vk.make_pipeline_optional("post_rms_q8", 32);
     p_moe_q8_m8_ = vk.make_pipeline("moe_gemm_q8_m8", 32);
     p_rms_ = vk.make_pipeline("rmsnorm", 32);
     p_rope_ = vk.make_pipeline("rope", 32);
@@ -194,6 +199,8 @@ void Engine::create_pipelines() {
         }
     }
     p_gemv_q5k_ = vk.make_pipeline("gemv_q5k", 32);
+    // Multi-row Q5_K head GEMV (4 rows/warp, shared activations); optional.
+    p_gemv_q5k_r4_ = vk.make_pipeline_optional("gemv_q5k_r4", 32);
     // Decode GEMV arm: 2 rows per subgroup, 8 rows/wg. Default ON since the
     // 2026-12-11 clean run (NODE-qkv needs it for the q|k merged slice);
     // AULTRAI_NO_Q8_GEMV_S3 restores the old 1-row arm. AULTRAI_GEMV_R8 stays
@@ -215,6 +222,7 @@ void Engine::create_pipelines() {
     p_gemv_iq2xxs_ = vk.make_pipeline("gemv_iq2xxs", 32);
     p_gemv_iq2xxs_r16_ = vk.make_pipeline_optional("gemv_iq2xxs_r16", 32);
     p_gemv_iq2xxs_c66_ = vk.make_pipeline("gemv_iq2xxs_c66", 32);
+    p_gemv_iq2xxs_c66_acc64_ = vk.make_pipeline_optional("gemv_iq2xxs_c66_acc64", 32);
     p_gemm_iq2xxs_c66_ = vk.make_pipeline("gemm_iq2xxs_c66", 32);
     p_gemm_iq2xxs_ = vk.make_pipeline("gemm_iq2xxs", 32);
     p_gemv_iq2xs_ = vk.make_pipeline("gemv_iq2xs", 32);
@@ -250,6 +258,8 @@ void Engine::create_pipelines() {
     if (!getenv("AULTRAI_NO_ATTN16"))
         p_attn_pre3_ = vk.make_pipeline_optional("attn_prefill3", 48);
     p_swiglu_b_ = vk.make_pipeline("swiglu_batch", 32);
+    // Fused SwiGLU + Q8_0 quantize (M=1 dense FFN); optional.
+    p_swiglu_q8_ = vk.make_pipeline_optional("swiglu_q8", 32);
     p_add_b_ = vk.make_pipeline("add_batch", 32);
     p_copyf_ = vk.make_pipeline("copyf", 32);
     p_mtp_prep_ = vk.make_pipeline("mtp_prep", 32);

@@ -170,14 +170,14 @@ void Engine::build_dspark_graph() {
         dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
     }
     const int nb = l.row_base1 ? 8 : dspark_ndraft_;
-    if (head_fmt_ != 0 && head_fmt_ != 4) {
+    if (head_fmt_ != 0 && head_fmt_ != 4 && head_fmt_ != 14) {
         if (dspark_auto_) {
-            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0 or Q6_K",
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0/Q6_K/IQ2_XXS-c66",
                  (unsigned)head_fmt_);
             dspark_.reset();
             return;
         }
-        fail("dspark: the target lm_head must be Q8_0 or Q6_K (head_fmt_=%d)", head_fmt_);
+        fail("dspark: the target lm_head must be Q8_0, Q6_K or fmt 14 (head_fmt_=%d)", head_fmt_);
     }
     float epsf = cfg.rms_eps;
 
@@ -372,6 +372,15 @@ void Engine::build_dspark_graph() {
             h.u[4] = (uint32_t)V;
             h.u[5] = (uint32_t)V;
             disp(cb, p_gemm_q6k_, ((uint32_t)V + 3) / 4, 1, h);
+        } else if (head_fmt_ == 14) {
+            // Compact IQ2_XXS batch GEMM: {wq, out, cols, rows, ostride, t_off, ws}
+            h.u[1] = l.DLOGITS;
+            h.u[2] = (uint32_t)E;
+            h.u[3] = (uint32_t)V;
+            h.u[4] = (uint32_t)V;
+            h.u[5] = 0;
+            h.u[6] = (uint32_t)(head_s_ / 2);
+            disp(cb, p_gemm_iq2xxs_c66_, ((uint32_t)V + 7) / 8, 1, h);
         } else {
             h.u[1] = (uint32_t)(head_s_ / 2);
             h.u[2] = l.DLOGITS;

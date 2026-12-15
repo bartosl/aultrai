@@ -42,8 +42,9 @@ void Engine::build_mtp_graph(bool with_head) {
         pc.u[0] = (uint32_t)(q / 16);
         if (fmt) {
             pc.u[1] = out; pc.u[2] = cols; pc.u[3] = rows; pc.u[4] = acc ? 1u : 0u;
-            if (fmt == 4) pc.u[5] = (uint32_t)(so / 2); // Q6_K: f16 block scales live in ws_
-            dispatch(gemv_pipe((uint8_t)fmt), (rows + 3) / 4, pc);
+            // Q6_K and fmt 14 (compact IQ2_XXS) keep block scales/d in ws_.
+            if (fmt == 4 || fmt == 14) pc.u[5] = (uint32_t)(so / 2);
+            dispatch(gemv_pipe((uint8_t)fmt), fmt == 14 ? (rows + 15) / 16 : (rows + 3) / 4, pc);
         } else {
             pc.u[1] = (uint32_t)(so / 2); pc.u[2] = 0; pc.u[3] = 0;
             pc.u[4] = cols; pc.u[5] = out; pc.u[6] = rows; pc.u[7] = acc ? 1u : 0u;
@@ -249,8 +250,8 @@ void Engine::build_qwen4_mtp_graph(bool with_head) {
         pc.u[0] = (uint32_t)(q / 16);
         if (fmt) {
             pc.u[1] = out; pc.u[2] = cols; pc.u[3] = rows; pc.u[4] = acc ? 1u : 0u;
-            if (fmt == 4) pc.u[5] = (uint32_t)(so / 2);
-            dispatch(gemv_pipe((uint8_t)fmt), (rows + 3) / 4, pc);
+            if (fmt == 4 || fmt == 14) pc.u[5] = (uint32_t)(so / 2);
+            dispatch(gemv_pipe((uint8_t)fmt), fmt == 14 ? (rows + 15) / 16 : (rows + 3) / 4, pc);
         } else {
             pc.u[1] = (uint32_t)(so / 2); pc.u[2] = 0; pc.u[3] = 0;
             pc.u[4] = cols; pc.u[5] = out; pc.u[6] = rows; pc.u[7] = acc ? 1u : 0u;
@@ -540,6 +541,7 @@ void Engine::mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_r
             dyn[1] = pos0 + (uint32_t)k + 1;
             dyn[9] = pos0 + (uint32_t)k;
             dyn[4] = 1;
+            dyn[6] = 0; // MTP draft: legacy 48-split attention
             vk.flush(dyn_);
             vk.submit(getenv("AU_MTP_PROBE") ? cmd_mtp_ : cmd_mtp_body_);
             vk.wait();
@@ -590,6 +592,7 @@ void Engine::mtp_ingest(const std::vector<int32_t>& toks, uint32_t pos0, int h_r
         dyn[1] = pos0 + (uint32_t)k + 1;
         dyn[9] = pos0 + (uint32_t)k;
         dyn[4] = 1;
+        dyn[6] = 0; // MTP draft: legacy 48-split attention
         vk.flush(dyn_);
         // Body-only graph: priming the draft's KV needs no logits, so it must not pay
         // for the 273 MB lm_head read per token (that was doubling prefill with MTP on).
@@ -638,6 +641,7 @@ void Engine::mtp_draft(int32_t tok_emb, int n_drafts, int32_t* out, int h_row) {
         dyn[3] = 0;
         dyn[4] = 1;
         dyn[9] = pos_ + (uint32_t)k;
+        dyn[6] = 0; // MTP draft: legacy 48-split attention
         vk.flush(dyn_);
         vk.submit(cmd_mtp_);
         vk.wait();
@@ -782,6 +786,8 @@ void Engine::build_spec_graph() {
             pc.u[3] = (uint32_t)cfg.n_vocab;
             pc.u[4] = (uint32_t)cfg.n_vocab; // ostride
             pc.u[5] = 0;                     // first token of the pass
+            // fmt 14 (compact IQ2_XXS) keeps d in ws_ (f16 units).
+            if (head_fmt_ == 14) pc.u[6] = (uint32_t)(head_s_ / 2);
             dispatch(gemm_pipe(head_fmt_), ((uint32_t)cfg.n_vocab + 7) / 8, pc);
         } else {
             pc.u[1] = (uint32_t)(head_s_ / 2);
@@ -878,6 +884,7 @@ int Engine::spec_round(int32_t tok_in, float temp, int top_k, float top_p, uint6
     dyn[3] = (uint32_t)(vm - 1);
     dyn[4] = (uint32_t)vm;
     dyn[9] = p0;
+    dyn[6] = 0; // MTP verify (multi-row): legacy 48-split attention
     // The verify graph is a prefill graph: with a projector loaded its rope
     // kernels are the mRoPE ones, which read dyn[10]/dyn[11] as pos/mode.
     // dyn[11] otherwise still holds the draft argmax from mtp_draft().

@@ -513,6 +513,7 @@ private:
 VkPipeline p_gemv_q4k_m_ = VK_NULL_HANDLE; // Q4_K GEMV for a 1..5-row verify batch
 VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify batch
     VkPipeline p_gemv_q5k_ = VK_NULL_HANDLE, p_gemm_q5k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q5k_r4_ = VK_NULL_HANDLE; // 4 rows/warp Q5_K head GEMV
     VkPipeline p_gemv_q3k_ = VK_NULL_HANDLE, p_gemm_q3k_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q3k_moe_b_ = VK_NULL_HANDLE, p_gemv_q3k_moe_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_q3k_moe_g_ = VK_NULL_HANDLE;
@@ -606,6 +607,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq2xxs_ = VK_NULL_HANDLE, p_gemm_iq2xxs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_r16_ = VK_NULL_HANDLE; // 4 rows/warp (16 rows/WG) dense IQ2
     VkPipeline p_gemv_iq2xxs_c66_ = VK_NULL_HANDLE, p_gemm_iq2xxs_c66_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq2xxs_c66_acc64_ = VK_NULL_HANDLE; // AULTRAI_IQ2_ACC64 diagnostic
     VkPipeline p_gemv_iq2xs_ = VK_NULL_HANDLE, p_gemm_iq2xs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2s_ = VK_NULL_HANDLE, p_gemm_iq2s_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q2k_ = VK_NULL_HANDLE, p_gemm_q2k_ = VK_NULL_HANDLE;
@@ -636,7 +638,9 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
                p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
     p_attn_combine_ = VK_NULL_HANDLE,
                p_attn_pre2_ = VK_NULL_HANDLE, p_attn_pre3_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
-               p_swiglu_b_ = VK_NULL_HANDLE, p_add_b_ = VK_NULL_HANDLE, p_bias_add_ = VK_NULL_HANDLE;
+               p_post_rms_q8_ = VK_NULL_HANDLE,
+               p_swiglu_b_ = VK_NULL_HANDLE, p_swiglu_q8_ = VK_NULL_HANDLE,
+               p_add_b_ = VK_NULL_HANDLE, p_bias_add_ = VK_NULL_HANDLE;
     // qwen35: gated attention split, linear-attention (gated delta net) kernels
     VkPipeline p_split_ = VK_NULL_HANDLE, p_attn_gate_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q8_m8_ = VK_NULL_HANDLE;

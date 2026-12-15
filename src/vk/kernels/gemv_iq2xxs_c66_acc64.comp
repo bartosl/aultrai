@@ -1,0 +1,137 @@
+#version 450
+// Compact 66 B/block IQ2_XXS mat-vec (M=1), diagnostic 64-lane mapping.
+// Reads the fmt 14 layout (64 B records in wq + 2 B d in ws_) with the OLD
+// single-row 64-lane mapping: one row per warp (4 rows/WG), 8 lanes per
+// superblock x 8 superblocks (2048-column base loop) and a full 64-lane
+// subgroupAdd, so the accumulation/reduction order matches gemv_iq2xxs.comp.
+// Selected only with AULTRAI_IQ2_ACC64=1; grid is (rows+3)/4.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load4(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint accumulate;
+    uint ws_off;
+    uint _b, _c;
+} pc;
+
+shared uvec2 s_tbl2[256];
+shared uvec2 s_mask2[128];
+
+#define PAIR(GI, SIDX, A0, A1)                                                                 \
+    {                                                                                          \
+        uvec2 g = s_tbl2[GI];                                                                  \
+        uvec2 m = s_mask2[SIDX];                                                               \
+        uint p0 = (g.x ^ m.x) + (m.x & 0x01010101u);                                           \
+        uint p1 = (g.y ^ m.y) + (m.y & 0x01010101u);                                           \
+        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+    }
+
+void main() {
+    const uint tid0 = gl_LocalInvocationID.x;
+    s_tbl2[tid0] = uvec2(tbl[292u + 2u * tid0], tbl[293u + 2u * tid0]);
+    if (tid0 < 128u) {
+        uint sb = (tbl[256u + (tid0 >> 2u)] >> ((tid0 & 3u) * 8u)) & 0xFFu;
+        uint m0 = 0u, m1 = 0u;
+        for (uint b = 0u; b < 4u; b++) {
+            if (((sb >> b) & 1u) != 0u) m0 |= 0xFFu << (8u * b);
+            if (((sb >> (b + 4u)) & 1u) != 0u) m1 |= 0xFFu << (8u * b);
+        }
+        s_mask2[tid0] = uvec2(m0, m1);
+    }
+    barrier();
+
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row = gl_WorkGroupID.x * 4u + wave;
+    if (row >= pc.rows) return;
+
+    const uint nblk = pc.cols / 256u;
+    const uint row_u4 = pc.wq_off + row * nblk * 4u;
+    const uint d_base = pc.ws_off + row * nblk;
+    const uint sb = lane / 8u;
+    const uint g = lane % 8u;
+    const uint pair_p = g >> 1u;
+    const bool odd = (g & 1u) != 0u;
+
+    float acc = 0.0;
+    for (uint base = 0u; base < pc.cols; base += 2048u) {
+        const uint blk = base / 256u + sb;
+        if (blk < nblk) {
+            const uvec4 e = wq_load4(row_u4 + blk * 4u + pair_p);
+            const uint gridw = odd ? e.z : e.x;
+            const uint auxw = odd ? e.w : e.y;
+            const float d = float(ws[d_base + blk]);
+            const uint k = blk * 8u + g;
+            const uvec4 av = aq[k * 2u];
+            const uvec4 bv = aq[k * 2u + 1u];
+            const float da = float(asc[k]);
+            int dot = 0;
+            PAIR(gridw & 0xFFu, auxw & 127u, av.x, av.y)
+            PAIR((gridw >> 8u) & 0xFFu, (auxw >> 7u) & 127u, av.z, av.w)
+            PAIR((gridw >> 16u) & 0xFFu, (auxw >> 14u) & 127u, bv.x, bv.y)
+            PAIR((gridw >> 24u) & 0xFFu, (auxw >> 21u) & 127u, bv.z, bv.w)
+            const float scl = float((auxw >> 28u) & 0xFu);
+            const float db = d * (0.5 + scl) * 0.25;
+            acc += float(dot) * db * da;
+        }
+    }
+    acc = subgroupAdd(acc);
+    if (lane == 0u) {
+        if (pc.accumulate != 0u) act[pc.out_off + row] += acc;
+        else act[pc.out_off + row] = acc;
+    }
+}

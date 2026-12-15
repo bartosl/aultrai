@@ -54,7 +54,10 @@ void Engine::build_graph(bool with_head) {
             pc.u[3] = rows;
             pc.u[4] = accumulate ? 1u : 0u;
             pc.u[5] = (uint32_t)(ws_off / 2);
-            dispatch_l(p_gemv_iq2xxs_c66_, (rows + 15u) / 16u, pc, "gemv_iq2xxs_c66");
+            if (p_gemv_iq2xxs_c66_acc64_ != VK_NULL_HANDLE && getenv("AULTRAI_IQ2_ACC64"))
+                dispatch_l(p_gemv_iq2xxs_c66_acc64_, (rows + 3u) / 4u, pc, "gemv_iq2xxs_c66_acc64");
+            else
+                dispatch_l(p_gemv_iq2xxs_c66_, (rows + 15u) / 16u, pc, "gemv_iq2xxs_c66");
             return;
         }
         if (fmt) {

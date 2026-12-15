@@ -86,6 +86,9 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     uint64_t key = fsize * 1000003ull ^ fmtime ^ (uint64_t)q ^ ((uint64_t)s << 17);
     for (char c : arch_) key = key * 131ull + (uint8_t)c;
     if (native_q4k_) key ^= 0x9E3779B97F4A7C15ull;
+    // Dense IQ2_XXS layout choice (66 B compact fmt 14 vs 80 B fmt 7): keep the
+    // cache key tied to the layout decision so an old blob is never reused.
+    if (caps_.iq2_c66) key ^= 0x2545F4914F6CDD1Dull;
 
 #ifdef _WIN32
     wq_import_align_ = host_import_alignment(vk);
@@ -963,7 +966,11 @@ void Engine::alloc_buffers() {
                 wsc_bytes_ += rows * nblk * (tt->type == 18 ? 8u : 16u);
                 return;
             }
-            if (caps_.iq2_c66 && tt->type == 16 && !force_q8 && (cols % 256) == 0 && !expert) {
+            // Dense IQ2_XXS -> compact 66 B/block (fmt 14) for every arch; MoE
+            // experts stay on 80 B fmt 7. The Inkling and DeepSeek-V4.1 custom
+            // loaders/streamers keep their own 80 B fmt 7 layout and sizing.
+            if (tt->type == 16 && !force_q8 && (cols % 256) == 0 && !expert &&
+                !caps_.ds41 && !caps_.inkling) {
                 // compact IQ2_XXS: 64 B records in wq + 2 B d in ws_ = 66 B/block
                 q8_bytes += rows * (cols / 256) * 64;
                 s_bytes += rows * (cols / 256) * 2;
