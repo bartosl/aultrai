@@ -2,10 +2,8 @@
 // RMSNorm over the last dimension.
 // gl_WorkGroupID.y selects a contiguous stream slice (0 when dispatched 1D;
 // 0..hc-1 for the batched hyper-connection streams).
-// pc.flags == 0: 1-warp RMSNorm (waves 1..3 exit immediately, zero barriers).
-// pc.flags != 0: 4-warp (256-thread) fused RMSNorm + Q8_0 quantizer; subgroup 0
-//                reduces ss in the exact 64-lane order of the unfused kernel,
-//                then all 4 subgroups write ACT and AQ/ASC/ASUM in parallel.
+// pc.flags bit0 == 0: RMSNorm only (bit1 == 1: clamp row < dyn[4] & use all 4 subgroups).
+// pc.flags bit0 != 0: 4-warp fused RMSNorm + Q8_0 quantizer (bit1 == 1: clamp row < dyn[4]).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -17,6 +15,7 @@ layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
 
 layout(push_constant) uniform PC {
@@ -27,13 +26,14 @@ layout(push_constant) uniform PC {
     uint rows;
     uint eps_bits;
     uint stride; // 0 = n (contiguous rows)
-    uint flags;  // bit0: also Q8_0-quantize output into aq/asc/asum at offset 0
+    uint flags;  // bit0: also Q8_0-quantize; bit1: clamp rows to dyn[4] + 4-warp norm
 } pc;
 
 shared float sx[2048];
 shared int sb[256];
 shared uint words[64];
 shared float s_rstd;
+shared float sred[4];
 
 float max32(float v) {
     v = max(v, subgroupShuffleXor(v, 1u));
@@ -46,7 +46,8 @@ float max32(float v) {
 
 void main() {
     uint row = gl_WorkGroupID.x;
-    if (row >= pc.rows) return;
+    uint max_rows = ((pc.flags & 2u) != 0u) ? min(pc.rows, dyn[4]) : pc.rows;
+    if (row >= max_rows) return;
     uint s = gl_WorkGroupID.y;
     uint tid = gl_LocalInvocationID.x;
     float eps = uintBitsToFloat(pc.eps_bits);
@@ -55,7 +56,23 @@ void main() {
     uint base = pc.in_off + row * st + s_off;
     uint obase = pc.out_off + row * st + s_off;
 
-    if (pc.flags == 0u) {
+    if ((pc.flags & 1u) == 0u) {
+        if ((pc.flags & 2u) != 0u) {
+            float ss = 0.0;
+            for (uint i = tid; i < pc.n; i += 256u) {
+                float v = act[base + i];
+                ss += v * v;
+            }
+            ss = subgroupAdd(ss);
+            if (gl_SubgroupInvocationID == 0u) sred[gl_SubgroupID] = ss;
+            barrier();
+            float total = sred[0] + sred[1] + sred[2] + sred[3];
+            float rstd = inversesqrt(fma(total, 1.0 / float(pc.n), eps));
+            for (uint i = tid; i < pc.n; i += 256u) {
+                act[obase + i] = act[base + i] * rstd * wf[pc.w_off + s_off + i];
+            }
+            return;
+        }
         if (gl_SubgroupID != 0u) return;
         uint lane = gl_SubgroupInvocationID;
         float ss = 0.0;

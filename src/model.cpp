@@ -387,6 +387,7 @@ void Engine::init(const Options& opt) {
     build_prefill_graph(true, -1);  // decode: M=1 grids, batched numerics
     build_prefill_graph(false, -1);
     if (!caps_.inkling) build_prefill_graph(false, 32, &cmd_pre_small_); // short prompts
+    if (!caps_.inkling) build_prefill_graph(true, 32, &cmd_pre_small_head_); // short prompts + head
     }
     if (dspark_) {
         build_dspark_graph();  // P4.3: ctx projection + 7-row draft block
@@ -490,9 +491,18 @@ void Engine::shutdown() {
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_nohead_);
             cmd_pre_nohead_ = VK_NULL_HANDLE;
         }
+        if (cmd_pre_small_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_small_);
+            cmd_pre_small_ = VK_NULL_HANDLE;
+        }
+        if (cmd_pre_small_head_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_small_head_);
+            cmd_pre_small_head_ = VK_NULL_HANDLE;
+        }
         VkPipeline pipes[] = {p_gemv_, p_gemv_q4k_, p_gemm_q4k_, p_quant_, p_rms_, p_rope_, p_kvstore_, p_attn_, p_swiglu_, p_add_, p_argmax_,
                               p_gemm_, p_rms_heads_, p_rms_last_, p_rope_b_, p_kvstore_b_, p_attn_pre_,
-                              p_swiglu_b_, p_add_b_};
+                              p_swiglu_b_, p_add_b_, p_gemm_f16_cm_iq2xxs_c66_,
+                              p_gemm_f16_cm_q4k_, p_gemm_f16_cm_q2k_};
         for (auto p : pipes)
             if (p) vkDestroyPipeline(vk.dev, p, nullptr);
         wq_release(); vk.release(ws_); vk.release(wf_); vk.release(act_);

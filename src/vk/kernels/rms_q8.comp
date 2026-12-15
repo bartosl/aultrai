@@ -1,25 +1,6 @@
 #version 450
-// Fused residual-add + RMSNorm + Q8_0 activation quantizer (one dispatch).
-// Decode is ~1000 dispatches/token and every dispatch costs a pipeline barrier
-// (~40-70 us measured via skip-env deltas, 2026-10-31: dec_budget.py on Distill);
-// merging the (add, rmsnorm, quantize) triple that ends every block removes 2
-// dispatches per layer (~123 per decode step on 41 layers).
-//
-// Shape (2026-12-10): 256 threads = four 64-lane subgroups per row, 8 values per
-// lane (stride 256). The first version ran one 64-lane workgroup per row (32
-// values per lane) and measured 0.7 ms/token SLOWER than the split trio at M=1
-// (2026-10-31): the serialised per-lane loop cost more than the two dispatches it
-// saved. Four waves now hide the load latency and each row is quantised in
-// 256-float groups instead of 64. Re-measured 2026-12-10 on MiniCPM5: the 56
-// norm sites go 1.28 -> 0.41 ms/token (decode 38.33 -> 37.74 ms/token).
-//
-// Exactness: the reduction order changes (four subgroup partials summed through
-// shared) so XB can differ from rmsnorm.comp by <= 1 ulp (allowed by AGENTS §3);
-// for the same XB the q8 payload is byte-identical to quantize_q8_0.comp (same
-// 32-lane block layout, same asc/asum staging, same shared sb/words packing).
-// X is written back first (like add_batch did), then the quant path recomputes
-// act* rstd * w exactly as rmsnorm would write XB.
-// PC: in_off, out_off, w_off, n, rows, eps_bits, res_off, flags(bit0 = add res)
+// Fused residual-add + RMSNorm + Q8_0/FP16 activation quantizer.
+// PC.flags: bit0 = add res, bit1 = also write FP16 to af16, bit2 = FP16-only (skip XB/aq/asc/asum).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -33,15 +14,16 @@ layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
 
 layout(push_constant) uniform PC {
     uint in_off;
     uint out_off;
     uint w_off;
-    uint n;         // row length (multiple of 32; q8 block)
-    uint rows;      // M
+    uint n;
+    uint rows;
     uint eps_bits;
-    uint res_off;   // only used when flags bit0 set
+    uint res_off;
     uint flags;
 } pc;
 
@@ -60,29 +42,25 @@ float max32(float v) {
 
 void main() {
     const uint row = gl_WorkGroupID.x;
-    if (row >= pc.rows) return;
-    const uint lane = gl_LocalInvocationID.x;  // 0..255, four 64-lane subgroups
-    // add_batch only touched rows < dyn[4] (partial chunk tail rows keep their
-    // old X); mirror that gate byte-for-byte.
-    const bool has_res = (pc.flags & 1u) != 0u && row < dyn[4];
+    if (row >= pc.rows || row >= dyn[4]) return;
+    const uint lane = gl_LocalInvocationID.x;
+    const bool has_res = (pc.flags & 1u) != 0u;
+    const bool write_f16 = (pc.flags & 2u) != 0u;
+    const bool f16_only = (pc.flags & 4u) != 0u;
     float eps = uintBitsToFloat(pc.eps_bits);
-    uint base = pc.in_off + row * pc.n;
-    uint rbase = pc.res_off + row * pc.n;
+    uint row_off = row * pc.n;
+    uint base = pc.in_off + row_off;
+    uint rbase = pc.res_off + row_off;
 
-    // Residual add folded into the prologue. The barrier below also orders these
-    // writes before the quant pass re-reads the row from another subgroup.
     float ss = 0.0;
     for (uint i = lane; i < pc.n; i += 256u) {
         float v = act[base + i];
         if (has_res) {
-            v = v + act[rbase + i];      // add_batch: act[d] += act[src...]
+            v = v + act[rbase + i];
             act[base + i] = v;
         }
         ss += v * v;
     }
-    // Two-step reduction: subgroupAdd inside each 64-lane subgroup, then the four
-    // partials through shared + barrier (RADV subgroup = 64, same assumption as
-    // rmsnorm.comp's single subgroupAdd over its 64-lane workgroup).
     ss = subgroupAdd(ss);
     if (gl_SubgroupInvocationID == 0u) sred[gl_SubgroupID] = ss;
     barrier();
@@ -90,12 +68,24 @@ void main() {
     float inv_n = 1.0 / float(pc.n);
     float rstd = inversesqrt(fma(total, inv_n, eps));
 
-    const uint half_ = lane >> 5u;       // which 32-block inside a 256-float group
+    if (f16_only) {
+        for (uint i = lane; i < pc.n; i += 256u) {
+            float x = act[base + i] * rstd * wf[pc.w_off + i];
+            float amax = max32(abs(x));
+            float d = amax / 127.0;
+            float id = (d > 0.0) ? (1.0 / d) : 0.0;
+            int q = int(round(clamp(x * id, -127.0, 127.0)));
+            af[row_off + i] = float16_t(d * float(q));
+        }
+        return;
+    }
+
+    const uint half_ = lane >> 5u;
     const uint li = lane & 31u;
-    const uint nbp = (pc.n + 255u) / 256u;  // 256-float groups per row
+    const uint nbp = (pc.n + 255u) / 256u;
     for (uint bp = 0u; bp < nbp; bp++) {
-        uint bb = bp * 256u + half_ * 32u;  // 32-block base inside the row
-        uint idx_lin = row * pc.n + bb + li;
+        uint bb = bp * 256u + half_ * 32u;
+        uint idx_lin = row_off + bb + li;
         bool live = bb < pc.n;
         float x = 0.0;
         if (live) {
@@ -110,6 +100,7 @@ void main() {
         sb[lane] = q;
         uint blk_lin = idx_lin >> 5u;
         if (li == 0u && live) asc[blk_lin] = float16_t(d);
+        if (write_f16 && live) af[idx_lin] = float16_t(d * float(q));
 
         int s16 = q;
         s16 += int(subgroupShuffleXor(s16, 1u));

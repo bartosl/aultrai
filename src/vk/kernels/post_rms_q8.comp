@@ -1,15 +1,7 @@
 #version 450
-// Fused post-norm sandwich + residual add + next RMSNorm + Q8_0 quantizer at
-// M=1 (one dispatch). Used by sandwich-norm blocks (Muse Glimmer):
-//   r    = rmsnorm(IN_RES, post_w, eps_post)
-//   X   += r                       (written back to ACT)
-//   XB   = rmsnorm(X, next_w, eps_next)
-//   aq/asc/asum = Q8_0(XB)         (same 32-block layout as rms_q8.comp)
-// 256 threads = four 64-lane subgroups per row; the reduction/shared pattern
-// follows rms_q8.comp so XB stays within 1 ulp of the split path and the q8
-// payload is byte-identical to quantize_q8_0.comp for the same XB.
-// PC: res_off, post_w_off, eps_post_bits, next_w_off, eps_next_bits,
-//     n, x_off, xb_off
+// Fused post-norm sandwich + residual add + next RMSNorm + Q8/FP16 quantizer.
+// pc.flags bit0 (prefill FP16-only mode): skips XB/aq/asc/asum writes and all
+// 52 inner Q8-packing barriers while keeping exact Q8-rounded FP16 in af16.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -21,7 +13,9 @@ layout(std430, binding = 2) readonly buffer WF { float wf[]; };
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
 
 layout(push_constant) uniform PC {
     uint res_off;      // IN_RES (raw block output) in act
@@ -32,6 +26,7 @@ layout(push_constant) uniform PC {
     uint n;            // row length (multiple of 32; q8 block)
     uint x_off;        // residual stream X in act
     uint xb_off;       // normalized output XB in act
+    uint flags;        // bit0: FP16-only (skip XB/aq/asc/asum & packing barriers)
 } pc;
 
 shared int sb[256];
@@ -49,15 +44,22 @@ float max32(float v) {
 }
 
 void main() {
-    const uint lane = gl_LocalInvocationID.x; // 0..255, four 64-lane subgroups
+    const uint row = gl_WorkGroupID.x;
+    if (row >= dyn[4]) return;
+    const uint lane = gl_LocalInvocationID.x;
+    const bool f16_only = (pc.flags & 1u) != 0u;
+    const bool write_f16 = f16_only || (gl_NumWorkGroups.x > 1u);
     const float eps_post = uintBitsToFloat(pc.eps_post_bits);
     const float eps_next = uintBitsToFloat(pc.eps_next_bits);
     const float inv_n = 1.0 / float(pc.n);
+    const uint row_off = row * pc.n;
+    const uint rbase = pc.res_off + row_off;
+    const uint xbase = pc.x_off + row_off;
 
     // 1) RMS of the post-attention/post-FFN block output.
     float ss = 0.0;
     for (uint i = lane; i < pc.n; i += 256u) {
-        float v = act[pc.res_off + i];
+        float v = act[rbase + i];
         ss += v * v;
     }
     ss = subgroupAdd(ss);
@@ -69,9 +71,9 @@ void main() {
     // 2) r = IN_RES * rstd_post * post_w; X += r; accumulate the new RMS sum.
     float ss_next = 0.0;
     for (uint i = lane; i < pc.n; i += 256u) {
-        float r = act[pc.res_off + i] * rstd_post * wf[pc.post_w_off + i];
-        float xn = act[pc.x_off + i] + r;
-        act[pc.x_off + i] = xn;
+        float r = act[rbase + i] * rstd_post * wf[pc.post_w_off + i];
+        float xn = act[xbase + i] + r;
+        act[xbase + i] = xn;
         ss_next += xn * xn;
     }
     ss_next = subgroupAdd(ss_next);
@@ -80,17 +82,31 @@ void main() {
     float rstd_next = inversesqrt(fma(sred_b[0] + sred_b[1] + sred_b[2] + sred_b[3], inv_n,
                                       eps_next));
 
-    // 3) XB = rmsnorm(X) + Q8_0 quantize (same block layout/order as rms_q8).
+    // 3a) Fast prefill FP16-only path: zero barriers, exact Q8-rounded FP16.
+    if (f16_only) {
+        for (uint i = lane; i < pc.n; i += 256u) {
+            float x = act[xbase + i] * rstd_next * wf[pc.next_w_off + i];
+            float amax = max32(abs(x));
+            float d = amax / 127.0;
+            float id = (d > 0.0) ? (1.0 / d) : 0.0;
+            int q = int(round(clamp(x * id, -127.0, 127.0)));
+            af[row_off + i] = float16_t(d * float(q));
+        }
+        return;
+    }
+
+    // 3b) Full Q8_0 (+ optional FP16) path for M=1 decode and non-CM fallbacks.
     const uint half_ = lane >> 5u;
     const uint li = lane & 31u;
     const uint nbp = (pc.n + 255u) / 256u;
     for (uint bp = 0u; bp < nbp; bp++) {
         uint bb = bp * 256u + half_ * 32u;
-        uint idx_lin = bb + li;
+        uint col = bb + li;
+        uint idx_lin = row_off + col;
         bool live = bb < pc.n;
         float x = 0.0;
         if (live) {
-            x = act[pc.x_off + idx_lin] * rstd_next * wf[pc.next_w_off + idx_lin];
+            x = act[xbase + col] * rstd_next * wf[pc.next_w_off + col];
             act[pc.xb_off + idx_lin] = x;
         }
 
@@ -101,6 +117,7 @@ void main() {
         sb[lane] = q;
         uint blk_lin = idx_lin >> 5u;
         if (li == 0u && live) asc[blk_lin] = float16_t(d);
+        if (write_f16 && live) af[idx_lin] = float16_t(d * float(q));
 
         int s16 = q;
         s16 += int(subgroupShuffleXor(s16, 1u));

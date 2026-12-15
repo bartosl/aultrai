@@ -1,7 +1,6 @@
 #version 450
-// Q8_0 activation quantizer, extended with per-32-block integer sums.
-// The sums are needed by the native Q4_K kernels: a Q4_K block computes
-//   sum((d*s*q - dmin*m) * a) = d*s*sum(q*a) - dmin*m*sum(a)
+// Q8_0 activation quantizer, extended with per-16 integer sums, optional dyn[4]
+// active-row clamping (pc.row_len != 0), and optional FP16 mirror write (pc.flags bit0).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -12,7 +11,9 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 3) readonly buffer ACT { float act[]; };
 layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
+layout(std430, binding = 30) writeonly buffer AF { float16_t af[]; };
 
 layout(push_constant) uniform PC {
     uint src_off;  // float units
@@ -20,7 +21,9 @@ layout(push_constant) uniform PC {
     uint dsts_off; // f16 units
     uint n;        // number of floats (multiple of 64)
     uint sums_off; // int units, same block order as asc
-    uint _b, _c, _d;
+    uint row_len;  // 0 = legacy flat pc.n; else clamp to dyn[4] * row_len
+    uint flags;    // bit0: also write Q8-rounded FP16 to af[idx]
+    uint _d;
 } pc;
 
 shared int sb[64];
@@ -37,11 +40,12 @@ float max32(float v) {
 
 void main() {
     uint lane = gl_LocalInvocationID.x;
-    uint half_ = lane >> 5u;         // which 32-block inside this workgroup
+    uint half_ = lane >> 5u;
     uint li = lane & 31u;
     uint blk = gl_WorkGroupID.x * 2u + half_;
     uint idx = blk * 32u + li;
-    if (idx >= pc.n) return;
+    uint limit = (pc.row_len != 0u) ? min(pc.n, dyn[4] * pc.row_len) : pc.n;
+    if (idx >= limit) return;
 
     float x = act[pc.src_off + idx];
     float amax = max32(abs(x));
@@ -50,9 +54,8 @@ void main() {
     int q = int(round(clamp(x * id, -127.0, 127.0)));
     sb[lane] = q;
     if (li == 0u) asc[pc.dsts_off + blk] = float16_t(d);
+    if ((pc.flags & 1u) != 0u) af[idx] = float16_t(d * float(q));
 
-    // sums per 16 values: a Q4_K lane covers half of a 32-block, so the
-    // minimum correction has to be summed over its own 16 values
     int s16 = q;
     s16 += int(subgroupShuffleXor(s16, 1u));
     s16 += int(subgroupShuffleXor(s16, 2u));

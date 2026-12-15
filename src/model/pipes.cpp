@@ -121,7 +121,7 @@ void Engine::create_pipelines() {
     p_rms_q8_ = vk.make_pipeline("rms_q8", 32);
     // Fused post-norm sandwich + residual + next RMSNorm + Q8 quantize (M=1).
     // Optional: a stale shader blob falls back to the split path.
-    p_post_rms_q8_ = vk.make_pipeline_optional("post_rms_q8", 32);
+    p_post_rms_q8_ = vk.make_pipeline_optional("post_rms_q8", 48);
     p_moe_q8_m8_ = vk.make_pipeline("moe_gemm_q8_m8", 32);
     p_rms_ = vk.make_pipeline("rmsnorm", 32);
     p_rope_ = vk.make_pipeline("rope", 32);
@@ -168,13 +168,27 @@ void Engine::create_pipelines() {
         // 512-invocation workgroup does not fit this device (no silent fallback:
         // the legacy rule then dispatches).
         static const char* bm128 = getenv("AULTRAI_PREFILL_BM128");
-        if (bm128 && bm128[0] == '1' && bm128[1] == 0) {
+        if (!(bm128 && bm128[0] == '0' && bm128[1] == 0)) {
             const uint32_t lds = (128u + 128u) * 40u * 2u;  // KP=40 padded = 20480 B
             if (lds <= vk.max_shared && 512u <= vk.props.limits.maxComputeWorkGroupInvocations)
                 p_gemm_f16_cm_q8w_bm128_ = vk.make_pipeline("gemm_f16_cm_q8w_bm128", 32);
             else
                 logi("[cm] BM128 fused tile rejected: lds=%u shared=%u invocations=%u", lds,
                      vk.max_shared, vk.props.limits.maxComputeWorkGroupInvocations);
+        }
+        // Fused BM128 x BN64 x BK64 dequant + FP16 WMMA prefill GEMMs (IQ2_XXS_c66, Q4_K, Q2_K).
+        // Optional so older embedded shader blobs fall back cleanly; AULTRAI_NO_FUSED_CM=1 disables.
+        if (!getenv("AULTRAI_NO_FUSED_CM") &&
+            256u <= vk.props.limits.maxComputeWorkGroupInvocations) {
+            const uint32_t lds_iq2 = (128u + 64u) * 72u * 2u + (512u + 32u) * 4u; // 29824 B
+            const uint32_t lds_qk = (128u + 64u) * 72u * 2u;                      // 27648 B
+            if (lds_iq2 <= vk.max_shared)
+                p_gemm_f16_cm_iq2xxs_c66_ =
+                    vk.make_pipeline_optional("gemm_f16_cm_iq2xxs_c66", 32);
+            if (lds_qk <= vk.max_shared) {
+                p_gemm_f16_cm_q4k_ = vk.make_pipeline_optional("gemm_f16_cm_q4k", 32);
+                p_gemm_f16_cm_q2k_ = vk.make_pipeline_optional("gemm_f16_cm_q2k", 32);
+            }
         }
         // BM=128 tile arm (halves dense weight re-passes; bit-identical order).
         // A/B default OFF until the model bench confirms the micro win.
