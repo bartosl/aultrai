@@ -963,6 +963,12 @@ void Engine::alloc_buffers() {
                 wsc_bytes_ += rows * nblk * (tt->type == 18 ? 8u : 16u);
                 return;
             }
+            if (caps_.iq2_c66 && tt->type == 16 && !force_q8 && (cols % 256) == 0 && !expert) {
+                // compact IQ2_XXS: 64 B records in wq + 2 B d in ws_ = 66 B/block
+                q8_bytes += rows * (cols / 256) * 64;
+                s_bytes += rows * (cols / 256) * 2;
+                return;
+            }
             const bool dense_iq4 = (tt->type == 23) && caps_.qwen4 && !getenv("AULTRAI_NO_DENSE_IQ4XS");
             if (native_q4k_ && !force_q8 && native_row_bytes(tt->type) && (cols % 256) == 0 &&
                 (tt->type != 14 || cfg.n_expert) &&
@@ -1039,6 +1045,14 @@ void Engine::alloc_buffers() {
             } else if (q35) {
                 // qwen35: keep every projection in its own format (q/k are Q4_K,
                 // attn_v is Q5_K -> dequantized to Q8_0)
+                add(pr + "attn_q.weight", fq8(pr + "attn_q.weight"));
+                add(pr + "attn_k.weight", fq8(pr + "attn_k.weight"));
+                add(pr + "attn_v.weight", fq8(pr + "attn_v.weight"));
+                add(pr + "attn_output.weight", force_wo_q8(pr));
+            } else if (caps_.sep_qkv) {
+                // Dense models whose q/k/v formats differ (Muse: Q4_K q/k,
+                // mixed Q4_K/Q6_K v): keep each projection native instead of
+                // fusing them into one Q8 blob.
                 add(pr + "attn_q.weight", fq8(pr + "attn_q.weight"));
                 add(pr + "attn_k.weight", fq8(pr + "attn_k.weight"));
                 add(pr + "attn_v.weight", fq8(pr + "attn_v.weight"));
@@ -1192,7 +1206,7 @@ void Engine::alloc_buffers() {
     } else {
         for (int i = 0; i < layers_loaded_; i++) {
             wf_floats += caps_.qwen4 ? 2ull * (uint64_t)E * (uint64_t)cfg.hc_count
-                                     : 2ull * (uint32_t)E;
+                                     : (caps_.sandwich_norm ? 4ull : 2ull) * (uint64_t)E;
             if (kind_[(size_t)i] == LayerKind::SSM)
                 wf_floats += (uint64_t)(cfg.ssm_state + 48 + 48 + cfg.ssm_conv * ssm_ch);
             else if (kind_[(size_t)i] == LayerKind::CONV)

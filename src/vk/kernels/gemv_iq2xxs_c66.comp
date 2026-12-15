@@ -1,0 +1,173 @@
+#version 450
+// Compact 66 B/block IQ2_XXS mat-vec (M=1). 16 lanes per row, 4 rows per warp.
+// Layout per 256-value block (fmt 14): 64 B records in wq (8 x [gridw 4 B |
+// auxw 4 B], auxw = 4 x 7-bit sign indices + 4-bit scale) and 2 B d in ws_.
+// Each lane loads one 8 B record as a single uvec2 (coalesced 64 B per
+// superblock) and reads d from ws_; sign bytes come from a 32-word shared copy
+// of the IQ2 sign table, the grid table (and its bytewise negation) live in
+// shared memory with 16 packed 4-bit sign masks.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec2 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec2 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec2 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec2 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec2 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec2 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec2 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec2 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec2 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec2 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec2 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec2 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec2 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec2 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec2 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec2 wq15[]; };
+
+uvec2 wq_load2(uint u) {
+    uint c = u >> 28u;
+    uint o = u & 0x0FFFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // wq offset in uvec4 units (16 B)
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint accumulate;
+    uint ws_off;   // f16 units (byte offset / 2)
+    uint _b, _c;
+} pc;
+
+shared uint s_tbl[512];
+shared uint s_ng[512];
+shared uint s_mask128[256]; // [2*idx] = low-nibble mask, [2*idx+1] = high-nibble mask
+
+#define PAIR(GI, SIDX, A0, A1)                                                                 \
+    {                                                                                          \
+        uint g0 = s_tbl[2u * (GI)], g1 = s_tbl[2u * (GI) + 1u];                                \
+        uint n0 = s_ng[2u * (GI)], n1 = s_ng[2u * (GI) + 1u];                                  \
+        uint m0 = s_mask128[2u * (SIDX)], m1 = s_mask128[2u * (SIDX) + 1u];                    \
+        uint p0 = (g0 & ~m0) | (n0 & m0);                                                      \
+        uint p1 = (g1 & ~m1) | (n1 & m1);                                                      \
+        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+    }
+
+void main() {
+    const uint tid0 = gl_LocalInvocationID.x;
+    for (uint i = tid0; i < 512u; i += 256u) {
+        uint v = tbl[292u + i];
+        s_tbl[i] = v;
+        uint r = 0u;
+        for (uint b = 0u; b < 4u; b++) {
+            int x = int((v >> (8u * b)) & 0xFFu);
+            if (x >= 128) x -= 256;
+            r |= (uint(-x & 0xFF) << (8u * b));
+        }
+        s_ng[i] = r;
+    }
+    if (tid0 < 128u) {
+        uint sb = (tbl[256u + (tid0 >> 2u)] >> ((tid0 & 3u) * 8u)) & 0xFFu;
+        uint m0 = 0u, m1 = 0u;
+        for (uint b = 0u; b < 4u; b++) {
+            if (((sb >> b) & 1u) != 0u) m0 |= 0xFFu << (8u * b);
+            if (((sb >> (b + 4u)) & 1u) != 0u) m1 |= 0xFFu << (8u * b);
+        }
+        s_mask128[2u * tid0] = m0;
+        s_mask128[2u * tid0 + 1u] = m1;
+    }
+    barrier();
+
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row_in_wave = lane >> 4u;   // 0..3
+    const uint l = lane & 15u;             // group inside the row step
+    const uint row = gl_WorkGroupID.x * 16u + wave * 4u + row_in_wave;
+    const bool row_ok = row < pc.rows;
+    const uint rr = row_ok ? row : 0u;
+
+    const uint nblk = pc.cols / 256u;
+    const uint ngroups = pc.cols / 32u;
+    const uint iters = (ngroups + 15u) / 16u;
+    const uint row_w2 = pc.wq_off * 2u + rr * nblk * 8u; // uvec2 units (64 B/block)
+    const uint d_base = pc.ws_off + rr * nblk;            // f16 units (2 B/block)
+
+    float acc = 0.0;
+    for (uint it = 0u; it < iters; it++) {
+        const uint k = it * 16u + l;
+        const bool live = row_ok && (k < ngroups);
+        const uint kk = live ? k : 0u;
+        const uint sb = it * 2u + (l >> 3u);
+        const uint g = l & 7u;
+
+        uint gridw = 0u, auxw = 0u;
+        float d = 0.0;
+        uvec4 av = uvec4(0u), bv = uvec4(0u);
+        float da = 0.0;
+        if (live) {
+            uvec2 rec = wq_load2(row_w2 + sb * 8u + g);
+            gridw = rec.x;
+            auxw = rec.y;
+            d = float(ws[d_base + sb]);
+            av = aq[kk * 2u];
+            bv = aq[kk * 2u + 1u];
+            da = float(asc[kk]);
+        }
+
+        if (live) {
+            uint i0 = auxw & 127u;
+            uint i1 = (auxw >> 7u) & 127u;
+            uint i2 = (auxw >> 14u) & 127u;
+            uint i3 = (auxw >> 21u) & 127u;
+            int dot = 0;
+            PAIR((gridw) & 0xFFu, i0, av.x, av.y)
+            PAIR((gridw >> 8u) & 0xFFu, i1, av.z, av.w)
+            PAIR((gridw >> 16u) & 0xFFu, i2, bv.x, bv.y)
+            PAIR((gridw >> 24u) & 0xFFu, i3, bv.z, bv.w)
+            float scl = float((auxw >> 28u) & 0xFu);
+            float db = d * (0.5 + scl) * 0.25;
+            acc += (float(dot) * db) * da;
+        }
+    }
+
+    // 16-lane cluster reduction (all lanes participate, invalid lanes hold 0).
+    acc += subgroupShuffleXor(acc, 8u);
+    acc += subgroupShuffleXor(acc, 4u);
+    acc += subgroupShuffleXor(acc, 2u);
+    acc += subgroupShuffleXor(acc, 1u);
+
+    if (row_ok && l == 0u) {
+        if (pc.accumulate != 0u) act[pc.out_off + row] += acc;
+        else act[pc.out_off + row] = acc;
+    }
+}

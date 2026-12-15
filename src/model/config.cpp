@@ -40,6 +40,11 @@ struct ArchDesc {
     bool no_qk_norm;    // no per-head q/k RMSNorm tensors
     bool qkv_bias;      // attn_q/k/v.bias tensors, added to the QKV projection output
     bool ds41;          // DeepSeek-V4.1 MLA/CSA2 + Sinkhorn mHC + disk-streamed experts
+    bool sandwich_norm; // post_attention_norm + post_ffw_norm around block residuals
+    bool sep_qkv;       // keep dense Q/K/V in separate native formats
+    bool swa_nope;      // NoPE on non-sliding layers when rope_pattern is absent
+    bool rope_norm;     // NORM-style RoPE (adjacent pairs) instead of NeoX split-halves
+    bool iq2_c66;       // compact 66 B/block IQ2_XXS (records in wq, d in ws_)
 };
 
 static const ArchDesc kArchs[] = {
@@ -108,6 +113,20 @@ static const ArchDesc kArchs[] = {
     {"qwen2", false, false, false, false, false, false, false, false, false,
      false, false, false, false, false, false, false, false, false, true, true},
     {"deepseek41", false, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, false, true},
+    // Meta Muse Glimmer 30B (`muse-glimmer`): dense 52-layer transformer,
+    // 32/2 heads, sandwich norms, gated attention with per-head QK-norm, SWA
+    // 2048 on 3 of every 4 layers (global layers are NoPE), logit scale+softcap.
+    {"muse-glimmer", false, false, false, false, false, false, false, false, false,
+     false, false, false, false, false, false, false, false,
+     true,  /* gated_attn */
+     false, /* no_qk_norm */
+     false, /* qkv_bias */
+     false, /* ds41 */
+     true,  /* sandwich_norm */
+     true,  /* sep_qkv */
+     true,  /* swa_nope */
+     true,  /* rope_norm */
+     true}, /* iq2_c66 */
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -132,6 +151,10 @@ bool engine_supports_arch(const std::string& name, const std::string& pre) {
     // ArchDesc row and stays unsupported.
     if (name == "qwen2")
         return pre == "qwen2" || pre == "gpt2" || pre == "deepseek-r1-qwen";
+    // Meta Muse Glimmer ships the llama4 (GPT-4o tiktoken) pre-tokenizer; any
+    // other pre means the file is not the model this row was written for.
+    if (name == "muse-glimmer")
+        return pre == "llama4";
     return find_arch(name) != nullptr;
 }
 
@@ -181,6 +204,11 @@ void Engine::load_config() {
     caps_.no_qk_norm = ad->no_qk_norm;
     caps_.ds41 = ad->ds41;
     caps_.qkv_bias = ad->qkv_bias;
+    caps_.sandwich_norm = ad->sandwich_norm;
+    caps_.sep_qkv = ad->sep_qkv;
+    caps_.swa_nope = ad->swa_nope;
+    caps_.rope_norm = ad->rope_norm;
+    caps_.iq2_c66 = ad->iq2_c66;
     caps_.q6k_gemm = true; // gemm_q6k.comp handles the 208 B native layout
     if (getenv("AULTRAI_SSM_NO_REPEAT")) caps_.ssm_qk_repeat = false;
     // all metadata is prefixed with the architecture name
@@ -263,6 +291,24 @@ void Engine::load_config() {
             fail("granite: bad attention.scale=%g", (double)cfg.attn_scale);
         if (cfg.emb_scale <= 0.0f || cfg.res_scale <= 0.0f || cfg.logit_scale <= 0.0f)
             fail("granite: non-positive embedding/residual/logit scale");
+    }
+    // Muse Glimmer: the GGUF has no post_layer_norm_rms_epsilon KV (HF
+    // post_norm_eps is 1e-8), so the default is the only value available; the
+    // env override exists for experiments against a reference build.
+    if (arch_ == "muse-glimmer") {
+        cfg.post_rms_eps = (float)gd("attention.post_layer_norm_rms_epsilon", 1e-8);
+        if (const char* pe = getenv("AULTRAI_MUSE_POST_EPS")) {
+            const float v = strtof(pe, nullptr);
+            if (v > 0.0f) cfg.post_rms_eps = v;
+        }
+        cfg.logit_scale = (float)gd("logit_scale", 1.0);
+        cfg.final_logit_softcap = (float)gd("final_logit_softcapping", 0.0);
+        if (cfg.logit_scale <= 0.0f || cfg.final_logit_softcap < 0.0f)
+            fail("muse-glimmer: invalid logit_scale=%g or final_logit_softcapping=%g",
+                 (double)cfg.logit_scale, (double)cfg.final_logit_softcap);
+        logi("[model] muse-glimmer: sw=%d rms_eps=%g post_eps=%g logit_scale=%.8g softcap=%.1f",
+             cfg.sliding_window, (double)cfg.rms_eps, (double)cfg.post_rms_eps,
+             (double)cfg.logit_scale, (double)cfg.final_logit_softcap);
     }
     cfg.n_vocab = tok.n_vocab;
     n_vocab_ = tok.n_vocab;

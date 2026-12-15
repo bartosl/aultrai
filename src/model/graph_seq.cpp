@@ -48,6 +48,15 @@ void Engine::build_graph(bool with_head) {
         PC pc{};
         pc.u[0] = (uint32_t)(wq_off / 16);
         if (getenv("AULTRAI_CHECK_GRAPH")) graph_used_[wq_off] = rows;
+        if (fmt == 14) {
+            pc.u[1] = out_off;
+            pc.u[2] = cols;
+            pc.u[3] = rows;
+            pc.u[4] = accumulate ? 1u : 0u;
+            pc.u[5] = (uint32_t)(ws_off / 2);
+            dispatch_l(p_gemv_iq2xxs_c66_, (rows + 15u) / 16u, pc, "gemv_iq2xxs_c66");
+            return;
+        }
         if (fmt) {
             pc.u[1] = out_off;
             pc.u[2] = cols;
@@ -94,6 +103,18 @@ void Engine::build_graph(bool with_head) {
         memcpy(&pc.u[5], &cfg.rms_eps, 4);
         dispatch(p_rms_, rows, pc, "rmsnorm");
     };
+    // Same shader with an explicit epsilon (Muse's sandwich post norms).
+    auto rmsnorm_eps = [&](uint32_t in_off, uint32_t out_off, uint32_t w_off, uint32_t n,
+                           float eps) {
+        PC pc{};
+        pc.u[0] = in_off;
+        pc.u[1] = out_off;
+        pc.u[2] = w_off;
+        pc.u[3] = n;
+        pc.u[4] = 1;
+        memcpy(&pc.u[5], &eps, 4);
+        dispatch(p_rms_, 1, pc, "post_rmsnorm");
+    };
     auto rope = [&](uint32_t q_off, uint32_t k_off) {
         PC pc{};
         pc.u[0] = q_off;
@@ -108,7 +129,8 @@ void Engine::build_graph(bool with_head) {
             dispatch(p_rope_md_, (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc, "rope mrope");
         } else {
             pc.u[6] = (uint32_t)cfg.n_rot;
-            dispatch(p_rope_, (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc, "rope");
+            dispatch(caps_.rope_norm ? p_rope_norm_ : p_rope_,
+                     (uint32_t)(cfg.n_heads + cfg.n_kv_heads), pc, "rope");
         }
     };
     auto split_qg = [&](uint32_t src, uint32_t q, uint32_t g, uint32_t ntok, uint32_t src_stride) {
@@ -218,7 +240,7 @@ void Engine::build_graph(bool with_head) {
         } else {
             // qwen3 dense fuses q/k/v into one blob and runs a single GEMV;
             // qwen35 and qwen3moe keep them separate (own quant formats).
-            if (cfg.n_expert && !q35) {
+            if ((cfg.n_expert || caps_.sep_qkv) && !q35) {
                 gemv(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV, L.fmt_qkv);
                 gemv(L.k_q, L.k_s, (uint32_t)k_rows, (uint32_t)E,
                      act_off_.QKV + (uint32_t)q_rows, L.fmt_k);
@@ -285,7 +307,18 @@ void Engine::build_graph(bool with_head) {
             if (q35 || caps_.gated_attn)
                 apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)q_rows);
             quantize(act_off_.ATTN, (uint32_t)q_rows);
-            gemv_add(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.X, L.fmt_wo);
+            if (caps_.sandwich_norm) {
+                gemv(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, L.fmt_wo);
+                rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_attn_norm, (uint32_t)E,
+                            cfg.post_rms_eps);
+                PC addp{};
+                addp.u[0] = act_off_.X;
+                addp.u[1] = act_off_.RES;
+                addp.u[2] = (uint32_t)E;
+                dispatch(p_add_, ((uint32_t)E + 255) / 256, addp, "post_attn_add");
+            } else {
+                gemv_add(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.X, L.fmt_wo);
+            }
         }
         rmsnorm(act_off_.X, act_off_.XB, L.ffn_norm, (uint32_t)E, 1);
         quantize(act_off_.XB, (uint32_t)E);
@@ -477,7 +510,17 @@ void Engine::build_graph(bool with_head) {
             dispatch(p_swiglu_, ((uint32_t)F + 255) / 256, pc, "swiglu");
         }
         quantize(act_off_.GU, (uint32_t)F);
-        gemv_add(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.X, L.fmt_wd);
+        if (caps_.sandwich_norm) {
+            gemv(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.RES, L.fmt_wd);
+            rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_ffn_norm, (uint32_t)E, cfg.post_rms_eps);
+            PC addp{};
+            addp.u[0] = act_off_.X;
+            addp.u[1] = act_off_.RES;
+            addp.u[2] = (uint32_t)E;
+            dispatch(p_add_, ((uint32_t)E + 255) / 256, addp, "post_ffn_add");
+        } else {
+            gemv_add(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.X, L.fmt_wd);
+        }
         }
         if (act_off_.TRACE) { // per-layer X for the prefill-vs-decode comparison
             PC pc{};
@@ -506,9 +549,32 @@ void Engine::build_graph(bool with_head) {
     }
 
     if (with_head) {
-        rmsnorm(act_off_.X, act_off_.XB, out_norm_, (uint32_t)E, 1);
+        if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
+            !getenv("AULTRAI_NO_LOGIT_SCALE")) {
+            PC pc{};
+            pc.u[0] = act_off_.X;
+            pc.u[1] = act_off_.XB;
+            pc.u[2] = out_norm_;
+            pc.u[3] = (uint32_t)E;
+            pc.u[4] = 3; // dyn[3] == 0 in run_token
+            memcpy(&pc.u[5], &cfg.rms_eps, 4);
+            memcpy(&pc.u[6], &cfg.logit_scale, 4);
+            dispatch(p_rms_last_, 1, pc, "out_norm");
+        } else {
+            rmsnorm(act_off_.X, act_off_.XB, out_norm_, (uint32_t)E, 1);
+        }
         quantize(act_off_.XB, (uint32_t)E);
         gemv(head_q_, head_s_, (uint32_t)cfg.n_vocab, (uint32_t)E, act_off_.LOGITS, head_fmt_);
+        if (cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP")) {
+            if (p_softcap_ == VK_NULL_HANDLE)
+                fail("%s: final_logit_softcap=%.1f requires the 'softcap' shader",
+                     arch_.c_str(), (double)cfg.final_logit_softcap);
+            PC sc{};
+            sc.u[0] = act_off_.LOGITS;
+            sc.u[1] = (uint32_t)cfg.n_vocab;
+            memcpy(&sc.u[2], &cfg.final_logit_softcap, 4);
+            dispatch(p_softcap_, ((uint32_t)cfg.n_vocab + 255u) / 256u, sc, "softcap");
+        }
         PC pc{};
         pc.u[0] = act_off_.LOGITS;
         pc.u[1] = (uint32_t)cfg.n_vocab;

@@ -43,7 +43,9 @@ void Engine::check_graph_coverage() {
             for (size_t k = 1; k < t->ne.size(); k++) r *= (uint64_t)t->ne[k];
             return r;
         };
-        chk("attn_qkv", i, "attn_qkv", L.qkv_q, rows_of("attn_qkv.weight"));
+        const uint64_t q_expect = rows_of("attn_qkv.weight") ? rows_of("attn_qkv.weight")
+                                                             : rows_of("attn_q.weight");
+        chk("attn_qkv", i, "attn_qkv", L.qkv_q, q_expect);
         chk("attn_q", i, "attn_q", L.fmt_qkv == 255 ? 0 : L.qkv_q, 0); // covered above
         chk("attn_k", i, "attn_k", L.k_q, rows_of("attn_k.weight"));
         chk("attn_v", i, "attn_v", L.v_q, rows_of("attn_v.weight"));

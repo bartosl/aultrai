@@ -16,9 +16,15 @@ void Engine::embed_to(int32_t token, uint32_t off) {
     }
     const int blocks = E / 32;
     float* out = (float*)act_.ptr + off;
-    // Granite embedding_scale: multiply the looked-up row. 1.0 for every other
-    // architecture (and typically for Granite too), so this is a no-op there.
+    // Muse weightless embedding RMSNorm (eps = rms_eps) + Granite embedding_scale.
+    // AULTRAI_MUSE_NO_EMBNORM=1 disables the embedding norm for A/B numerical checks.
     auto apply_emb_scale = [&]() {
+        if (arch_ == "muse-glimmer" && !getenv("AULTRAI_MUSE_NO_EMBNORM")) {
+            double ss = 0.0;
+            for (int i = 0; i < E; i++) ss += (double)out[i] * (double)out[i];
+            const float rstd = 1.0f / std::sqrt((float)(ss / (double)E) + cfg.rms_eps);
+            for (int i = 0; i < E; i++) out[i] *= rstd;
+        }
         if (cfg.emb_scale != 1.0f)
             for (int i = 0; i < E; i++) out[i] *= cfg.emb_scale;
     };

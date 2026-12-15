@@ -120,6 +120,8 @@ void Engine::create_pipelines() {
     p_moe_q8_m8_ = vk.make_pipeline("moe_gemm_q8_m8", 32);
     p_rms_ = vk.make_pipeline("rmsnorm", 32);
     p_rope_ = vk.make_pipeline("rope", 32);
+    p_rope_norm_ = vk.make_pipeline("rope_norm", 32);
+    p_rope_norm_b_ = vk.make_pipeline("rope_norm_batch", 32);
     // qwen4 + projector: same math as rope/rope_batch in mode 0, mRoPE positions
     // for prompts that contain image tokens.
     p_rope_md_ = vk.make_pipeline("rope_mrope_dec", 32);
@@ -211,6 +213,9 @@ void Engine::create_pipelines() {
     p_gemv_iq3xxs_ = vk.make_pipeline("gemv_iq3xxs", 32);
     p_gemm_iq3xxs_ = vk.make_pipeline("gemm_iq3xxs", 32);
     p_gemv_iq2xxs_ = vk.make_pipeline("gemv_iq2xxs", 32);
+    p_gemv_iq2xxs_r16_ = vk.make_pipeline_optional("gemv_iq2xxs_r16", 32);
+    p_gemv_iq2xxs_c66_ = vk.make_pipeline("gemv_iq2xxs_c66", 32);
+    p_gemm_iq2xxs_c66_ = vk.make_pipeline("gemm_iq2xxs_c66", 32);
     p_gemm_iq2xxs_ = vk.make_pipeline("gemm_iq2xxs", 32);
     p_gemv_iq2xs_ = vk.make_pipeline("gemv_iq2xs", 32);
     p_gemm_iq2xs_ = vk.make_pipeline("gemm_iq2xs", 32);

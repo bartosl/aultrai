@@ -76,7 +76,7 @@ public:
     // (DavidAU finetunes). Callers embed it in the system block when tools are used.
     const char* lfm_instructions(bool thinking) const;
 
-    int32_t eos_id = -1, bos_id = -1, pad_id = -1;
+    int32_t eos_id = -1, bos_id = -1, pad_id = -1, eot_id = -1;
     int32_t im_start_id = -1, im_end_id = -1, think_open_id = -1, think_close_id = -1;
     int32_t n_vocab = 0;
     std::string pre_type;
@@ -101,6 +101,7 @@ public:
     bool r1_qwen_template = false; // DeepSeek-R1-distill template (<｜User｜> turns, no ChatML)
     bool granite_docling = false; // `granite-docling`: the GPT-2 pre-tokenizer rules
     bool ds41 = false;            // DeepSeek-V4.1 (`joyai-llm` + DSML tools)
+    bool muse = false;            // Meta Muse Glimmer (`muse-glimmer`): EOT ends generation
     bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)
     bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab
     bool add_bos = false;         // GGUF tokenizer.ggml.add_bos_token; encode() is BOS-free

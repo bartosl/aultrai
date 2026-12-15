@@ -1,0 +1,178 @@
+#version 450
+// Native IQ2_XXS mat-vec (M=1), 4 rows per warp: each row is owned by a 16-lane
+// cluster (4 clusters per wave, 16 rows per 256-thread workgroup).
+//
+// Why: the 8-lane/superblock mapping (2048 cols per warp pass) leaves lanes idle
+// whenever cols is not a multiple of 2048 (Muse: 6656 = 3*2048 + 512 -> the last
+// pass uses only 2 of 8 superblocks, ~81 % lane utilization). With 16 lanes per
+// row and one 32-value group per lane per step, cols=6656 takes exactly 13 full
+// steps (208 groups = 13*16), cols=4096 8 steps, cols=19968 39 steps -> 100 %.
+//
+// Same per-row arithmetic/order as gemv_iq2xxs (bit-identical). Each 8-lane
+// half-cluster shares one 80 B superblock: even lanes load the record uvec4,
+// lane 0/8 loads the scale/d uvec4, the rest comes from subgroupShuffle. The
+// IQ2_XXS grid table (512 u32) is staged into shared memory once per workgroup.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint u) {
+    uint c = u >> 27u;
+    uint o = u & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;
+    uint out_off;
+    uint cols;
+    uint rows;
+    uint accumulate;
+    uint _a, _b, _c;
+} pc;
+
+shared uint s_tbl[512];    // IQ2_XXS grid entries (8 bytes = 2 u32 per index)
+shared uint s_ng[512];     // bytewise-negated grid entries
+shared uint s_smask[16];   // packed 0xFF byte masks for the 4 sign bits
+
+#define PAIR(GI, SGB, A0, A1)                                                                  \
+    {                                                                                          \
+        uint g0 = s_tbl[2u * (GI)], g1 = s_tbl[2u * (GI) + 1u];                                \
+        uint n0 = s_ng[2u * (GI)], n1 = s_ng[2u * (GI) + 1u];                                  \
+        uint m0 = s_smask[(SGB) & 15u], m1 = s_smask[((SGB) >> 4u) & 15u];                     \
+        uint p0 = (g0 & ~m0) | (n0 & m0);                                                      \
+        uint p1 = (g1 & ~m1) | (n1 & m1);                                                      \
+        dot += dotPacked4x8EXT(int(p0), int(A0)) + dotPacked4x8EXT(int(p1), int(A1));          \
+    }
+
+void main() {
+    const uint tid0 = gl_LocalInvocationID.x;
+    for (uint i = tid0; i < 512u; i += 256u) {
+        uint v = tbl[292u + i];
+        s_tbl[i] = v;
+        uint r = 0u;
+        for (uint b = 0u; b < 4u; b++) {
+            int x = int((v >> (8u * b)) & 0xFFu);
+            if (x >= 128) x -= 256;
+            r |= (uint(-x & 0xFF) << (8u * b));
+        }
+        s_ng[i] = r;
+    }
+    if (tid0 < 16u) {
+        uint m = 0u;
+        for (uint b = 0u; b < 4u; b++)
+            if (((tid0 >> b) & 1u) != 0u) m |= 0xFFu << (8u * b);
+        s_smask[tid0] = m;
+    }
+    barrier();
+
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row_in_wave = lane >> 4u;   // 0..3
+    const uint l = lane & 15u;             // lane inside the 16-lane row cluster
+    const uint row = gl_WorkGroupID.x * 16u + wave * 4u + row_in_wave;
+    const bool row_ok = row < pc.rows;
+    const uint rr = row_ok ? row : 0u;
+
+    const uint nblk = pc.cols / 256u;
+    const uint ngroups = pc.cols / 32u;
+    const uint iters = (ngroups + 15u) / 16u;
+    const uint row_off = pc.wq_off + rr * nblk * 5u; // uvec4 units
+
+    const uint g = l & 7u;                 // 32-value group inside the superblock
+    const uint hpart = l >> 3u;            // which of the two superblocks per step
+    const uint partner = (lane & ~15u) + (l & ~1u);
+    const uint dw_lane = (lane & ~15u) + (l & ~7u);
+
+    float acc = 0.0;
+    for (uint it = 0u; it < iters; it++) {
+        const uint k = it * 16u + l;
+        const bool live = row_ok && (k < ngroups);
+        const uint kk = live ? k : 0u;
+        const uint sbn = it * 2u + hpart;
+        const uint blk = (live && sbn < nblk) ? (row_off + sbn * 5u) : 0u;
+
+        uvec4 rec = uvec4(0u);
+        if (live) rec = wq_load(blk + (g >> 1u));
+        uvec4 dw = uvec4(0u);
+        if (live) dw = wq_load(blk + 4u);
+
+        uvec4 av = uvec4(0u), bv = uvec4(0u);
+        float da = 0.0;
+        if (live) {
+            av = aq[kk * 2u];
+            bv = aq[kk * 2u + 1u];
+            da = float(asc[kk]);
+        }
+
+        if (live) {
+            uint gridw = ((g & 1u) == 0u) ? rec.x : rec.z;
+            uint signw = ((g & 1u) == 0u) ? rec.y : rec.w;
+            uint dwx = dw.x;
+            uint dwy = dw.y;
+            uint dwz = dw.z;
+            uint scl = ((((g >> 2u) == 0u) ? dwx : dwy) >> ((g & 3u) * 8u)) & 0xFFu;
+            float d = unpackHalf2x16(dwz).x;
+            float db = d * (0.5 + float(scl & 0xFu)) * 0.25;
+            int dot = 0;
+            PAIR((gridw) & 0xFFu, (signw) & 0xFFu, av.x, av.y)
+            PAIR((gridw >> 8u) & 0xFFu, (signw >> 8u) & 0xFFu, av.z, av.w)
+            PAIR((gridw >> 16u) & 0xFFu, (signw >> 16u) & 0xFFu, bv.x, bv.y)
+            PAIR((gridw >> 24u) & 0xFFu, (signw >> 24u) & 0xFFu, bv.z, bv.w)
+            acc += (float(dot) * db) * da;
+        }
+    }
+
+    // 16-lane cluster reduction (all lanes participate, invalid lanes hold 0).
+    acc += subgroupShuffleXor(acc, 8u);
+    acc += subgroupShuffleXor(acc, 4u);
+    acc += subgroupShuffleXor(acc, 2u);
+    acc += subgroupShuffleXor(acc, 1u);
+
+    if (row_ok && l == 0u) {
+        if (pc.accumulate != 0u) act[pc.out_off + row] += acc;
+        else act[pc.out_off + row] = acc;
+    }
+}

@@ -129,6 +129,31 @@ void Engine::repack_blob_at(const std::string& name, const uint8_t* src, uint32_
         done();
         return;
     }
+    if (caps_.iq2_c66 && type == 16 && !force_q8 && (cols % 256) == 0 && !expert) {
+        // Compact IQ2_XXS: 66 B per 256-value block split into
+        //   64 B records (8 x [gridw 4 B | auxw 4 B]) in wq, 2 B d per block in ws_.
+        // auxw carries 4 x 7-bit sign indices + the 4-bit scale code (same bits
+        // as the GGUF block: d[2] + qs[32]).
+        if (fmt) *fmt = 14;
+        const uint32_t nblk = cols / 256;
+        const uint64_t qrow = (uint64_t)nblk * 64;
+        if (!wq_cache_valid_) {
+            std::vector<uint8_t> tmp((size_t)qrow);
+            for (uint32_t r = 0; r < rows; r++) {
+                const uint8_t* sr = src + (size_t)r * nblk * 66;
+                uint8_t* drow = ws + scur + (size_t)r * nblk * 2;
+                for (uint32_t k = 0; k < nblk; k++) {
+                    memcpy(tmp.data() + (size_t)k * 64, sr + (size_t)k * 66 + 2, 64);
+                    memcpy(drow + (size_t)k * 2, sr + (size_t)k * 66, 2);
+                }
+                wq_write(qcur + (uint64_t)r * qrow, tmp.data(), (size_t)qrow);
+            }
+        }
+        qcur += (uint64_t)rows * qrow;
+        scur += (uint64_t)rows * nblk * 2;
+        done();
+        return;
+    }
     if (fmt) *fmt = native ? native_fmt_of(type) : 0;
     if (wq_cache_valid_) {
         // offsets are deterministic and the bytes are already in the cache file:

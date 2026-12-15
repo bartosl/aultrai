@@ -91,7 +91,8 @@ layout(push_constant) uniform PC {
     uint cols;
     uint rows;
     uint ostride;
-    uint _a, _b, _c;
+    uint t_off;    // first token of this 32-token pass
+    uint _b, _c;
 } pc;
 
 shared uvec4 s_aq[TGROUP * 128];
@@ -143,7 +144,7 @@ uint byte_of(uvec4 v, uint i) {
 #define OUT(t)                                                                                 \
     if (uint(t) < ntok) {                                                                      \
         float v = subgroupAdd(ACC##t);                                                         \
-        if (lane == 0u) act[pc.out_off + uint(t) * pc.ostride + row] = v;                      \
+        if (lane == 0u) act[pc.out_off + (pc.t_off + uint(t)) * pc.ostride + row] = v;         \
     }
 
 #define TOKS                                                                                   \
@@ -163,7 +164,9 @@ void main() {
     uint wave = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
     uint row = gl_WorkGroupID.x * uint(WARPS) + wave;
-    uint ntok = min(dyn[4], uint(TMAX));
+    uint total = dyn[4];
+    if (pc.t_off >= total) return;
+    uint ntok = min(total - pc.t_off, uint(TMAX));
     if (ntok == 0u) return;
 
     uint qstride = pc.cols / 16u;
@@ -206,14 +209,14 @@ void main() {
             uint t0 = g * 8u;
             for (uint i = tid; i < TGROUP * 128u; i += 512u) {
                 uint tt = i >> 7u, o = i & 127u;
-                uint st = t0 + tt;
-                bool ok = (st < ntok) && (qbase + o < qstride);
+                uint st = pc.t_off + t0 + tt;
+                bool ok = (st < total) && (t0 + tt < ntok) && (qbase + o < qstride);
                 s_aq[i] = ok ? aq[st * qstride + qbase + o] : uvec4(0u);
             }
             for (uint i = tid; i < TGROUP * 64u; i += 512u) {
                 uint tt = i >> 6u, o = i & 63u;
-                uint st = t0 + tt;
-                bool ok = (st < ntok) && (sbase + o < sstride);
+                uint st = pc.t_off + t0 + tt;
+                bool ok = (st < total) && (t0 + tt < ntok) && (sbase + o < sstride);
                 s_asc[i] = ok ? float(asc[st * sstride + sbase + o]) : 0.0;
             }
             barrier();

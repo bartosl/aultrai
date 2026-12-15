@@ -355,13 +355,15 @@ void Engine::repack_weights() {
         L.is_ssm = kind_[(size_t)i] == LayerKind::SSM;
         L.is_conv = kind_[(size_t)i] == LayerKind::CONV;
         L.is_moe = i < (int)moe_.size() ? moe_[(size_t)i] != 0 : cfg.n_expert != 0;
-        // flint: per-layer attention kind (sliding window + RoPE vs. full NoPE)
+        // flint/muse: per-layer attention kind (sliding window + RoPE vs. full NoPE)
         L.has_rope = true;
         L.sliding = false;
-        if (rope_pat && rope_pat->type == GGUF_ARRAY && (size_t)i < rope_pat->as_a().size())
-            L.has_rope = rope_pat->as_a()[(size_t)i].as_i() != 0;
         if (slide_pat && slide_pat->type == GGUF_ARRAY && (size_t)i < slide_pat->as_a().size())
             L.sliding = slide_pat->as_a()[(size_t)i].as_i() != 0;
+        if (rope_pat && rope_pat->type == GGUF_ARRAY && (size_t)i < rope_pat->as_a().size())
+            L.has_rope = rope_pat->as_a()[(size_t)i].as_i() != 0;
+        else if (caps_.swa_nope && slide_pat)
+            L.has_rope = L.sliding;
         L.attn_sinks = UINT32_MAX;
         if (L.is_conv) {
             // LFM2 shortconv layer
@@ -462,14 +464,15 @@ void Engine::repack_weights() {
             copy_float(p + "ssm_conv1d.weight", L.ssm_conv, cfg.ssm_conv * ssm_ch);
         } else {
             L.kv_slot = kv_idx++;
-            if (q35 || cfg.n_expert) {
+            if (q35 || cfg.n_expert || caps_.sep_qkv) {
                 // qwen35 and qwen3moe run one GEMV per projection, so each keeps
                 // its own native format (qwen3 dense fuses them into one blob).
                 // attn_v is kept Q8_0 for MoE because the prefill graph needs a GEMM
                 // and there is no native Q6_K GEMM yet.
                 append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, fq8(p + "attn_q.weight"));
                 append_q8(p + "attn_k.weight", L.k_q, L.k_s, &L.fmt_k, fq8(p + "attn_k.weight"));
-                append_q8(p + "attn_v.weight", L.v_q, L.v_s, &L.fmt_v, cfg.n_expert || fq8(p + "attn_v.weight"));
+                append_q8(p + "attn_v.weight", L.v_q, L.v_s, &L.fmt_v,
+                          (!caps_.sep_qkv && cfg.n_expert) || fq8(p + "attn_v.weight"));
             } else {
                 // q/k/v share one fused GEMM, so they must share one storage format
                 bool qkv_all_q4k = native_q4k_;
@@ -502,6 +505,13 @@ void Engine::repack_weights() {
             if (caps_.qwen4) {
                 copy_float(p + "hc_attn_norm.weight", L.hca_norm, E * cfg.hc_count);
                 copy_float(p + "hc_ffn_norm.weight", L.hcf_norm, E * cfg.hc_count);
+            } else if (caps_.sandwich_norm) {
+                // Order must match the wf_ sizing in weights.cpp: attn, ffn,
+                // post-attention, post-FFN.
+                copy_float(p + "attn_norm.weight", L.attn_norm, E);
+                copy_float(p + "ffn_norm.weight", L.ffn_norm, E);
+                copy_float(p + "post_attention_norm.weight", L.post_attn_norm, E);
+                copy_float(p + "post_ffw_norm.weight", L.post_ffn_norm, E);
             } else {
                 copy_float(p + "attn_norm.weight", L.attn_norm, E);
                 // qwen3 names the pre-FFN norm `ffn_norm`, qwen35 names it `post_attention_norm`

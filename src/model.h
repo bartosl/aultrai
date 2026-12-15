@@ -291,11 +291,12 @@ public:
         std::vector<int64_t> ple_mult;
         std::vector<uint32_t> ple_off, ple_vocab;
         int n_layers_all = 0; // block_count including MTP blocks
-        float rms_eps = 1e-6f, rope_theta = 1e6f;
+        float rms_eps = 1e-6f, post_rms_eps = 1e-8f, rope_theta = 1e6f;
         // Granite 4.x scalars. attn_scale 0 = use the 1/sqrt(head_dim) default,
         // so every other architecture keeps its current QK scale.
         float attn_scale = 0.0f;
         float emb_scale = 1.0f, res_scale = 1.0f, logit_scale = 1.0f;
+        float final_logit_softcap = 0.0f; // > 0: cap * tanh(x / cap)
         // Inkling-2 loop extras (design §6.2). `ones_off`/`emb_norm_off` are wf
         // offsets filled by the loader (INK-002); UINT32_MAX = not loaded yet.
         struct Ds41 {
@@ -356,6 +357,11 @@ public:
         bool no_qk_norm = false;    // no attn_q_norm/attn_k_norm tensors
         bool qkv_bias = false;      // attn_q/k/v.bias present: added after the QKV projection
         bool ds41 = false;          // DeepSeek-V4.1: Sinkhorn mHC + MLA/CSA2 + 2-layer Engram
+        bool sandwich_norm = false;  // post_attention_norm + post_ffw_norm around block residuals
+        bool sep_qkv = false;       // keep dense Q/K/V in separate native formats (no Q8 expansion)
+        bool swa_nope = false;       // NoPE on non-sliding layers when rope_pattern is absent
+        bool rope_norm = false;      // NORM-style RoPE (adjacent pairs) instead of NeoX split-halves
+        bool iq2_c66 = false;        // compact 66 B/block IQ2_XXS (64 B records in wq + 2 B d in ws_)
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };
@@ -598,6 +604,8 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq4xs_ = VK_NULL_HANDLE, p_gemm_iq4xs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_ = VK_NULL_HANDLE, p_gemm_iq3xxs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_ = VK_NULL_HANDLE, p_gemm_iq2xxs_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_iq2xxs_r16_ = VK_NULL_HANDLE; // 4 rows/warp (16 rows/WG) dense IQ2
+    VkPipeline p_gemv_iq2xxs_c66_ = VK_NULL_HANDLE, p_gemm_iq2xxs_c66_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xs_ = VK_NULL_HANDLE, p_gemm_iq2xs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2s_ = VK_NULL_HANDLE, p_gemm_iq2s_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q2k_ = VK_NULL_HANDLE, p_gemm_q2k_ = VK_NULL_HANDLE;
@@ -624,6 +632,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     bool narrow_gemm_ = false;
     VkPipeline p_gemm_ = VK_NULL_HANDLE, p_rms_heads_ = VK_NULL_HANDLE, p_rms_last_ = VK_NULL_HANDLE,
                p_rope_b_ = VK_NULL_HANDLE, p_rope_m_ = VK_NULL_HANDLE, p_rope_md_ = VK_NULL_HANDLE,
+               p_rope_norm_ = VK_NULL_HANDLE, p_rope_norm_b_ = VK_NULL_HANDLE,
                p_kvstore_b_ = VK_NULL_HANDLE, p_attn_pre_ = VK_NULL_HANDLE,
     p_attn_combine_ = VK_NULL_HANDLE,
                p_attn_pre2_ = VK_NULL_HANDLE, p_attn_pre3_ = VK_NULL_HANDLE, p_rms_q8_ = VK_NULL_HANDLE,
@@ -719,6 +728,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
         uint8_t fmt_ple_key = 0, fmt_ple_value = 0;
         uint32_t ple_norm_key = 0, ple_norm_query = 0, ple_norm_conv = 0, ple_conv_w = 0;
         uint32_t attn_norm = 0, ffn_norm = 0, q_norm = 0, k_norm = 0; // wf offsets (floats)
+        uint32_t post_attn_norm = UINT32_MAX, post_ffn_norm = UINT32_MAX; // sandwich norms (wf)
         uint32_t qkv_bias = UINT32_MAX; // wf offset of fused [q|k|v bias] (caps_.qkv_bias)
         uint32_t attn_sinks = UINT32_MAX; // wf offset of per-head attention sinks (flint)
         bool sliding = false;             // flint sliding-attention layer (window mask)

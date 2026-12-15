@@ -204,22 +204,22 @@ void Tokenizer::load(const GGUF& g) {
             token_type_[i] = (uint8_t)tt->as_a()[i].as_i();
     }
     pre_type = g.get<std::string>("tokenizer.ggml.pre", "qwen2");
-    // the reference maps `inkling2` to the GPT4O pre-type and forces
-    // ignore_merges=true, special_bos_id=NULL, clean_spaces=false.
-    gpt4o = (pre_type == "inkling2");
-    ignore_merges = gpt4o;
+    // the reference maps `inkling2` and `llama4` to the GPT4O pre-type.
+    // ignore_merges is forced only for inkling2 (llama4 keeps the GGUF value).
+    gpt4o = (pre_type == "inkling2" || pre_type == "llama4");
+    // inkling2 forces ignore_merges in the reference; llama4 keeps the GGUF value.
+    ignore_merges = (pre_type == "inkling2") ||
+                    g.get<bool>("tokenizer.ggml.ignore_merges", false);
     add_bos = g.get<bool>("tokenizer.ggml.add_bos_token", false);
     clean_spaces = g.get<bool>("tokenizer.ggml.clean_spaces", false);
-    if (gpt4o) {
-        add_bos = false;      // special_bos_id = null
-        clean_spaces = false; // the reference forces this for inkling2
-    }
+    if (gpt4o) clean_spaces = false; // the reference forces this for gpt-4o/llama4
+    if (pre_type == "inkling2") add_bos = false; // special_bos_id = null (inkling2 only)
     // Documented fallback for pre types this engine does not model: the GPT-2 /
     // Qwen2 rules below (E-9). Keep the warning so a wrong split is diagnosable.
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
         "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "joyai-llm", "deepseek3-llm", "minicpm5",
-        "granite-docling", "deepseek-r1-qwen",
+        "granite-docling", "deepseek-r1-qwen", "llama4",
     };
     bool known_pre = false;
     for (const char* p : kKnownPre) known_pre = known_pre || pre_type == p;
@@ -287,6 +287,7 @@ void Tokenizer::load(const GGUF& g) {
         }
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
         ds41 = (arch == "deepseek41" || pre_type == "joyai-llm");
+        muse = (arch == "muse-glimmer");
         granite = (arch == "granite");
         granite_docling = (pre_type == "granite-docling");
         // DeepSeek-R1 distills on the Qwen2 base ship the R1 GGUF chat template
@@ -302,13 +303,19 @@ void Tokenizer::load(const GGUF& g) {
     }
     eos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eos_token_id", -1);
     bos_id = (int32_t)g.get<int64_t>("tokenizer.ggml.bos_token_id", -1);
-    if (gpt4o) bos_id = -1; // reference behaviour: inkling2 forces special_bos_id = null
+    if (pre_type == "inkling2") bos_id = -1; // reference behaviour: special_bos_id = null
     pad_id = (int32_t)g.get<int64_t>("tokenizer.ggml.padding_token_id", -1);
+    eot_id = (int32_t)g.get<int64_t>("tokenizer.ggml.eot_token_id", token_id("<|eot|>"));
     if (auto* eog = g.find_kv("tokenizer.ggml.eog_token_ids");
         eog && eog->type == GGUF_ARRAY) {
         for (const auto& e : eog->as_a()) eog_ids_.push_back((int32_t)e.as_i());
     }
     if (eog_ids_.empty() && eos_id >= 0) eog_ids_.push_back(eos_id);
+    // Muse ends assistant turns with <|eot|> (200008); <|eom|> ends a message
+    // inside a turn and must NOT stop generation.
+    if (muse && eot_id >= 0 &&
+        std::find(eog_ids_.begin(), eog_ids_.end(), eot_id) == eog_ids_.end())
+        eog_ids_.push_back(eot_id);
     im_start_id = token_id("<|im_start|>");
     im_end_id = token_id("<|im_end|>");
     think_open_id = token_id("<think>");
