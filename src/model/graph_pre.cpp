@@ -1708,6 +1708,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                     g.u[8] = act_off_.ATTN;
                     dispatch(p_gemv_q4k_r8_, ((uint32_t)q_rows + 7u) / 8u, g, "pre attn gate");
                 }
+                // The epilogue writes the gated float ATTN rows in place; wo
+                // still reads aq/asc, so quantize the gated rows (the old
+                // unconditional quantize below the gate chain covered this).
+                quantize(act_off_.ATTN, (uint32_t)M * q_rows);
             } else if (q35 || caps_.gated_attn) {
                 const bool gate_f16 = (M >= 16) && is_fused_cm(L.fmt_wo, (uint32_t)E, (uint32_t)q_rows);
                 if (M <= 8 && !skip_quant) {
