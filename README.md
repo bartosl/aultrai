@@ -327,6 +327,10 @@ the roadmap and the known gaps are in [docs/LIMITS.md](docs/LIMITS.md).
 Mesa RADV) with an integrated or discrete Radeon. NVIDIA and Intel are not a
 target. A ROCm/HIP backend for AMD Instinct is planned.
 
+## Design Philosophy: Hardware Native Language (HNL)
+
+Aultrai is built around **Hardware Native Language (HNL)** — a concept introduced by Ľuboš Bartoš defining the execution path and memory layout revealed only when empirical measurements on a specific chip dictate how data should move and compute. Current Aultrai releases ship a broad baseline tuned for most AMD devices, not the hardware ceiling. Reaching the true ceiling of any specific APU/GPU requires eliminating memory fragmentation, non-contiguous access bursts, and the hidden overhead of memory controllers and internal interconnects directly on the target silicon.
+
 ## Feedback
 
 Built something with it, or want something added or changed? Write to
