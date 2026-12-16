@@ -1,0 +1,175 @@
+#version 450
+// Compact 66 B/block IQ2_XXS small-batch mat-mul (M = 1..8 tokens: short prompts
+// and speculative verify). Uses the exact 16-lane/row, 16-row/WG, 512-col/step
+// layout and SWAR s_tbl2/s_mask2 tables of gemv_iq2xxs_c66.comp: unpacks each
+// 8 B weight record ONCE into p0..p7 and reuses it across all dyn[4] <= 8 tokens
+// with zero inner-loop barriers (~36 VGPRs -> full 4 WGs/CU occupancy).
+// Bit-identical per token to gemv_iq2xxs_c66.comp.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec2 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec2 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec2 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec2 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec2 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec2 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec2 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec2 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec2 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec2 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec2 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec2 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec2 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec2 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec2 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec2 wq15[]; };
+
+uvec2 wq_load2(uint u) {
+    uint c = u >> 28u;
+    uint o = u & 0x0FFFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 1) readonly buffer WS { float16_t ws[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 28) readonly buffer TBL { uint tbl[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // wq offset in uvec4 units (16 B)
+    uint out_off;  // float units
+    uint cols;     // K (multiple of 256)
+    uint rows;     // N
+    uint ostride;  // float units between output token rows
+    uint ws_off;   // f16 units (byte offset / 2)
+    uint _b, _c;
+} pc;
+
+shared uvec2 s_tbl2[256];
+shared uvec2 s_mask2[128];
+
+#define UNPACK_PAIR(GI, SIDX, P0, P1)                                                          \
+    {                                                                                          \
+        uvec2 g_ = s_tbl2[GI];                                                                 \
+        uvec2 m_ = s_mask2[SIDX];                                                              \
+        P0 = (g_.x ^ m_.x) + (m_.x & 0x01010101u);                                             \
+        P1 = (g_.y ^ m_.y) + (m_.y & 0x01010101u);                                             \
+    }
+
+#define TOK(T, ACC)                                                                            \
+    if (uint(T) < ntok) {                                                                      \
+        uint qoff_ = uint(T) * qstride + (k << 1u);                                            \
+        uvec4 av_ = aq[qoff_];                                                                 \
+        uvec4 bv_ = aq[qoff_ + 1u];                                                            \
+        float da_ = float(asc[uint(T) * sstride + k]);                                         \
+        int dot_ = dotPacked4x8EXT(int(p0), int(av_.x)) + dotPacked4x8EXT(int(p1), int(av_.y)) \
+                 + dotPacked4x8EXT(int(p2), int(av_.z)) + dotPacked4x8EXT(int(p3), int(av_.w)) \
+                 + dotPacked4x8EXT(int(p4), int(bv_.x)) + dotPacked4x8EXT(int(p5), int(bv_.y)) \
+                 + dotPacked4x8EXT(int(p6), int(bv_.z)) + dotPacked4x8EXT(int(p7), int(bv_.w));\
+        ACC += (float(dot_) * db) * da_;                                                       \
+    }
+
+#define RED_OUT(T, ACC)                                                                        \
+    if (uint(T) < ntok) {                                                                      \
+        ACC += subgroupShuffleXor(ACC, 8u);                                                    \
+        ACC += subgroupShuffleXor(ACC, 4u);                                                    \
+        ACC += subgroupShuffleXor(ACC, 2u);                                                    \
+        ACC += subgroupShuffleXor(ACC, 1u);                                                    \
+        if (row_ok && l == 0u) act[pc.out_off + uint(T) * pc.ostride + row] = ACC;             \
+    }
+
+void main() {
+    const uint tid0 = gl_LocalInvocationID.x;
+    s_tbl2[tid0] = uvec2(tbl[292u + 2u * tid0], tbl[293u + 2u * tid0]);
+    if (tid0 < 128u) {
+        uint sb = tid0 | ((uint(bitCount(tid0)) & 1u) << 7u);
+        uint t0 = ((sb & 0xFu) * 0x00204081u) & 0x01010101u;
+        uint t1 = ((sb >> 4u)  * 0x00204081u) & 0x01010101u;
+        s_mask2[tid0] = uvec2(t0 * 0xFFu, t1 * 0xFFu);
+    }
+    barrier();
+
+    const uint ntok = min(dyn[4], 8u);
+    if (ntok == 0u) return;
+
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row_in_wave = lane >> 4u;
+    const uint l = lane & 15u;
+    const uint g = l & 7u;
+    const uint sb_half = l >> 3u;
+    const uint row = gl_WorkGroupID.x * 16u + wave * 4u + row_in_wave;
+    const bool row_ok = row < pc.rows;
+    const uint rr = row_ok ? row : 0u;
+
+    const uint nblk = pc.cols >> 8u;
+    const uint ngroups = pc.cols >> 5u;
+    const uint qstride = pc.cols >> 4u;
+    const uint sstride = ngroups;
+    const uint iters = (ngroups + 15u) >> 4u;
+    const uint row_w2 = pc.wq_off * 2u + rr * nblk * 8u;
+    const uint d_base = pc.ws_off + rr * nblk;
+
+    float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    float a4 = 0.0, a5 = 0.0, a6 = 0.0, a7 = 0.0;
+
+    for (uint it = 0u; it < iters; it++) {
+        const uint k = (it << 4u) + l;
+        if (k < ngroups) {
+            const uint sb = (it << 1u) + sb_half;
+            uvec2 rec = wq_load2(row_w2 + (sb << 3u) + g);
+            float d = float(ws[d_base + sb]);
+            uint gridw = rec.x;
+            uint auxw = rec.y;
+            float db = d * (0.5 + float((auxw >> 28u) & 0xFu)) * 0.25;
+
+            uint p0, p1, p2, p3, p4, p5, p6, p7;
+            UNPACK_PAIR(gridw & 0xFFu,          auxw & 127u,          p0, p1)
+            UNPACK_PAIR((gridw >> 8u) & 0xFFu,  (auxw >> 7u) & 127u,  p2, p3)
+            UNPACK_PAIR((gridw >> 16u) & 0xFFu, (auxw >> 14u) & 127u, p4, p5)
+            UNPACK_PAIR((gridw >> 24u) & 0xFFu, (auxw >> 21u) & 127u, p6, p7)
+
+            TOK(0, a0)
+            TOK(1, a1)
+            TOK(2, a2)
+            TOK(3, a3)
+            TOK(4, a4)
+            TOK(5, a5)
+            TOK(6, a6)
+            TOK(7, a7)
+        }
+    }
+
+    RED_OUT(0, a0)
+    RED_OUT(1, a1)
+    RED_OUT(2, a2)
+    RED_OUT(3, a3)
+    RED_OUT(4, a4)
+    RED_OUT(5, a5)
+    RED_OUT(6, a6)
+    RED_OUT(7, a7)
+}

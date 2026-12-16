@@ -1,18 +1,4 @@
-// DSpark speculative verify round (MCP5-P4.5).
-//
-// One target pass over the pending token + up to 7 drafts, the shared lm_head
-// for all 8 rows, then accept the longest matching prefix. This differs from
-// spec_round (MTP) in three ways: the verify graph is built for 8 rows on a
-// target without a nextn block, the head writes the draft layout's DLOGITS,
-// and after the round the target hidden states of the committed rows are fed
-// back into the draft context cache instead of an MTP pending-h buffer.
-//
-// Correctness: the drafts are greedy point-mass proposals and every emitted
-// token is decided by the target's own sampler (accept iff the sample equals
-// the draft, otherwise emit the target sample). At temperature 0 this is
-// exactly "accept iff the draft equals the target argmax"; at any temperature
-// it preserves the target distribution. KV rows past the accepted prefix are
-// overwritten by the next round (no SSM state on this target).
+// DSpark / DFlash speculative verify round.
 #include "model.h"
 #include "model/internal.h"
 #include "model/dspark_graph.h"
@@ -26,41 +12,36 @@ namespace aul {
 
 void Engine::build_dspark_verify() {
     if (!dspark_ || has_mtp_) return;
-    if (head_fmt_ != 0 && head_fmt_ != 4 && head_fmt_ != 14) {
+    const auto& info = dspark_->info();
+    const bool head_ok = (head_fmt_ == 0 || head_fmt_ == 4 || head_fmt_ == 14 ||
+                          (head_fmt_ == 2 && p_gemv_q5k_m_ != VK_NULL_HANDLE));
+    if (!head_ok) {
         if (dspark_auto_) {
-            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0/Q6_K/IQ2_XXS-c66",
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u unsupported by verify",
                  (unsigned)head_fmt_);
             dspark_.reset();
             return;
         }
-        fail("dspark verify: the target lm_head must be Q8_0, Q6_K or fmt 14 (head_fmt_=%d)",
-             head_fmt_);
+        fail("dspark verify: target lm_head fmt=%d unsupported", (int)head_fmt_);
     }
-    // A 7-wide block reads the expert union of up to 8 rows; on this MoE target
-    // that can cost more than the extra accepted tokens. AULTRAI_DSPARK_K picks
-    // how many of the 7 drafts are verified (the acceptance harness reports the
-    // per-k prefix so the choice is measured, not guessed).
-    // Default k=4 (M=5): hits the M<=5 multi-row GEMV arm on dense + lm_head and
-    // avoids loading ~20 extra MoE experts/layer for the low-survival slots 5..7.
-    dspark_ndraft_ = std::min(4, dspark::kBlockRows);
+
+    const int max_k = info.sample_from_anchor
+    ? std::min(info.block_size, dspark::kMaxDraftRows)
+    : std::max(1, std::min(info.block_size - 1, dspark::kMaxDraftRows));
+    dspark_ndraft_ = info.has_markov ? std::min(4, max_k) : std::min(7, max_k);
     if (const char* k = getenv("AULTRAI_DSPARK_K")) {
         const int kv = atoi(k);
-        dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
+        if (kv >= 1) dspark_ndraft_ = std::min(kv, max_k);
     }
+
     const int E = cfg.n_embd, V = cfg.n_vocab;
-    // The verify graph runs the full MoE trunk over several rows. Recorded
-    // barriers are mandatory here regardless of --nobarrier (that debug flag
-    // removes them from the whole graph and the MoE kernels race).
     const bool saved_nobarrier = nobarrier_;
     nobarrier_ = false;
-    // Build one (verify, head) pair for k verified drafts. The short pair is
-    // the auto controller's probe (k=2); the long pair is the normal block.
+
     auto build_pair = [&](int k, VkCommandBuffer& verify, VkCommandBuffer& head) {
         const int nb = k + 1;
-        if (nb < 2 || nb > dspark::kBlockRows + 1)
-            fail("dspark verify: bad draft count %d (1..%d)", k, dspark::kBlockRows);
-        // Batched trunk pass: writes the nb KV rows and the post-layer
-        // residuals (the draft capture hook fires over M=nb), no head.
+        if (nb < 2 || nb > dspark::kMaxBlockRows)
+            fail("dspark verify: bad draft count %d (1..%d)", k, dspark::kMaxDraftRows);
         build_prefill_graph(false, nb, &verify);
         VkCommandBuffer cb = vk.begin(false);
         head = cb;
@@ -89,12 +70,29 @@ void Engine::build_dspark_verify() {
             q.u[3] = (uint32_t)(nb * E);
             disp(p_quant_, (uint32_t)(nb * E) / 64u, q);
         }
-        {
+        if (head_fmt_ == 2) {
+            uint32_t sc_bits = 0, cap_bits = 0;
+            if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
+                !getenv("AULTRAI_NO_LOGIT_SCALE"))
+                memcpy(&sc_bits, &cfg.logit_scale, 4);
+            if (cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP"))
+                memcpy(&cap_bits, &cfg.final_logit_softcap, 4);
+            for (int t0 = 0; t0 < nb; t0 += 8) {
+                PC h{};
+                h.u[0] = (uint32_t)(head_q_ / 16);
+                h.u[1] = dspark_l_.DLOGITS;
+                h.u[2] = (uint32_t)E;
+                h.u[3] = (uint32_t)V;
+                h.u[4] = (uint32_t)V;
+                h.u[5] = (uint32_t)t0;
+                h.u[6] = sc_bits;
+                h.u[7] = cap_bits;
+                disp(p_gemv_q5k_m_, ((uint32_t)V + 3u) / 4u, h);
+            }
+        } else {
             PC h{};
             h.u[0] = (uint32_t)(head_q_ / 16);
             if (head_fmt_ == 4 && p_gemv_q6k_m_ != VK_NULL_HANDLE && nb <= 5) {
-                // Q6_K batched GEMV (the MTP verify-head mechanism): the lm_head
-                // block is read once for every row, block scales in u[5].
                 h.u[1] = dspark_l_.DLOGITS;
                 h.u[2] = (uint32_t)E;
                 h.u[3] = (uint32_t)V;
@@ -102,7 +100,7 @@ void Engine::build_dspark_verify() {
                 h.u[5] = (uint32_t)(head_s_ / 2);
                 h.u[6] = (uint32_t)V;
                 disp(p_gemv_q6k_m_, ((uint32_t)V + 3u) / 4u, h);
-            } else if (head_fmt_ == 4) { // Q6_K: {wq, block scales, out, cols, rows, ostride}
+            } else if (head_fmt_ == 4) {
                 h.u[1] = (uint32_t)(head_s_ / 2);
                 h.u[2] = dspark_l_.DLOGITS;
                 h.u[3] = (uint32_t)E;
@@ -110,7 +108,6 @@ void Engine::build_dspark_verify() {
                 h.u[5] = (uint32_t)V;
                 disp(p_gemm_q6k_, ((uint32_t)V + 3u) / 4u, h);
             } else if (head_fmt_ == 14) {
-                // Compact IQ2_XXS batch GEMM: {wq, out, cols, rows, ostride, t_off, ws}
                 h.u[1] = dspark_l_.DLOGITS;
                 h.u[2] = (uint32_t)E;
                 h.u[3] = (uint32_t)V;
@@ -131,7 +128,9 @@ void Engine::build_dspark_verify() {
         }
         vk.end(cb);
     };
-    dspark_short_k_ = std::min(2, dspark_ndraft_);
+
+    // Short probe: k=2 on MiniCPM5, k=3 (M=4 <= 5) on Muse DFlash.
+    dspark_short_k_ = info.has_markov ? std::min(2, dspark_ndraft_) : std::min(3, dspark_ndraft_);
     if (dspark_short_k_ == dspark_ndraft_) {
         build_pair(dspark_ndraft_, cmd_verify_, cmd_dspark_head_);
         cmd_verify_short_ = cmd_verify_;
@@ -147,55 +146,45 @@ void Engine::build_dspark_verify() {
 
 int Engine::dspark_propose(int32_t anchor, int32_t* out) {
     if (!dspark_) return 0;
-    // The request history for the lookup drafter ends at the anchor (the token
-    // at pos_); committed drafts are appended by verify_round.
+    const int nd = std::max(1, std::min(dspark_ndraft_, dspark::kMaxDraftRows));
     dspark_hist_.push_back(anchor);
     dspark_pos_anchor_ = (int32_t)pos_;
     dspark_n_ctx_ = (int32_t)pos_ + 1 - (dspark_l_.ctx_excl ? 1 : 0);
-    int32_t ds[7] = {0};
+    int32_t ds[dspark::kMaxDraftRows] = {0};
     dspark_draft_block(anchor, ds);
     if (getenv("AULTRAI_DSPARK_TIME"))
         logi("[dspark] conf %.3f", dspark_conf_);
     if (getenv("AULTRAI_DSPARK_NO_LOOKUP")) {
-        for (int k = 0; k < 7; k++) out[k] = ds[k];
-        return 7;
+        for (int k = 0; k < nd; k++) out[k] = ds[k];
+        return nd;
     }
-    int32_t lk[7];
+    int32_t lk[dspark::kMaxDraftRows];
     dspark::LookupResult lr;
-    const int lc = dspark::lookup_propose(dspark_hist_, 7, dspark::kLookupMin, lk, &lr);
-    // A >=2-token lookup replaces the block prefix; a single token only wins
-    // when it agrees with DSpark (it then carries no information).
+    const int lc = dspark::lookup_propose(dspark_hist_, nd, dspark::kLookupMin, lk, &lr);
     const bool use_lk = lc >= 2 || (lc >= 1 && lk[0] == ds[0]);
-    for (int k = 0; k < 7; k++) out[k] = (use_lk && k < lc) ? lk[k] : ds[k];
+    for (int k = 0; k < nd; k++) out[k] = (use_lk && k < lc) ? lk[k] : ds[k];
     if (getenv("AULTRAI_DSPARK_TIME") && lc > 0)
         logi("[dspark] lookup: match %d, proposed %d, use=%d", lr.match_len, lc, (int)use_lk);
-    return 7;
+    return nd;
 }
 
 int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_draft, float temp,
                                 int top_k, float top_p, uint64_t& rng, int32_t* out,
                                 int32_t* next_tok, bool short_block) {
     if (!dspark_ || !drafts) return 0;
-    // Auto's probe uses the shorter captured graph; force/1 and the long mode
-    // use the full 7-draft graph. Fall back to the long pair if the short pair
-    // was not built (AULTRAI_DSPARK_K=1/2 aliases them at init).
     if (short_block && (!cmd_verify_short_ || !cmd_dspark_head_short_)) short_block = false;
     const VkCommandBuffer vcb = short_block ? cmd_verify_short_ : cmd_verify_;
     const VkCommandBuffer hcb = short_block ? cmd_dspark_head_short_ : cmd_dspark_head_;
     const int max_k = short_block ? dspark_short_k_ : dspark_ndraft_;
     if (vcb == VK_NULL_HANDLE || hcb == VK_NULL_HANDLE) return 0;
-    // Hard bounds: each verify graph and head graph is captured for exactly
-    // max_k + 1 rows (<= 8). A bad value here would dispatch the prefill graph
-    // past its capture, so clamp before anything is recorded.
     if (n_draft < 1) n_draft = 1;
     if (n_draft > max_k) n_draft = max_k;
-    if (n_draft > dspark::kBlockRows) n_draft = dspark::kBlockRows;
-    if (max_k < 1 || max_k > dspark::kBlockRows) return 0;
+    if (n_draft > dspark::kMaxDraftRows) n_draft = dspark::kMaxDraftRows;
+    if (max_k < 1 || max_k > dspark::kMaxDraftRows) return 0;
     const int vm = n_draft + 1;
-    if (vm < 2 || vm > dspark::kBlockRows + 1) return 0;
+    if (vm < 2 || vm > dspark::kMaxBlockRows) return 0;
     const int E = cfg.n_embd, V = cfg.n_vocab;
     const uint32_t p0 = pos_;
-    // Never dispatch KV rows past the resolved context.
     if ((uint64_t)p0 + (uint64_t)vm > (uint64_t)cfg.ctx) return 0;
     if (dspark_l_.DLOGITS == 0 || dspark_l_.ctx_layer == 0) return 0;
 
@@ -212,10 +201,6 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
 
     const double t_verify = now_ms();
     vk.submit(vcb);
-    // VkCtx::submit() resets the one shared fence on every call, so two queued
-    // submits without a wait would reset a fence that is still pending. Keep the
-    // wait; the separate barrier-only command buffer is redundant because
-    // build_prefill_graph already ends vcb with a compute->compute barrier.
     vk.wait();
     const double trunk_ms = now_ms() - t_verify;
     const double t_head = now_ms();
@@ -255,15 +240,9 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
                         frequency_penalty_);
         bonus = sample_row(row, temp, top_k, top_p, rng);
     }
-    // Accepted+1 rows are committed; rejected KV rows stay at positions >= the
-    // new pos_ and the next round overwrites them (this target has no SSM
-    // state, so no explicit rollback copy is needed and pos_ cannot underflow).
     pos_ = p0 + (uint32_t)accepted + 1;
-    if (pos_ > (uint32_t)cfg.ctx) pos_ = (uint32_t)cfg.ctx; // defensive
+    if (pos_ > (uint32_t)cfg.ctx) pos_ = (uint32_t)cfg.ctx;
 
-    // Feed the committed rows' target hidden states into the draft context.
-    // Capture row r is the residual of the token at p0 + r, and context rows
-    // for the next anchor (p0 + accepted + 1) are exactly p0..p0+accepted.
     const double t_ctx = now_ms();
     dspark_ctx_features((int)p0, 0, accepted + 1);
     if (getenv("AULTRAI_DSPARK_TIME"))

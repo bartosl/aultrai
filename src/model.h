@@ -432,6 +432,8 @@ private:
     VkCommandBuffer cmd_pre_nohead_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_pre_small_ = VK_NULL_HANDLE; // M=32 chunk for short prompts
     VkCommandBuffer cmd_pre_small_head_ = VK_NULL_HANDLE; // M=32 chunk with head for short prompts
+    VkCommandBuffer cmd_pre_tiny_ = VK_NULL_HANDLE;       // M=8 chunk for tiny prompts
+    VkCommandBuffer cmd_pre_tiny_head_ = VK_NULL_HANDLE;  // M=8 chunk with head for tiny prompts
     // Same batched graph captured for M=1: decode steps run through it so they
     // are bit-consistent with prefill rows (the seq gemv path drifts ~0.06/layer).
     VkCommandBuffer cmd_dec_ = VK_NULL_HANDLE;
@@ -535,6 +537,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemm_f16_cm_iq2xxs_c66_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_f16_cm_q4k_ = VK_NULL_HANDLE;
     VkPipeline p_gemm_f16_cm_q2k_ = VK_NULL_HANDLE;
+    VkPipeline p_gemm_f16_cm_q6k_ = VK_NULL_HANDLE;
     VkPipeline p_moe_q6k_cm_ = VK_NULL_HANDLE;
     // skew experiment variants (one 16-token block per workgroup via grid.z),
     // created only with AULTRAI_MOE_SPLITZ for paired A/B against the grouped form
@@ -613,6 +616,7 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     VkPipeline p_gemv_iq2xxs_r16_ = VK_NULL_HANDLE; // 4 rows/warp (16 rows/WG) dense IQ2
     VkPipeline p_gemv_iq2xxs_c66_ = VK_NULL_HANDLE, p_gemm_iq2xxs_c66_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2xxs_c66_acc64_ = VK_NULL_HANDLE; // AULTRAI_IQ2_ACC64 diagnostic
+    VkPipeline p_gemv_iq2xxs_c66_m_ = VK_NULL_HANDLE; // M=1..8 multi-token IQ2_XXS_c66
     VkPipeline p_gemv_iq2xs_ = VK_NULL_HANDLE, p_gemm_iq2xs_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq2s_ = VK_NULL_HANDLE, p_gemm_iq2s_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q2k_ = VK_NULL_HANDLE, p_gemm_q2k_ = VK_NULL_HANDLE;
@@ -626,6 +630,10 @@ VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify ba
     // O3.2: 7-row F16 projection for the draft block (true M=7 instead of the
     // 64-token coopmat tile). Optional: missing shader keeps the old GEMM path.
     VkPipeline p_dspark_f16x7_ = VK_NULL_HANDLE;
+    VkPipeline p_dflash_q4_0_m_ = VK_NULL_HANDLE;
+    VkPipeline p_gemv_q5k_m_ = VK_NULL_HANDLE;
+    VkPipeline p_dflash_kv_ = VK_NULL_HANDLE;
+    VkPipeline p_dflash_attn_ = VK_NULL_HANDLE;
     VkPipeline p_copyf_ = VK_NULL_HANDLE, p_dbgraw_ = VK_NULL_HANDLE, p_shexp_ = VK_NULL_HANDLE,
                p_shexp_b_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq3xxs_moe_ = VK_NULL_HANDLE, p_gemv_iq3s_moe_ = VK_NULL_HANDLE;

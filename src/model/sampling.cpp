@@ -24,6 +24,11 @@ int32_t Engine::sample(float temp, int top_k, float top_p, uint64_t& rng) {
         forced_.erase(forced_.begin());
         return t;
     }
+    // Greedy with neutral penalties: GPU argmax already wrote dyn[8] in 0.05 ms.
+    if (temp <= 0.0f && repeat_penalty_ == 1.0f && presence_penalty_ == 0.0f &&
+        frequency_penalty_ == 0.0f && !caps_.inkling && !caps_.ds41 &&
+        !getenv("AULTRAI_DECODE_SEQ"))
+        return argmax_last();
     // Repeat/presence/frequency penalties. Without them this model falls into
     // "fruit = fruit = fruit" / byte-token loops. Applied on the host because the
     // GPU argmax ran before the penalties were applied.
@@ -240,7 +245,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         dbg_sample += now_ms() - ts0;
         int produced = 0;
         bool first = true;
-        int32_t acc[dspark::kBlockRows + 1];
+        int32_t acc[dspark::kMaxBlockRows + 1];
         int s_rounds = 0, s_drafts = 0, s_hits = 0;
         int short_rounds = 0, long_rounds = 0, low = 0;
         // Measured acceptance (accepted/k) drives the block-width choice. The
@@ -276,12 +281,13 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             const int dspark_ctx_window = dspark_l_.ctx_window;
             const bool cooling = auto_mode && plain_cooldown > 0;
             const bool forced_step = !forced_.empty(); // reasoning budget think-close
-            if ((int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > cfg.ctx ||
-                (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window ||
+            const uint32_t need_rows = (uint32_t)(dspark_ndraft_ + 1);
+            if ((int)(pos_ + need_rows) > cfg.ctx ||
+                (int)(pos_ + need_rows) > dspark_ctx_window ||
                 cooling || forced_step) {
                 if (!dspark_window_logged_ &&
-                    (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) > dspark_ctx_window &&
-                    (int)(pos_ + (uint32_t)(dspark::kBlockRows + 1)) <= cfg.ctx) {
+                    (int)(pos_ + need_rows) > dspark_ctx_window &&
+                    (int)(pos_ + need_rows) <= cfg.ctx) {
                     logi("[dspark] ctx window %d rows passed at pos %u: plain decode for the rest",
                          dspark_ctx_window, pos_);
                     dspark_window_logged_ = true;
@@ -317,7 +323,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             }
             const int a0 = stats.spec_accepted;
             int32_t nxt = tok.eos_id;
-            int32_t drafts[dspark::kBlockRows];
+            int32_t drafts[dspark::kMaxDraftRows];
             const double tr0 = now_ms();
             dspark_propose(t, drafts);
             // Per-step gate (current draft, host-resident; no extra sync):

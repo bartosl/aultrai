@@ -187,12 +187,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
     static const bool no_cm_env = getenv("AULTRAI_NO_CM") != nullptr;
     static const bool no_fused_cm = getenv("AULTRAI_NO_FUSED_CM") != nullptr;
     auto is_fused_cm = [&](int fmt, uint32_t n_rows, uint32_t cols, bool force_i8 = false) {
-        if (force_i8 || !coopmat_ || no_cm_env || M < 16 || (n_rows % 16u) != 0u) return false;
+        if (force_i8 || !coopmat_ || no_cm_env || (n_rows % 16u) != 0u) return false;
         if (fmt == 0)
-            return fuse_q8w_top && (n_rows % 64u) == 0u && (cols % 32u) == 0u &&
+            return M >= 16 && fuse_q8w_top && (n_rows % 64u) == 0u && (cols % 32u) == 0u &&
                    (mrows == -2 || mrows == 0 || mrows == 32) &&
                    p_gemm_f16_cm_q8w_ != VK_NULL_HANDLE;
         if (no_fused_cm || (cols % 256u) != 0u) return false;
+        if (fmt == 4)  return M >= 6 && p_gemm_f16_cm_q6k_ != VK_NULL_HANDLE;
+        if (M < 16) return false;
         if (fmt == 14) return p_gemm_f16_cm_iq2xxs_c66_ != VK_NULL_HANDLE;
         if (fmt == 1)  return p_gemm_f16_cm_q4k_ != VK_NULL_HANDLE;
         if (fmt == 10) return p_gemm_f16_cm_q2k_ != VK_NULL_HANDLE;
@@ -307,6 +309,18 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // strided write here corrupted the M=2..5 verify rows (repeated CJK
         // text), so only the non-strided shape uses it until the q8_x7 review
         // lands. The q6k and q8_x7 arms are unaffected.
+        if (dec_gemv && M > 1 && M <= 8 && !force_i8 && !no_gemv_m && fmt == 14 &&
+            p_gemv_iq2xxs_c66_m_ != VK_NULL_HANDLE) {
+            PC gv{};
+            gv.u[0] = (uint32_t)(wq_off / 16);
+            gv.u[1] = out_off;
+            gv.u[2] = cols;
+            gv.u[3] = n_rows;
+            gv.u[4] = ostride;
+            gv.u[5] = (uint32_t)(ws_off / 2);
+            dispatch(p_gemv_iq2xxs_c66_m_, (n_rows + 15u) / 16u, gv, label);
+            return;
+        }
         if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
             !no_gemv_m) {
             // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
@@ -476,12 +490,13 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                           label);
             return;
         }
-        if (coopmat_ && !no_cm_env && !no_fused_cm && !force_i8 && M >= 16 &&
+        if (coopmat_ && !no_cm_env && !no_fused_cm && !force_i8 &&
             (n_rows % 16u) == 0u && (cols % 256u) == 0u) {
             VkPipeline fp = VK_NULL_HANDLE;
-            if (fmt == 14) fp = p_gemm_f16_cm_iq2xxs_c66_;
-            else if (fmt == 1) fp = p_gemm_f16_cm_q4k_;
-            else if (fmt == 10) fp = p_gemm_f16_cm_q2k_;
+            if (fmt == 4 && M >= 6) fp = p_gemm_f16_cm_q6k_;
+            else if (M >= 16 && fmt == 14) fp = p_gemm_f16_cm_iq2xxs_c66_;
+            else if (M >= 16 && fmt == 1)  fp = p_gemm_f16_cm_q4k_;
+            else if (M >= 16 && fmt == 10) fp = p_gemm_f16_cm_q2k_;
             if (fp != VK_NULL_HANDLE) {
                 cm_activations(cols);
                 PC g{};
@@ -491,7 +506,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 g.u[3] = cols;
                 g.u[4] = n_rows;
                 g.u[5] = ostride;
-                g.u[6] = (fmt == 14) ? (uint32_t)(ws_off / 2) : 0u;
+                g.u[6] = (fmt == 14 || fmt == 4) ? (uint32_t)(ws_off / 2) : 0u;
                 g.u[7] = 0;
                 dispatch2(fp, (uint32_t)((M + 127) / 128), (n_rows + 63u) / 64u, g, label);
                 return;
@@ -1683,8 +1698,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 }
             } else if (q35 || caps_.gated_attn) {
                 const bool gate_f16 = (M >= 16) && is_fused_cm(L.fmt_wo, (uint32_t)E, (uint32_t)q_rows);
-                if (M == 1 && !skip_quant) {
-                    quantize(act_off_.ATTN, (uint32_t)q_rows, 0u, false, act_off_.GATE);
+                if (M <= 8 && !skip_quant) {
+                    quantize(act_off_.ATTN, (uint32_t)M * (uint32_t)q_rows, (M > 1) ? (uint32_t)q_rows : 0u, false, act_off_.GATE);
                 } else {
                     apply_gate(act_off_.ATTN, act_off_.GATE, (uint32_t)M * q_rows,
                                (M > 1) ? (uint32_t)q_rows : 0u, gate_f16);

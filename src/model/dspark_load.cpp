@@ -1,8 +1,6 @@
-// DSpark draft loader: read-only validation of the on-disk draft GGUF.
-//
-// No engine state, no Vulkan, no weight allocation. The full draft is described
-// in DSPARK-IMPL-PLAN.md §0; every constant below is checked, not assumed.
+// DSpark / DFlash draft loader: read-only validation of the on-disk draft GGUF.
 #include "model/dspark.h"
+#include "model/dspark_graph.h"
 
 #include "gguf.h"
 #include "platform.h"
@@ -19,18 +17,6 @@ namespace aul {
 namespace dspark {
 namespace {
 
-// The draft this slice supports (MCP5-P4.1). A different DSpark export is a
-// different item; refusing it here is better than loading a half-valid draft.
-constexpr int kLayers = 5;
-constexpr int kHidden = 2048;
-constexpr int kHeads = 32;
-constexpr int kKvHeads = 2;
-constexpr int kHeadDim = 128;
-constexpr int kFfn = 8192;
-constexpr int kVocab = 130560;
-constexpr int kBlockSize = 7;
-constexpr int kMaskId = 5;
-
 void set_err(std::string& err, const char* fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -40,20 +26,20 @@ void set_err(std::string& err, const char* fmt, ...) {
     err = buf;
 }
 
-bool expect_int(const GGUF& g, const std::string& key, int want, int& out, std::string& err) {
+bool read_pos_int(const GGUF& g, const std::string& key, int lo, int hi, int& out,
+                  std::string& err) {
     if (!g.has(key)) {
         set_err(err, "missing metadata '%s'", key.c_str());
         return false;
     }
-    out = (int)g.get<int64_t>(key, want);
-    if (out != want) {
-        set_err(err, "metadata %s is %d (expected %d)", key.c_str(), out, want);
+    out = (int)g.get<int64_t>(key, -1);
+    if (out < lo || out > hi) {
+        set_err(err, "metadata %s is %d (expected %d..%d)", key.c_str(), out, lo, hi);
         return false;
     }
     return true;
 }
 
-// Looks up one tensor and checks its exact GGUF dimensions. `dims` is ne order.
 bool take(const GGUF& g, const std::string& name, std::initializer_list<uint64_t> dims,
           DraftTensor& out, std::string& err) {
     const GGUFTensor* t = g.find(name);
@@ -82,25 +68,26 @@ bool take(const GGUF& g, const std::string& name, std::initializer_list<uint64_t
     return true;
 }
 
-bool load_block(const GGUF& g, int i, DraftLayer& blk, std::string& err) {
+bool load_block(const GGUF& g, int i, const DraftInfo& info, DraftLayer& blk, std::string& err) {
     const std::string p = "blk." + std::to_string(i) + ".";
-    return take(g, p + "attn_norm.weight", {kHidden}, blk.attn_norm, err) &&
-           take(g, p + "ffn_norm.weight", {kHidden}, blk.ffn_norm, err) &&
-           take(g, p + "attn_q_norm.weight", {kHeadDim}, blk.attn_q_norm, err) &&
-           take(g, p + "attn_k_norm.weight", {kHeadDim}, blk.attn_k_norm, err) &&
-           take(g, p + "attn_q.weight", {kHidden, (uint64_t)kHeads * kHeadDim}, blk.attn_q, err) &&
-           take(g, p + "attn_k.weight", {kHidden, (uint64_t)kKvHeads * kHeadDim}, blk.attn_k, err) &&
-           take(g, p + "attn_v.weight", {kHidden, (uint64_t)kKvHeads * kHeadDim}, blk.attn_v, err) &&
-           take(g, p + "attn_output.weight", {(uint64_t)kHeads * kHeadDim, kHidden},
-                blk.attn_output, err) &&
-           take(g, p + "ffn_gate.weight", {kHidden, kFfn}, blk.ffn_gate, err) &&
-           take(g, p + "ffn_up.weight", {kHidden, kFfn}, blk.ffn_up, err) &&
-           take(g, p + "ffn_down.weight", {kFfn, kHidden}, blk.ffn_down, err);
+    const uint64_t E = (uint64_t)info.hidden;
+    const uint64_t HD = (uint64_t)info.head_dim;
+    const uint64_t Q = (uint64_t)info.heads * HD;
+    const uint64_t KV = (uint64_t)info.kv_heads * HD;
+    const uint64_t F = (uint64_t)info.ffn;
+    return take(g, p + "attn_norm.weight", {E}, blk.attn_norm, err) &&
+        take(g, p + "ffn_norm.weight", {E}, blk.ffn_norm, err) &&
+        take(g, p + "attn_q_norm.weight", {HD}, blk.attn_q_norm, err) &&
+        take(g, p + "attn_k_norm.weight", {HD}, blk.attn_k_norm, err) &&
+        take(g, p + "attn_q.weight", {E, Q}, blk.attn_q, err) &&
+        take(g, p + "attn_k.weight", {E, KV}, blk.attn_k, err) &&
+        take(g, p + "attn_v.weight", {E, KV}, blk.attn_v, err) &&
+        take(g, p + "attn_output.weight", {Q, E}, blk.attn_output, err) &&
+        take(g, p + "ffn_gate.weight", {E, F}, blk.ffn_gate, err) &&
+        take(g, p + "ffn_up.weight", {E, F}, blk.ffn_up, err) &&
+        take(g, p + "ffn_down.weight", {F, E}, blk.ffn_down, err);
 }
 
-// Cheap header preflight: a user-supplied path must never reach GGUF::open's
-// fail() path for a non-GGUF or truncated file, so --draft-info stays clean.
-// Uses the platform layer so UTF-8 paths work like they do in the reader.
 bool preflight(const std::string& path, std::string& err) {
     plat::MappedFile m;
     std::string perr;
@@ -119,7 +106,7 @@ bool preflight(const std::string& path, std::string& err) {
         return false;
     }
     const uint32_t version = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
-                             ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+                              ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
     if (version < 2 || version > 3) {
         set_err(err, "unsupported GGUF version %u in '%s'", version, path.c_str());
         return false;
@@ -127,12 +114,10 @@ bool preflight(const std::string& path, std::string& err) {
     return true;
 }
 
-// Embedding/lm_head are deliberately absent: the draft reuses the target's.
 bool reject_shared_head(const GGUF& g, std::string& err) {
     for (const char* name : {"token_embd.weight", "output.weight", "lm_head.weight"}) {
         if (g.find(name)) {
-            set_err(err, "draft must not carry '%s' (the target's embedding/head is shared)",
-                    name);
+            set_err(err, "draft must not carry '%s' (the target's embedding/head is shared)", name);
             return false;
         }
     }
@@ -174,47 +159,49 @@ bool load_draft(const std::string& path, DraftInfo& out, std::string& err) {
 
     out.arch = g.get<std::string>("general.architecture", "");
     if (out.arch != "dflash") {
-        set_err(err, "not a DSpark draft: general.architecture is '%s' (expected 'dflash')",
+        set_err(err, "not a DSpark/DFlash draft: general.architecture is '%s' (expected 'dflash')",
                 out.arch.c_str());
         return false;
     }
     out.name = g.get<std::string>("general.name", "");
 
-    if (!expect_int(g, "dflash.block_count", kLayers, out.layers, err) ||
-        !expect_int(g, "dflash.embedding_length", kHidden, out.hidden, err) ||
-        !expect_int(g, "dflash.attention.head_count", kHeads, out.heads, err) ||
-        !expect_int(g, "dflash.attention.head_count_kv", kKvHeads, out.kv_heads, err) ||
-        !expect_int(g, "dflash.attention.key_length", kHeadDim, out.head_dim, err) ||
-        !expect_int(g, "dflash.feed_forward_length", kFfn, out.ffn, err) ||
-        !expect_int(g, "dflash.block_size", kBlockSize, out.block_size, err))
+    if (!read_pos_int(g, "dflash.block_count", 1, kMaxLayers, out.layers, err) ||
+        !read_pos_int(g, "dflash.embedding_length", 256, 32768, out.hidden, err) ||
+        !read_pos_int(g, "dflash.attention.head_count", 1, 128, out.heads, err) ||
+        !read_pos_int(g, "dflash.attention.head_count_kv", 1, 128, out.kv_heads, err) ||
+        !read_pos_int(g, "dflash.attention.key_length", 32, 256, out.head_dim, err) ||
+        !read_pos_int(g, "dflash.feed_forward_length", 256, 65536, out.ffn, err) ||
+        !read_pos_int(g, "dflash.block_size", 2, kMaxBlockRows, out.block_size, err))
         return false;
 
-    // Vocab and tokenizer pre-tokenizer define the shared-token assumption.
+    if ((out.heads % out.kv_heads) != 0) {
+        set_err(err, "dflash head_count %d is not divisible by head_count_kv %d", out.heads,
+                out.kv_heads);
+        return false;
+    }
+
+    out.sliding_window = (int)g.get<int64_t>("dflash.attention.sliding_window", 0);
+    out.rms_eps = g.get<float>("dflash.attention.layer_norm_rms_epsilon", 1e-6f);
+
     const GGUFValue* toks = g.find_kv("tokenizer.ggml.tokens");
     if (!toks || toks->type != GGUF_ARRAY) {
         set_err(err, "missing tokenizer.ggml.tokens array");
         return false;
     }
     out.vocab = (int)toks->as_a().size();
-    if (out.vocab != kVocab) {
-        set_err(err, "draft vocab is %d (expected %d, the MiniCPM5 target vocab)", out.vocab,
-                kVocab);
+    if (out.vocab <= 0) {
+        set_err(err, "empty tokenizer.ggml.tokens array");
         return false;
     }
     out.tokenizer_pre = g.get<std::string>("tokenizer.ggml.pre", "");
-    if (out.tokenizer_pre != "minicpm5") {
-        set_err(err, "tokenizer.ggml.pre is '%s' (expected 'minicpm5')",
-                out.tokenizer_pre.c_str());
-        return false;
-    }
 
     if (!g.has("tokenizer.ggml.mask_token_id")) {
         set_err(err, "missing metadata 'tokenizer.ggml.mask_token_id'");
         return false;
     }
     out.mask_token_id = (int)g.get<int64_t>("tokenizer.ggml.mask_token_id", -1);
-    if (out.mask_token_id != kMaskId) {
-        set_err(err, "mask token id is %d (expected %d)", out.mask_token_id, kMaskId);
+    if (out.mask_token_id < 0 || out.mask_token_id >= out.vocab) {
+        set_err(err, "mask token id %d is outside vocab 0..%d", out.mask_token_id, out.vocab - 1);
         return false;
     }
 
@@ -230,7 +217,7 @@ bool load_draft(const std::string& path, DraftInfo& out, std::string& err) {
     }
     for (const GGUFValue& v : tl->as_a()) {
         const int layer = (int)v.as_i();
-        if (layer < 0 || layer >= 64) {
+        if (layer < 0 || layer >= 256) {
             set_err(err, "dflash.target_layers contains invalid layer %d", layer);
             return false;
         }
@@ -240,25 +227,46 @@ bool load_draft(const std::string& path, DraftInfo& out, std::string& err) {
     out.sample_from_anchor = g.get<int64_t>("dflash.sample_from_anchor", 0) != 0;
     out.has_confidence_head = g.get<int64_t>("dflash.has_confidence_head", 0) != 0;
 
-    if (!take(g, "fc.weight", {(uint64_t)kLayers * kHidden, kHidden}, out.fc, err) ||
-        !take(g, "enc.output_norm.weight", {kHidden}, out.enc_output_norm, err) ||
-        !take(g, "output_norm.weight", {kHidden}, out.output_norm, err) ||
-        !take(g, "markov_w1.weight", {256, kVocab}, out.markov_w1, err) ||
-        !take(g, "markov_w2.weight", {256, kVocab}, out.markov_w2, err))
+    const uint64_t E = (uint64_t)out.hidden;
+    if (!take(g, "fc.weight", {(uint64_t)out.layers * E, E}, out.fc, err) ||
+        !take(g, "enc.output_norm.weight", {E}, out.enc_output_norm, err) ||
+        !take(g, "output_norm.weight", {E}, out.output_norm, err))
         return false;
 
+    const bool has_m1 = g.find("markov_w1.weight") != nullptr;
+    const bool has_m2 = g.find("markov_w2.weight") != nullptr;
+    if (has_m1 || has_m2) {
+        if (!take(g, "markov_w1.weight", {256, (uint64_t)out.vocab}, out.markov_w1, err) ||
+            !take(g, "markov_w2.weight", {256, (uint64_t)out.vocab}, out.markov_w2, err))
+            return false;
+        out.has_markov = true;
+    } else {
+        out.has_markov = false;
+    }
+
     if (out.has_confidence_head) {
-        if (!take(g, "conf_proj.weight", {(uint64_t)kHidden + 256, 1}, out.conf_proj_weight,
-                  err) ||
+        if (!take(g, "conf_proj.weight", {E + 256, 1}, out.conf_proj_weight, err) ||
             !take(g, "conf_proj.bias", {1}, out.conf_proj_bias, err))
             return false;
     }
 
     out.blk.resize((size_t)out.layers);
     for (int i = 0; i < out.layers; i++)
-        if (!load_block(g, i, out.blk[(size_t)i], err)) return false;
+        if (!load_block(g, i, out, out.blk[(size_t)i], err)) return false;
 
     if (!reject_shared_head(g, err)) return false;
+
+    // Detect uniform Q4_0 projection weights (Muse Glimmer DFlash).
+    bool all_q4_0 = (out.fc.type == 2u);
+    for (const DraftLayer& b : out.blk) {
+        if (b.attn_q.type != 2u || b.attn_k.type != 2u || b.attn_v.type != 2u ||
+            b.attn_output.type != 2u || b.ffn_gate.type != 2u || b.ffn_up.type != 2u ||
+            b.ffn_down.type != 2u) {
+            all_q4_0 = false;
+            break;
+        }
+    }
+    out.is_q4_0 = all_q4_0;
 
     out.tensor_count = g.tensors.size();
     out.total_bytes = 0;
@@ -273,14 +281,17 @@ std::string summary(const DraftInfo& d) {
     if (!d.name.empty()) o << " (" << d.name << ")";
     o << "\n";
     o << "layers       : " << d.layers << " (hidden " << d.hidden << ", heads " << d.heads << "/"
-      << d.kv_heads << ", head_dim " << d.head_dim << ", ffn " << d.ffn << ")\n";
+        << d.kv_heads << ", head_dim " << d.head_dim << ", ffn " << d.ffn
+        << ", sw=" << d.sliding_window << ")\n";
     o << "block size   : " << d.block_size << ", mask id " << d.mask_token_id << "\n";
     o << "target layers: ";
     for (size_t i = 0; i < d.target_layers.size(); i++)
         o << (i ? ", " : "") << d.target_layers[i];
     o << "\n";
     o << "flags        : sample_from_anchor " << (d.sample_from_anchor ? 1 : 0)
-      << ", confidence_head " << (d.has_confidence_head ? 1 : 0) << "\n";
+        << ", markov " << (d.has_markov ? 1 : 0)
+        << ", confidence_head " << (d.has_confidence_head ? 1 : 0)
+        << ", q4_0 " << (d.is_q4_0 ? 1 : 0) << "\n";
     o << "vocab        : " << d.vocab << " (tokenizer pre " << d.tokenizer_pre << ")\n";
     o << "tensors      : " << d.tensor_count << " (" << human_bytes(d.total_bytes) << ")\n";
     return o.str();

@@ -1,0 +1,96 @@
+#version 450
+// DFlash draft block attention over [CTXK; BLKK] and [CTXV; BLKV].
+// Supports arbitrary GQA (e.g. 32/8 on Muse, 32/2 on MiniCPM5), sliding window
+// (2048 on Muse), and bidirectional or causal block attention.
+// Grid: nb * n_heads workgroups, 64 threads per workgroup (2 dims/lane for hd=128).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;    // BLKQKV float offset
+    uint out_off;  // DATTN float offset
+    uint ctx_k;    // CTXK layer base float offset
+    uint ctx_v;    // CTXV layer base float offset
+    uint blk_k;    // BLKK float offset
+    uint blk_v;    // BLKV float offset
+    uint q_stride; // qkv_rows
+    uint cfg_bits; // nb | (n_heads<<8) | (n_kv_heads<<16) | (causal<<24)
+    uint head_dim; // 128
+    uint window;   // sliding window (2048 on Muse, 0 = full context)
+    uint _a, _b;
+} pc;
+
+void main() {
+    const uint n_heads = (pc.cfg_bits >> 8u) & 0xFFu;
+    const uint n_kv = (pc.cfg_bits >> 16u) & 0xFFu;
+    const bool causal = ((pc.cfg_bits >> 24u) & 1u) != 0u;
+    const uint nb = min(dyn[4], pc.cfg_bits & 0xFFu);
+
+    const uint gid = gl_WorkGroupID.x;
+    const uint row = gid / n_heads;
+    const uint head = gid - row * n_heads;
+    if (row >= nb) return;
+
+    const uint hd = pc.head_dim;
+    const uint group = n_heads / n_kv;
+    const uint kvh = head / group;
+    const uint kv_stride = n_kv * hd;
+    const uint lane = gl_LocalInvocationID.x;
+    const float scale = inversesqrt(float(hd));
+
+    const uint qbase = pc.q_off + row * pc.q_stride + head * hd;
+    const uint d0 = lane;
+    const uint d1 = lane + 64u;
+    const bool has_d0 = d0 < hd;
+    const bool has_d1 = d1 < hd;
+    const float q0 = has_d0 ? act[qbase + d0] : 0.0;
+    const float q1 = has_d1 ? act[qbase + d1] : 0.0;
+
+    const uint pos_q = dyn[0] + row;
+    const uint n_ctx = dyn[1];
+    const uint p0 = (pc.window > 0u && (pos_q + 1u) > pc.window) ? (pos_q + 1u - pc.window) : 0u;
+
+    float m = -3.0e38;
+    float l = 0.0;
+    float o0 = 0.0, o1 = 0.0;
+
+    // 1) Attend to cached context keys [p0 .. n_ctx - 1].
+    for (uint p = p0; p < n_ctx; p++) {
+        uint kb = pc.ctx_k + p * kv_stride + kvh * hd;
+        float dot = (has_d0 ? q0 * act[kb + d0] : 0.0) + (has_d1 ? q1 * act[kb + d1] : 0.0);
+        float s = subgroupAdd(dot) * scale;
+        float nm = max(m, s);
+        float r = exp(m - nm);
+        float w = exp(s - nm);
+        uint vb = pc.ctx_v + p * kv_stride + kvh * hd;
+        if (has_d0) o0 = o0 * r + w * act[vb + d0];
+        if (has_d1) o1 = o1 * r + w * act[vb + d1];
+        l = l * r + w;
+        m = nm;
+    }
+
+    // 2) Attend to draft block keys [0 .. nb - 1] (or [0 .. row] if causal).
+    const uint b_lim = causal ? (row + 1u) : nb;
+    for (uint b = 0u; b < b_lim; b++) {
+        uint kb = pc.blk_k + b * kv_stride + kvh * hd;
+        float dot = (has_d0 ? q0 * act[kb + d0] : 0.0) + (has_d1 ? q1 * act[kb + d1] : 0.0);
+        float s = subgroupAdd(dot) * scale;
+        float nm = max(m, s);
+        float r = exp(m - nm);
+        float w = exp(s - nm);
+        uint vb = pc.blk_v + b * kv_stride + kvh * hd;
+        if (has_d0) o0 = o0 * r + w * act[vb + d0];
+        if (has_d1) o1 = o1 * r + w * act[vb + d1];
+        l = l * r + w;
+        m = nm;
+    }
+
+    const float inv_l = (l > 0.0) ? (1.0 / l) : 0.0;
+    const uint obase = pc.out_off + row * (n_heads * hd) + head * hd;
+    if (has_d0) act[obase + d0] = o0 * inv_l;
+    if (has_d1) act[obase + d1] = o1 * inv_l;
+}

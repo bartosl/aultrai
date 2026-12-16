@@ -1,16 +1,4 @@
-// DSpark context K/V cache (O3.3).
-//
-// The draft block attends to the projection of the target context features.
-// P4.3 re-recorded the whole context projection every draft round (the ctx
-// command buffer dispatched over ctx_alloc rows even though only n_ctx are
-// live), which dominated the 47-53 ms block. This file records the projection
-// for just the rows that entered the cache since the previous round: the
-// prompt range once, then one row per decode step.
-//
-// The projection is recorded per call, not captured once, because every kernel
-// in the chain reads dyn[4] as the live row count at execution time and the
-// range base is an input offset. Chunks of 256 rows keep aq_/af16_ inside the
-// documented scratch bound (dspark_ctx_features uses the same chunk).
+// DSpark / DFlash context K/V cache projection (incremental per new rows).
 #include "model.h"
 #include "model/internal.h"
 #include "model/dspark_graph.h"
@@ -24,8 +12,6 @@ namespace aul {
 
 void Engine::dspark_ctx_project(int base, int nrows) {
     if (!dspark_ || nrows <= 0) return;
-    // CTXK/CTXV are allocated for ctx_rows (the bounded draft window). A range
-    // outside that would write past the draft arena; clamp instead of dispatching.
     const int rows_max = dspark_l_.ctx_rows;
     if (base < 0 || base >= rows_max) return;
     if (nrows > rows_max - base) nrows = rows_max - base;
@@ -34,8 +20,8 @@ void Engine::dspark_ctx_project(int base, int nrows) {
     const auto& info = dspark_->info();
     const int kv_rows = info.kv_heads * HD;
     const int L = info.layers;
-    const int kChunk = 256; // aq_/af16_ bound (same as dspark_ctx_features)
-    const float epsf = cfg.rms_eps;
+    const int kChunk = 256;
+    const float epsf = l.rms_eps;
 
     auto disp = [&](VkCommandBuffer cb, VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
@@ -57,14 +43,27 @@ void Engine::dspark_ctx_project(int base, int nrows) {
         c.u[1] = cols;
         disp(cb, p_cvt_q8_f16_, (uint32_t)(((uint64_t)mrows * cols + 63) / 64), 1, c);
     };
-    auto gemm16 = [&](VkCommandBuffer cb, uint32_t woff, uint32_t rows, uint32_t cols,
-                      uint32_t out, uint32_t ostride, uint32_t mrows) {
-        // A few context rows: the true M<=7 kernel streams the weight once
-        // instead of padding to a 64-row coopmat tile.
+    auto proj_ctx = [&](VkCommandBuffer cb, uint32_t woff, uint32_t wsoff, uint32_t rows,
+                        uint32_t cols, uint32_t out, uint32_t ostride, uint32_t mrows) {
+        if (l.is_q4_0) {
+            for (uint32_t t0 = 0; t0 < mrows; t0 += 16u) {
+                PC g{};
+                g.u[0] = woff >> 3u; // f16 units -> uvec4 units
+                g.u[1] = wsoff;      // f16 units
+                g.u[2] = out;
+                g.u[3] = cols;
+                g.u[4] = rows;
+                g.u[5] = ostride;
+                g.u[6] = t0;
+                g.u[7] = mrows;
+                disp(cb, p_dflash_q4_0_m_, (rows + 15u) / 16u, 1, g);
+            }
+            return;
+        }
         if (p_dspark_f16x7_ != VK_NULL_HANDLE && mrows <= 7u &&
             getenv("AULTRAI_DSPARK_GEMM64") == nullptr) {
             PC g{};
-            g.u[0] = 0; // af16 starts at element 0 for the staged chunk
+            g.u[0] = 0;
             g.u[1] = woff;
             g.u[2] = out;
             g.u[3] = cols;
@@ -75,7 +74,7 @@ void Engine::dspark_ctx_project(int base, int nrows) {
             return;
         }
         PC g{};
-        g.u[0] = 0; // af16 starts at element 0 for the staged chunk
+        g.u[0] = 0;
         g.u[1] = woff;
         g.u[2] = out;
         g.u[3] = cols;
@@ -108,36 +107,37 @@ void Engine::dspark_ctx_project(int base, int nrows) {
         disp(cb, p_rms_heads_, tokens * rows, 1, r);
     };
 
+    VkPipeline rope_p = l.rope_norm ? p_rope_norm_b_ : p_rope_b_;
+
     for (int off = 0; off < nrows; off += kChunk) {
         const int n = std::min(kChunk, nrows - off);
         const int row0 = base + off;
         uint32_t* dyn = (uint32_t*)dyn_.ptr;
-        dyn[0] = (uint32_t)row0; // absolute RoPE position of the first row
-        dyn[4] = (uint32_t)n;    // live rows for cvt/gemm/rms/rope
+        dyn[0] = (uint32_t)row0;
+        dyn[4] = (uint32_t)n;
         vk.flush(dyn_);
 
         VkCommandBuffer cb = vk.begin(true);
         if (!l.ctx_norm) {
             quant(cb, l.HCTX + (uint32_t)row0 * (uint32_t)E, (uint32_t)(n * E));
-            cvt(cb, (uint32_t)E, (uint32_t)n);
+            if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)n);
         }
         for (int i = 0; i < L; i++) {
             const uint32_t kdst = l.CTXK + (uint32_t)i * l.ctx_layer +
-                                  (uint32_t)row0 * (uint32_t)kv_rows;
+                                            (uint32_t)row0 * (uint32_t)kv_rows;
             const uint32_t vdst = l.CTXV + (uint32_t)i * l.ctx_layer +
-                                  (uint32_t)row0 * (uint32_t)kv_rows;
+                                            (uint32_t)row0 * (uint32_t)kv_rows;
             if (l.ctx_norm) {
                 rms(cb, l.HCTX + (uint32_t)row0 * (uint32_t)E,
                     l.HCTXN + (uint32_t)row0 * (uint32_t)E, l.attn_norm[i], (uint32_t)E,
                     (uint32_t)n);
                 quant(cb, l.HCTXN + (uint32_t)row0 * (uint32_t)E, (uint32_t)(n * E));
-                cvt(cb, (uint32_t)E, (uint32_t)n);
+                if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)n);
             }
-            gemm16(cb, l.w_k[i], (uint32_t)kv_rows, (uint32_t)E, kdst, (uint32_t)kv_rows,
-                   (uint32_t)n);
-            gemm16(cb, l.w_v[i], (uint32_t)kv_rows, (uint32_t)E, vdst, (uint32_t)kv_rows,
-                   (uint32_t)n);
-            // k_norm covers the concatenation [ctx K; block K]; V is not normed.
+            proj_ctx(cb, l.w_k[i], l.ws_k[i], (uint32_t)kv_rows, (uint32_t)E, kdst,
+                     (uint32_t)kv_rows, (uint32_t)n);
+            proj_ctx(cb, l.w_v[i], l.ws_v[i], (uint32_t)kv_rows, (uint32_t)E, vdst,
+                     (uint32_t)kv_rows, (uint32_t)n);
             if (l.ctx_knorm)
                 rms_heads(cb, kdst, 0, (uint32_t)info.kv_heads, (uint32_t)n, l.k_norm[i],
                           (uint32_t)kv_rows);
@@ -145,13 +145,14 @@ void Engine::dspark_ctx_project(int base, int nrows) {
                 PC r{};
                 r.u[0] = kdst;
                 r.u[1] = 0;
-                r.u[2] = (uint32_t)info.kv_heads; // q_off handles these; k_off stays 0
+                r.u[2] = (uint32_t)info.kv_heads;
                 r.u[3] = 0;
                 r.u[4] = (uint32_t)HD;
                 r.u[5] = invfreq_off_;
                 r.u[6] = (uint32_t)kv_rows;
                 r.u[7] = (uint32_t)cfg.n_rot;
-                disp(cb, p_rope_b_, (uint32_t)n * (uint32_t)info.kv_heads, 1, r);
+                // u[10]=0 keeps rope_norm_batch in pure NORM-RoPE mode
+                disp(cb, rope_p, (uint32_t)n * (uint32_t)info.kv_heads, 1, r);
             }
         }
         vk.end(cb);

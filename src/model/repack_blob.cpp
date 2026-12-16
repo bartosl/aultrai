@@ -68,7 +68,7 @@ void Engine::repack_blob_at(const std::string& name, const uint8_t* src, uint32_
     // its qkv bytes halve; prefill is A/B-tested with AULTRAI_NO_DENSE_IQ4XS.
     const bool dense_iq4 = (type == 23) && caps_.qwen4 && !getenv("AULTRAI_NO_DENSE_IQ4XS");
     const bool native = native_q4k_ && !force_q8 && native_row_bytes(type) &&
-                        (cols % 256) == 0 && (type != 14 || cfg.n_expert) &&
+                        (cols % 256) == 0 && (type != 14 || cfg.n_expert || caps_.sep_qkv) &&
                         (type != 23 || expert || dense_iq4);
     if (compact && (type == 18 || type == 21)) {
         // Compact expert block: 96 B of 8x12 B records ([qs 8][signs 4]) plus

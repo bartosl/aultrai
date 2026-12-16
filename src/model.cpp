@@ -120,31 +120,28 @@ void Engine::init(const Options& opt) {
         // P4.2: only for this target arch. Both checks run before
         // vk.init/alloc_buffers, so a bad file or a wrong target fails with
         // nothing allocated on the GPU.
-        if (arch_ != "minicpm5_moe") {
+        if (arch_ != "minicpm5_moe" && arch_ != "muse-glimmer") {
             if (auto_draft) {
                 logi("[dspark] auto-attach skipped: target arch is '%s'", arch_.c_str());
                 draft_path.clear();
             } else {
-                fail("--draft: target arch is '%s'; the DSpark draft requires a minicpm5_moe target",
+                fail("--draft: target arch is '%s'; draft requires minicpm5_moe or muse-glimmer",
                      arch_.c_str());
             }
         }
     }
     if (!draft_path.empty()) {
-        // The draft's batched target-head read supports Q8_0 (fmt 0) and Q6_K
-        // (fmt 4); any other natively stored output.weight repacks head_fmt_ to a
-        // format the draft kernels cannot read. Decline here, before vk.init and
-        // any GPU allocation, so an auto-discovered draft never reaches the fatal
-        // in build_dspark_graph/build_dspark_verify. An explicit --draft stays fatal.
+        // The draft's batched target-head read supports Q8_0 (0), Q5_K (2),
+        // Q6_K (4), and IQ2_XXS-c66 (14).
         const GGUFTensor* oh = gguf.find("output.weight");
         const uint8_t head_fmt = oh ? native_fmt_of(oh->type) : 0;
-        if (head_fmt != 0 && head_fmt != 4) {
+        if (head_fmt != 0 && head_fmt != 2 && head_fmt != 4 && head_fmt != 14) {
             if (auto_draft) {
-                logi("[dspark] auto-attach skipped: target lm_head is fmt %d, the draft needs Q8_0 or Q6_K; run with a Q8_0/Q6_K-head model or --no-dspark", (int)head_fmt);
+                logi("[dspark] auto-attach skipped: target lm_head is fmt %d (need Q8_0/Q5_K/Q6_K/IQ2_c66)",
+                     (int)head_fmt);
                 draft_path.clear();
             } else {
-                fail("--draft %s: the target lm_head is %s; the DSpark draft needs a Q8_0 or Q6_K lm_head "
-                     "(load a Q8_0/Q6_K-head model, or run without --draft)",
+                fail("--draft %s: target lm_head %s is not supported by draft (need Q8_0/Q5_K/Q6_K/IQ2_c66)",
                      draft_path.c_str(), gguf_type_name(oh->type));
             }
         }
@@ -388,6 +385,8 @@ void Engine::init(const Options& opt) {
     build_prefill_graph(false, -1);
     if (!caps_.inkling) build_prefill_graph(false, 32, &cmd_pre_small_); // short prompts
     if (!caps_.inkling) build_prefill_graph(true, 32, &cmd_pre_small_head_); // short prompts + head
+    if (!caps_.inkling) build_prefill_graph(false, 8, &cmd_pre_tiny_); // tiny prompts (<=8)
+    if (!caps_.inkling) build_prefill_graph(true, 8, &cmd_pre_tiny_head_); // tiny prompts + head
     }
     if (dspark_) {
         build_dspark_graph();  // P4.3: ctx projection + 7-row draft block
@@ -499,10 +498,20 @@ void Engine::shutdown() {
             vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_small_head_);
             cmd_pre_small_head_ = VK_NULL_HANDLE;
         }
+        if (cmd_pre_tiny_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_tiny_);
+            cmd_pre_tiny_ = VK_NULL_HANDLE;
+        }
+        if (cmd_pre_tiny_head_) {
+            vkFreeCommandBuffers(vk.dev, vk.cmdpool, 1, &cmd_pre_tiny_head_);
+            cmd_pre_tiny_head_ = VK_NULL_HANDLE;
+        }
         VkPipeline pipes[] = {p_gemv_, p_gemv_q4k_, p_gemm_q4k_, p_quant_, p_rms_, p_rope_, p_kvstore_, p_attn_, p_swiglu_, p_add_, p_argmax_,
                               p_gemm_, p_rms_heads_, p_rms_last_, p_rope_b_, p_kvstore_b_, p_attn_pre_,
                               p_swiglu_b_, p_add_b_, p_gemm_f16_cm_iq2xxs_c66_,
-                              p_gemm_f16_cm_q4k_, p_gemm_f16_cm_q2k_};
+                              p_gemm_f16_cm_q4k_, p_gemm_f16_cm_q2k_, p_gemm_f16_cm_q6k_,
+                              p_gemv_iq2xxs_c66_m_, p_dflash_q4_0_m_, p_gemv_q5k_m_,
+                              p_dflash_kv_, p_dflash_attn_};
         for (auto p : pipes)
             if (p) vkDestroyPipeline(vk.dev, p, nullptr);
         wq_release(); vk.release(ws_); vk.release(wf_); vk.release(act_);

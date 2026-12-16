@@ -1,13 +1,5 @@
-// DSpark draft graph (MCP5-P4.3/P4.3b): layout plan, BF16 -> F16/F32 weight load,
-// the captured block-row draft forward, the per-range context K/V cache
-// (dspark_ctxkv.cpp, O3.3) and the agreement measurement harness.
-//
-// Reference semantics (P4.3b): block_size = 7 rows (anchor + 6 mask tokens) at
-// positions anchor_pos + 0..6, row r predicts anchor_pos + 1 + r; context keys
-// are the positions strictly before the anchor; k_norm covers [ctx K ; block K].
-//
-// Everything is reached only through Engine::dspark_ (the --draft gate). With
-// no draft loaded this file allocates nothing and dispatches nothing.
+// DSpark / DFlash draft graph: layout plan, captured draft block forward,
+// H_ctx feature projection, and AULTRAI_DSPARK_AGREE measurement harness.
 #include "model.h"
 #include "model/internal.h"
 #include "model/dspark_graph.h"
@@ -35,9 +27,15 @@ bool env_flag(const char* name, bool def = false) {
 } // namespace
 
 Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint32_t act_base,
-          uint32_t w_base) {
+          uint32_t w_base, bool rope_norm) {
     Plan p;
     Layout& l = p.l;
+    l.is_q4_0 = info.is_q4_0;
+    l.has_markov = info.has_markov;
+    l.sliding_window = info.sliding_window;
+    l.rms_eps = info.rms_eps;
+    l.rope_norm = rope_norm && !env_flag("AULTRAI_DFLASH_NEOX");
+
     l.wf_base = wf_base;
     l.w_base = w_base;
     l.act_base = act_base;
@@ -46,12 +44,14 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     const char* cr = getenv("AULTRAI_DSPARK_CTX_ROPE");
     l.ctx_rope = !(cr && !strcmp(cr, "0"));
     l.causal = env_flag("AULTRAI_DSPARK_CAUSAL");
-    l.row_base1 = env_flag("AULTRAI_DSPARK_ROW_BASE");
+    // Standard DFlash (!sample_from_anchor): row 0 = anchor, rows 1..k = mask predictions.
+    // MiniCPM5 DSpark (sample_from_anchor): row 0..k-1 predict +1..+k.
+    l.row_base1 = env_flag("AULTRAI_DSPARK_ROW_BASE", !info.sample_from_anchor);
     const char* fco = getenv("AULTRAI_DSPARK_FC_ORDER");
     l.fc_rev = fco && !strcmp(fco, "rev");
     l.ctx_excl = env_flag("AULTRAI_DSPARK_CTX_EXCL", true);
     l.row0_hctx = env_flag("AULTRAI_DSPARK_ROW0_HCTX");
-    l.markov = env_flag("AULTRAI_DSPARK_MARKOV", true);
+    l.markov = info.has_markov && env_flag("AULTRAI_DSPARK_MARKOV", true);
     if (const char* po = getenv("AULTRAI_DSPARK_POS")) l.pos_off = atoi(po);
 
     const int L = info.layers;
@@ -59,12 +59,7 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     const int q_rows = info.heads * info.head_dim;
     const int qkv_rows = q_rows + 2 * kv_rows;
     const int F = info.ffn, V = info.vocab;
-    // The draft context cache only needs the last W rows, not the full ctx: a
-    // draft proposal is verified by the target anyway, and a window at least a
-    // block wide is quality-neutral for an n-gram drafter. min(ctx, W) is the
-    // live bound; when the request's context passes it the draft is skipped
-    // and decode goes plain (dspark_draft_block / sampling.cpp enforce it).
-    const int window = ctx_window_for(ctx);
+    const int window = ctx_window_for(ctx, E);
     const int ctx_alloc = std::max(window, 512);
 
     uint64_t wf = 0;
@@ -89,22 +84,34 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
         w = o + n;
         return w_base + (uint32_t)o;
     };
-    l.w_fc = w_take((uint64_t)E * 5ull * (uint64_t)E); // rows E, cols 5E (10240)
+    auto w_take_mat = [&](uint64_t rows, uint64_t cols, uint32_t& qoff, uint32_t& soff) {
+        if (l.is_q4_0) {
+            // Q4_0 SoA: 16 B nibbles / 32 vals (= 8 f16 units / 32 vals = elems / 4 f16 units),
+            //           2 B f16 scale / 32 vals (= 1 f16 unit / 32 vals = elems / 32 f16 units).
+            // Align qoff to 8 f16 units (16 B = uvec4).
+            qoff = w_take((rows * cols) / 4ull, 8);
+            soff = w_take((rows * cols) / 32ull, 8);
+        } else {
+            qoff = w_take(rows * cols, 16);
+            soff = 0;
+        }
+    };
+    w_take_mat((uint64_t)E, (uint64_t)L * (uint64_t)E, l.w_fc, l.ws_fc);
     for (int i = 0; i < L; i++) {
-        l.w_q[i] = w_take((uint64_t)q_rows * E);
-        l.w_k[i] = w_take((uint64_t)kv_rows * E);
-        l.w_v[i] = w_take((uint64_t)kv_rows * E);
-        l.w_o[i] = w_take((uint64_t)E * q_rows);
-        l.w_gate[i] = w_take((uint64_t)F * E);
-        l.w_up[i] = w_take((uint64_t)F * E);
-        l.w_down[i] = w_take((uint64_t)E * F);
+        w_take_mat((uint64_t)q_rows, (uint64_t)E, l.w_q[i], l.ws_q[i]);
+        w_take_mat((uint64_t)kv_rows, (uint64_t)E, l.w_k[i], l.ws_k[i]);
+        w_take_mat((uint64_t)kv_rows, (uint64_t)E, l.w_v[i], l.ws_v[i]);
+        w_take_mat((uint64_t)E, (uint64_t)q_rows, l.w_o[i], l.ws_o[i]);
+        w_take_mat((uint64_t)F, (uint64_t)E, l.w_gate[i], l.ws_gate[i]);
+        w_take_mat((uint64_t)F, (uint64_t)E, l.w_up[i], l.ws_up[i]);
+        w_take_mat((uint64_t)E, (uint64_t)F, l.w_down[i], l.ws_down[i]);
     }
-    // Markov head (P4.4). W2 is dispatched as a Q8_0 GEMV from these regions,
-    // so both buffers are 256-byte aligned for the descriptor offset.
-    const uint64_t R = (uint64_t)kMarkovRank;
-    l.w_mw1 = w_take((uint64_t)V * R);
-    l.w_mw2q = w_take((uint64_t)V * (R / 2), 128);
-    l.w_mw2s = w_take((uint64_t)V * (R / 32), 128);
+    if (info.has_markov) {
+        const uint64_t R = (uint64_t)kMarkovRank;
+        l.w_mw1 = w_take((uint64_t)V * R);
+        l.w_mw2q = w_take((uint64_t)V * (R / 2), 128);
+        l.w_mw2s = w_take((uint64_t)V * (R / 32), 128);
+    }
     p.w_f16 = w;
     l.w_f16 = w;
 
@@ -120,66 +127,89 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     l.HCTX = a_take(rows_ctx * (uint64_t)E);
     if (l.ctx_norm) l.HCTXN = a_take(rows_ctx * (uint64_t)E);
     l.ctx_layer = (uint32_t)(rows_ctx * (uint64_t)kv_rows);
-    l.CTXK = a_take(5ull * rows_ctx * (uint64_t)kv_rows);
-    l.CTXV = a_take(5ull * rows_ctx * (uint64_t)kv_rows);
+    l.CTXK = a_take((uint64_t)L * rows_ctx * (uint64_t)kv_rows);
+    l.CTXV = a_take((uint64_t)L * rows_ctx * (uint64_t)kv_rows);
     p.ctx_cache_floats = rows_ctx * (uint64_t)E + (l.ctx_norm ? rows_ctx * (uint64_t)E : 0) +
-                         10ull * rows_ctx * (uint64_t)kv_rows;
-    l.BLKQKV = a_take(64ull * (uint64_t)qkv_rows);
-    l.BLKK = a_take(64ull * (uint64_t)kv_rows);
-    l.BLKV = a_take(64ull * (uint64_t)kv_rows);
-    l.DX = a_take(64ull * (uint64_t)E);
-    l.DXB = a_take(64ull * (uint64_t)E);
-    l.DRES = a_take(64ull * (uint64_t)E);
-    l.DATTN = a_take(64ull * (uint64_t)q_rows);
-    l.DGU = a_take(64ull * (uint64_t)F);
-    l.DUP = a_take(64ull * (uint64_t)F);
-    l.DLOGITS = a_take((uint64_t)(kBlockRows + 1) * V);
-    l.DMBIAS = a_take((uint64_t)kBlockRows * V);
-    l.MARKX = a_take((uint64_t)kMarkovRank);
+                                     2ull * (uint64_t)L * rows_ctx * (uint64_t)kv_rows;
+    const uint64_t blk_cap = l.is_q4_0 ? (uint64_t)kMaxBlockRows : 64ull;
+    l.BLKQKV = a_take(blk_cap * (uint64_t)qkv_rows);
+    l.BLKK = a_take(blk_cap * (uint64_t)kv_rows);
+    l.BLKV = a_take(blk_cap * (uint64_t)kv_rows);
+    l.DX = a_take(blk_cap * (uint64_t)E);
+    l.DXB = a_take(blk_cap * (uint64_t)E);
+    l.DRES = a_take(blk_cap * (uint64_t)E);
+    l.DATTN = a_take(blk_cap * (uint64_t)q_rows);
+    l.DGU = a_take(blk_cap * (uint64_t)F);
+    l.DUP = a_take(blk_cap * (uint64_t)F);
+    l.DLOGITS = a_take((uint64_t)(kMaxBlockRows + 1) * (uint64_t)V);
+    if (info.has_markov) {
+        l.DMBIAS = a_take((uint64_t)kBlockRows * (uint64_t)V);
+        l.MARKX = a_take((uint64_t)kMarkovRank);
+    }
     p.act_floats = a;
     return p;
 }
 
 } // namespace dspark
 
-// ---------------------------------------------------------------------------
-// Graph build: two captured command buffers.
-// ---------------------------------------------------------------------------
-void Engine::build_dspark_graph() {
-    if (!dspark_ || !p_dspark_attn_ || !p_dspark_kv_ || !p_gemm_f16_cm_)
-        fail("dspark: draft graph needs the coopmat F16 GEMM and both draft kernels");
-    // The draft block is a chain of dependent dispatches. --nobarrier is a
-    // timing-only debug mode for the target graph; honouring it here removes
-    // the barriers between a projection and the attention that reads it and
-    // can race into a device fault. Record this graph with barriers always.
-    const bool saved_nobarrier = nobarrier_;
-    nobarrier_ = false;
-    const dspark::Layout& l = dspark_l_;
-    const int E = cfg.n_embd, HD = cfg.head_dim;
-    const int info_kv = dspark_->info().kv_heads, info_h = dspark_->info().heads;
-    const int kv_rows = info_kv * HD, q_rows = info_h * HD, qkv_rows = q_rows + 2 * kv_rows;
-    const int L = dspark_->info().layers, F = cfg.n_ff, V = cfg.n_vocab;
-    // Reference row count (P4.3b): block_size rows (anchor + 6 mask rows). The
-    // ROW_BASE escape hatch restores the old 8-row diagnostic layout.
-    // The draft block only needs as many rows as we will verify; 7 rows cost
-    // ~40% more than the k=4 default with zero benefit (slots 5..7 are thrown
-    // away). Keep this env parsing in sync with build_dspark_verify().
-    dspark_ndraft_ = std::min(4, dspark::kBlockRows);
+static int dspark_resolve_ndraft(const dspark::DraftInfo& info) {
+    const int max_k = info.sample_from_anchor
+    ? std::min(info.block_size, dspark::kMaxDraftRows)
+    : std::max(1, std::min(info.block_size - 1, dspark::kMaxDraftRows));
+    // MiniCPM5 default k=4 (MoE verify cost); Muse DFlash default k=7 (nb=8 = 1 pass of
+    // gemv_iq2xxs_c66_m / gemv_q5k_m / dflash_q4_0_m).
+    int def_k = info.has_markov ? std::min(4, max_k) : std::min(7, max_k);
     if (const char* ke = getenv("AULTRAI_DSPARK_K")) {
         const int kv = atoi(ke);
-        dspark_ndraft_ = std::max(1, std::min(kv, dspark::kBlockRows));
+        if (kv >= 1) def_k = std::min(kv, max_k);
     }
-    const int nb = l.row_base1 ? 8 : dspark_ndraft_;
-    if (head_fmt_ != 0 && head_fmt_ != 4 && head_fmt_ != 14) {
+    return def_k;
+}
+
+// ---------------------------------------------------------------------------
+// Graph build: captured draft block command buffer.
+// ---------------------------------------------------------------------------
+void Engine::build_dspark_graph() {
+    if (!dspark_) return;
+    const dspark::Layout& l = dspark_l_;
+    const auto& info = dspark_->info();
+    const bool use_dflash_ops = l.is_q4_0 || l.rope_norm || l.sliding_window > 0 ||
+    info.kv_heads != 2;
+    if (l.is_q4_0 && !p_dflash_q4_0_m_)
+        fail("dspark: Q4_0 draft requires dflash_q4_0_m shader");
+    if (!l.is_q4_0 && !p_gemm_f16_cm_)
+        fail("dspark: F16 draft requires coopmat F16 GEMM");
+    if (use_dflash_ops && (!p_dflash_attn_ || !p_dflash_kv_))
+        fail("dspark: DFlash requires dflash_attn and dflash_kv shaders");
+    if (!use_dflash_ops && (!p_dspark_attn_ || !p_dspark_kv_))
+        fail("dspark: MiniCPM5 draft requires dspark_attn and dspark_kv shaders");
+
+    const bool saved_nobarrier = nobarrier_;
+    nobarrier_ = false;
+    const int E = cfg.n_embd, HD = cfg.head_dim;
+    const int info_kv = info.kv_heads, info_h = info.heads;
+    const int kv_rows = info_kv * HD, q_rows = info_h * HD, qkv_rows = q_rows + 2 * kv_rows;
+    const int L = info.layers, F = info.ffn, V = cfg.n_vocab;
+
+    dspark_ndraft_ = dspark_resolve_ndraft(info);
+    const int nb = l.row_base1 ? (dspark_ndraft_ + 1) : dspark_ndraft_;
+    if (nb > dspark::kMaxBlockRows)
+        fail("dspark: block rows %d exceeds max %d", nb, dspark::kMaxBlockRows);
+
+    const bool head_ok = (head_fmt_ == 0 || head_fmt_ == 4 || head_fmt_ == 14 ||
+                          (head_fmt_ == 2 && p_gemv_q5k_m_ != VK_NULL_HANDLE));
+    if (!head_ok) {
         if (dspark_auto_) {
-            logi("[dspark] auto-attach skipped: target lm_head fmt=%u, draft needs Q8_0/Q6_K/IQ2_XXS-c66",
+            logi("[dspark] auto-attach skipped: target lm_head fmt=%u unsupported by draft",
                  (unsigned)head_fmt_);
             dspark_.reset();
+            nobarrier_ = saved_nobarrier;
             return;
         }
-        fail("dspark: the target lm_head must be Q8_0, Q6_K or fmt 14 (head_fmt_=%d)", head_fmt_);
+        fail("dspark: target lm_head fmt=%d unsupported (need Q8_0/Q6_K/Q5_K/IQ2_c66)",
+             (int)head_fmt_);
     }
-    float epsf = cfg.rms_eps;
+    float epsf = l.rms_eps;
 
     auto disp = [&](VkCommandBuffer cb, VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
@@ -200,17 +230,6 @@ void Engine::build_dspark_graph() {
         c.u[1] = cols;
         disp(cb, p_cvt_q8_f16_, (uint32_t)(((uint64_t)mrows * cols + 63) / 64), 1, c);
     };
-    auto gemm16 = [&](VkCommandBuffer cb, uint32_t woff, uint32_t rows, uint32_t cols,
-                      uint32_t out, uint32_t ostride, uint32_t mrows) {
-        PC g{};
-        g.u[0] = 0; // af16 offset
-        g.u[1] = woff;
-        g.u[2] = out;
-        g.u[3] = cols;
-        g.u[4] = rows;
-        g.u[5] = ostride;
-        disp(cb, p_gemm_f16_cm_, (mrows + 63u) / 64u, (rows + 63u) / 64u, g);
-    };
     auto rms = [&](VkCommandBuffer cb, uint32_t in, uint32_t out, uint32_t w, uint32_t n,
                    uint32_t rows) {
         PC r{};
@@ -222,10 +241,6 @@ void Engine::build_dspark_graph() {
         memcpy(&r.u[5], &epsf, 4);
         disp(cb, p_rms_, rows, 1, r);
     };
-    // One workgroup per (token row, head). `tokens` is the dispatch bound; the
-    // kernel also stops at dyn[4], so the ctx arm can dispatch ctx_alloc while
-    // only the live n_ctx rows are rewritten. `stride` is the row stride in
-    // floats: qkv_rows for the packed block rows, kv_rows for the ctx cache.
     auto rms_heads = [&](VkCommandBuffer cb, uint32_t src, uint32_t head_off, uint32_t rows,
                          uint32_t tokens, uint32_t w, uint32_t stride) {
         PC r{};
@@ -240,24 +255,26 @@ void Engine::build_dspark_graph() {
         disp(cb, p_rms_heads_, tokens * rows, 1, r);
     };
 
-    // The context K/V projection is no longer captured here: O3.3 records only
-    // the newly added context rows per draft round (dspark_ctx_project).
-
-    // ---- draft block: nb rows, positions anchor_pos + 0..nb-1 ----
     VkCommandBuffer cb = vk.begin(false);
     cmd_dspark_blk_ = cb;
-    // O3.2: a true M=7 F16 projection streams the draft weights once and skips
-    // the Q8/F16 activation staging; the 64-token coopmat GEMM pads 7 rows to a
-    // 64-row tile (9x the MACs), which kept the block at ~32 ms. The old GEMM
-    // stays as the escape hatch (AULTRAI_DSPARK_GEMM64=1), and is also used if
-    // the optional kernel is not embedded.
-    const bool x7 = p_dspark_f16x7_ != VK_NULL_HANDLE &&
-                    getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
-    auto proj = [&](VkCommandBuffer cb, uint32_t woff, uint32_t rows, uint32_t cols,
-                    uint32_t in, uint32_t out, uint32_t ostride) {
-        if (x7) {
+    const bool x7 = !l.is_q4_0 && p_dspark_f16x7_ != VK_NULL_HANDLE && nb <= 7 &&
+    getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
+    auto proj = [&](VkCommandBuffer cb, uint32_t woff, uint32_t wsoff, uint32_t rows,
+                    uint32_t cols, uint32_t out, uint32_t ostride) {
+        if (l.is_q4_0) {
             PC g{};
-            g.u[0] = 0; // cvt staged the activation rows at f16 offset 0
+            g.u[0] = woff >> 3u;
+            g.u[1] = wsoff;
+            g.u[2] = out;
+            g.u[3] = cols;
+            g.u[4] = rows;
+            g.u[5] = ostride;
+            g.u[6] = 0;
+            g.u[7] = 0; // use dyn[4]
+            disp(cb, p_dflash_q4_0_m_, ((uint32_t)rows + 15u) / 16u, 1, g);
+        } else if (x7) {
+            PC g{};
+            g.u[0] = 0;
             g.u[1] = woff;
             g.u[2] = out;
             g.u[3] = cols;
@@ -266,18 +283,28 @@ void Engine::build_dspark_graph() {
             g.u[6] = (uint32_t)nb;
             disp(cb, p_dspark_f16x7_, ((uint32_t)rows + 3u) / 4u, 1, g);
         } else {
-            gemm16(cb, woff, rows, cols, out, ostride, (uint32_t)nb);
+            PC g{};
+            g.u[0] = 0;
+            g.u[1] = woff;
+            g.u[2] = out;
+            g.u[3] = cols;
+            g.u[4] = rows;
+            g.u[5] = ostride;
+            disp(cb, p_gemm_f16_cm_, ((uint32_t)nb + 63u) / 64u, ((uint32_t)rows + 63u) / 64u, g);
         }
     };
+
+    VkPipeline rope_p = l.rope_norm ? p_rope_norm_b_ : p_rope_b_;
+
     for (int i = 0; i < L; i++) {
         rms(cb, l.DX, l.DXB, l.attn_norm[i], (uint32_t)E, (uint32_t)nb);
         quant(cb, l.DXB, (uint32_t)(nb * E));
-        cvt(cb, (uint32_t)E, (uint32_t)nb);
-        proj(cb, l.w_q[i], (uint32_t)q_rows, (uint32_t)E, l.DXB, l.BLKQKV,
+        if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
+        proj(cb, l.w_q[i], l.ws_q[i], (uint32_t)q_rows, (uint32_t)E, l.BLKQKV,
              (uint32_t)qkv_rows);
-        proj(cb, l.w_k[i], (uint32_t)kv_rows, (uint32_t)E, l.DXB,
+        proj(cb, l.w_k[i], l.ws_k[i], (uint32_t)kv_rows, (uint32_t)E,
              l.BLKQKV + (uint32_t)q_rows, (uint32_t)qkv_rows);
-        proj(cb, l.w_v[i], (uint32_t)kv_rows, (uint32_t)E, l.DXB,
+        proj(cb, l.w_v[i], l.ws_v[i], (uint32_t)kv_rows, (uint32_t)E,
              l.BLKQKV + (uint32_t)(q_rows + kv_rows), (uint32_t)qkv_rows);
         rms_heads(cb, l.BLKQKV, 0, (uint32_t)info_h, (uint32_t)nb, l.q_norm[i],
                   (uint32_t)qkv_rows);
@@ -293,34 +320,66 @@ void Engine::build_dspark_graph() {
             r.u[5] = invfreq_off_;
             r.u[6] = (uint32_t)qkv_rows;
             r.u[7] = (uint32_t)cfg.n_rot;
-            disp(cb, p_rope_b_, (uint32_t)(nb * info_h), 1, r);
+            disp(cb, rope_p, (uint32_t)(nb * info_h), 1, r);
         }
-        {
-            PC k{};
-            k.u[0] = l.BLKQKV + (uint32_t)q_rows;
-            k.u[1] = l.BLKQKV + (uint32_t)(q_rows + kv_rows);
-            k.u[2] = l.BLKK;
-            k.u[3] = l.BLKV;
-            k.u[4] = (uint32_t)qkv_rows;
-            k.u[5] = invfreq_off_;
-            k.u[7] = (uint32_t)HD;
-            disp(cb, p_dspark_kv_, (uint32_t)(nb * info_kv), 1, k);
-        }
-        {
-            PC a{};
-            a.u[0] = l.BLKQKV;
-            a.u[1] = l.DATTN;
-            a.u[2] = l.CTXK + (uint32_t)i * l.ctx_layer;
-            a.u[3] = l.CTXV + (uint32_t)i * l.ctx_layer;
-            a.u[4] = l.BLKK;
-            a.u[5] = l.BLKV;
-            a.u[6] = 0;
-            a.u[7] = (uint32_t)nb | ((uint32_t)nb << 8) | (l.causal ? 0x10000u : 0u);
-            disp(cb, p_dspark_attn_, (uint32_t)(nb * info_h), 1, a);
+        if (use_dflash_ops) {
+            {
+                PC k{};
+                k.u[0] = l.BLKQKV + (uint32_t)q_rows;
+                k.u[1] = l.BLKQKV + (uint32_t)(q_rows + kv_rows);
+                k.u[2] = l.BLKK;
+                k.u[3] = l.BLKV;
+                k.u[4] = (uint32_t)qkv_rows;
+                k.u[5] = invfreq_off_;
+                k.u[6] = (uint32_t)info_kv;
+                k.u[7] = (uint32_t)HD;
+                k.u[8] = l.rope_norm ? 1u : 0u;
+                k.u[9] = (uint32_t)cfg.n_rot;
+                disp(cb, p_dflash_kv_, (uint32_t)(nb * info_kv), 1, k);
+            }
+            {
+                PC a{};
+                a.u[0] = l.BLKQKV;
+                a.u[1] = l.DATTN;
+                a.u[2] = l.CTXK + (uint32_t)i * l.ctx_layer;
+                a.u[3] = l.CTXV + (uint32_t)i * l.ctx_layer;
+                a.u[4] = l.BLKK;
+                a.u[5] = l.BLKV;
+                a.u[6] = (uint32_t)qkv_rows;
+                a.u[7] = (uint32_t)nb | ((uint32_t)info_h << 8u) | ((uint32_t)info_kv << 16u) |
+                          (l.causal ? 0x01000000u : 0u);
+                a.u[8] = (uint32_t)HD;
+                a.u[9] = (uint32_t)l.sliding_window;
+                disp(cb, p_dflash_attn_, (uint32_t)(nb * info_h), 1, a);
+            }
+        } else {
+            {
+                PC k{};
+                k.u[0] = l.BLKQKV + (uint32_t)q_rows;
+                k.u[1] = l.BLKQKV + (uint32_t)(q_rows + kv_rows);
+                k.u[2] = l.BLKK;
+                k.u[3] = l.BLKV;
+                k.u[4] = (uint32_t)qkv_rows;
+                k.u[5] = invfreq_off_;
+                k.u[7] = (uint32_t)HD;
+                disp(cb, p_dspark_kv_, (uint32_t)(nb * info_kv), 1, k);
+            }
+            {
+                PC a{};
+                a.u[0] = l.BLKQKV;
+                a.u[1] = l.DATTN;
+                a.u[2] = l.CTXK + (uint32_t)i * l.ctx_layer;
+                a.u[3] = l.CTXV + (uint32_t)i * l.ctx_layer;
+                a.u[4] = l.BLKK;
+                a.u[5] = l.BLKV;
+                a.u[6] = 0;
+                a.u[7] = (uint32_t)nb | ((uint32_t)nb << 8) | (l.causal ? 0x10000u : 0u);
+                disp(cb, p_dspark_attn_, (uint32_t)(nb * info_h), 1, a);
+            }
         }
         quant(cb, l.DATTN, (uint32_t)(nb * q_rows));
-        cvt(cb, (uint32_t)q_rows, (uint32_t)nb);
-        proj(cb, l.w_o[i], (uint32_t)E, (uint32_t)q_rows, l.DATTN, l.DRES, (uint32_t)E);
+        if (!l.is_q4_0) cvt(cb, (uint32_t)q_rows, (uint32_t)nb);
+        proj(cb, l.w_o[i], l.ws_o[i], (uint32_t)E, (uint32_t)q_rows, l.DRES, (uint32_t)E);
         {
             PC ad{};
             ad.u[0] = l.DX;
@@ -332,9 +391,9 @@ void Engine::build_dspark_graph() {
         }
         rms(cb, l.DX, l.DXB, l.ffn_norm[i], (uint32_t)E, (uint32_t)nb);
         quant(cb, l.DXB, (uint32_t)(nb * E));
-        cvt(cb, (uint32_t)E, (uint32_t)nb);
-        proj(cb, l.w_gate[i], (uint32_t)F, (uint32_t)E, l.DXB, l.DGU, (uint32_t)F);
-        proj(cb, l.w_up[i], (uint32_t)F, (uint32_t)E, l.DXB, l.DUP, (uint32_t)F);
+        if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
+        proj(cb, l.w_gate[i], l.ws_gate[i], (uint32_t)F, (uint32_t)E, l.DGU, (uint32_t)F);
+        proj(cb, l.w_up[i], l.ws_up[i], (uint32_t)F, (uint32_t)E, l.DUP, (uint32_t)F);
         {
             PC s{};
             s.u[0] = l.DGU;
@@ -345,8 +404,8 @@ void Engine::build_dspark_graph() {
             disp(cb, p_swiglu_b_, (uint32_t)(nb * ((F + 255) / 256)), 1, s);
         }
         quant(cb, l.DGU, (uint32_t)(nb * F));
-        cvt(cb, (uint32_t)F, (uint32_t)nb);
-        proj(cb, l.w_down[i], (uint32_t)E, (uint32_t)F, l.DGU, l.DRES, (uint32_t)E);
+        if (!l.is_q4_0) cvt(cb, (uint32_t)F, (uint32_t)nb);
+        proj(cb, l.w_down[i], l.ws_down[i], (uint32_t)E, (uint32_t)F, l.DRES, (uint32_t)E);
         {
             PC ad{};
             ad.u[0] = l.DX;
@@ -357,15 +416,33 @@ void Engine::build_dspark_graph() {
             disp(cb, p_add_b_, (uint32_t)(nb * ((E + 255) / 256)), 1, ad);
         }
     }
+
     // Final norm + shared target lm_head for every block row (M comes from dyn[4]).
     rms(cb, l.DX, l.DXB, l.out_norm, (uint32_t)E, (uint32_t)nb);
     quant(cb, l.DXB, (uint32_t)(nb * E));
-    {
+    if (head_fmt_ == 2) {
+        uint32_t sc_bits = 0, cap_bits = 0;
+        if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
+            !getenv("AULTRAI_NO_LOGIT_SCALE"))
+            memcpy(&sc_bits, &cfg.logit_scale, 4);
+        if (cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP"))
+            memcpy(&cap_bits, &cfg.final_logit_softcap, 4);
+        for (int t0 = 0; t0 < nb; t0 += 8) {
+            PC h{};
+            h.u[0] = (uint32_t)(head_q_ / 16);
+            h.u[1] = l.DLOGITS;
+            h.u[2] = (uint32_t)E;
+            h.u[3] = (uint32_t)V;
+            h.u[4] = (uint32_t)V;
+            h.u[5] = (uint32_t)t0;
+            h.u[6] = sc_bits;
+            h.u[7] = cap_bits;
+            disp(cb, p_gemv_q5k_m_, ((uint32_t)V + 3u) / 4u, 1, h);
+        }
+    } else {
         PC h{};
         h.u[0] = (uint32_t)(head_q_ / 16);
-        // The block is 7 rows (8 with ROW_BASE), so the 1..5-row GEMV does not
-        // apply here; use the MTP verify head's Q6_K batched GEMM instead.
-        if (head_fmt_ == 4) { // Q6_K: {wq, block scales, out, cols, rows, ostride}
+        if (head_fmt_ == 4) {
             h.u[1] = (uint32_t)(head_s_ / 2);
             h.u[2] = l.DLOGITS;
             h.u[3] = (uint32_t)E;
@@ -373,7 +450,6 @@ void Engine::build_dspark_graph() {
             h.u[5] = (uint32_t)V;
             disp(cb, p_gemm_q6k_, ((uint32_t)V + 3) / 4, 1, h);
         } else if (head_fmt_ == 14) {
-            // Compact IQ2_XXS batch GEMM: {wq, out, cols, rows, ostride, t_off, ws}
             h.u[1] = l.DLOGITS;
             h.u[2] = (uint32_t)E;
             h.u[3] = (uint32_t)V;
@@ -394,35 +470,36 @@ void Engine::build_dspark_graph() {
     }
     vk.end(cb);
     nobarrier_ = saved_nobarrier;
-    logi("[dspark] graph: ctx window [%d/%d rows] + %d block layers, %d block rows, proj=%s, "
-         "ctx_norm=%d ctx_knorm=%d ctx_rope=%d ctx_excl=%d causal=%d row_base=%d markov=%d",
-         l.ctx_window, l.ctx_rows, L, nb, x7 ? "f16_x7" : "gemm64", (int)l.ctx_norm,
-         (int)l.ctx_knorm,
-         (int)l.ctx_rope, (int)l.ctx_excl, (int)l.causal, (int)l.row_base1, (int)l.markov);
+    logi("[dspark] graph: ctx window [%d/%d rows] + %d block layers, %d block rows (k=%d), "
+         "proj=%s, rope=%s, sw=%d, row_base=%d, markov=%d",
+         l.ctx_window, l.ctx_rows, L, nb, dspark_ndraft_,
+         l.is_q4_0 ? "q4_0_m" : (x7 ? "f16_x7" : "gemm64"),
+         l.rope_norm ? "norm" : "neox", l.sliding_window, (int)l.row_base1, (int)l.markov);
 }
 
 // ---------------------------------------------------------------------------
-// H_ctx = enc.output_norm(fc(cat(planes))) from the P4.2 capture staging.
+// H_ctx = enc.output_norm(fc(cat(planes))) from the capture staging.
 // ---------------------------------------------------------------------------
 void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     if (!dspark_ || nrows <= 0) return;
-    if (dst_row == 0) dspark_ctx_done_ = 0; // new sequence: drop the ctx K/V cache
+    if (dst_row == 0) dspark_ctx_done_ = 0;
     const int E = cfg.n_embd, planes = dspark_->planes();
     const int cols = planes * E;
-    // src_row/nrows index the [kPrefillMax][planes][E] staging; dst_row indexes
-    // HCTX (allocated for ctx_rows rows). Both are internal invariants, but a
-    // bad value would dispatch a read/write past the arena, so hard-stop.
-    if (nrows <= 0 || nrows > 256 || src_row < 0 || src_row + nrows > kPrefillMax ||
-        dst_row < 0)
+    if (nrows <= 0 || nrows > 256 || src_row < 0 || src_row + nrows > kPrefillMax || dst_row < 0)
         fail("dspark_ctx_features: bad range dst=%d src=%d n=%d ctx_rows=%d", dst_row, src_row,
              nrows, dspark_l_.ctx_rows);
-    // A request whose context has passed the draft window keeps its full target
-    // KV but the draft cache stops growing: clamp the tail (plain decode then).
     if (dst_row >= dspark_l_.ctx_rows) return;
     if (dst_row + nrows > dspark_l_.ctx_rows) nrows = dspark_l_.ctx_rows - dst_row;
+
+    const dspark::Layout& l = dspark_l_;
     const uint32_t src = act_off_.DSPARK_CAP + (uint32_t)src_row * (uint32_t)cols;
-    const uint32_t dst = dspark_l_.HCTX + (uint32_t)dst_row * (uint32_t)E;
+    const uint32_t dst = l.HCTX + (uint32_t)dst_row * (uint32_t)E;
     const int n = nrows * cols;
+
+    uint32_t* dyn = (uint32_t*)dyn_.ptr;
+    dyn[4] = (uint32_t)nrows;
+    vk.flush(dyn_);
+
     VkCommandBuffer cb = vk.begin(true);
     auto disp = [&](VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
@@ -437,25 +514,31 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         q.u[3] = (uint32_t)n;
         disp(p_quant_, (uint32_t)n / 64u, 1, q);
     }
-    {
-        // cvt masks by dyn[4]; set it for this chunk (restored by the caller).
-        uint32_t* dyn = (uint32_t*)dyn_.ptr;
-        dyn[4] = (uint32_t)nrows;
-        vk.flush(dyn_);
-        PC c{};
-        c.u[0] = 0;
-        c.u[1] = (uint32_t)cols;
-        disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)n + 63) / 64), 1, c);
-    }
-    {
-        // A draft round commits only accepted+1 rows (1..5). The 64-row coopmat
-        // tile pads those to 64 and pays ~9x the MACs, so use the true M<=7
-        // kernel when the shape fits (AULTRAI_DSPARK_GEMM64 restores the tile).
+    if (l.is_q4_0) {
+        for (int t0 = 0; t0 < nrows; t0 += 16) {
+            PC g{};
+            g.u[0] = l.w_fc >> 3u;
+            g.u[1] = l.ws_fc;
+            g.u[2] = dst;
+            g.u[3] = (uint32_t)cols;
+            g.u[4] = (uint32_t)E;
+            g.u[5] = (uint32_t)E;
+            g.u[6] = (uint32_t)t0;
+            g.u[7] = (uint32_t)nrows;
+            disp(p_dflash_q4_0_m_, ((uint32_t)E + 15u) / 16u, 1, g);
+        }
+    } else {
+        {
+            PC c{};
+            c.u[0] = 0;
+            c.u[1] = (uint32_t)cols;
+            disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)n + 63) / 64), 1, c);
+        }
         const bool x7 = p_dspark_f16x7_ != VK_NULL_HANDLE && nrows <= 7 &&
-                        getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
+        getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
         PC g{};
         g.u[0] = 0;
-        g.u[1] = dspark_l_.w_fc;
+        g.u[1] = l.w_fc;
         g.u[2] = dst;
         g.u[3] = (uint32_t)cols;
         g.u[4] = (uint32_t)E;
@@ -471,10 +554,10 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         PC r{};
         r.u[0] = dst;
         r.u[1] = dst;
-        r.u[2] = dspark_l_.enc_norm;
+        r.u[2] = l.enc_norm;
         r.u[3] = (uint32_t)E;
         r.u[4] = (uint32_t)nrows;
-        float epsf = cfg.rms_eps;
+        float epsf = l.rms_eps;
         memcpy(&r.u[5], &epsf, 4);
         disp(p_rms_, (uint32_t)nrows, 1, r);
     }
@@ -490,16 +573,10 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
 }
 
 // ---------------------------------------------------------------------------
-// One draft block (kBlockRows rows by default). Caller sets dspark_pos_anchor_ /
-// dspark_n_ctx_ (n_ctx = the number of context keys, i.e. anchor_pos when the
-// anchor position is excluded as in the reference).
+// One draft block. Writes dspark_ndraft_ proposed tokens into out[].
 // ---------------------------------------------------------------------------
 int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     if (!dspark_ || cmd_dspark_blk_ == VK_NULL_HANDLE || !out) return 0;
-    // The captured block reads dyn[0] (anchor position) and dyn[1] (live ctx
-    // keys). A negative or out-of-range value would make the attention loop
-    // read past the cached K/V, so refuse to submit. The cached context is
-    // bounded by the ctx window, not the full target ctx.
     if (dspark_pos_anchor_ < 0 || dspark_pos_anchor_ >= cfg.ctx || dspark_n_ctx_ < 0 ||
         dspark_n_ctx_ > cfg.ctx) {
         logi("[dspark] draft block: bad geometry pos=%d ctx=%d (limit %d)", dspark_pos_anchor_,
@@ -518,14 +595,14 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     const double t_emb = now_ms();
     const int E = cfg.n_embd;
     const int mask = dspark_->info().mask_token_id;
-    // Reference (P4.3b): block_size rows = embedding(anchor) + 6 x embedding(mask),
-    // positions anchor_pos + 0..nb-1; row r predicts anchor_pos + 1 + r.
-    const int nb = dspark_l_.row_base1 ? 8 : std::max(1, dspark_ndraft_);
+    const int nd = std::max(1, dspark_ndraft_);
+    const int nb = dspark_l_.row_base1 ? (nd + 1) : nd;
+
     if (dspark_l_.row0_hctx) {
         const uint64_t off = (uint64_t)(dspark_l_.HCTX + dspark_pos_anchor_ * E) * 4;
         vk.invalidate_range(act_, off, (uint64_t)E * 4);
-        memcpy((float*)act_.ptr + dspark_l_.DX, (const float*)act_.ptr + dspark_l_.HCTX +
-                   (size_t)dspark_pos_anchor_ * (size_t)E,
+        memcpy((float*)act_.ptr + dspark_l_.DX,
+               (const float*)act_.ptr + dspark_l_.HCTX + (size_t)dspark_pos_anchor_ * (size_t)E,
                (size_t)E * 4);
     } else {
         embed_to(anchor, dspark_l_.DX);
@@ -533,16 +610,7 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     for (int i = 1; i < nb; i++)
         embed_to(mask, dspark_l_.DX + (uint32_t)i * (uint32_t)E);
     vk.flush_range(act_, (uint64_t)dspark_l_.DX * 4, (uint64_t)nb * E * 4);
-    if (getenv("AULTRAI_DSPARK_DBG")) {
-        const float* hx = (const float*)act_.ptr + dspark_l_.DX;
-        const float* hx1 = hx + E;
-        logi("[dspark] dbg DX after embed: anchor %.5f %.5f | mask %.5f %.5f", hx[0], hx[1],
-             hx1[0], hx1[1]);
-    }
-    // O3.3: the context K/V is cached. Only project rows that were not yet in
-    // the cache (one row per decode step; the prompt rows once). A shrunk
-    // context or a rewritten row 0 invalidates the cache; the escape hatch
-    // re-projects the whole live range every round.
+
     const double t_ctx = now_ms();
     const bool no_ctx_cache = getenv("AULTRAI_DSPARK_NO_CTX_CACHE") != nullptr;
     int done = no_ctx_cache ? 0 : dspark_ctx_done_;
@@ -560,71 +628,48 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
     vk.submit(cmd_dspark_blk_);
     vk.wait();
     if (getenv("AULTRAI_DSPARK_TIME"))
-        logi("[dspark] draft: embed %.2f, ctx %.2f, block %.2f ms", t_ctx - t_emb, t_blk - t_ctx,
-             now_ms() - t_blk);
+        logi("[dspark] draft: embed %.2f, ctx %.2f, block %.2f ms (nb=%d)", t_ctx - t_emb,
+             t_blk - t_ctx, now_ms() - t_blk, nb);
+
     const int V = cfg.n_vocab;
-    // Only the block logits (and DX for the debug print) are read back; a
-    // whole-act invalidate was a per-round cost on non-coherent memory.
     vk.invalidate_range(act_, (uint64_t)dspark_l_.DLOGITS * 4,
-                        (uint64_t)(dspark::kBlockRows + 1) * (uint64_t)V * 4);
-    if (getenv("AULTRAI_DSPARK_DBG"))
-        vk.invalidate_range(act_, (uint64_t)dspark_l_.DX * 4, (uint64_t)E * 4);
-    if (getenv("AULTRAI_DSPARK_DBG")) {
-        static int dbg_n = 0;
-        if (dbg_n++ < 2) {
-            const float* hx = (const float*)act_.ptr + dspark_l_.DX;
-            logi("[dspark] dbg DX %.5f %.5f %.5f %.5f | pos %d n_ctx %d", hx[0], hx[1], hx[2],
-                 hx[3], (int)dspark_pos_anchor_, (int)dspark_n_ctx_);
-            const float* lgd = (const float*)act_.ptr + dspark_l_.DLOGITS;
-            for (int r = 0; r < 2; r++) {
-                const float* row = lgd + (size_t)r * V;
-                int b = 0;
-                double sum = 0;
-                for (int v = 0; v < V; v++) {
-                    if (row[v] > row[b]) b = v;
-                    sum += row[v];
-                }
-                int b2 = (b == 0) ? 1 : 0;
-                for (int v = 0; v < V; v++)
-                    if (v != b && row[v] > row[b2]) b2 = v;
-                logi("[dspark] dbg logits row %d: top1 %d (%.4f) top2 %d (%.4f) mean %.6f", r, b,
-                     row[b], b2, row[b2], sum / V);
-            }
-        }
-    }
-    // Logits from every block row: row r predicts the token at anchor_pos + 1 + r.
-    // P4.4: vanilla markov head, left to right. Row 0 starts from the anchor
-    // token, each sampled token becomes the next state lookup. AULTRAI_DSPARK_
-    // MARKOV=0 restores the raw-argmax A/B baseline.
+                        (uint64_t)nb * (uint64_t)V * 4);
     const float* lg = (const float*)act_.ptr + dspark_l_.DLOGITS;
     const int base = dspark_l_.row_base1 ? 1 : 0;
+
     if (dspark_l_.markov) {
-        dspark_sample_block(lg + (size_t)base * (size_t)cfg.n_vocab, anchor, out, 0.0f);
-        return 7;
+        dspark_sample_block(lg + (size_t)base * (size_t)V, anchor, out, 0.0f);
+        return nd;
     }
-    for (int k = 0; k < 7; k++) {
-        const float* row = lg + (size_t)(base + k) * (size_t)cfg.n_vocab;
+
+    float margins[dspark::kMaxDraftRows] = {0};
+    for (int k = 0; k < nd; k++) {
+        const float* row = lg + (size_t)(base + k) * (size_t)V;
         int best = 0;
-        for (int v = 1; v < cfg.n_vocab; v++)
-            if (row[v] > row[best]) best = v;
+        float bv = row[0], sv = -3.0e38f;
+        for (int v = 1; v < V; v++) {
+            const float x = row[v];
+            if (x > bv) {
+                sv = bv;
+                bv = x;
+                best = v;
+            } else if (x > sv) {
+                sv = x;
+            }
+        }
         out[k] = best;
+        margins[k] = bv - sv;
     }
-    return 7;
+    float csum = 0.0f;
+    for (int k = 2; k < nd; k++) csum += margins[k];
+    dspark_conf_ = (nd > 2) ? csum / (float)(nd - 2) : margins[nd - 1];
+    dspark_markov_ms_ = 0.0;
+    return nd;
 }
 
 // ---------------------------------------------------------------------------
-// AULTRAI_DSPARK_AGREE: fixed prompt set, greedy, compare the draft's 7
+// AULTRAI_DSPARK_AGREE: fixed prompt set, greedy, compare the draft's nd
 // predictions with the token the target actually produced.
-//
-// Two metrics are printed:
-//  - the per-position marginal agreement (the old table), which only measures
-//    how often one row is right in isolation;
-//  - the leading-prefix acceptance, which is what the verify loop sees: at each
-//    anchor count how many of the 7 drafts match the target continuation before
-//    the first mismatch. emitted/step = prefix_accepted + 1 (the bonus token).
-// Only anchors with the full 7-token continuation are counted, so the tail of
-// each run does not bias the number down. Measurement only - generation stays
-// on the requested path.
 // ---------------------------------------------------------------------------
 void Engine::dspark_agree() {
     if (!dspark_) {
@@ -642,24 +687,24 @@ void Engine::dspark_agree() {
         "Once upon a time, in a small village by the sea,",
     };
     const int NP = (int)(sizeof(kPrompts) / sizeof(kPrompts[0]));
+    const int ND = std::max(1, std::min(dspark_ndraft_, dspark::kMaxDraftRows));
     int N = 64;
     if (const char* ne = getenv("AULTRAI_DSPARK_AGREE_N")) {
         N = atoi(ne);
-        if (N < 8) N = 8;
+        if (N < ND + 2) N = ND + 2;
     }
 
-    // Neutral penalties for a clean greedy measurement (restored below).
     const float saved_rep = repeat_penalty_, saved_pre = presence_penalty_,
-                saved_frq = frequency_penalty_;
+    saved_frq = frequency_penalty_;
     repeat_penalty_ = 1.0f;
     presence_penalty_ = frequency_penalty_ = 0.0f;
     double blk_ms = 0, markov_ms = 0;
     int blk_n = 0;
-    int agree[8] = {0}, tot[8] = {0}; // pooled marginal table
-    long pref_acc = 0, pref_steps = 0; // pooled leading-prefix acceptance
-    long lk_acc = 0, lk_steps = 0, lk_trig = 0; // lookup-only
-    long cb_acc = 0, cb_steps = 0;              // lookup-if-available else dspark
-    long pfx[8] = {0};                          // prefix accept truncated to k drafts
+    int agree[dspark::kMaxDraftRows + 1] = {0}, tot[dspark::kMaxDraftRows + 1] = {0};
+    long pref_acc = 0, pref_steps = 0;
+    long lk_acc = 0, lk_steps = 0, lk_trig = 0;
+    long cb_acc = 0, cb_steps = 0;
+    long pfx[dspark::kMaxDraftRows + 1] = {0};
     long gen_tokens = 0;
 
     for (int pi = 0; pi < NP; pi++) {
@@ -669,8 +714,6 @@ void Engine::dspark_agree() {
         const int P = (int)prompt.size();
         reset();
         dspark_ctx_done_ = 0;
-        // Chunked prefill so the capture staging (one chunk) is converted to
-        // H_ctx before the next chunk overwrites it.
         for (int r = 0; r < P; r += 256) {
             const int n = std::min(256, P - r);
             std::vector<int32_t> chunk(prompt.begin() + r, prompt.begin() + r + n);
@@ -683,7 +726,7 @@ void Engine::dspark_agree() {
         std::vector<std::vector<int32_t>> pred_at;
         pred_at.reserve((size_t)N);
         auto run_block = [&](int32_t a) {
-            pred_at.emplace_back(7, -1);
+            pred_at.emplace_back((size_t)ND, -1);
             const double t0 = now_ms();
             dspark_draft_block(a, pred_at.back().data());
             blk_ms += now_ms() - t0;
@@ -691,76 +734,58 @@ void Engine::dspark_agree() {
             blk_n++;
         };
 
-        dspark_pos_anchor_ = P - 1;
-        dspark_n_ctx_ = P - (dspark_l_.ctx_excl ? 1 : 0);
-        run_block(prompt.back());
-
+        // First anchor is the first target token (sampled at pos P-1), predicting gen[1..ND].
         int32_t g = sample(0.0f, 0, 1.0f, rng);
         for (int step = 0; step < N; step++) {
             gen.push_back(g);
             if (step + 1 < N) {
-                ingest(g, true);
-                dspark_ctx_features(P + step, 0, 1); // dst row, decode capture row 0
                 dspark_pos_anchor_ = P + step;
                 dspark_n_ctx_ = P + step + 1 - (dspark_l_.ctx_excl ? 1 : 0);
                 run_block(g);
+                ingest(g, true);
+                dspark_ctx_features(P + step, 0, 1);
                 g = sample(0.0f, 0, 1.0f, rng);
             }
         }
         gen_tokens += (long)gen.size();
 
-        // ROW_BASE (diagnostic): row 0 then predicts anchor_pos + 2, so the
-        // anchor -> prediction mapping shifts by one; the reference is base 0.
-        // pred_at[a][k] is the draft for gen[a + base + k].
-        const int base = dspark_l_.row_base1 ? 1 : 0;
+        // pred_at[a] had anchor gen[a] (at pos P+a), predicting gen[a+1 .. a+ND].
+        int pa = 0, pst = 0, lpa = 0, lpst = 0, ltrig = 0, cpa = 0, cpst = 0;
         for (size_t a = 0; a < pred_at.size(); a++) {
-            for (int k = 0; k < 7; k++) {
-                const size_t t = a + (size_t)(base + k);
+            for (int k = 0; k < ND; k++) {
+                const size_t t = a + 1u + (size_t)k;
                 if (t >= gen.size()) break;
                 tot[k + 1]++;
                 if (pred_at[a][(size_t)k] == gen[t]) agree[k + 1]++;
             }
-            if (a + (size_t)(base + 6) < gen.size()) {
+            if (a + (size_t)ND < gen.size()) {
                 int acc = 0;
-                for (int k = 0; k < 7; k++)
-                    if (pred_at[a][(size_t)k] == gen[a + (size_t)(base + k)]) acc++;
+                for (int k = 0; k < ND; k++)
+                    if (pred_at[a][(size_t)k] == gen[a + 1u + (size_t)k]) acc++;
                     else break;
                 pref_acc += acc;
                 pref_steps++;
-            }
-        }
-        int pa = 0, pst = 0, lpa = 0, lpst = 0, ltrig = 0, cpa = 0, cpst = 0;
-        for (size_t a = 0; a < pred_at.size(); a++) {
-            if (a + (size_t)(base + 6) < gen.size()) {
-                int acc = 0;
-                for (int k = 0; k < 7; k++)
-                    if (pred_at[a][(size_t)k] == gen[a + (size_t)(base + k)]) acc++;
-                    else break;
                 pa += acc;
                 pst++;
-                for (int k = 1; k <= 7; k++) pfx[k] += std::min(acc, k);
-                // Lookup proposal from prompt + generated tokens up to the anchor.
+                for (int k = 1; k <= ND; k++) pfx[k] += std::min(acc, k);
+
                 std::vector<int32_t> hist(prompt);
-                hist.insert(hist.end(), gen.begin(), gen.begin() + (long)a);
-                int32_t lk[7];
+                hist.insert(hist.end(), gen.begin(), gen.begin() + (long)(a + 1));
+                int32_t lk[dspark::kMaxDraftRows];
                 dspark::LookupResult lr;
-                const int lc = dspark::lookup_propose(hist, 7, dspark::kLookupMin, lk, &lr);
+                const int lc = dspark::lookup_propose(hist, ND, dspark::kLookupMin, lk, &lr);
                 int lacc = 0;
                 for (int k = 0; k < lc; k++)
-                    if (lk[k] == gen[a + (size_t)(base + k)]) lacc++;
+                    if (lk[k] == gen[a + 1u + (size_t)k]) lacc++;
                     else break;
                 lpa += lacc;
                 lpst++;
                 if (lc > 0) ltrig++;
-                // Combined policy: a lookup of >=2 tokens replaces the prefix,
-                // the rest of the block stays DSpark. A single-token lookup only
-                // overrides when it agrees with the DSpark first token (it adds
-                // nothing then, but keeps the rule safe on prose).
                 const bool use_lk = lc >= 2 || (lc >= 1 && lk[0] == pred_at[a][0]);
                 int cacc = 0;
-                for (int k = 0; k < 7; k++) {
+                for (int k = 0; k < ND; k++) {
                     const int32_t p = (use_lk && k < lc) ? lk[k] : pred_at[a][(size_t)k];
-                    if (p == gen[a + (size_t)(base + k)]) cacc++;
+                    if (p == gen[a + 1u + (size_t)k]) cacc++;
                     else break;
                 }
                 cpa += cacc;
@@ -779,7 +804,7 @@ void Engine::dspark_agree() {
     frequency_penalty_ = saved_frq;
 
     int atot = 0, aok = 0;
-    for (int k = 1; k <= 7; k++) {
+    for (int k = 1; k <= ND; k++) {
         atot += tot[k];
         aok += agree[k];
         logi("[dspark] agree position %d: %.3f (%d/%d)", k,
@@ -788,22 +813,21 @@ void Engine::dspark_agree() {
     logi("[dspark] agree mean: %.3f (%d/%d) on %d tokens x %d prompts, ctx %d, layers [%s]",
          atot ? (double)aok / atot : 0.0, aok, atot, (int)gen_tokens, NP, cfg.ctx,
          dspark_->layers_overridden() ? "override" : "metadata");
-    logi("[dspark] prefix accept: %.2f/7 (%.3f), emitted/step %.2f (%.3f) on %ld anchors",
-         pref_steps ? (double)pref_acc / pref_steps : 0.0,
-         pref_steps ? (double)pref_acc / pref_steps / 7.0 : 0.0,
-         pref_steps ? 1.0 + (double)pref_acc / pref_steps : 1.0,
-         pref_steps ? (1.0 + (double)pref_acc / pref_steps) / 7.0 : 0.0, pref_steps);
+    logi("[dspark] prefix accept: %.2f/%d (%.3f), emitted/step %.2f on %ld anchors",
+         pref_steps ? (double)pref_acc / pref_steps : 0.0, ND,
+         pref_steps ? (double)pref_acc / pref_steps / (double)ND : 0.0,
+         pref_steps ? 1.0 + (double)pref_acc / pref_steps : 1.0, pref_steps);
     if (pref_steps) {
-        char buf[160];
+        char buf[256];
         int p = snprintf(buf, sizeof buf, "[dspark] prefix by k:");
-        for (int k = 1; k <= 7; k++)
+        for (int k = 1; k <= ND; k++)
             p += snprintf(buf + p, sizeof buf - (size_t)p, " k%d %.2f", k,
                           (double)pfx[k] / pref_steps);
         logi("%s (emitted/step = accept+1)", buf);
     }
-    logi("[dspark] lookup: trig %ld/%ld, prefix %.2f/7; combined %.2f/7 -> emitted/step %.2f",
-         lk_trig, lk_steps, lk_steps ? (double)lk_acc / lk_steps : 0.0,
-         cb_steps ? (double)cb_acc / cb_steps : 0.0,
+    logi("[dspark] lookup: trig %ld/%ld, prefix %.2f/%d; combined %.2f/%d -> emitted/step %.2f",
+         lk_trig, lk_steps, lk_steps ? (double)lk_acc / lk_steps : 0.0, ND,
+         cb_steps ? (double)cb_acc / cb_steps : 0.0, ND,
          cb_steps ? 1.0 + (double)cb_acc / cb_steps : 1.0);
     if (blk_n)
         logi("[dspark] block: %.2f ms/round (markov %.2f ms), markov=%d, %d rounds",

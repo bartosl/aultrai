@@ -408,11 +408,18 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         prefill_head_ran = prefill_head_ran || head;
         double tD = ph ? now_ms() : 0.0;
         VkCommandBuffer gcb = head ? cmd_pre_ : cmd_pre_nohead_;
-        if (m <= 32 && !getenv("AULTRAI_NO_SMALL_PREFILL")) {
-            if (head && cmd_pre_small_head_ != VK_NULL_HANDLE)
-                gcb = cmd_pre_small_head_;
-            else if (!head && cmd_pre_small_ != VK_NULL_HANDLE)
-                gcb = cmd_pre_small_;
+        if (!getenv("AULTRAI_NO_SMALL_PREFILL")) {
+            if (m <= 8) {
+                if (head && cmd_pre_tiny_head_ != VK_NULL_HANDLE)
+                    gcb = cmd_pre_tiny_head_;
+                else if (!head && cmd_pre_tiny_ != VK_NULL_HANDLE)
+                    gcb = cmd_pre_tiny_;
+            } else if (m <= 32) {
+                if (head && cmd_pre_small_head_ != VK_NULL_HANDLE)
+                    gcb = cmd_pre_small_head_;
+                else if (!head && cmd_pre_small_ != VK_NULL_HANDLE)
+                    gcb = cmd_pre_small_;
+            }
         }
         vk.submit(gcb);
         vk.wait();

@@ -116,6 +116,13 @@ void Engine::create_pipelines() {
         p_dspark_attn_ = vk.make_pipeline("dspark_attn", 32);
         p_dspark_kv_ = vk.make_pipeline("dspark_kv", 32);
         p_dspark_f16x7_ = vk.make_pipeline_optional("gemv_f16_x7", 32);
+        if (dspark_->info().is_q4_0 || caps_.rope_norm || dspark_->info().sliding_window > 0 ||
+            dspark_->info().kv_heads != 2) {
+            p_dflash_q4_0_m_ = vk.make_pipeline_optional("dflash_q4_0_m", 32);
+            p_gemv_q5k_m_ = vk.make_pipeline_optional("gemv_q5k_m", 32);
+            p_dflash_kv_ = vk.make_pipeline_optional("dflash_kv", 48);
+            p_dflash_attn_ = vk.make_pipeline_optional("dflash_attn", 48);
+        }
     }
     p_quant_ = vk.make_pipeline("quantize_q8_0", 32);
     p_rms_q8_ = vk.make_pipeline("rms_q8", 32);
@@ -145,6 +152,7 @@ void Engine::create_pipelines() {
     p_gemv_q6k_m_ = vk.make_pipeline("gemv_q6k_m", 32);
     p_gemv_q6k_ = vk.make_pipeline("gemv_q6k", 32);
     p_gemm_q4k_ = vk.make_pipeline("gemm_q4k", 32);
+    p_gemm_q6k_ = vk.make_pipeline("gemm_q6k", 32);
     coopmat_ = vk.coopmat;
     if (coopmat_) {
         p_gemm_q6k_cm_ = vk.make_pipeline("gemm_q6k_cm", 32);
@@ -188,6 +196,7 @@ void Engine::create_pipelines() {
             if (lds_qk <= vk.max_shared) {
                 p_gemm_f16_cm_q4k_ = vk.make_pipeline_optional("gemm_f16_cm_q4k", 32);
                 p_gemm_f16_cm_q2k_ = vk.make_pipeline_optional("gemm_f16_cm_q2k", 32);
+                p_gemm_f16_cm_q6k_ = vk.make_pipeline_optional("gemm_f16_cm_q6k", 32);
             }
         }
         // BM=128 tile arm (halves dense weight re-passes; bit-identical order).
@@ -238,6 +247,7 @@ void Engine::create_pipelines() {
     p_gemv_iq2xxs_c66_ = vk.make_pipeline("gemv_iq2xxs_c66", 32);
     p_gemv_iq2xxs_c66_acc64_ = vk.make_pipeline_optional("gemv_iq2xxs_c66_acc64", 32);
     p_gemm_iq2xxs_c66_ = vk.make_pipeline("gemm_iq2xxs_c66", 32);
+    p_gemv_iq2xxs_c66_m_ = vk.make_pipeline_optional("gemv_iq2xxs_c66_m", 32);
     p_gemm_iq2xxs_ = vk.make_pipeline("gemm_iq2xxs", 32);
     p_gemv_iq2xs_ = vk.make_pipeline("gemv_iq2xs", 32);
     p_gemm_iq2xs_ = vk.make_pipeline("gemm_iq2xs", 32);
@@ -319,7 +329,6 @@ void Engine::create_pipelines() {
         p_gemv_iq2xxs_moe_b_ = vk.make_pipeline("gemv_iq2xxs_moe_b", 32);
         p_gemv_iq4xs_moe_ = vk.make_pipeline("gemv_iq4xs_moe", 32);
         p_gemv_iq4xs_moe_b_ = vk.make_pipeline("gemv_iq4xs_moe_b", 32);
-        p_gemm_q6k_ = vk.make_pipeline("gemm_q6k", 32);
         p_gemm_iq2xxs_moe_g_ = vk.make_pipeline("gemm_iq2xxs_moe_g", 32);
         p_gemm_q4k_moe_g_ = vk.make_pipeline("gemm_q4k_moe_g", 32);
         p_gemm_q3k_moe_g_ = vk.make_pipeline("gemm_q3k_moe_g", 32);

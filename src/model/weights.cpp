@@ -89,6 +89,8 @@ bool Engine::wq_open_cache(uint64_t q, uint64_t s, uint64_t wf) {
     // Dense IQ2_XXS layout choice (66 B compact fmt 14 vs 80 B fmt 7): keep the
     // cache key tied to the layout decision so an old blob is never reused.
     if (caps_.iq2_c66) key ^= 0x2545F4914F6CDD1Dull;
+    // Native dense Q6_K layout (sep_qkv / Muse): invalidate old Q8_0-expanded cache.
+    if (caps_.sep_qkv) key ^= 0x517CC1B727220A95ull;
 
 #ifdef _WIN32
     wq_import_align_ = host_import_alignment(vk);
@@ -978,7 +980,7 @@ void Engine::alloc_buffers() {
             }
             const bool dense_iq4 = (tt->type == 23) && caps_.qwen4 && !getenv("AULTRAI_NO_DENSE_IQ4XS");
             if (native_q4k_ && !force_q8 && native_row_bytes(tt->type) && (cols % 256) == 0 &&
-                (tt->type != 14 || cfg.n_expert) &&
+                (tt->type != 14 || cfg.n_expert || caps_.sep_qkv) &&
                 // IQ4_XS GEMM is a 32-token kernel: keep expert tensors native;
                 // qwen4exp keeps dense ones native too (decode dominates), others
                 // expand them to Q8_0 for the fast multi-token prefill GEMM.
@@ -1332,7 +1334,7 @@ void Engine::alloc_buffers() {
                 fail("--draft needs an explicit --ctx (auto sizing does not count the draft yet)");
             }
         }
-        if (can_attach && !vk.coopmat) {
+        if (can_attach && !vk.coopmat && !dspark_->info().is_q4_0) {
             if (dspark_auto_) {
                 logi("[dspark] auto-attach skipped: no FP16 cooperative-matrix path");
                 dspark_.reset();
@@ -1345,7 +1347,7 @@ void Engine::alloc_buffers() {
             const uint32_t wf_base = (uint32_t)wf_floats;
             const uint32_t act_base = act_off_.total;
             dspark_plan = dspark::plan(dspark_->info(), cfg.ctx, E, HD, wf_base, act_base,
-                                       dspark::kDsparkWOff / 2u);
+                                       dspark::kDsparkWOff / 2u, caps_.rope_norm);
             dspark_l_ = dspark_plan.l;
             wf_floats += dspark_plan.wf_floats;
             act_off_.total += (uint32_t)dspark_plan.act_floats;
@@ -1370,8 +1372,9 @@ void Engine::alloc_buffers() {
                 }
             }
             if (dspark_) {
-                logi("[mem] draft: weights F16 %.1f MB + norms %.1f KB | ctx cache %.1f MB "
+                logi("[mem] draft: weights %s %.1f MB + norms %.1f KB | ctx cache %.1f MB "
                      "(%d rows, window %d of ctx %d) | draft act %.1f MB",
+                     dspark_l_.is_q4_0 ? "Q4_0" : "F16",
                      dspark_plan.w_f16 * 2.0 / 1048576.0, dspark_plan.wf_floats * 4.0 / 1024.0,
                      (double)dspark_plan.ctx_cache_floats * 4.0 / 1048576.0, dspark_l_.ctx_rows,
                      dspark_l_.ctx_window, cfg.ctx,

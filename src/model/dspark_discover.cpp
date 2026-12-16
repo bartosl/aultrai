@@ -1,10 +1,4 @@
-// DSpark draft auto-discovery (model-load step).
-//
-// When the user does not pass --draft, look next to the target model for a
-// compatible DSpark draft and attach it. This is a convenience only: the file
-// must pass the same validation as an explicit --draft (DSpark metadata,
-// planes, capture layers) and must match the target's shapes, otherwise it is
-// ignored. AULTRAI_NO_AUTO_DRAFT disables the search.
+// DSpark / DFlash draft auto-discovery (model-load step).
 #include "model/dspark.h"
 
 #include <algorithm>
@@ -23,14 +17,17 @@ std::string lower(std::string s) {
 }
 
 bool ends_with(const std::string& s, const std::string& suffix) {
-    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+    return s.size() >= suffix.size() &&
+        s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 bool compatible(const DraftInfo& info, const DiscoverTarget& t) {
     if (info.arch != "dflash") return false;
     if (info.layers <= 0 || (int)info.target_layers.size() != info.layers) return false;
-    if (info.hidden != t.hidden || info.heads != t.heads || info.kv_heads != t.kv_heads ||
-        info.head_dim != t.head_dim || info.ffn != t.ffn || info.vocab != t.vocab)
+    // Note: Muse DFlash has kv_heads=8 while the target has kv_heads=2, so only
+    // check hidden/heads/head_dim/ffn/vocab and valid GQA divisibility.
+    if (info.hidden != t.hidden || info.heads != t.heads || info.head_dim != t.head_dim ||
+        info.ffn != t.ffn || info.vocab != t.vocab || (info.heads % info.kv_heads) != 0)
         return false;
     for (int id : info.target_layers)
         if (id < 0 || id >= t.layers) return false;
@@ -40,8 +37,7 @@ bool compatible(const DraftInfo& info, const DiscoverTarget& t) {
 } // namespace
 
 std::string discover(const std::string& model_path, const DiscoverTarget& target) {
-    // The draft is only defined for this target family.
-    if (target.arch != "minicpm5_moe") return {};
+    if (target.arch != "minicpm5_moe" && target.arch != "muse-glimmer") return {};
     const std::filesystem::path mp(model_path);
     const std::filesystem::path dir = mp.parent_path().empty() ? "." : mp.parent_path();
     const std::string stem = mp.stem().string();
@@ -49,10 +45,7 @@ std::string discover(const std::string& model_path, const DiscoverTarget& target
     std::vector<std::string> candidates;
     candidates.push_back((dir / (stem + "-draft.gguf")).string());
 
-    // The glob patterns are ordered: *dspark*draft*, then *dspark* (the
-    // official MiniCPM5-15B-A2.5B-DSpark.gguf), then *.draft.gguf. The match is
-    // case-insensitive, so *DSpark* is covered.
-    std::vector<std::string> g_dspark, g_dspark_any, g_dot;
+    std::vector<std::string> g_dspark, g_dspark_any, g_dflash, g_dot;
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) break;
@@ -65,15 +58,19 @@ std::string discover(const std::string& model_path, const DiscoverTarget& target
                 g_dspark.push_back(e.path().string());
             else
                 g_dspark_any.push_back(e.path().string());
+        } else if (low.find("dflash") != std::string::npos) {
+            g_dflash.push_back(e.path().string());
         } else if (ends_with(low, ".draft.gguf")) {
             g_dot.push_back(e.path().string());
         }
     }
     std::sort(g_dspark.begin(), g_dspark.end());
     std::sort(g_dspark_any.begin(), g_dspark_any.end());
+    std::sort(g_dflash.begin(), g_dflash.end());
     std::sort(g_dot.begin(), g_dot.end());
     candidates.insert(candidates.end(), g_dspark.begin(), g_dspark.end());
     candidates.insert(candidates.end(), g_dspark_any.begin(), g_dspark_any.end());
+    candidates.insert(candidates.end(), g_dflash.begin(), g_dflash.end());
     candidates.insert(candidates.end(), g_dot.begin(), g_dot.end());
 
     std::string seen;

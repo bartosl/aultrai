@@ -1,0 +1,76 @@
+#version 450
+// DFlash block K/V unpack + RoPE (supports arbitrary n_kv_heads and both NORM
+// adjacent-pair RoPE and NeoX split-half RoPE).
+// Grid: nb * n_kv_heads workgroups, 64 threads per workgroup.
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint k_in;        // float offset of K inside BLKQKV
+    uint v_in;        // float offset of V inside BLKQKV
+    uint k_out;       // float offset of BLKK
+    uint v_out;       // float offset of BLKV
+    uint in_stride;   // qkv_rows
+    uint invfreq_off; // wf_ offset
+    uint n_kv_heads;  // 8 (Muse) or 2 (MiniCPM5)
+    uint head_dim;    // 128
+    uint flags;       // bit0: 1 = NORM (adjacent pairs), 0 = NeoX (split halves)
+    uint n_rot;       // rotated dims (<= head_dim)
+    uint _a, _b;
+} pc;
+
+void main() {
+    const uint gid = gl_WorkGroupID.x;
+    const uint row = gid / pc.n_kv_heads;
+    const uint h = gid - row * pc.n_kv_heads;
+    if (row >= dyn[4]) return;
+
+    const uint kv_stride = pc.n_kv_heads * pc.head_dim;
+    const uint kin = pc.k_in + row * pc.in_stride + h * pc.head_dim;
+    const uint vin = pc.v_in + row * pc.in_stride + h * pc.head_dim;
+    const uint kout = pc.k_out + row * kv_stride + h * pc.head_dim;
+    const uint vout = pc.v_out + row * kv_stride + h * pc.head_dim;
+
+    const uint pos = dyn[0] + row;
+    const uint halfd = pc.n_rot >> 1u;
+    const bool norm_rope = (pc.flags & 1u) != 0u;
+    const uint lane = gl_LocalInvocationID.x;
+
+    // Copy V directly to contiguous BLKV.
+    for (uint i = lane; i < pc.head_dim; i += 64u) {
+        act[vout + i] = act[vin + i];
+    }
+
+    if (norm_rope) {
+        for (uint j = lane; j < (pc.head_dim >> 1u); j += 64u) {
+            float x0 = act[kin + 2u * j];
+            float x1 = act[kin + 2u * j + 1u];
+            if (j < halfd) {
+                float ang = float(pos) * wf[pc.invfreq_off + j];
+                float c = cos(ang);
+                float s = sin(ang);
+                float nx0 = x0 * c - x1 * s;
+                float nx1 = x1 * c + x0 * s;
+                x0 = nx0;
+                x1 = nx1;
+            }
+            act[kout + 2u * j] = x0;
+            act[kout + 2u * j + 1u] = x1;
+        }
+    } else {
+        for (uint j = lane; j < halfd; j += 64u) {
+            float ang = float(pos) * wf[pc.invfreq_off + j];
+            float c = cos(ang);
+            float s = sin(ang);
+            float x0 = act[kin + j];
+            float x1 = act[kin + j + halfd];
+            act[kout + j] = x0 * c - x1 * s;
+            act[kout + j + halfd] = x1 * c + x0 * s;
+        }
+        for (uint i = pc.n_rot + lane; i < pc.head_dim; i += 64u) {
+            act[kout + i] = act[kin + i];
+        }
+    }
+}
