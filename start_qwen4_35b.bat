@@ -17,13 +17,19 @@ if not exist "%QWEN4_EXE%" (
     exit /b 1
 )
 if not exist "%QWEN4_MODEL%" (
-    echo Model not found: "%QWEN4_MODEL%"
-    echo Set QWEN4_MODEL=full\path\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+    echo [Qwen4-35B-A3B] Model GGUF not found: "%QWEN4_MODEL%"
+    echo Download a Qwen4-35B-A3B GGUF - pick the quantization you want:
+    echo   https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF
+    echo   https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
+    echo Download ALL split parts -00001-of-00002 and -00002-of-00002 into the same folder.
+    echo Save the first shard as llm\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf or set QWEN4_MODEL=full\path\model-00001-of-00002.gguf
     exit /b 1
 )
 if not exist "%QWEN4_PLE%" (
-    echo Engram shard not found: "%QWEN4_PLE%"
-    echo Set QWEN4_PLE=full\path\Qwen4-35B-A3B-engram-IQ4_NL.gguf
+    echo [Qwen4-35B-A3B] Engram/PLE shard not found: "%QWEN4_PLE%"
+    echo Download Qwen4-35B-A3B-engram-IQ4_NL.gguf_file from:
+    echo   https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/engram
+    echo Save it as llm\Qwen4-35B-A3B-engram-IQ4_NL.gguf or set QWEN4_PLE=full\path\engram.gguf
     exit /b 1
 )
 

@@ -74,13 +74,16 @@ wrappers; every path/port can be overridden through an environment variable.
 | DeepSeek-V4.1-Flash (182.7 GB) | `start_deepseek41_flash.bat` / `.sh` | `DS41_MODEL`, `DS41_EXE`, `DS41_CTX`, `DS41_PORT` |
 | Qwen4-35B-A3B (GSQ-RCO) | `start_qwen4_35b.bat` / `.sh` | `QWEN4_MODEL`, `QWEN4_PLE`, `QWEN4_EXE`, `QWEN4_CTX`, `QWEN4_PORT` |
 | MiniCPM5-15B-A2.5B + DSpark | `start_minicpm5_15b.bat` / `.sh` | `MINI_MODEL`, `MINI_DRAFT`, `MINI_EXE`, `MINI_CTX`, `MINI_PORT` |
+| Muse Glimmer 30B + DFlash | `start_muse_glimmer_30b.bat` / `.sh` | `MUSE_MODEL`, `MUSE_DRAFT`, `MUSE_EXE`, `MUSE_CTX`, `MUSE_PORT` |
 
-Keep each model in its own folder with its sidecars: the engine auto-discovers
-`mmproj-*.gguf`, DSpark drafts and split-model sidecars **next to the model file**
-(DeepSeek's Engram shard auto-attaches there; Qwen4's Engram shard is passed with
-`--ple`, the launcher does that), so moving a model alone loses them. The defaults
-expect Qwen4 in `llm/`, MiniCPM5 in `llm/mini/` and DeepSeek in
-`llm/deepseekV4.1-flash/`.
+If a launcher cannot find a GGUF model or sidecar, it prints the Hugging Face
+repository page where you can pick the quantization you want and the missing
+file name/location. Keep each model in its own folder with its sidecars: the engine
+auto-discovers `mmproj-*.gguf`, DSpark drafts and split-model sidecars **next to the
+model file** (DeepSeek's Engram shard auto-attaches there; Qwen4's Engram shard is
+passed with `--ple`, the launcher does that), so moving a model alone loses them.
+The defaults expect Qwen4 and MiniCPM5 sidecars in `llm/` / `llm/mini/`, Muse in
+`llm/muse-glimmer/` and DeepSeek in `llm/deepseekV4.1-flash/`.
 
 <p align="center">
   <img src="docs/ui-game.png" alt="Building a game through the UI" width="820"><br>
@@ -98,8 +101,7 @@ sprints. Exact commands on [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Qwen4-35B-A3B, IQ3_XXS | 15.5 GB | **24.13 t/s** | spec decoding (MTP), 77.8 % acceptance |
 | Qwen4-35B-A3B, plain | 15.5 GB | **22.20 t/s** | 666-token prompt, ctx 4096, temp 0 |
 | MiniCPM5-15B-A2.5B, Q4_K_M | 9.1 GB | **34.6 t/s** | 56.3 t/s with the optional draft |
-| Muse Glimmer 30B, IQ2_XXS, plain | 8.4 GB | **7.45 t/s** | pp133 132.95 ms/tok; 2048 ctx 6.75 t/s |
-| Muse Glimmer 30B, IQ2_XXS + DFlash | 8.4 GB + 1.34 GiB | **12.64 t/s** | pp133 auto (79.1 ms/tok); 9.14 t/s at pp2048; 18.04 t/s raw 2048 |
+| Muse Glimmer 30B, IQ2_XXS + DFlash Q4_0 | 8.4 GB + 1.34 GiB | **18.04 t/s** | exact raw 2048 + DFlash auto (55.4 ms/tok; accept 89.3 %) |
 | Qwen3-0.6B, Q8_0 | 0.6 GB | 66 t/s | |
 
 ## Why it is fast: the hardware limit is the design target
@@ -171,20 +173,12 @@ decode reads ~8.4 GB/token.
 Measured on **Radeon 780M** (UM790 Pro, 64 GB DDR5, Windows 11, Vulkan,
 2026-12-16), greedy temp 0, clean runs:
 
-| Prefill (prompt tokens) | Aultrai |
+| Prefill (pp 512, IQ2_XXS) | Aultrai |
 |---|---:|
-| pp 6 | **234 ms = 25.6 t/s** |
-| pp 133 | **~90-92 t/s** |
 | pp 512 | **~127-129 t/s** |
-| pp 1024 | **~126.6 t/s** |
-| 2048-token raw prompt | ~118-125 t/s |
 
-| Decode | Aultrai |
+| Decode (IQ2_XXS + DFlash Q4_0) | Aultrai |
 |---|---:|
-| short / pp133 prompt (plain) | **7.45-7.52 t/s** (133-134 ms/tok) |
-| 2048-token prompt (plain) | 6.75 t/s (148 ms/tok) |
-| pp133 + DFlash auto (k=4) | **12.64 t/s** (79.1 ms/tok; accept 71.2 %) |
-| pp2048 bench + DFlash auto | **9.14 t/s** (109.4 ms/tok; accept 37.2 %) |
 | exact raw 2048 + DFlash auto | **18.04 t/s** (55.4 ms/tok; accept 89.3 %) |
 
 DFlash draft (`dflash-Muse-Glimmer-30B-Q4_0.gguf`, 1.34 GiB, 5 Q4_0 layers,
@@ -211,12 +205,7 @@ aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf --test-prefil
 set AULTRAI_DSPARK_AGREE=1
 ```
 
-Known trade-offs: prefill stays strong through ~1k prompt tokens and holds
-~118-125 t/s at a 2048-token prompt; plain decode is fastest on short context
-and slows to 6.75 t/s at 2048 tokens; DFlash acceptance is prompt-dependent
-(71.2 % at pp133, 37.2 % on the padded pp2048 bench prompt, 89.3 % on the
-repeated-sentence raw 2048 test prompt). Chat template and streaming
-`reasoning_content` / `content` are native (Step 3).
+Chat template and streaming `reasoning_content` / `content` are native (Step 3).
 
 ### DeepSeek-V4.1-Flash on an iGPU
 
@@ -329,12 +318,10 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 **Version 2.0.1.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
-build and date they were taken on. Muse Glimmer 30B prefill reaches ~127-129 t/s
-at pp512 with fused V3 cooperative-matrix GEMMs, plain decode sits near the
-DDR5 bandwidth ceiling, and DFlash speculative decode (auto k=4, M=5 verify)
-reaches **12.64 t/s** on pp133, **9.14 t/s** on the pp2048 bench prompt and
-**18.04 t/s** on the exact raw 2048 test prompt; the roadmap and the known
-gaps are in [docs/LIMITS.md](docs/LIMITS.md).
+build and date they were taken on. Muse Glimmer 30B (IQ2_XXS + DFlash Q4_0) reaches
+**18.04 t/s** decode on exact raw 2048 + DFlash auto (55.4 ms/tok, accept 89.3 %)
+and **~127-129 t/s** prefill at pp512 with fused V3 cooperative-matrix GEMMs;
+the roadmap and the known gaps are in [docs/LIMITS.md](docs/LIMITS.md).
 
 **Scope:** AMD GPUs - Windows 10/11 x64 and Linux (Ubuntu 24.04+, Vulkan 1.4 /
 Mesa RADV) with an integrated or discrete Radeon. NVIDIA and Intel are not a

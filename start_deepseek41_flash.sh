@@ -18,8 +18,12 @@ if [ ! -x "$EXE" ]; then
     exit 1
 fi
 if [ ! -f "$MODEL" ]; then
-    echo "model not found: $MODEL" >&2
-    echo "set DS41_MODEL=/path/to/DeepSeek-V4.1-Flash-...-00001-of-00006.gguf" >&2
+    echo "[DeepSeek-V4.1-Flash] model GGUF not found: $MODEL" >&2
+    echo "Download a DeepSeek-V4.1-Flash-1017 GGUF - pick the quantization you want:" >&2
+    echo "  https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF" >&2
+    echo "  https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF" >&2
+    echo "Download ALL split shards and the Engram shard into the same folder - the Engram part auto-attaches." >&2
+    echo "Save the first shard as llm/deepseekV4.1-flash/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf or set DS41_MODEL=/path/to/model-00001-of-00006.gguf" >&2
     exit 1
 fi
 

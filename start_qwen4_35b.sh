@@ -17,11 +17,19 @@ if [ ! -x "$EXE" ]; then
     exit 1
 fi
 if [ ! -f "$MODEL" ]; then
-    echo "model not found: $MODEL" >&2
+    echo "[Qwen4-35B-A3B] model GGUF not found: $MODEL" >&2
+    echo "Download a Qwen4-35B-A3B GGUF - pick the quantization you want:" >&2
+    echo "  https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" >&2
+    echo "  https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF" >&2
+    echo "Download ALL split parts -00001-of-00002 and -00002-of-00002 into the same folder." >&2
+    echo "Save the first shard as llm/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf or set QWEN4_MODEL=/path/to/model-00001-of-00002.gguf" >&2
     exit 1
 fi
 if [ ! -f "$PLE" ]; then
-    echo "engram shard not found: $PLE" >&2
+    echo "[Qwen4-35B-A3B] Engram/PLE shard not found: $PLE" >&2
+    echo "Download Qwen4-35B-A3B-engram-IQ4_NL.gguf_file from:" >&2
+    echo "  https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/engram" >&2
+    echo "Save it as llm/Qwen4-35B-A3B-engram-IQ4_NL.gguf or set QWEN4_PLE=/path/to/engram.gguf" >&2
     exit 1
 fi
 

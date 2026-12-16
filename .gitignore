@@ -75,5 +75,7 @@ serve_agent.bat
 
 # stray stderr captures
 *.err
+# generated/context dump (workspace-only)
+ALL-DOCS.md
 
 .openidea/

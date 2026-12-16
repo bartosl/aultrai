@@ -16,14 +16,22 @@ if not exist "%MINI_EXE%" (
     exit /b 1
 )
 if not exist "%MINI_MODEL%" (
-    echo Model not found: "%MINI_MODEL%"
-    echo Set MINI_MODEL=full\path\minicpm5-15b-a2.5b-q4_k_m.gguf
+    echo [MiniCPM5-15B-A2.5B] Model GGUF not found: "%MINI_MODEL%"
+    echo Download a MiniCPM5-15B-A2.5B GGUF - pick the quantization you want:
+    echo   https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF
+    echo Save it as llm\mini\minicpm5-15b-a2.5b-q4_k_m.gguf or set MINI_MODEL=full\path\model.gguf
     exit /b 1
 )
 if not exist "%MINI_DRAFT%" (
-    echo Draft not found: "%MINI_DRAFT%"
-    echo Set MINI_DRAFT=full\path\minicpm5-dspark-draft.gguf
-    exit /b 1
+    echo [MiniCPM5-15B-A2.5B] DSpark draft not found: "%MINI_DRAFT%"
+    echo Optional DSpark draft - download MiniCPM5-15B-A2.5B-DSpark.gguf from:
+    echo   https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF
+    echo Save it as llm\mini\minicpm5-dspark-draft.gguf or set MINI_DRAFT=full\path\draft.gguf
+    echo Launching without DSpark speculation.
+    echo model: %MINI_MODEL%
+    echo ctx:   %MINI_CTX%   ui/api: http://127.0.0.1:%MINI_PORT%/
+    "%MINI_EXE%" --model "%MINI_MODEL%" --ctx %MINI_CTX% --serve --port %MINI_PORT% %*
+    exit /b %ERRORLEVEL%
 )
 
 echo model: %MINI_MODEL%
