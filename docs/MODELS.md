@@ -14,6 +14,7 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `qwen3next` | Qwen3-Next | hybrid SSM + full attention, shared expert |
 | `qwen35`, `qwen35moe` | Qwen3.5 | gated delta-net SSM, partial RoPE, sliding attention |
 | `minicpm5_moe` | MiniCPM5-15B-A2.5B | 1 dense lead layer + 27 MoE layers, F32 router, DSpark draft file |
+| `muse-glimmer` | Muse Glimmer 30B | 52 dense layers, 32 Q / 2 KV, SWA 2048 + global NoPE / NORM RoPE, QK-norm, gated attention, sandwich norms, logit scale + softcap 20, DFlash draft |
 | `inkling2_loop` | Inkling-2 Mini | 24 layers in 4 blocks with a loop core, 128 experts top-8 |
 | `lfm2moe` | LFM2 | short-convolution layers next to attention |
 | `flint` | Flint family | gated attention, learned sinks, relative bias, NoPE layers |
@@ -75,8 +76,10 @@ the loader refuses the file. Behind the architecture gate:
 What is stored in the engine's cache is not always what is in the GGUF: dense
 tensors that have no fast GEMV path are expanded to Q8_0 at repack time, and
 IQ3 expert tensors are stored as compact 96-byte records with a side stream.
-For Qwen4 the dense IQ4_XS stays native because decode dominates. The choice is
-per tensor and is logged.
+For Qwen4 the dense IQ4_XS stays native because decode dominates. Muse Glimmer
+keeps its dense Q6_K layout native and packs IQ2_XXS at a compact 66 B per
+block (7961 MB + 161 MB cache for the 30B IQ2_XXS file). The choice is per
+tensor and is logged.
 
 **Recommended for large MoE models:** for the best size-to-performance ratio we
 recommend quantizations from [ISTA-DASLab](https://huggingface.co/ISTA-DASLab)
@@ -89,7 +92,7 @@ depths - which is exactly what matters when the weights stream from disk.
 |---|---|---|
 | `--ple <gguf>` | Qwen4 | n-gram / PLE lookup table; one row is read per token. A file that carries `per_layer_token_embd.weight` needs nothing; the split Qwen4 GGUFs keep it in the separate engram file and fail to load without `--ple` |
 | MTP (automatic) | files with a `nextn` block (Qwen4) | speculative decoding, on by default; `--no-mtp` disables, `--mtp-n 1` is the recommended depth |
-| `--draft <gguf>` | MiniCPM5 | DSpark draft model, ~0.8 GB; measured 56 t/s vs 34.6 plain |
+| `--draft <gguf>` | MiniCPM5, Muse Glimmer | optional draft: MiniCPM5 DSpark (~0.8 GB) or Muse DFlash Q4_0 (1.34 GiB, auto k=4 / M=5 verify); a compatible draft next to the model is auto-discovered, `AULTRAI_DSPARK=0` disables speculation |
 | `--ctx N` | all | context length; memory grows linearly (KV + SSM state) |
 | `--stream-weights` | any model larger than VRAM | keep the weight blob on disk and read it through the GPU |
 
@@ -106,3 +109,13 @@ Sizes used in the measurements on [BENCHMARKS.md](BENCHMARKS.md):
 | Qwen4-35B-A3B | `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` | 15.5 GB |
 | Qwen4 n-gram table | `Qwen4-35B-A3B-engram-IQ4_NL.gguf` | 11.5 GB |
 | MiniCPM5-15B-A2.5B | `minicpm5-15b-a2.5b-q4_k_m.gguf` | 9.1 GB |
+| MiniCPM5 DSpark draft | `minicpm5-dspark-draft.gguf` | 0.8 GB |
+| Muse Glimmer 30B | `Muse-Glimmer-30B-IQ2_XXS.gguf` | 8.4 GB |
+| Muse DFlash draft | `dflash-Muse-Glimmer-30B-Q4_0.gguf` | 1.34 GiB |
+
+GGUF sources (pick any quantization you like):
+
+- Muse Glimmer 30B + DFlash + mmproj: <https://huggingface.co/bartowski/Muse-Glimmer-30B-GGUF>
+- MiniCPM5-15B-A2.5B: <https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF> and DSpark: <https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF>
+- Qwen4-35B-A3B GSQ-RCO: <https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF> and engram/mmproj: <https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF>
+- DeepSeek-V4.1-Flash: <https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF> and <https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF>

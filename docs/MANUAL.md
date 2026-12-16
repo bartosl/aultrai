@@ -391,19 +391,20 @@ file) the field can stay empty. Without the tensor in either place the load
 fails with `qwen4exp: per_layer_token_embd.weight missing (main GGUF and
 --ple)` — that is the case for the ISTA-DASLab split files.
 
-### Draft model (DSpark)
+### Draft model (DSpark / DFlash)
 
-An optional draft GGUF for speculative decoding on a MiniCPM5-class target.
-**Browse** picks it; the note under the field confirms the attachment. It is the
-UI equivalent of `--draft`.
+An optional draft GGUF for speculative decoding on a MiniCPM5 or Muse Glimmer
+target. **Browse** picks it; the note under the field confirms the attachment.
+It is the UI equivalent of `--draft`.
 
-The draft is not optional in the way the label suggests: an explicit draft whose
-target is not `minicpm5_moe`, or whose target has an `lm_head` that is not Q8_0
-or Q6_K, **fails the load** with a message naming the reason. Leave the field
-empty on other models. With the field empty the engine looks for a compatible
-draft next to the model file and attaches it if it fits; failures there are
-logged and skipped rather than fatal (`AULTRAI_NO_AUTO_DRAFT` disables the
-search).
+An explicit draft whose target is neither `minicpm5_moe` nor `muse-glimmer`, or
+whose target has an `lm_head` that is not Q8_0, Q5_K, Q6_K or IQ2_c66, **fails
+the load** with a message naming the reason. Leave the field empty on other
+models. With the field empty the engine looks for a compatible draft next to the
+model file and attaches it if it fits; failures there are logged and skipped
+rather than fatal (`AULTRAI_NO_AUTO_DRAFT` disables the search). For Muse
+Glimmer DFlash defaults to auto k=4 (M=5 verify); `AULTRAI_DSPARK=0` disables
+speculation.
 
 ### Vision (Qwen4 only)
 
@@ -941,7 +942,7 @@ last one wins if you pass two.
 | `--bench-prefill` | prefill-only benchmark |
 | `--tokenize`, `--tokenize-file`, `--detok` | tokenizer round trips |
 | `--dump-tensors`, `--dump-tensor NAME` | tensor list / one tensor |
-| `--draft-info PATH` | inspect a DSpark draft |
+| `--draft-info PATH` | inspect a DSpark / DFlash draft |
 | `--mmproj-info PATH` | inspect a vision projector GGUF (read-only) |
 | `--vision-bench PATH` | run the vision encoder on a test image (no text model, no server) |
 | `--selftest` | kernels versus the CPU reference |
@@ -971,7 +972,7 @@ last one wins if you pass two.
 | `--no-think` | off | disable the thinking prefill server-wide |
 | `--ple PATH` | — | external n-gram/PLE shard for split GGUFs |
 | `--mmproj PATH` | auto-discovered | vision projector GGUF (Qwen4 only); default: first `mmproj-*.gguf` next to the model — see [Vision](#vision-qwen4-only) |
-| `--draft PATH` | — | DSpark draft GGUF |
+| `--draft PATH` | - | DSpark / DFlash draft GGUF |
 | `--mtp` / `--no-mtp` | on | speculative decoding; `--no-mtp` forces the plain path |
 | `--mtp-n N` | 1 | draft tokens per round, 1–4 |
 | `--stream-weights` (`--weights-on-disk`) | off | keep weights on disk and stream them |

@@ -21,7 +21,8 @@ is not empty.
 - **GGUF only.** No safetensors, no ONNX, no PyTorch checkpoints.
 - **No built-in model downloader.** The engine is a runtime; you bring the file.
 - **MTP needs a `nextn` block** in the model file. Files without it decode
-  normally and log one line.
+  normally and log one line. DSpark/DFlash drafts are optional and auto-discovered
+  next to the model; a missing or incompatible draft only skips speculation.
 - **Qwen4 needs its PLE table.** A file that carries
   `per_layer_token_embd.weight` loads on its own; the split GGUFs keep it in the
   separate engram file and fail to load without `--ple`.
@@ -30,10 +31,10 @@ is not empty.
 - **Architecture coverage is sample-based.** Dense `llama` files load only with
   a known tokenizer pre (`llama-bpe` / `llama3` / `llama-v3`, `minicpm5`), and
   sliding-window llama files (Mistral-style) are refused: the dense llama graph
-  has no SWA path. `qwen2moe`, `llama4`, `deepseek2`, `deepseek4`/`deepseek41`
-  and `glm4moe` are not supported - no sample file is on disk for them (the
-  DeepSeek files additionally have minimum sizes far beyond the test
-  hardware). Details and reasons: [MODELS.md](MODELS.md).
+  has no SWA path. `qwen2moe`, `llama4`, `deepseek2`, `deepseek4` and `glm4moe`
+  are not supported - no sample file is on disk for them. DeepSeek-V4.1-Flash
+  (`deepseek41`) is supported separately and validated with the IQ2_XXS file on
+  disk. Details and reasons: [MODELS.md](MODELS.md).
 - **The newer dense rows are verified on a few files, not a matrix.** `llama`
   and `qwen2` support was built against the sample GGUFs on disk; other model
   sizes, quantization mixes and long contexts are unverified.

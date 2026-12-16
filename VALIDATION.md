@@ -5,6 +5,20 @@ engine commit, model files and commands when comparing; the numbers move a few
 percent between sessions, so only runs interleaved on the same machine are
 directly comparable.
 
+## Release 2.0.1 verification (2026-12-16)
+
+Radeon 780M reference box below, build 2.0.1 with the gated-attention decode fix
+(`84edab5`):
+
+| Model | Check | Result |
+|---|---|---|
+| Muse Glimmer 30B, IQ2_XXS + DFlash Q4_0 | `--test-prefill "The capital of France is"` | top-1 **13796/13796** OK; after probe **15/15** OK |
+| MiniCPM5-15B-A2.5B, Q4_K_M | `--test-prefill`, 6 / 82 tokens | top-1 **8181/8181** and **5645/5645** OK; `--gen` returns `4` |
+| Qwen4-35B-A3B, IQ3_XXS + engram IQ4_NL | `--test-prefill`, 5 tokens | top-1 **11751/11751** OK; `--gen` returns `4` |
+
+Tokenizer fixtures `minicpm5` and `muse` both PASS (6 cases each). The full
+2.0.1 benchmark pass is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
 ## Engine
 
 | | |

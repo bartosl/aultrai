@@ -146,7 +146,7 @@ walkthrough, limits and refusals are in [MANUAL.md](MANUAL.md).
   folder scan. Each card shows `architecture · quantization · size`, an
   **active** or **unsupported** badge, and the reason when a file cannot be
   loaded. Loader options (context 4096 - 262144, weights in RAM, MTP depth,
-  PLE shard, DSpark draft) sit below the list; context and weights changes
+  PLE shard, DSpark/DFlash draft) sit below the list; context and weights changes
   reload the model in place, the process stays up. The dialog also has
   copy-ready snippets for editors and curl.
 - **Settings** holds the API server URL, sampling (temperature, top-k, top-p,

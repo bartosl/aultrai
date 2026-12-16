@@ -21,14 +21,13 @@ aultrai.exe --version
 `--version` prints the version, build number and build time; compare it with
 `VERSION.txt` to confirm the binary is the one you downloaded.
 
-## Alpha channel (2.0.0-alpha)
+## Current release (2.0.1)
 
-The 2.0.0-alpha preview is built from branch
-[`v2`](https://github.com/bartosl/aultrai/tree/v2) and published separately to the
-[`release-alpha` branch](https://github.com/bartosl/aultrai/tree/release-alpha)
-and the `nightly-alpha` GitHub release (marked prerelease). It ships the
-Workspace, MCP and server-profile UI; the stable 1.0.0 nightly on the `release`
-branch and the `nightly` release is unchanged.
+The current stable build is **2.0.1** - use the Windows executable above or
+build Linux with `./build_linux.sh`. The earlier 2.0.0-alpha preview on branch
+[`v2`](https://github.com/bartosl/aultrai/tree/v2) is superseded: Workspace, MCP,
+the server-profile UI, Muse Glimmer 30B + DFlash and the 2.0.1 launchers are in
+the stable release.
 
 ## First run
 

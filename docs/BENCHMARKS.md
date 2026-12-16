@@ -8,6 +8,42 @@ build and date. Prefill is reported only where it was the point of the run.
 GPU), Windows 11, Vulkan 1.4.359, stock clocks, quiet machine, weight cache off,
 temp 0, warm. Long runs (40-200 tokens), not 64-token sprints.
 
+## 2026-12-16 - 2.0.1 retest (Muse Glimmer 30B, MiniCPM5, Qwen4)
+
+Same Radeon 780M machine, warm, temp 0, build 2.0.1 with the gated-attention
+decode fix (`84edab5`).
+
+### Muse Glimmer 30B, IQ2_XXS + DFlash Q4_0
+
+`Muse-Glimmer-30B-IQ2_XXS.gguf` (8.4 GB) + `dflash-Muse-Glimmer-30B-Q4_0.gguf`
+(1.34 GiB):
+
+| Test | Result |
+|---|---|
+| prefill pp512 | **~127-129 t/s** |
+| decode, exact raw 2048 + DFlash auto (k=4, M=5 verify) | **18.04 t/s** (55.4 ms/tok; accept 89.3 %) |
+
+### MiniCPM5-15B-A2.5B, Q4_K_M
+
+`minicpm5-15b-a2.5b-q4_k_m.gguf` (9.1 GB):
+
+| Test | Result |
+|---|---|
+| `--test-prefill`, 6 / 82 prompt tokens | top-1 **8181/8181** and **5645/5645** OK |
+| `--bench` (427-token prompt, DSpark auto) | prefill **504-508 t/s**, decode **28.2 t/s** (35.5 ms/tok; DSpark accept 42.9 %, 2.20 emitted/step) |
+| `--gen "What is 2+2?..."` | correct (`4`) |
+
+### Qwen4-35B-A3B, IQ3_XXS + engram IQ4_NL
+
+`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` +
+`Qwen4-35B-A3B-engram-IQ4_NL.gguf`:
+
+| Test | Result |
+|---|---|
+| `--test-prefill`, 5 prompt tokens | top-1 **11751/11751** OK |
+| `--bench --runs 2` (426-token prompt) | prefill **170.1-170.9 t/s**, decode **26.27-26.32 t/s** (38.0 ms/tok) |
+| `--gen "What is 2+2?..."` | correct (`4`), decode 24.70 t/s |
+
 ## 2026-12-11 - Qwen4-35B-A3B, IQ3_XXS, build `ed98170`
 
 `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` + `Qwen4-35B-A3B-engram-IQ4_NL.gguf`

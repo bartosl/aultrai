@@ -84,6 +84,17 @@ Long-context caveat: contexts above ~2k tokens are served with dense attention.
 The model's sparse indexer path is not implemented yet, so quality above that
 range is not validated; 64k fits in memory but is not a speed-tested setting.
 
+Muse Glimmer 30B (`muse-glimmer`, IQ2_XXS + DFlash Q4_0 draft, 8.4 GB + 1.34 GiB,
+compact 7961 MB + 161 MB cache) on the same Radeon 780M:
+
+| Test | Result |
+|---|---:|
+| prefill pp512 | **~127-129 t/s** |
+| decode, exact raw 2048 + DFlash auto (k=4, M=5 verify) | **18.04 t/s** (55.4 ms/tok; accept 89.3 %) |
+
+DFlash uses long k=4 (M=5 verify) rounds automatically; `AULTRAI_DSPARK_K`
+selects another draft depth and `AULTRAI_DSPARK=0` disables speculation.
+
 Inkling-2-Mini (`Inkling-2-Mini-GSQ-RCO-IQ3_S`, 24 layers, 128 experts top-8,
 3-pass loop, 48 KV/conv slots):
 

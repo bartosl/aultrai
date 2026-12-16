@@ -23,7 +23,7 @@ counts automated checks only; reference assets are listed separately.
 | **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--selftest`, `--test-prefill` | 7/25 checks | 🟨🟨🟨🟨🟨 28% | 7 stream-policy sites pass; 18 runtime probes (17 selftest + 1 prefill) are not fully green; 704/704 manifest entries (assets) pass separately; prefill rel 0.0717 |
 | **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec check sites; 15/15 Inkling quant types audited |
 | **Vulkan backend** | `src/vk/vk_ctx.cpp`, buffers, host import, dispatcher | `vk_main.exe` kernel suite | 132/132 cases | 🟩🟩🟩🟩🟩 100% | 50 registered + 82 legacy cases; 224 reported rows, 0 failures |
-| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 132/132 indirect | ℹ️ indirect | 182 shaders are assets; the 132/132 VK cases cover the dispatched subset, not bench/debug shaders individually; not double-counted in the total |
+| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 132/132 indirect | ℹ️ indirect | 260 shaders are assets; the 132/132 VK cases cover the dispatched subset, not bench/debug shaders individually; not double-counted in the total |
 | **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 47/47 checks | 🟩🟩🟩🟩🟩 100% | 20 chat-render sites + 20 tokenizer prompts + 6 script chat assertions + 1 no-BOS check |
 | **Web UI** | `web/`, bundled `webui_html.h` | no direct suite | n/a | ℹ️ n/a | Served-path smoke exists only in the Linux hardware script, not in this checkout |
 | **TOTAL** | all architecture layers | VK cases + C++ check sites + script assertions + runtime probes | **333/351 automated checks** | 🟨🟨🟨🟨🟨 95% | checks only; reference assets are listed separately below |
@@ -40,9 +40,9 @@ These are test inputs, not test cases; they are not summed into the automated-ch
 | JSON fixtures/manifests | 21 | Case lists, reference manifests and timing baselines read by the test runners |
 | Tiny GGUF fixtures | 14 | Malformed and positive loader fixtures; no tensor data (703,440 bytes total) |
 | Inkling loader manifest entries | 704 | Expected tensor names/shapes compared 1:1 by `loader_check` |
-| GLSL compute shaders | 182 | `.comp` sources compiled to SPIR-V; production dispatch plus tuning/debug shaders |
+| GLSL compute shaders | 260 | `.comp` sources compiled to SPIR-V; production dispatch plus tuning/debug shaders |
 
-Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 182 `.comp` shaders, 17 `--selftest` probe sites.
+Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 260 `.comp` shaders, 17 `--selftest` probe sites.
 Method: one automated check is one VK case, one C++ `CHECK`/`check`/`ok` source site, one script assertion, or one runtime probe. Reference assets are not summed into the total.
 C++ source check sites (loops expand at runtime): platform 87, gguf 27, chat 20, server 14, quant 8, stream 7, loader 0.
 
@@ -78,7 +78,7 @@ flowchart TD
     VC["VkCtx<br/>132/132 cases ✅"]
   end
   subgraph SH["Shaders / kernels"]
-    K["182 .comp → SPIR-V<br/>0/0 direct ⚠"]
+    K["260 .comp → SPIR-V<br/>0/0 direct ⚠"]
   end
   subgraph Files["Model files"]
     GG["GGUF<br/>no direct suite ⬜"]
@@ -119,7 +119,7 @@ flowchart TD
 | `src/tokenizer.{h,cpp}` | BPE tokenizer, chat templates, tool-call rendering |
 | `src/model/` | engine: config, weights/repack, graphs, prefill/decode, MTP, sampler, self-tests |
 | `src/vk/` | `VkCtx`, buffers, host import, descriptor set, pipeline cache |
-| `src/vk/kernels/*.comp` | 182 GLSL compute shaders (production, tuning and debug) |
+| `src/vk/kernels/*.comp` | 260 GLSL compute shaders (production, tuning and debug) |
 | `src/server/` | HTTP routes, OpenAI JSON/SSE, tool parsing, embedded web UI |
 | `src/platform_*.cpp` | Windows / POSIX file mapping, memory info, process control |
 | `web/` | web chat UI sources, bundled into `src/server/webui_html.h` |
@@ -428,7 +428,7 @@ flowchart LR
   class CM,LOOP,PL partial
 ```
 
-`src/vk/kernels` contains 182 `.comp` files. They include production kernels,
+`src/vk/kernels` contains 260 `.comp` files. They include production kernels,
 benchmark shaders and debug helpers; the production dispatch is selected in
 `src/model/pipes.cpp`:
 
@@ -501,7 +501,7 @@ RADV hardware tests.
 
 ```mermaid
 flowchart TD
-  B["build.bat / CMake<br/>182 shaders → SPIR-V"] --> P["ctest -L portable<br/>platform · gguf · quant"]
+  B["build.bat / CMake<br/>260 shaders → SPIR-V"] --> P["ctest -L portable<br/>platform · gguf · quant"]
   B --> W["windows.yml<br/>build + upload only"]
   P --> G["ctest -L gpu<br/>vk_main 132/132 ✅"]
   G --> R["numeric fixtures<br/>237 .f32 · 21 JSON"]

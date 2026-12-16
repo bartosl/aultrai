@@ -18,7 +18,7 @@ counts automated checks only; reference assets are listed separately.
 | **Engine / model runtime** | `src/model/` decode, prefill, MTP, sampler, weights | `loader_check`, `test_stream_policy`, `--selftest`, `--test-prefill` | 7/25 checks | 🟨🟨🟨🟨🟨 28% | 7 stream-policy sites pass; 18 runtime probes (17 selftest + 1 prefill) are not fully green; 704/704 manifest entries (assets) pass separately; prefill rel 0.0717 |
 | **Quant / codecs** | `src/model/quant.cpp`, repack/blob | `aultrai_quant` | 8/8 checks | 🟩🟩🟩🟩🟩 100% | 8 codec check sites; 15/15 Inkling quant types audited |
 | **Vulkan backend** | `src/vk/vk_ctx.cpp`, buffers, host import, dispatcher | `vk_main.exe` kernel suite | 132/132 cases | 🟩🟩🟩🟩🟩 100% | 50 registered + 82 legacy cases; 224 reported rows, 0 failures |
-| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 0/0 | 🟨🟨🟨🟨🟨 indirect | 182 shaders are assets; 132/132 VK cases cover the dispatched subset, not bench/debug shaders individually |
+| **Shaders / kernels** | `src/vk/kernels/*.comp` -> SPIR-V | `vk_main.exe` (indirect; no per-shader suite) | 0/0 | 🟨🟨🟨🟨🟨 indirect | 260 shaders are assets; 132/132 VK cases cover the dispatched subset, not bench/debug shaders individually |
 | **Tokenizer / chat template** | `src/tokenizer.cpp`, `src/server/chat_msg.cpp`, tools | `aultrai_chat`, `tests\test_tokenizer.ps1` | 47/47 checks | 🟩🟩🟩🟩🟩 100% | 20 chat-render sites + 20 tokenizer prompts + 6 script chat assertions + 1 no-BOS check |
 | **Web UI** | `web/`, bundled `webui_html.h` | no direct suite | 0/0 | ⬜⬜⬜⬜⬜ n/a | Served-path smoke exists only in the Linux hardware script, not in this checkout |
 | **TOTAL** | all architecture layers | VK cases + C++ check sites + script assertions + runtime probes | **333/351 automated checks** | 🟨🟨🟨🟨🟨 95% | checks only; reference assets are listed separately below |
@@ -35,9 +35,9 @@ These are test inputs, not test cases; they are not summed into the automated-ch
 | JSON fixtures/manifests | 21 | Case lists, reference manifests and timing baselines read by the test runners |
 | Tiny GGUF fixtures | 14 | Malformed and positive loader fixtures; no tensor data (703,440 bytes total) |
 | Inkling loader manifest entries | 704 | Expected tensor names/shapes compared 1:1 by `loader_check` |
-| GLSL compute shaders | 182 | `.comp` sources compiled to SPIR-V; production dispatch plus tuning/debug shaders |
+| GLSL compute shaders | 260 | `.comp` sources compiled to SPIR-V; production dispatch plus tuning/debug shaders |
 
-Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 182 `.comp` shaders, 17 `--selftest` probe sites.
+Source scan: 132 VK cases (50 registered + 82 legacy), 237 `.f32` fixtures (7.16 MiB), 21 JSON files, 14 tiny GGUF fixtures, 260 `.comp` shaders, 17 `--selftest` probe sites.
 Method: one automated check is one VK case, one C++ `CHECK`/`check`/`ok` source site, one script assertion, or one runtime probe. Reference assets are not summed into the total.
 C++ source check sites (loops expand at runtime): platform 87, gguf 27, chat 20, server 14, quant 8, stream 7, loader 0.
 
@@ -71,7 +71,7 @@ suite.
 | Shell test scripts | **6** | `tests/**/*.sh` |
 | Batch build/run scripts | **5** | `tests/**/*.bat` |
 | Python fixture/compare helpers under `tests` | **9** | `tests/**/*.py` |
-| GLSL compute shaders compiled by the build | **182** | `src/vk/kernels/*.comp` (production + tuning/debug) |
+| GLSL compute shaders compiled by the build | **260** | `src/vk/kernels/*.comp` (production + tuning/debug) |
 
 The project does **not** claim "thousands of unit tests". The VK suite is 132
 case registrations; many cases exercise several shapes or formats internally.
@@ -98,7 +98,7 @@ The script derives the source counts with these scans:
 # fixtures and shaders
 (Get-ChildItem tests -Recurse -Filter *.f32).Count                 # 237
 (Get-ChildItem tests -Recurse -Filter *.json).Count                # 21 (+1 results file)
-(Get-ChildItem src/vk/kernels -Filter *.comp).Count                # 182
+(Get-ChildItem src/vk/kernels -Filter *.comp).Count                # 260
 ```
 
 C++ source check call sites (`CHECK(`, `check(`, `ok(`; loops expand at
