@@ -316,7 +316,7 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Project status
 
-**Version 2.0.1.** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.1.0.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Muse Glimmer 30B (IQ2_XXS + DFlash Q4_0) reaches
 **18.04 t/s** decode on exact raw 2048 + DFlash auto (55.4 ms/tok, accept 89.3 %)

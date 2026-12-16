@@ -21,13 +21,13 @@ aultrai.exe --version
 `--version` prints the version, build number and build time; compare it with
 `VERSION.txt` to confirm the binary is the one you downloaded.
 
-## Current release (2.0.1)
+## Current release (2.1.0)
 
-The current stable build is **2.0.1** - use the Windows executable above or
+The current stable build is **2.1.0** - use the Windows executable above or
 build Linux with `./build_linux.sh`. The earlier 2.0.0-alpha preview on branch
 [`v2`](https://github.com/bartosl/aultrai/tree/v2) is superseded: Workspace, MCP,
-the server-profile UI, Muse Glimmer 30B + DFlash and the 2.0.1 launchers are in
-the stable release.
+the server-profile UI, Muse Glimmer 30B + DFlash, the gated-attention decode
+fix and the 2.1.0 launchers are in the stable release.
 
 ## First run
 

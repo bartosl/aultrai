@@ -8,9 +8,9 @@ build and date. Prefill is reported only where it was the point of the run.
 GPU), Windows 11, Vulkan 1.4.359, stock clocks, quiet machine, weight cache off,
 temp 0, warm. Long runs (40-200 tokens), not 64-token sprints.
 
-## 2026-12-16 - 2.0.1 retest (Muse Glimmer 30B, MiniCPM5, Qwen4)
+## 2026-12-16 - 2.1.0 retest (Muse Glimmer 30B, MiniCPM5, Qwen4)
 
-Same Radeon 780M machine, warm, temp 0, build 2.0.1 with the gated-attention
+Same Radeon 780M machine, warm, temp 0, build 2.1.0 with the gated-attention
 decode fix (`84edab5`).
 
 ### Muse Glimmer 30B, IQ2_XXS + DFlash Q4_0
