@@ -832,12 +832,12 @@ void VkCtx::invalidate_range(GpuBuffer& b, uint64_t off, uint64_t bytes) {
 }
 
 void VkCtx::barrier(VkCommandBuffer cb) {
-    // AULTRAI_BARRIER_LIGHT: narrower access masks. The COMPUTE->COMPUTE stage
-    // dependency already orders completion of prior dispatches; the full
-    // READ|WRITE dst mask forces a device-wide cache flush on every dispatch
-    // (~13 us measured as the decode per-dispatch gap, 2026-10-31 MAXL ladder).
-    // Default keeps the original barrier until the A/B is proven parity-clean.
-    static const bool light = getenv("AULTRAI_BARRIER_LIGHT") != nullptr;
+    // COMPUTE->COMPUTE execution + SHADER_WRITE->SHADER_READ memory dependency
+    // orders storage buffer visibility without forcing a full L2 write-back +
+    // invalidate on every dispatch when the KV cache spills out of L2/MALL.
+    // AULTRAI_BARRIER_FULL=1 restores the old READ|WRITE dst mask.
+    static const bool full = getenv("AULTRAI_BARRIER_FULL") != nullptr;
+    static const bool light = !full;
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     if (light) {
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

@@ -193,7 +193,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                    (mrows == -2 || mrows == 0 || mrows == 32) &&
                    p_gemm_f16_cm_q8w_ != VK_NULL_HANDLE;
         if (no_fused_cm || (cols % 256u) != 0u) return false;
-        if (fmt == 4)  return M >= 6 && p_gemm_f16_cm_q6k_ != VK_NULL_HANDLE;
+        if (fmt == 4)  return M >= 16 && p_gemm_f16_cm_q6k_ != VK_NULL_HANDLE;
         if (M < 16) return false;
         if (fmt == 14) return p_gemm_f16_cm_iq2xxs_c66_ != VK_NULL_HANDLE;
         if (fmt == 1)  return p_gemm_f16_cm_q4k_ != VK_NULL_HANDLE;
@@ -321,14 +321,14 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             dispatch(p_gemv_iq2xxs_c66_m_, (n_rows + 15u) / 16u, gv, label);
             return;
         }
-        if (dec_gemv && M > 1 && M <= 5 && !force_i8 &&
+        if (dec_gemv && M > 1 && M <= 8 && !force_i8 &&
             !no_gemv_m) {
             // Q8_0 dense/shared-expert matrices: the 1..7-row GEMV reads the
             // weight row once for every token row. Default ON after the
             // 2026-12-11 reduction fix (full lpr group); AULTRAI_NO_Q8_X7_M
             // restores the batched Q8 GEMM.
             static const bool q8_x7_m = getenv("AULTRAI_NO_Q8_X7_M") == nullptr;
-            if (q8_x7_m && fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
+            if (q8_x7_m && M <= 7 && fmt == 0 && p_gemv_q8_x7_ != VK_NULL_HANDLE &&
                 cols == (uint32_t)cfg.n_embd && cols <= 2048u) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
@@ -348,7 +348,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 dispatch(p_gemv_q8_x7_, (n_rows + rows_per_wg - 1u) / rows_per_wg, gv, label);
                 return;
             }
-            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE && ostride == n_rows) {
+            if (fmt == 1 && p_gemv_q4k_m_ != VK_NULL_HANDLE) {
                 PC gv{};
                 gv.u[0] = (uint32_t)(wq_off / 16);
                 gv.u[1] = out_off;
@@ -369,6 +369,17 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 gv.u[5] = (uint32_t)(ws_off / 2); // Q6_K block scales in ws_
                 gv.u[6] = ostride;
                 dispatch(p_gemv_q6k_m_, (n_rows + 3) / 4, gv, label);
+                return;
+            }
+            if (fmt == 10 && p_gemv_q2k_m_ != VK_NULL_HANDLE) {
+                PC gv{};
+                gv.u[0] = (uint32_t)(wq_off / 16);
+                gv.u[1] = out_off;
+                gv.u[2] = cols;
+                gv.u[3] = n_rows;
+                gv.u[4] = 0;
+                gv.u[5] = ostride;
+                dispatch(p_gemv_q2k_m_, (n_rows + 3) / 4, gv, label);
                 return;
             }
         }
@@ -493,7 +504,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (coopmat_ && !no_cm_env && !no_fused_cm && !force_i8 &&
             (n_rows % 16u) == 0u && (cols % 256u) == 0u) {
             VkPipeline fp = VK_NULL_HANDLE;
-            if (fmt == 4 && M >= 6) fp = p_gemm_f16_cm_q6k_;
+            if (fmt == 4 && M >= 16) fp = p_gemm_f16_cm_q6k_;
             else if (M >= 16 && fmt == 14) fp = p_gemm_f16_cm_iq2xxs_c66_;
             else if (M >= 16 && fmt == 1)  fp = p_gemm_f16_cm_q4k_;
             else if (M >= 16 && fmt == 10) fp = p_gemm_f16_cm_q2k_;
@@ -1607,7 +1618,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // Prefill only by default: this builder also emits the M=1 decode
                 // graph (mrows=-1); decode must keep its existing attention kernel
                 // unless AULTRAI_ATTN_M1_SHAPE16 opts in.
-                const bool shape16 = (M > 1 || m1_16) && coopmat_ && !getenv("AULTRAI_NO_ATTN_CM") && gqa == 16 && cfg.head_dim == 128 &&
+                const bool shape16 = (M > 8 || m1_16) && coopmat_ && !getenv("AULTRAI_NO_ATTN_CM") && gqa == 16 && cfg.head_dim == 128 &&
                                      p_attn_pre3_ != VK_NULL_HANDLE;
                 const bool fa16 = !no16 && !getenv("AULTRAI_ATTN_OLD") && shape16;
                 if (want16 && !no16 && M > 1 && !shape16) {
@@ -1624,7 +1635,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                 // uses rows [1..49] of act_off_.ATTN as partial scratch.
                 // AULTRAI_NO_ATTN_SPLIT=1 / AULTRAI_ATTN_OLD=1 restore the old path.
                 const bool split_m =
-                    M >= 1 && M <= 4 && kPrefillMax >= 49 + M && !caps_.rel_bias &&
+                    M >= 1 && M <= 8 && kPrefillMax >= 49 + M && !caps_.rel_bias &&
                     !getenv("AULTRAI_ATTN_OLD") &&
                     !getenv("AULTRAI_NO_ATTN_SPLIT") && !m1_16 &&
                     p_attn_combine_ != VK_NULL_HANDLE &&

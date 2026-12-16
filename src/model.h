@@ -515,6 +515,7 @@ private:
     VkPipeline p_gemv_q4k_ = VK_NULL_HANDLE, p_gemm_q4k_ = VK_NULL_HANDLE;
 VkPipeline p_gemv_q4k_m_ = VK_NULL_HANDLE; // Q4_K GEMV for a 1..5-row verify batch
 VkPipeline p_gemv_q6k_m_ = VK_NULL_HANDLE; // Q6_K GEMV for a 1..5-row verify batch
+VkPipeline p_gemv_q2k_m_ = VK_NULL_HANDLE; // Q2_K GEMV for a 1..5-row verify batch
     VkPipeline p_gemv_q5k_ = VK_NULL_HANDLE, p_gemm_q5k_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_q5k_r4_ = VK_NULL_HANDLE; // 4 rows/warp Q5_K head GEMV
     VkPipeline p_gemv_q3k_ = VK_NULL_HANDLE, p_gemm_q3k_ = VK_NULL_HANDLE;

@@ -28,7 +28,8 @@ void Engine::build_dspark_verify() {
     const int max_k = info.sample_from_anchor
     ? std::min(info.block_size, dspark::kMaxDraftRows)
     : std::max(1, std::min(info.block_size - 1, dspark::kMaxDraftRows));
-    dspark_ndraft_ = info.has_markov ? std::min(4, max_k) : std::min(7, max_k);
+    // k=4 -> M=5 verify rows: single weight pass across all small-batch GEMVs.
+    dspark_ndraft_ = std::min(4, max_k);
     if (const char* k = getenv("AULTRAI_DSPARK_K")) {
         const int kv = atoi(k);
         if (kv >= 1) dspark_ndraft_ = std::min(kv, max_k);
@@ -45,6 +46,8 @@ void Engine::build_dspark_verify() {
         build_prefill_graph(false, nb, &verify);
         VkCommandBuffer cb = vk.begin(false);
         head = cb;
+        // Order after verify when submitted via vk.submit2(vcb, hcb).
+        vk.barrier(cb);
         auto disp = [&](VkPipeline p, uint32_t gx, const PC& pc) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0,
@@ -92,7 +95,7 @@ void Engine::build_dspark_verify() {
         } else {
             PC h{};
             h.u[0] = (uint32_t)(head_q_ / 16);
-            if (head_fmt_ == 4 && p_gemv_q6k_m_ != VK_NULL_HANDLE && nb <= 5) {
+            if (head_fmt_ == 4 && p_gemv_q6k_m_ != VK_NULL_HANDLE && nb <= 8) {
                 h.u[1] = dspark_l_.DLOGITS;
                 h.u[2] = (uint32_t)E;
                 h.u[3] = (uint32_t)V;
@@ -129,8 +132,7 @@ void Engine::build_dspark_verify() {
         vk.end(cb);
     };
 
-    // Short probe: k=2 on MiniCPM5, k=3 (M=4 <= 5) on Muse DFlash.
-    dspark_short_k_ = info.has_markov ? std::min(2, dspark_ndraft_) : std::min(3, dspark_ndraft_);
+    dspark_short_k_ = std::min(2, dspark_ndraft_);
     if (dspark_short_k_ == dspark_ndraft_) {
         build_pair(dspark_ndraft_, cmd_verify_, cmd_dspark_head_);
         cmd_verify_short_ = cmd_verify_;
@@ -196,17 +198,25 @@ int Engine::dspark_verify_round(int32_t pending, const int32_t* drafts, int n_dr
     dyn[2] = 0;
     dyn[3] = (uint32_t)(vm - 1);
     dyn[4] = (uint32_t)vm;
+    dyn[6] = 0u;
     dyn[9] = p0;
     vk.flush(dyn_);
 
     const double t_verify = now_ms();
-    vk.submit(vcb);
-    vk.wait();
-    const double trunk_ms = now_ms() - t_verify;
-    const double t_head = now_ms();
-    vk.submit(hcb);
-    vk.wait();
-    const double head_ms = now_ms() - t_head;
+    double trunk_ms = 0.0, head_ms = 0.0;
+    if (getenv("AULTRAI_DSPARK_TIME")) {
+        vk.submit(vcb);
+        vk.wait();
+        trunk_ms = now_ms() - t_verify;
+        const double t_head = now_ms();
+        vk.submit(hcb);
+        vk.wait();
+        head_ms = now_ms() - t_head;
+    } else {
+        // Single queue submission + single fence wait for trunk + head.
+        vk.submit2(vcb, hcb);
+        vk.wait();
+    }
     const double verify_ms = now_ms() - t_verify;
     vk.invalidate_range(act_, (uint64_t)dspark_l_.DLOGITS * 4,
                         (uint64_t)vm * (uint64_t)V * 4);

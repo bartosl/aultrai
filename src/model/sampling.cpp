@@ -269,7 +269,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         // Low measured acceptance puts drafting to sleep for a bounded number
         // of tokens instead of disabling it for the rest of the request. When
         // it wakes, it starts again with the cheap short probe.
-        const int kCooldown = 48;
+        const int kCooldown = 16;
         int plain_cooldown = 0;
         double spec_ms = 0;
         while (produced < n_predict && (ignore_eog || !tok.is_eog(t)) && !kv_full()) {
@@ -390,8 +390,8 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 // A draft round costs ~90 ms; if the first two probes cannot
                 // recover even a third of the drafts, plain decode wins for a
                 // while. Cooldown, not a permanent kill: it wakes later.
-                if ((s_rounds >= 2 && s_hits * 3 < s_drafts) ||
-                    (s_rounds >= 4 && acc_ema < 0.25f))
+                if ((s_rounds >= 4 && s_hits * 4 < s_drafts) ||
+                    (s_rounds >= 6 && acc_ema < 0.20f))
                     plain_cooldown = kCooldown;
             }
             t = nxt;

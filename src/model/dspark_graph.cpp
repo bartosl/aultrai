@@ -28,13 +28,16 @@ bool env_flag(const char* name, bool def = false) {
 
 Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint32_t act_base,
           uint32_t w_base, bool rope_norm) {
+    (void)rope_norm;
     Plan p;
     Layout& l = p.l;
     l.is_q4_0 = info.is_q4_0;
     l.has_markov = info.has_markov;
     l.sliding_window = info.sliding_window;
     l.rms_eps = info.rms_eps;
-    l.rope_norm = rope_norm && !env_flag("AULTRAI_DFLASH_NEOX");
+    // DFlash GGUF models always use NeoX (split-half) RoPE even when the target
+    // model (e.g. Muse Glimmer) uses NORM (adjacent-pair) RoPE.
+    l.rope_norm = env_flag("AULTRAI_DFLASH_NORM_ROPE", false);
 
     l.wf_base = wf_base;
     l.w_base = w_base;
@@ -44,11 +47,11 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     const char* cr = getenv("AULTRAI_DSPARK_CTX_ROPE");
     l.ctx_rope = !(cr && !strcmp(cr, "0"));
     l.causal = env_flag("AULTRAI_DSPARK_CAUSAL");
-    // Standard DFlash (!sample_from_anchor): row 0 = anchor, rows 1..k = mask predictions.
-    // MiniCPM5 DSpark (sample_from_anchor): row 0..k-1 predict +1..+k.
     l.row_base1 = env_flag("AULTRAI_DSPARK_ROW_BASE", !info.sample_from_anchor);
     const char* fco = getenv("AULTRAI_DSPARK_FC_ORDER");
     l.fc_rev = fco && !strcmp(fco, "rev");
+    // Context K/V covers positions [0 .. pos-1]; anchor at pos has not been
+    // ingested by the target yet and lives in block row 0.
     l.ctx_excl = env_flag("AULTRAI_DSPARK_CTX_EXCL", true);
     l.row0_hctx = env_flag("AULTRAI_DSPARK_ROW0_HCTX");
     l.markov = info.has_markov && env_flag("AULTRAI_DSPARK_MARKOV", true);
@@ -86,9 +89,6 @@ Plan plan(const DraftInfo& info, int ctx, int E, int HD, uint32_t wf_base, uint3
     };
     auto w_take_mat = [&](uint64_t rows, uint64_t cols, uint32_t& qoff, uint32_t& soff) {
         if (l.is_q4_0) {
-            // Q4_0 SoA: 16 B nibbles / 32 vals (= 8 f16 units / 32 vals = elems / 4 f16 units),
-            //           2 B f16 scale / 32 vals (= 1 f16 unit / 32 vals = elems / 32 f16 units).
-            // Align qoff to 8 f16 units (16 B = uvec4).
             qoff = w_take((rows * cols) / 4ull, 8);
             soff = w_take((rows * cols) / 32ull, 8);
         } else {
@@ -156,9 +156,8 @@ static int dspark_resolve_ndraft(const dspark::DraftInfo& info) {
     const int max_k = info.sample_from_anchor
     ? std::min(info.block_size, dspark::kMaxDraftRows)
     : std::max(1, std::min(info.block_size - 1, dspark::kMaxDraftRows));
-    // MiniCPM5 default k=4 (MoE verify cost); Muse DFlash default k=7 (nb=8 = 1 pass of
-    // gemv_iq2xxs_c66_m / gemv_q5k_m / dflash_q4_0_m).
-    int def_k = info.has_markov ? std::min(4, max_k) : std::min(7, max_k);
+    // k=4 -> M=5 verify rows; override via AULTRAI_DSPARK_K (up to 7 stays single-pass).
+    int def_k = std::min(4, max_k);
     if (const char* ke = getenv("AULTRAI_DSPARK_K")) {
         const int kv = atoi(ke);
         if (kv >= 1) def_k = std::min(kv, max_k);
@@ -166,9 +165,6 @@ static int dspark_resolve_ndraft(const dspark::DraftInfo& info) {
     return def_k;
 }
 
-// ---------------------------------------------------------------------------
-// Graph build: captured draft block command buffer.
-// ---------------------------------------------------------------------------
 void Engine::build_dspark_graph() {
     if (!dspark_) return;
     const dspark::Layout& l = dspark_l_;
@@ -210,13 +206,14 @@ void Engine::build_dspark_graph() {
              (int)head_fmt_);
     }
     float epsf = l.rms_eps;
+    bool hold_bar = false;
 
     auto disp = [&](VkCommandBuffer cb, VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, 1);
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_bar) vk.barrier(cb);
     };
     auto quant = [&](VkCommandBuffer cb, uint32_t src, uint32_t n) {
         PC q{};
@@ -262,16 +259,18 @@ void Engine::build_dspark_graph() {
     auto proj = [&](VkCommandBuffer cb, uint32_t woff, uint32_t wsoff, uint32_t rows,
                     uint32_t cols, uint32_t out, uint32_t ostride) {
         if (l.is_q4_0) {
-            PC g{};
-            g.u[0] = woff >> 3u;
-            g.u[1] = wsoff;
-            g.u[2] = out;
-            g.u[3] = cols;
-            g.u[4] = rows;
-            g.u[5] = ostride;
-            g.u[6] = 0;
-            g.u[7] = 0; // use dyn[4]
-            disp(cb, p_dflash_q4_0_m_, ((uint32_t)rows + 15u) / 16u, 1, g);
+            for (int t0 = 0; t0 < nb; t0 += 8) {
+                PC g{};
+                g.u[0] = woff >> 3u;
+                g.u[1] = wsoff;
+                g.u[2] = out;
+                g.u[3] = cols;
+                g.u[4] = rows;
+                g.u[5] = ostride;
+                g.u[6] = (uint32_t)t0;
+                g.u[7] = 0; // use dyn[4]
+                disp(cb, p_dflash_q4_0_m_, ((uint32_t)rows + 15u) / 16u, 1, g);
+            }
         } else if (x7) {
             PC g{};
             g.u[0] = 0;
@@ -295,21 +294,31 @@ void Engine::build_dspark_graph() {
     };
 
     VkPipeline rope_p = l.rope_norm ? p_rope_norm_b_ : p_rope_b_;
+    const uint32_t gqa_chunks = ((uint32_t)(info_h / info_kv) + 3u) / 4u;
+    const uint32_t attn_gx = (uint32_t)info_kv * gqa_chunks;
+    const uint32_t attn_gy = ((uint32_t)nb + 3u) / 4u;
 
     for (int i = 0; i < L; i++) {
         rms(cb, l.DX, l.DXB, l.attn_norm[i], (uint32_t)E, (uint32_t)nb);
         quant(cb, l.DXB, (uint32_t)(nb * E));
         if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
+        hold_bar = true;
         proj(cb, l.w_q[i], l.ws_q[i], (uint32_t)q_rows, (uint32_t)E, l.BLKQKV,
              (uint32_t)qkv_rows);
         proj(cb, l.w_k[i], l.ws_k[i], (uint32_t)kv_rows, (uint32_t)E,
              l.BLKQKV + (uint32_t)q_rows, (uint32_t)qkv_rows);
+        hold_bar = false;
         proj(cb, l.w_v[i], l.ws_v[i], (uint32_t)kv_rows, (uint32_t)E,
              l.BLKQKV + (uint32_t)(q_rows + kv_rows), (uint32_t)qkv_rows);
+
+        hold_bar = true;
         rms_heads(cb, l.BLKQKV, 0, (uint32_t)info_h, (uint32_t)nb, l.q_norm[i],
                   (uint32_t)qkv_rows);
+        hold_bar = false;
         rms_heads(cb, l.BLKQKV, (uint32_t)q_rows, (uint32_t)info_kv, (uint32_t)nb, l.k_norm[i],
                   (uint32_t)qkv_rows);
+
+        hold_bar = true;
         {
             PC r{};
             r.u[0] = l.BLKQKV;
@@ -322,6 +331,7 @@ void Engine::build_dspark_graph() {
             r.u[7] = (uint32_t)cfg.n_rot;
             disp(cb, rope_p, (uint32_t)(nb * info_h), 1, r);
         }
+        hold_bar = false;
         if (use_dflash_ops) {
             {
                 PC k{};
@@ -350,7 +360,7 @@ void Engine::build_dspark_graph() {
                           (l.causal ? 0x01000000u : 0u);
                 a.u[8] = (uint32_t)HD;
                 a.u[9] = (uint32_t)l.sliding_window;
-                disp(cb, p_dflash_attn_, (uint32_t)(nb * info_h), 1, a);
+                disp(cb, p_dflash_attn_, attn_gx, attn_gy, a);
             }
         } else {
             {
@@ -392,7 +402,9 @@ void Engine::build_dspark_graph() {
         rms(cb, l.DX, l.DXB, l.ffn_norm[i], (uint32_t)E, (uint32_t)nb);
         quant(cb, l.DXB, (uint32_t)(nb * E));
         if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
+        hold_bar = true;
         proj(cb, l.w_gate[i], l.ws_gate[i], (uint32_t)F, (uint32_t)E, l.DGU, (uint32_t)F);
+        hold_bar = false;
         proj(cb, l.w_up[i], l.ws_up[i], (uint32_t)F, (uint32_t)E, l.DUP, (uint32_t)F);
         {
             PC s{};
@@ -417,26 +429,28 @@ void Engine::build_dspark_graph() {
         }
     }
 
-    // Final norm + shared target lm_head for every block row (M comes from dyn[4]).
-    rms(cb, l.DX, l.DXB, l.out_norm, (uint32_t)E, (uint32_t)nb);
-    quant(cb, l.DXB, (uint32_t)(nb * E));
+    // Final norm + shared target lm_head. For Q5_K with row_base1, skip unused
+    // row 0 (anchor) and skip monotonic softcap so dspark_conf_ is uncompressed.
+    const bool skip_row0 = l.row_base1 && (head_fmt_ == 2);
+    const uint32_t head_rows = skip_row0 ? (uint32_t)dspark_ndraft_ : (uint32_t)nb;
+    const uint32_t head_dx = l.DX + (skip_row0 ? (uint32_t)E : 0u);
+    rms(cb, head_dx, l.DXB, l.out_norm, (uint32_t)E, head_rows);
+    quant(cb, l.DXB, head_rows * (uint32_t)E);
     if (head_fmt_ == 2) {
-        uint32_t sc_bits = 0, cap_bits = 0;
+        uint32_t sc_bits = 0;
         if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
             !getenv("AULTRAI_NO_LOGIT_SCALE"))
             memcpy(&sc_bits, &cfg.logit_scale, 4);
-        if (cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP"))
-            memcpy(&cap_bits, &cfg.final_logit_softcap, 4);
-        for (int t0 = 0; t0 < nb; t0 += 8) {
+        for (uint32_t t0 = 0; t0 < head_rows; t0 += 8u) {
             PC h{};
             h.u[0] = (uint32_t)(head_q_ / 16);
             h.u[1] = l.DLOGITS;
             h.u[2] = (uint32_t)E;
             h.u[3] = (uint32_t)V;
             h.u[4] = (uint32_t)V;
-            h.u[5] = (uint32_t)t0;
+            h.u[5] = t0 | (head_rows << 16u);
             h.u[6] = sc_bits;
-            h.u[7] = cap_bits;
+            h.u[7] = 0u; // no softcap in draft head (strictly monotonic -> same argmax)
             disp(cb, p_gemv_q5k_m_, ((uint32_t)V + 3u) / 4u, 1, h);
         }
     } else {
@@ -479,6 +493,8 @@ void Engine::build_dspark_graph() {
 
 // ---------------------------------------------------------------------------
 // H_ctx = enc.output_norm(fc(cat(planes))) from the capture staging.
+// When dst_row == dspark_ctx_done_ (incremental decode), also projects CTXK/CTXV
+// in the same command buffer submission to avoid a second submit+wait round-trip.
 // ---------------------------------------------------------------------------
 void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     if (!dspark_ || nrows <= 0) return;
@@ -495,18 +511,22 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     const uint32_t src = act_off_.DSPARK_CAP + (uint32_t)src_row * (uint32_t)cols;
     const uint32_t dst = l.HCTX + (uint32_t)dst_row * (uint32_t)E;
     const int n = nrows * cols;
+    const bool also_kv = (dst_row > 0) && (dst_row == dspark_ctx_done_) &&
+    (getenv("AULTRAI_DSPARK_NO_CTX_CACHE") == nullptr);
 
     uint32_t* dyn = (uint32_t*)dyn_.ptr;
+    dyn[0] = (uint32_t)dst_row;
     dyn[4] = (uint32_t)nrows;
     vk.flush(dyn_);
 
     VkCommandBuffer cb = vk.begin(true);
+    bool hold_bar = false;
     auto disp = [&](VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pl, 0, 1, &vk.ds, 0, nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, 1);
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_bar) vk.barrier(cb);
     };
     {
         PC q{};
@@ -515,7 +535,7 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         disp(p_quant_, (uint32_t)n / 64u, 1, q);
     }
     if (l.is_q4_0) {
-        for (int t0 = 0; t0 < nrows; t0 += 16) {
+        for (int t0 = 0; t0 < nrows; t0 += 8) {
             PC g{};
             g.u[0] = l.w_fc >> 3u;
             g.u[1] = l.ws_fc;
@@ -561,6 +581,115 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         memcpy(&r.u[5], &epsf, 4);
         disp(p_rms_, (uint32_t)nrows, 1, r);
     }
+
+    if (also_kv) {
+        const auto& info = dspark_->info();
+        const int HD = cfg.head_dim;
+        const int kv_rows = info.kv_heads * HD;
+        const int L = info.layers;
+        const float epsf = l.rms_eps;
+        VkPipeline rope_p = l.rope_norm ? p_rope_norm_b_ : p_rope_b_;
+        if (!l.ctx_norm) {
+            PC q{};
+            q.u[0] = dst;
+            q.u[3] = (uint32_t)(nrows * E);
+            disp(p_quant_, (uint32_t)(nrows * E) / 64u, 1, q);
+            if (!l.is_q4_0) {
+                PC c{};
+                c.u[0] = 0;
+                c.u[1] = (uint32_t)E;
+                disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)nrows * E + 63) / 64), 1, c);
+            }
+        }
+        for (int i = 0; i < L; i++) {
+            const uint32_t kdst = l.CTXK + (uint32_t)i * l.ctx_layer +
+                                            (uint32_t)dst_row * (uint32_t)kv_rows;
+            const uint32_t vdst = l.CTXV + (uint32_t)i * l.ctx_layer +
+                                            (uint32_t)dst_row * (uint32_t)kv_rows;
+            if (l.ctx_norm) {
+                PC r{};
+                r.u[0] = dst;
+                r.u[1] = l.HCTXN + (uint32_t)dst_row * (uint32_t)E;
+                r.u[2] = l.attn_norm[i];
+                r.u[3] = (uint32_t)E;
+                r.u[4] = (uint32_t)nrows;
+                memcpy(&r.u[5], &epsf, 4);
+                disp(p_rms_, (uint32_t)nrows, 1, r);
+                PC q{};
+                q.u[0] = r.u[1];
+                q.u[3] = (uint32_t)(nrows * E);
+                disp(p_quant_, (uint32_t)(nrows * E) / 64u, 1, q);
+                if (!l.is_q4_0) {
+                    PC c{};
+                    c.u[0] = 0;
+                    c.u[1] = (uint32_t)E;
+                    disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)nrows * E + 63) / 64), 1, c);
+                }
+            }
+            if (l.is_q4_0) {
+                for (int t0 = 0; t0 < nrows; t0 += 8) {
+                    const bool last = (t0 + 8 >= nrows);
+                    hold_bar = true;
+                    PC g{};
+                    g.u[0] = l.w_k[i] >> 3u;
+                    g.u[1] = l.ws_k[i];
+                    g.u[2] = kdst;
+                    g.u[3] = (uint32_t)E;
+                    g.u[4] = (uint32_t)kv_rows;
+                    g.u[5] = (uint32_t)kv_rows;
+                    g.u[6] = (uint32_t)t0;
+                    g.u[7] = (uint32_t)nrows;
+                    disp(p_dflash_q4_0_m_, ((uint32_t)kv_rows + 15u) / 16u, 1, g);
+                    hold_bar = !last;
+                    g.u[0] = l.w_v[i] >> 3u;
+                    g.u[1] = l.ws_v[i];
+                    g.u[2] = vdst;
+                    disp(p_dflash_q4_0_m_, ((uint32_t)kv_rows + 15u) / 16u, 1, g);
+                }
+                hold_bar = false;
+            } else {
+                hold_bar = true;
+                PC g{};
+                g.u[0] = 0;
+                g.u[1] = l.w_k[i];
+                g.u[2] = kdst;
+                g.u[3] = (uint32_t)E;
+                g.u[4] = (uint32_t)kv_rows;
+                g.u[5] = (uint32_t)kv_rows;
+                disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)kv_rows + 63u) / 64u, g);
+                hold_bar = false;
+                g.u[1] = l.w_v[i];
+                g.u[2] = vdst;
+                disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)kv_rows + 63u) / 64u, g);
+            }
+            if (l.ctx_knorm) {
+                PC r{};
+                r.u[0] = kdst;
+                r.u[1] = kdst;
+                r.u[2] = l.k_norm[i];
+                r.u[3] = (uint32_t)HD;
+                r.u[4] = (uint32_t)info.kv_heads;
+                memcpy(&r.u[5], &epsf, 4);
+                r.u[6] = (uint32_t)kv_rows;
+                r.u[7] = 0;
+                disp(p_rms_heads_, (uint32_t)(nrows * info.kv_heads), 1, r);
+            }
+            if (l.ctx_rope) {
+                PC r{};
+                r.u[0] = kdst;
+                r.u[1] = 0;
+                r.u[2] = (uint32_t)info.kv_heads;
+                r.u[3] = 0;
+                r.u[4] = (uint32_t)HD;
+                r.u[5] = invfreq_off_;
+                r.u[6] = (uint32_t)kv_rows;
+                r.u[7] = (uint32_t)cfg.n_rot;
+                disp(rope_p, (uint32_t)(nrows * info.kv_heads), 1, r);
+            }
+        }
+        dspark_ctx_done_ = dst_row + nrows;
+    }
+
     vk.end(cb);
     vk.submit(cb);
     vk.wait();
@@ -632,10 +761,12 @@ int Engine::dspark_draft_block(int32_t anchor, int32_t* out) {
              t_blk - t_ctx, now_ms() - t_blk, nb);
 
     const int V = cfg.n_vocab;
+    const bool skip_row0 = dspark_l_.row_base1 && (head_fmt_ == 2);
+    const int n_lg = skip_row0 ? nd : nb;
     vk.invalidate_range(act_, (uint64_t)dspark_l_.DLOGITS * 4,
-                        (uint64_t)nb * (uint64_t)V * 4);
+                        (uint64_t)n_lg * (uint64_t)V * 4);
     const float* lg = (const float*)act_.ptr + dspark_l_.DLOGITS;
-    const int base = dspark_l_.row_base1 ? 1 : 0;
+    const int base = (dspark_l_.row_base1 && !skip_row0) ? 1 : 0;
 
     if (dspark_l_.markov) {
         dspark_sample_block(lg + (size_t)base * (size_t)V, anchor, out, 0.0f);
@@ -734,7 +865,6 @@ void Engine::dspark_agree() {
             blk_n++;
         };
 
-        // First anchor is the first target token (sampled at pos P-1), predicting gen[1..ND].
         int32_t g = sample(0.0f, 0, 1.0f, rng);
         for (int step = 0; step < N; step++) {
             gen.push_back(g);
@@ -749,7 +879,6 @@ void Engine::dspark_agree() {
         }
         gen_tokens += (long)gen.size();
 
-        // pred_at[a] had anchor gen[a] (at pos P+a), predicting gen[a+1 .. a+ND].
         int pa = 0, pst = 0, lpa = 0, lpst = 0, ltrig = 0, cpa = 0, cpst = 0;
         for (size_t a = 0; a < pred_at.size(); a++) {
             for (int k = 0; k < ND; k++) {

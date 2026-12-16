@@ -1,0 +1,176 @@
+#version 450
+// Native Q2_K mat-vec for a small token batch (M = 1..5, spec verify pass).
+// Same packing and lane order as gemv_q2k.comp: one warp (64 lanes) per output
+// row, 8 lanes per 256-value superblock, weights decoded once and reused for
+// every token row in dyn[4].
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer WQ0 { uvec4 wq0[]; };
+layout(std430, binding = 9) readonly buffer WQ1 { uvec4 wq1[]; };
+layout(std430, binding = 10) readonly buffer WQ2 { uvec4 wq2[]; };
+layout(std430, binding = 11) readonly buffer WQ3 { uvec4 wq3[]; };
+layout(std430, binding = 12) readonly buffer WQ4 { uvec4 wq4[]; };
+layout(std430, binding = 13) readonly buffer WQ5 { uvec4 wq5[]; };
+layout(std430, binding = 14) readonly buffer WQ6 { uvec4 wq6[]; };
+layout(std430, binding = 15) readonly buffer WQ7 { uvec4 wq7[]; };
+layout(std430, binding = 16) readonly buffer WQ8 { uvec4 wq8[]; };
+layout(std430, binding = 17) readonly buffer WQ9 { uvec4 wq9[]; };
+layout(std430, binding = 18) readonly buffer WQ10 { uvec4 wq10[]; };
+layout(std430, binding = 19) readonly buffer WQ11 { uvec4 wq11[]; };
+layout(std430, binding = 20) readonly buffer WQ12 { uvec4 wq12[]; };
+layout(std430, binding = 21) readonly buffer WQ13 { uvec4 wq13[]; };
+layout(std430, binding = 22) readonly buffer WQ14 { uvec4 wq14[]; };
+layout(std430, binding = 23) readonly buffer WQ15 { uvec4 wq15[]; };
+
+uvec4 wq_load(uint off) {
+    uint c = off >> 27u;
+    uint o = off & 0x7FFFFFFu;
+    if (c == 0u) return wq0[o];
+    else if (c == 1u) return wq1[o];
+    else if (c == 2u) return wq2[o];
+    else if (c == 3u) return wq3[o];
+    else if (c == 4u) return wq4[o];
+    else if (c == 5u) return wq5[o];
+    else if (c == 6u) return wq6[o];
+    else if (c == 7u) return wq7[o];
+    else if (c == 8u) return wq8[o];
+    else if (c == 9u) return wq9[o];
+    else if (c == 10u) return wq10[o];
+    else if (c == 11u) return wq11[o];
+    else if (c == 12u) return wq12[o];
+    else if (c == 13u) return wq13[o];
+    else if (c == 14u) return wq14[o];
+    else if (c == 15u) return wq15[o];
+    return wq0[o];
+}
+
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 4) readonly buffer AQ { uvec4 aq[]; };
+layout(std430, binding = 5) readonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+layout(std430, binding = 24) readonly buffer ASUM { int asum[]; };
+
+layout(push_constant) uniform PC {
+    uint wq_off;   // uvec4 units
+    uint out_off;  // float units
+    uint cols;     // K (multiple of 256)
+    uint rows;     // N
+    uint accumulate;
+    uint ostride;  // float units between output token rows
+    uint _b, _c;
+} pc;
+
+uint byte_of(uvec4 v, uint i) {
+    uint w = (i < 4u) ? v.x : ((i < 8u) ? v.y : ((i < 12u) ? v.z : v.w));
+    return (w >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+#define DOT(t)                                                                                   \
+    if (uint(t) < ntok) {                                                                        \
+        uint b1 = uint(t) * qstride + vi;                                                        \
+        ivec4 al = ivec4(aq[b1]);                                                                \
+        ivec4 ah = ivec4(aq[b1 + 1u]);                                                           \
+        int dot1 = dotPacked4x8EXT(int(v0), al.x) + dotPacked4x8EXT(int(v1), al.y) +            \
+                   dotPacked4x8EXT(int(v2), al.z) + dotPacked4x8EXT(int(v3), al.w);             \
+        int dot2 = dotPacked4x8EXT(int(w0), ah.x) + dotPacked4x8EXT(int(w1), ah.y) +            \
+                   dotPacked4x8EXT(int(w2), ah.z) + dotPacked4x8EXT(int(w3), ah.w);             \
+        float da = float(asc[uint(t) * sstride + si]);                                           \
+        float t1 = d_sc1 * float(dot1) - dm_sc1 * float(asum[b1]);                               \
+        float t2 = d_sc2 * float(dot2) - dm_sc2 * float(asum[b1 + 1u]);                          \
+        ACC##t += (t1 + t2) * da;                                                                \
+    }
+
+void main() {
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint row = gl_WorkGroupID.x * 4u + wave;
+    if (row >= pc.rows) return;
+
+    const uint ntok = min(dyn[4], 8u);
+    if (ntok == 0u) return;
+
+    const uint sb_row = pc.cols >> 8u;
+    const uint qstride = pc.cols >> 4u;
+    const uint sstride = pc.cols >> 5u;
+    const uint row_off = pc.wq_off + row * sb_row * 6u;
+    const uint sb = lane >> 3u;
+    const uint u = lane & 7u;
+    const uint lb = lane & ~7u;
+    const uint qa_src = lb + 1u + (u >> 2u) * 2u;
+    const uint qb_src = qa_src + 1u;
+    const uint sh = (u & 3u) * 2u;
+
+    float ACC0 = 0.0, ACC1 = 0.0, ACC2 = 0.0, ACC3 = 0.0,
+          ACC4 = 0.0, ACC5 = 0.0, ACC6 = 0.0, ACC7 = 0.0;
+
+    for (uint base = 0u; base < pc.cols; base += 2048u) {
+        const uint blk = (base >> 8u) + sb;
+        const bool live = blk < sb_row;
+        uvec4 raw = (live && u < 6u) ? wq_load(row_off + blk * 6u + u) : uvec4(0u);
+
+        uvec4 scv = uvec4(subgroupShuffle(raw.x, lb), subgroupShuffle(raw.y, lb),
+                          subgroupShuffle(raw.z, lb), subgroupShuffle(raw.w, lb));
+        uint hd0 = subgroupShuffle(raw.x, lb + 5u);
+        uvec4 qa = uvec4(subgroupShuffle(raw.x, qa_src), subgroupShuffle(raw.y, qa_src),
+                         subgroupShuffle(raw.z, qa_src), subgroupShuffle(raw.w, qa_src));
+        uvec4 qb = uvec4(subgroupShuffle(raw.x, qb_src), subgroupShuffle(raw.y, qb_src),
+                         subgroupShuffle(raw.z, qb_src), subgroupShuffle(raw.w, qb_src));
+
+        if (live) {
+            vec2 dm = unpackHalf2x16(hd0);
+            uint sc1 = byte_of(scv, 2u * u);
+            uint sc2 = byte_of(scv, 2u * u + 1u);
+            float d_sc1 = dm.x * float(sc1 & 0xFu);
+            float dm_sc1 = dm.y * float(sc1 >> 4u);
+            float d_sc2 = dm.x * float(sc2 & 0xFu);
+            float dm_sc2 = dm.y * float(sc2 >> 4u);
+
+            uint v0 = (qa.x >> sh) & 0x03030303u, v1 = (qa.y >> sh) & 0x03030303u;
+            uint v2 = (qa.z >> sh) & 0x03030303u, v3 = (qa.w >> sh) & 0x03030303u;
+            uint w0 = (qb.x >> sh) & 0x03030303u, w1 = (qb.y >> sh) & 0x03030303u;
+            uint w2 = (qb.z >> sh) & 0x03030303u, w3 = (qb.w >> sh) & 0x03030303u;
+
+            const uint vbase = base + sb * 256u + u * 32u;
+            const uint vi = vbase >> 4u;
+            const uint si = vbase >> 5u;
+            DOT(0) DOT(1) DOT(2) DOT(3) DOT(4) DOT(5) DOT(6) DOT(7)
+        }
+    }
+
+    ACC0 = subgroupAdd(ACC0);
+    ACC1 = subgroupAdd(ACC1);
+    ACC2 = subgroupAdd(ACC2);
+    ACC3 = subgroupAdd(ACC3);
+    ACC4 = subgroupAdd(ACC4);
+    ACC5 = subgroupAdd(ACC5);
+    ACC6 = subgroupAdd(ACC6);
+    ACC7 = subgroupAdd(ACC7);
+    if (lane == 0u) {
+        uint o = pc.out_off + row;
+        if (pc.accumulate != 0u) {
+            if (ntok > 0u) act[o] += ACC0;
+            if (ntok > 1u) act[o + pc.ostride] += ACC1;
+            if (ntok > 2u) act[o + 2u * pc.ostride] += ACC2;
+            if (ntok > 3u) act[o + 3u * pc.ostride] += ACC3;
+            if (ntok > 4u) act[o + 4u * pc.ostride] += ACC4;
+            if (ntok > 5u) act[o + 5u * pc.ostride] += ACC5;
+            if (ntok > 6u) act[o + 6u * pc.ostride] += ACC6;
+            if (ntok > 7u) act[o + 7u * pc.ostride] += ACC7;
+        } else {
+            if (ntok > 0u) act[o] = ACC0;
+            if (ntok > 1u) act[o + pc.ostride] = ACC1;
+            if (ntok > 2u) act[o + 2u * pc.ostride] = ACC2;
+            if (ntok > 3u) act[o + 3u * pc.ostride] = ACC3;
+            if (ntok > 4u) act[o + 4u * pc.ostride] = ACC4;
+            if (ntok > 5u) act[o + 5u * pc.ostride] = ACC5;
+            if (ntok > 6u) act[o + 6u * pc.ostride] = ACC6;
+            if (ntok > 7u) act[o + 7u * pc.ostride] = ACC7;
+        }
+    }
+}

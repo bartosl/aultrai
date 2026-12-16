@@ -91,7 +91,9 @@ void Engine::dump_profile(VkCommandBuffer cb) {
         if (ms > minms)
             logi("[prof] %-14s %.3f ms", i / 2 < rec->labels.size() ? rec->labels[i / 2].c_str() : "?", ms);
     }
-    logi("[prof] %u queries, total kernel time %.2f ms", rec->n / 2, total);
+    double span = (ts.size() >= 2) ? (double)(ts.back() - ts.front()) * period : total;
+    logi("[prof] %u queries, total kernel time %.2f ms (cb span %.2f ms, inter-dispatch %.2f ms)",
+         rec->n / 2, total, span, span - total);
 }
 
 // Raw read-bandwidth microbenchmark over a 1 GiB buffer, three access widths.

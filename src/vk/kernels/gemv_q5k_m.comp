@@ -91,7 +91,7 @@ float apply_cap(float x, float cap) {
 
 #define TOK(I, ACC)                                                                            \
     if (uint(I) < ntok) {                                                                      \
-        uint tt_ = pc.t_off + uint(I);                                                         \
+        uint tt_ = t_base + uint(I);                                                           \
         uint b1_ = tt_ * qstride + b1_rel;                                                     \
         uint s1_ = tt_ * sstride + s1_rel;                                                     \
         ivec4 vl_ = ivec4(aq[b1_]);                                                            \
@@ -111,14 +111,16 @@ float apply_cap(float x, float cap) {
         if (lane == 0u) {                                                                      \
             s_ *= lscale;                                                                      \
             if (has_cap) s_ = apply_cap(s_, cap);                                              \
-            act[pc.out_off + (pc.t_off + uint(I)) * pc.ostride + row] = s_;                    \
+            act[pc.out_off + (t_base + uint(I)) * pc.ostride + row] = s_;                      \
         }                                                                                      \
     }
 
 void main() {
-    const uint tot_tok = dyn[4];
-    if (pc.t_off >= tot_tok) return;
-    const uint ntok = min(tot_tok - pc.t_off, 8u);
+    const uint t_base = pc.t_off & 0xFFFFu;
+    const uint n_ov = pc.t_off >> 16u;
+    const uint tot_tok = (n_ov != 0u) ? n_ov : dyn[4];
+    if (t_base >= tot_tok) return;
+    const uint ntok = min(tot_tok - t_base, 8u);
 
     const uint wave = gl_SubgroupID;
     const uint lane = gl_SubgroupInvocationID;

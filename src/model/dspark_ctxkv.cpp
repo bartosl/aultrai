@@ -22,6 +22,7 @@ void Engine::dspark_ctx_project(int base, int nrows) {
     const int L = info.layers;
     const int kChunk = 256;
     const float epsf = l.rms_eps;
+    bool hold_bar = false;
 
     auto disp = [&](VkCommandBuffer cb, VkPipeline p, uint32_t gx, uint32_t gy, const PC& pc) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
@@ -29,7 +30,7 @@ void Engine::dspark_ctx_project(int base, int nrows) {
                                 nullptr);
         vkCmdPushConstants(cb, vk.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(PC), pc.u);
         vkCmdDispatch(cb, gx, gy, 1);
-        if (!nobarrier_) vk.barrier(cb);
+        if (!nobarrier_ && !hold_bar) vk.barrier(cb);
     };
     auto quant = [&](VkCommandBuffer cb, uint32_t src, uint32_t n) {
         PC q{};
@@ -46,10 +47,12 @@ void Engine::dspark_ctx_project(int base, int nrows) {
     auto proj_ctx = [&](VkCommandBuffer cb, uint32_t woff, uint32_t wsoff, uint32_t rows,
                         uint32_t cols, uint32_t out, uint32_t ostride, uint32_t mrows) {
         if (l.is_q4_0) {
-            for (uint32_t t0 = 0; t0 < mrows; t0 += 16u) {
+            const bool saved = hold_bar;
+            for (uint32_t t0 = 0; t0 < mrows; t0 += 8u) {
+                hold_bar = saved || (t0 + 8u < mrows);
                 PC g{};
-                g.u[0] = woff >> 3u; // f16 units -> uvec4 units
-                g.u[1] = wsoff;      // f16 units
+                g.u[0] = woff >> 3u;
+                g.u[1] = wsoff;
                 g.u[2] = out;
                 g.u[3] = cols;
                 g.u[4] = rows;
@@ -58,6 +61,7 @@ void Engine::dspark_ctx_project(int base, int nrows) {
                 g.u[7] = mrows;
                 disp(cb, p_dflash_q4_0_m_, (rows + 15u) / 16u, 1, g);
             }
+            hold_bar = saved;
             return;
         }
         if (p_dspark_f16x7_ != VK_NULL_HANDLE && mrows <= 7u &&
@@ -134,8 +138,10 @@ void Engine::dspark_ctx_project(int base, int nrows) {
                 quant(cb, l.HCTXN + (uint32_t)row0 * (uint32_t)E, (uint32_t)(n * E));
                 if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)n);
             }
+            hold_bar = true;
             proj_ctx(cb, l.w_k[i], l.ws_k[i], (uint32_t)kv_rows, (uint32_t)E, kdst,
                      (uint32_t)kv_rows, (uint32_t)n);
+            hold_bar = false;
             proj_ctx(cb, l.w_v[i], l.ws_v[i], (uint32_t)kv_rows, (uint32_t)E, vdst,
                      (uint32_t)kv_rows, (uint32_t)n);
             if (l.ctx_knorm)
@@ -151,7 +157,6 @@ void Engine::dspark_ctx_project(int base, int nrows) {
                 r.u[5] = invfreq_off_;
                 r.u[6] = (uint32_t)kv_rows;
                 r.u[7] = (uint32_t)cfg.n_rot;
-                // u[10]=0 keeps rope_norm_batch in pure NORM-RoPE mode
                 disp(cb, rope_p, (uint32_t)n * (uint32_t)info.kv_heads, 1, r);
             }
         }

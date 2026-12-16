@@ -1,12 +1,13 @@
 #version 450
 // DFlash draft block attention over [CTXK; BLKK] and [CTXV; BLKV].
-// Supports arbitrary GQA (e.g. 32/8 on Muse, 32/2 on MiniCPM5), sliding window
-// (2048 on Muse), and bidirectional or causal block attention.
-// Grid: nb * n_heads workgroups, 64 threads per workgroup (2 dims/lane for hd=128).
+// 256 threads (4 Wave64 subgroups/WG): 1 subgroup per Q head (4 Q heads share
+// L1 on the same CU) x 4 block rows per WG -> 16x K/V reuse across queries,
+// zero barriers, ~24 VGPRs.
+// Grid: x = n_kv * ceil(group / 4), y = ceil(nb / 4).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
-layout(local_size_x = 64) in;
+layout(local_size_x = 256) in;
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 
@@ -30,67 +31,96 @@ void main() {
     const bool causal = ((pc.cfg_bits >> 24u) & 1u) != 0u;
     const uint nb = min(dyn[4], pc.cfg_bits & 0xFFu);
 
-    const uint gid = gl_WorkGroupID.x;
-    const uint row = gid / n_heads;
-    const uint head = gid - row * n_heads;
-    if (row >= nb) return;
-
-    const uint hd = pc.head_dim;
     const uint group = n_heads / n_kv;
-    const uint kvh = head / group;
+    const uint gchunks = (group + 3u) >> 2u;
+    const uint kvh = gl_WorkGroupID.x / gchunks;
+    const uint hc = gl_WorkGroupID.x - kvh * gchunks;
+    const uint h_loc = hc * 4u + gl_SubgroupID;
+    const uint r0 = gl_WorkGroupID.y * 4u;
+    if (kvh >= n_kv || h_loc >= group || r0 >= nb) return;
+
+    const uint head = kvh * group + h_loc;
+    const uint rn = min(4u, nb - r0);
+    const uint hd = pc.head_dim;
     const uint kv_stride = n_kv * hd;
-    const uint lane = gl_LocalInvocationID.x;
+    const uint lane = gl_SubgroupInvocationID;
     const float scale = inversesqrt(float(hd));
 
-    const uint qbase = pc.q_off + row * pc.q_stride + head * hd;
     const uint d0 = lane;
     const uint d1 = lane + 64u;
     const bool has_d0 = d0 < hd;
     const bool has_d1 = d1 < hd;
-    const float q0 = has_d0 ? act[qbase + d0] : 0.0;
-    const float q1 = has_d1 ? act[qbase + d1] : 0.0;
 
-    const uint pos_q = dyn[0] + row;
+    float q0[4], q1[4], m[4], l[4], o0[4], o1[4];
+    uint p0_r[4];
+    const uint pos0 = dyn[0];
+    for (uint r = 0u; r < 4u; r++) {
+        if (r < rn) {
+            uint qb = pc.q_off + (r0 + r) * pc.q_stride + head * hd;
+            q0[r] = has_d0 ? act[qb + d0] : 0.0;
+            q1[r] = has_d1 ? act[qb + d1] : 0.0;
+            uint pq = pos0 + r0 + r;
+            p0_r[r] = (pc.window > 0u && (pq + 1u) > pc.window) ? (pq + 1u - pc.window) : 0u;
+        } else {
+            q0[r] = 0.0; q1[r] = 0.0; p0_r[r] = 0u;
+        }
+        m[r] = -3.0e38;
+        l[r] = 0.0;
+        o0[r] = 0.0;
+        o1[r] = 0.0;
+    }
+
     const uint n_ctx = dyn[1];
-    const uint p0 = (pc.window > 0u && (pos_q + 1u) > pc.window) ? (pos_q + 1u - pc.window) : 0u;
+    const uint p0_min = p0_r[0];
 
-    float m = -3.0e38;
-    float l = 0.0;
-    float o0 = 0.0, o1 = 0.0;
-
-    // 1) Attend to cached context keys [p0 .. n_ctx - 1].
-    for (uint p = p0; p < n_ctx; p++) {
+    // 1) Attend to cached context keys [p0_min .. n_ctx - 1].
+    for (uint p = p0_min; p < n_ctx; p++) {
         uint kb = pc.ctx_k + p * kv_stride + kvh * hd;
-        float dot = (has_d0 ? q0 * act[kb + d0] : 0.0) + (has_d1 ? q1 * act[kb + d1] : 0.0);
-        float s = subgroupAdd(dot) * scale;
-        float nm = max(m, s);
-        float r = exp(m - nm);
-        float w = exp(s - nm);
         uint vb = pc.ctx_v + p * kv_stride + kvh * hd;
-        if (has_d0) o0 = o0 * r + w * act[vb + d0];
-        if (has_d1) o1 = o1 * r + w * act[vb + d1];
-        l = l * r + w;
-        m = nm;
+        float k0 = has_d0 ? act[kb + d0] : 0.0;
+        float k1 = has_d1 ? act[kb + d1] : 0.0;
+        float v0 = has_d0 ? act[vb + d0] : 0.0;
+        float v1 = has_d1 ? act[vb + d1] : 0.0;
+        for (uint r = 0u; r < 4u; r++) {
+            if (r >= rn || p < p0_r[r]) continue;
+            float s = subgroupAdd(q0[r] * k0 + q1[r] * k1) * scale;
+            float nm = max(m[r], s);
+            float sc = exp(m[r] - nm);
+            float w = exp(s - nm);
+            o0[r] = o0[r] * sc + w * v0;
+            o1[r] = o1[r] * sc + w * v1;
+            l[r] = l[r] * sc + w;
+            m[r] = nm;
+        }
     }
 
-    // 2) Attend to draft block keys [0 .. nb - 1] (or [0 .. row] if causal).
-    const uint b_lim = causal ? (row + 1u) : nb;
-    for (uint b = 0u; b < b_lim; b++) {
+    // 2) Attend to draft block keys [0 .. nb - 1] (or causal prefix).
+    for (uint b = 0u; b < nb; b++) {
         uint kb = pc.blk_k + b * kv_stride + kvh * hd;
-        float dot = (has_d0 ? q0 * act[kb + d0] : 0.0) + (has_d1 ? q1 * act[kb + d1] : 0.0);
-        float s = subgroupAdd(dot) * scale;
-        float nm = max(m, s);
-        float r = exp(m - nm);
-        float w = exp(s - nm);
         uint vb = pc.blk_v + b * kv_stride + kvh * hd;
-        if (has_d0) o0 = o0 * r + w * act[vb + d0];
-        if (has_d1) o1 = o1 * r + w * act[vb + d1];
-        l = l * r + w;
-        m = nm;
+        float k0 = has_d0 ? act[kb + d0] : 0.0;
+        float k1 = has_d1 ? act[kb + d1] : 0.0;
+        float v0 = has_d0 ? act[vb + d0] : 0.0;
+        float v1 = has_d1 ? act[vb + d1] : 0.0;
+        for (uint r = 0u; r < 4u; r++) {
+            if (r >= rn) continue;
+            if (causal && b > (r0 + r)) continue;
+            float s = subgroupAdd(q0[r] * k0 + q1[r] * k1) * scale;
+            float nm = max(m[r], s);
+            float sc = exp(m[r] - nm);
+            float w = exp(s - nm);
+            o0[r] = o0[r] * sc + w * v0;
+            o1[r] = o1[r] * sc + w * v1;
+            l[r] = l[r] * sc + w;
+            m[r] = nm;
+        }
     }
 
-    const float inv_l = (l > 0.0) ? (1.0 / l) : 0.0;
-    const uint obase = pc.out_off + row * (n_heads * hd) + head * hd;
-    if (has_d0) act[obase + d0] = o0 * inv_l;
-    if (has_d1) act[obase + d1] = o1 * inv_l;
+    for (uint r = 0u; r < 4u; r++) {
+        if (r >= rn) break;
+        float inv_l = (l[r] > 0.0) ? (1.0 / l[r]) : 0.0;
+        uint ob = pc.out_off + (r0 + r) * (n_heads * hd) + head * hd;
+        if (has_d0) act[ob + d0] = o0[r] * inv_l;
+        if (has_d1) act[ob + d1] = o1[r] * inv_l;
+    }
 }

@@ -58,6 +58,14 @@ std::unique_ptr<DSparkCtx> DSparkCtx::load(const std::string& path, int n_target
         overridden = true;
     } else {
         ids = info.target_layers;
+        // HF DFlash target_layer_ids index outputs.hidden_states[k], where
+        // hidden_states[0] is inputs_embeds and hidden_states[k] (k >= 1) is
+        // the output of 0-based decoder layer k - 1.
+        const char* raw = getenv("AULTRAI_DSPARK_RAW_LAYERS");
+        if (!(raw && *raw && strcmp(raw, "0") != 0)) {
+            for (int& id : ids)
+                if (id > 0) id -= 1;
+        }
     }
     char buf[192];
     if ((int)ids.size() != info.layers) {
@@ -93,9 +101,6 @@ std::unique_ptr<DSparkCtx> DSparkCtx::load(const std::string& path, int n_target
 void Engine::dspark_dump() {
     if (!dspark_) return;
     if (const char* ag = getenv("AULTRAI_DSPARK_AGREE"); ag && *ag && strcmp(ag, "0")) {
-        // P4.3 measurement harness: fixed prompt, greedy, agreement table.
-        // It resets the engine and runs its own short generation, so restore the
-        // stats the caller is about to print.
         GenStats saved = stats;
         dspark_agree();
         stats = saved;

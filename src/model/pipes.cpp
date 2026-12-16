@@ -150,6 +150,7 @@ void Engine::create_pipelines() {
     p_gemm_q3k_ = vk.make_pipeline("gemm_q3k", 32);
     p_gemv_q4k_m_ = vk.make_pipeline("gemv_q4k_m", 32);
     p_gemv_q6k_m_ = vk.make_pipeline("gemv_q6k_m", 32);
+    p_gemv_q2k_m_ = vk.make_pipeline_optional("gemv_q2k_m", 32);
     p_gemv_q6k_ = vk.make_pipeline("gemv_q6k", 32);
     p_gemm_q4k_ = vk.make_pipeline("gemm_q4k", 32);
     p_gemm_q6k_ = vk.make_pipeline("gemm_q6k", 32);

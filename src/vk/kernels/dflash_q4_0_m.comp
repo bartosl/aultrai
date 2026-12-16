@@ -1,13 +1,8 @@
 #version 450
-// Native Q4_0 SoA mat-mul for DFlash draft (M = 1..16 tokens per pass, reading
+// Native Q4_0 SoA mat-mul for DFlash draft (M = 1..8 tokens per pass, reading
 // weights from dspark_w_ at binding 31).
-// Weight layout inside dspark_w_:
-//   dwq[wq_off + row * nblk + k] : 16 B packed nibbles (lo = 0..15, hi = 16..31)
-//   dws[ws_off + row * nblk + k] : f16 block scale d
-// Signed int8 nibble conversion: ((q | 0x80808080) - 0x08080808) ^ 0x80808080
-// maps 0..15 -> -8..+7 branchlessly with zero cross-byte borrow and zero asum read.
-// 16 lanes/row, 4 rows/warp, 16 rows/WG, 512 cols/step (exact divisor of 4096,
-// 6656, 19968, 33280).
+// 16 lanes/row, 4 rows/warp, 16 rows/WG, 8-token register tile (low VGPR count
+// for full RDNA3 Wave64 occupancy). Larger batches loop pc.t_off in steps of 8.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_integer_dot_product : require
@@ -29,7 +24,7 @@ layout(push_constant) uniform PC {
     uint cols;    // K (multiple of 32)
     uint rows;    // N
     uint ostride; // float units between output token rows
-    uint t_off;   // first token row of this <=16-token pass
+    uint t_off;   // first token row of this <=8-token pass
     uint n_rows;  // 0 = use dyn[4], else explicit total token count
 } pc;
 
@@ -59,7 +54,7 @@ layout(push_constant) uniform PC {
 void main() {
     const uint tot_tok = (pc.n_rows != 0u) ? pc.n_rows : dyn[4];
     if (pc.t_off >= tot_tok) return;
-    const uint ntok = min(tot_tok - pc.t_off, 16u);
+    const uint ntok = min(tot_tok - pc.t_off, 8u);
 
     const uint tid = gl_LocalInvocationID.x;
     const uint lane = gl_SubgroupInvocationID;
@@ -77,8 +72,6 @@ void main() {
 
     float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
     float a4 = 0.0, a5 = 0.0, a6 = 0.0, a7 = 0.0;
-    float a8 = 0.0, a9 = 0.0, a10 = 0.0, a11 = 0.0;
-    float a12 = 0.0, a13 = 0.0, a14 = 0.0, a15 = 0.0;
 
     for (uint it = 0u; it < iters; it++) {
         const uint k = (it << 4u) + l;
@@ -95,19 +88,11 @@ void main() {
             uint h2 = ((((qs.z >> 4u) & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
             uint h3 = ((((qs.w >> 4u) & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
 
-            TOK(0, a0)   TOK(1, a1)   TOK(2, a2)   TOK(3, a3)
-            TOK(4, a4)   TOK(5, a5)   TOK(6, a6)   TOK(7, a7)
-            if (ntok > 8u) {
-                TOK(8, a8)   TOK(9, a9)   TOK(10, a10) TOK(11, a11)
-                TOK(12, a12) TOK(13, a13) TOK(14, a14) TOK(15, a15)
-            }
+            TOK(0, a0) TOK(1, a1) TOK(2, a2) TOK(3, a3)
+            TOK(4, a4) TOK(5, a5) TOK(6, a6) TOK(7, a7)
         }
     }
 
-    RED(0, a0)   RED(1, a1)   RED(2, a2)   RED(3, a3)
-    RED(4, a4)   RED(5, a5)   RED(6, a6)   RED(7, a7)
-    if (ntok > 8u) {
-        RED(8, a8)   RED(9, a9)   RED(10, a10) RED(11, a11)
-        RED(12, a12) RED(13, a13) RED(14, a14) RED(15, a15)
-    }
+    RED(0, a0) RED(1, a1) RED(2, a2) RED(3, a3)
+    RED(4, a4) RED(5, a5) RED(6, a6) RED(7, a7)
 }

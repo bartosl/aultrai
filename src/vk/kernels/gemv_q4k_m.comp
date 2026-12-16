@@ -103,7 +103,7 @@ void main() {
     uint row = gl_WorkGroupID.x * 4u + wave;
     if (row >= pc.rows) return;
 
-    uint ntok = min(dyn[4], 5u);
+    uint ntok = min(dyn[4], 8u);
     if (ntok == 0u) return;
     uint qstride = pc.cols / 16u;
     uint sstride = pc.cols / 32u;
@@ -112,7 +112,8 @@ void main() {
     uint sb = lane / 8u;
     uint u = lane % 8u;
 
-    float ACC0 = 0.0, ACC1 = 0.0, ACC2 = 0.0, ACC3 = 0.0, ACC4 = 0.0;
+    float ACC0 = 0.0, ACC1 = 0.0, ACC2 = 0.0, ACC3 = 0.0,
+          ACC4 = 0.0, ACC5 = 0.0, ACC6 = 0.0, ACC7 = 0.0;
 
     for (uint base = 0u; base < pc.cols; base += 2048u) {
         uint vbase = base + sb * 256u + (u / 2u) * 64u + (u % 2u) * 16u;
@@ -132,7 +133,7 @@ void main() {
             uvec4 hi = uvec4((qs.x >> 4u) & 0x0F0F0F0Fu, (qs.y >> 4u) & 0x0F0F0F0Fu,
                              (qs.z >> 4u) & 0x0F0F0F0Fu, (qs.w >> 4u) & 0x0F0F0F0Fu);
             ivec4 il = ivec4(lo), ih = ivec4(hi);
-            DOT(0) DOT(1) DOT(2) DOT(3) DOT(4)
+            DOT(0) DOT(1) DOT(2) DOT(3) DOT(4) DOT(5) DOT(6) DOT(7)
         }
     }
 
@@ -141,6 +142,9 @@ void main() {
     ACC2 = subgroupAdd(ACC2);
     ACC3 = subgroupAdd(ACC3);
     ACC4 = subgroupAdd(ACC4);
+    ACC5 = subgroupAdd(ACC5);
+    ACC6 = subgroupAdd(ACC6);
+    ACC7 = subgroupAdd(ACC7);
     if (lane == 0u) {
         uint o = pc.out_off + row;
         if (pc.accumulate != 0u) {
@@ -149,12 +153,18 @@ void main() {
             if (ntok > 2u) act[o + 2u * pc.ostride] += ACC2;
             if (ntok > 3u) act[o + 3u * pc.ostride] += ACC3;
             if (ntok > 4u) act[o + 4u * pc.ostride] += ACC4;
+            if (ntok > 5u) act[o + 5u * pc.ostride] += ACC5;
+            if (ntok > 6u) act[o + 6u * pc.ostride] += ACC6;
+            if (ntok > 7u) act[o + 7u * pc.ostride] += ACC7;
         } else {
             if (ntok > 0u) act[o] = ACC0;
             if (ntok > 1u) act[o + pc.ostride] = ACC1;
             if (ntok > 2u) act[o + 2u * pc.ostride] = ACC2;
             if (ntok > 3u) act[o + 3u * pc.ostride] = ACC3;
             if (ntok > 4u) act[o + 4u * pc.ostride] = ACC4;
+            if (ntok > 5u) act[o + 5u * pc.ostride] = ACC5;
+            if (ntok > 6u) act[o + 6u * pc.ostride] = ACC6;
+            if (ntok > 7u) act[o + 7u * pc.ostride] = ACC7;
         }
     }
 }

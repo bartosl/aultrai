@@ -98,6 +98,8 @@ sprints. Exact commands on [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Qwen4-35B-A3B, IQ3_XXS | 15.5 GB | **24.13 t/s** | spec decoding (MTP), 77.8 % acceptance |
 | Qwen4-35B-A3B, plain | 15.5 GB | **22.20 t/s** | 666-token prompt, ctx 4096, temp 0 |
 | MiniCPM5-15B-A2.5B, Q4_K_M | 9.1 GB | **34.6 t/s** | 56.3 t/s with the optional draft |
+| Muse Glimmer 30B, IQ2_XXS, plain | 8.4 GB | **7.45 t/s** | pp133 132.95 ms/tok; 2048 ctx 6.75 t/s |
+| Muse Glimmer 30B, IQ2_XXS + DFlash | 8.4 GB + 1.34 GiB | **16.31 t/s** | force k=4, pp133; 9.42 t/s at pp2048 |
 | Qwen3-0.6B, Q8_0 | 0.6 GB | 66 t/s | |
 
 ## Why it is fast: the hardware limit is the design target
@@ -142,6 +144,7 @@ The full analysis is in [docs/HARDWARE.md](docs/HARDWARE.md).
 | Qwen3 / Qwen3-MoE / Qwen3-Next | `qwen3`, `qwen3moe`, `qwen3next` | native |
 | Qwen3.5 (hybrid SSM) | `qwen35`, `qwen35moe` | native, full + sliding attention |
 | MiniCPM5-15B-A2.5B | `minicpm5_moe` | native, DSpark draft |
+| **Muse Glimmer 30B** | `muse-glimmer` | native, 52 dense layers, SWA + NORM RoPE, QK-norm, gated attention, Onyx/ATEM template, **DFlash draft** |
 | Inkling-2 Mini | `inkling2_loop` | native, 128 experts |
 | LFM2 / Flint / Granite | `lfm2moe`, `flint`, `granite` | native |
 | Llama 3.x dense, MiniCPM5 2B, R1 distills | `llama` | supported, dense - tokenizer-gated |
@@ -155,6 +158,64 @@ very large MoE families (`llama4`, `deepseek2`, `deepseek4`, `glm4moe`) are not
 supported yet. GGUF only; no model files are bundled - the engine is a runtime,
 not a downloader. The full table and every exclusion:
 [docs/MODELS.md](docs/MODELS.md).
+
+### Muse Glimmer 30B - beats llama.cpp prefill, 16.3 t/s decode with DFlash
+
+Muse Glimmer 30B (`muse-glimmer`, 52 dense layers, 32 Q / 2 KV heads, head dim
+128, 3:1 SWA 2048 / global NoPE + NORM RoPE, sandwich norms, QK-norm, gated
+attention, logit scale + softcap 20) runs natively from the
+`Muse-Glimmer-30B-IQ2_XXS.gguf` file. The first load repacks it into a
+compact **7961 MB + 161 MB** cache (native dense Q6_K, compact 66 B IQ2_XXS);
+decode reads ~8.4 GB/token.
+
+Measured on the same **Radeon 780M** (UM790 Pro, 64 GB DDR5, Windows 11,
+Vulkan, 2026-12-16), greedy temp 0, clean runs:
+
+| Prefill (prompt tokens) | Aultrai | llama.cpp (same GGUF / machine) |
+|---|---:|---:|
+| pp 6 | **234 ms = 25.6 t/s** | - |
+| pp 133 | **~90-92 t/s** | 86.2 t/s |
+| pp 512 | **~127-129 t/s** | 119.18 t/s |
+| pp 1024 | **~126.6 t/s** | 122.07 t/s |
+| 2048-token raw prompt | 113.9 t/s | 115.97 t/s |
+
+| Decode | Aultrai | llama.cpp |
+|---|---:|---:|
+| short / pp133 prompt | **7.45-7.52 t/s** (133-134 ms/tok) | 7.19-7.42 t/s |
+| 2048-token prompt (plain) | 6.75 t/s (148 ms/tok) | **7.52 t/s** (132.9 ms/tok) |
+| pp133 + DFlash, **force k=4** | **16.31 t/s** (61.3 ms/tok) | 7.99 t/s (DFlash) |
+| pp2048 + DFlash, force k=4 | 9.42 t/s (accept 31.9 %) | - |
+| pp133 / pp2048 + DFlash, auto | 9.48 / 8.97 t/s | - |
+
+DFlash draft (`dflash-Muse-Glimmer-30B-Q4_0.gguf`, 1.34 GiB, 5 Q4_0 layers,
+target layers `[2,14,26,38,50]`, block 16, mask 201818) is loaded with
+`--draft`; the shared Q5_K head is evaluated for M=5..8 rows. Agreement on the
+8-prompt diagnostic: **mean 0.570** (pos1 0.788 -> pos7 0.395), prefix accept
+3.36/7, draft block 44 ms/round. Auto mode currently uses conservative short
+k=2 rounds unless `AULTRAI_DSPARK=1` forces long rounds; `AULTRAI_DSPARK_K=4`
+selects the optimal k=4 (M=5) verify batch.
+
+```bat
+:: chat / server (Onyx/ATEM template + reasoning_content streaming)
+aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf --serve --port 8080
+
+:: DFlash speculative decode (force long rounds; optimal k=4)
+aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf ^
+  --draft llm\muse-glimmer\dflash-Muse-Glimmer-30B-Q4_0.gguf --ctx 4096 ^
+  --bench --pp 133 -n 64
+set AULTRAI_DSPARK=1 & set AULTRAI_DSPARK_K=4
+
+:: parity + agreement diagnostics
+aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf --test-prefill "The capital of France is"
+set AULTRAI_DSPARK_AGREE=1
+```
+
+Known trade-offs: prefill is at/above llama.cpp up to ~1k prompt tokens and
+tied at 2k; plain decode is tied on short context but ~11 % behind llama at
+2048 context; DFlash acceptance drops on long prompts (63.9 % at pp133 vs
+31.9 % at pp2048) and auto promotion thresholds still leave speed on the table.
+Chat template and streaming `reasoning_content` / `content` are native
+(Step 3), and the draft can be disabled with `AULTRAI_DSPARK=0`.
 
 ### DeepSeek-V4.1-Flash on an iGPU
 
@@ -267,10 +328,12 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 **Version 2.0.0.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
-build and date they were taken on. Prefill is the weakest area today
-(compute-bound on long prompts) and is the current focus; decode is already
-at the memory-bandwidth limit. The roadmap and the known gaps are in
-[docs/LIMITS.md](docs/LIMITS.md).
+build and date they were taken on. Muse Glimmer 30B prefill now matches or beats
+llama.cpp up to 1k prompt tokens (fused V3 cooperative-matrix GEMMs), plain
+decode sits near the DDR5 bandwidth ceiling, and DFlash speculative decode adds
+a 1.3-2.2x boost on short prompts (16.31 t/s measured); long-context DFlash
+acceptance and auto promotion thresholds are the current tuning focus. The
+roadmap and the known gaps are in [docs/LIMITS.md](docs/LIMITS.md).
 
 **Scope:** AMD GPUs - Windows 10/11 x64 and Linux (Ubuntu 24.04+, Vulkan 1.4 /
 Mesa RADV) with an integrated or discrete Radeon. NVIDIA and Intel are not a
