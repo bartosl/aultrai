@@ -7,6 +7,7 @@
 // paid even when the verify pass only has 2-3 rows (16 GB/s vs ~37 here).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -111,17 +112,21 @@ void main() {
     uint row_off = pc.wq_off + row * sb_row * 9u;
     uint sb = lane / 8u;
     uint u = lane % 8u;
+    uint lb = lane & ~7u;
 
     float ACC0 = 0.0, ACC1 = 0.0, ACC2 = 0.0, ACC3 = 0.0,
           ACC4 = 0.0, ACC5 = 0.0, ACC6 = 0.0, ACC7 = 0.0;
 
     for (uint base = 0u; base < pc.cols; base += 2048u) {
         uint vbase = base + sb * 256u + (u / 2u) * 64u + (u % 2u) * 16u;
-        if (vbase < pc.cols) {
+        bool live = vbase < pc.cols;
+        uint sboff = row_off + (base / 256u + sb) * 9u;
+        uvec4 h_l = (live && u == 0u) ? wq_load(sboff) : uvec4(0u);
+        uvec4 qs  = live              ? wq_load(sboff + 1u + u) : uvec4(0u);
+        uvec4 hdr = uvec4(subgroupShuffle(h_l.x, lb), subgroupShuffle(h_l.y, lb),
+                          subgroupShuffle(h_l.z, lb), subgroupShuffle(h_l.w, lb));
+        if (live) {
             uint vi = vbase / 16u;
-            uint sboff = row_off + (base / 256u + sb) * 9u;
-            uvec4 hdr = wq_load(sboff);
-            uvec4 qs = wq_load(sboff + 1u + u);
             float d = unpackHalf2x16(hdr.x).x;
             float dmin = unpackHalf2x16(hdr.x).y;
             uvec4 hw = uvec4(hdr.y, hdr.z, hdr.w, 0u);
@@ -133,7 +138,10 @@ void main() {
             uvec4 hi = uvec4((qs.x >> 4u) & 0x0F0F0F0Fu, (qs.y >> 4u) & 0x0F0F0F0Fu,
                              (qs.z >> 4u) & 0x0F0F0F0Fu, (qs.w >> 4u) & 0x0F0F0F0Fu);
             ivec4 il = ivec4(lo), ih = ivec4(hi);
-            DOT(0) DOT(1) DOT(2) DOT(3) DOT(4) DOT(5) DOT(6) DOT(7)
+            DOT(0) DOT(1) DOT(2) DOT(3) DOT(4)
+            if (ntok > 5u) {
+                DOT(5) DOT(6) DOT(7)
+            }
         }
     }
 

@@ -27,7 +27,7 @@ layout(push_constant) uniform PC {
     uint n;            // row length (multiple of 32; q8 block)
     uint x_off;        // residual stream X in act
     uint xb_off;       // normalized output XB in act
-    uint flags;        // bit0: FP16-only (skip XB/aq/asc/asum)
+    uint flags;        // bit0: FP16-only, bit1: also write FP16 mirror to af
     uint scale_bits;   // nonzero = multiply normalized output by this float (logit_scale)
 } pc;
 
@@ -48,7 +48,7 @@ void main() {
     if (row >= dyn[4]) return;
     const uint lane = gl_LocalInvocationID.x;
     const bool f16_only = (pc.flags & 1u) != 0u;
-    const bool write_f16 = f16_only || (gl_NumWorkGroups.x > 1u);
+    const bool write_f16 = f16_only || ((pc.flags & 2u) != 0u);
     const float eps_post = uintBitsToFloat(pc.eps_post_bits);
     const float eps_next = uintBitsToFloat(pc.eps_next_bits);
     const float lscale = (pc.scale_bits != 0u) ? uintBitsToFloat(pc.scale_bits) : 1.0;

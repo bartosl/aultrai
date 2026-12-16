@@ -721,10 +721,11 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[5] = n;
         pc.u[6] = x_off;
         pc.u[7] = xb_off;
-        pc.u[8] = f16_only ? 1u : 0u;
+        const bool wf16 = f16_only || (M >= 16 && coopmat_);
+        pc.u[8] = (f16_only ? 1u : 0u) | (wf16 ? 2u : 0u);
         pc.u[9] = scale_bits;
         dispatch(p_post_rms_q8_, (uint32_t)M, pc, "pre post+rms+q8");
-        if (M > 1) {
+        if (wf16) {
             af16_fresh = true;
             af16_cols = n;
         }
@@ -1418,8 +1419,8 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                              "pre gemm v", L.fmt_v);
                     }
                 } else {
-                    if (allow_sib && attn_all_cm) {
-                        cm_activations((uint32_t)E);
+                    if (allow_sib && (attn_all_cm || M <= 8)) {
+                        if (attn_all_cm) cm_activations((uint32_t)E);
                         hold_barrier = true;
                     }
                     gemm(L.qkv_q, L.qkv_s, (uint32_t)q_rows, (uint32_t)E, act_off_.QKV,
@@ -1800,7 +1801,7 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         const bool ffn_gu_cm =
             is_fused_cm(L.fmt_gu, (uint32_t)F, (uint32_t)E) &&
             is_fused_cm(L.fmt_gu2, (uint32_t)F, (uint32_t)E);
-        if (allow_sib && (M <= 5 || ffn_gu_cm)) {
+        if (allow_sib && (M <= 8 || ffn_gu_cm)) {
             if (ffn_gu_cm) cm_activations((uint32_t)E);
             hold_barrier = true; // gate/up share XB/af16, disjoint outputs
         }
@@ -1809,17 +1810,18 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         if (hold_barrier) hold_barrier = false;
         gemm(L.gu2_q, L.gu2_s, (uint32_t)F, (uint32_t)E, act_off_.UP, (uint32_t)F, "pre gemm up",
              L.fmt_gu2);
-        if (M == 1 && !skip_quant && p_swiglu_q8_ != VK_NULL_HANDLE &&
+        if ((M == 1 || (M <= 8 && (F % 64) == 0)) && !skip_quant && p_swiglu_q8_ != VK_NULL_HANDLE &&
             getenv("AULTRAI_NO_FUSED_SWIGLU_Q8") == nullptr) {
             PC pc{};
             pc.u[0] = act_off_.GU;
             pc.u[1] = act_off_.UP;
-            pc.u[2] = (uint32_t)F;
+            pc.u[2] = (uint32_t)M * (uint32_t)F;
             pc.u[3] = 0; // dstq_off (aq)
             pc.u[4] = 0; // dsts_off (asc)
             pc.u[5] = 0; // sums_off (asum)
+            pc.u[6] = (M > 1) ? (uint32_t)F : 0u;
             af16_fresh = false;
-            dispatch(p_swiglu_q8_, ((uint32_t)F + 63u) / 64u, pc, "pre swiglu+q8");
+            dispatch(p_swiglu_q8_, ((uint32_t)M * (uint32_t)F + 63u) / 64u, pc, "pre swiglu+q8");
         } else {
             const bool dn_f16 = (M >= 16) && is_fused_cm(L.fmt_wd, (uint32_t)E, (uint32_t)F);
             {

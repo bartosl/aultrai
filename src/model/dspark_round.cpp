@@ -65,6 +65,7 @@ void Engine::build_dspark_verify() {
             r.u[3] = (uint32_t)E;
             r.u[4] = (uint32_t)nb;
             memcpy(&r.u[5], &cfg.rms_eps, 4);
+            r.u[7] = 2u; // 4-subgroup parallel RMSNorm
             disp(p_rms_, (uint32_t)nb, r);
         }
         {
@@ -80,6 +81,8 @@ void Engine::build_dspark_verify() {
                 memcpy(&sc_bits, &cfg.logit_scale, 4);
             if (cfg.final_logit_softcap > 0.0f && !getenv("AULTRAI_NO_SOFTCAP"))
                 memcpy(&cap_bits, &cfg.final_logit_softcap, 4);
+            const bool r2 = nb <= 5;
+            const uint32_t gx = r2 ? (((uint32_t)V + 7u) / 8u) : (((uint32_t)V + 3u) / 4u);
             for (int t0 = 0; t0 < nb; t0 += 8) {
                 PC h{};
                 h.u[0] = (uint32_t)(head_q_ / 16);
@@ -87,10 +90,10 @@ void Engine::build_dspark_verify() {
                 h.u[2] = (uint32_t)E;
                 h.u[3] = (uint32_t)V;
                 h.u[4] = (uint32_t)V;
-                h.u[5] = (uint32_t)t0;
+                h.u[5] = (uint32_t)t0 | (r2 ? 0x80000000u : 0u);
                 h.u[6] = sc_bits;
                 h.u[7] = cap_bits;
-                disp(p_gemv_q5k_m_, ((uint32_t)V + 3u) / 4u, h);
+                disp(p_gemv_q5k_m_, gx, h);
             }
         } else {
             PC h{};

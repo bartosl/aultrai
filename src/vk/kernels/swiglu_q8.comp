@@ -12,6 +12,7 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 3) buffer ACT { float act[]; };
 layout(std430, binding = 4) writeonly buffer AQ { uvec4 aq[]; };
 layout(std430, binding = 5) writeonly buffer ASC { float16_t asc[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
 layout(std430, binding = 24) writeonly buffer ASUM { int asum[]; };
 
 layout(push_constant) uniform PC {
@@ -21,7 +22,8 @@ layout(push_constant) uniform PC {
     uint dstq_off;
     uint dsts_off;
     uint sums_off;
-    uint _g, _h;
+    uint row_len; // 0 = legacy flat pc.n; else clamp to dyn[4] * row_len
+    uint _h;
 } pc;
 
 float max32(float v) {
@@ -39,7 +41,8 @@ void main() {
     uint li = lane & 31u;
     uint blk = gl_WorkGroupID.x * 2u + half_;
     uint idx = blk * 32u + li;
-    bool live = idx < pc.n;
+    uint limit = (pc.row_len != 0u) ? min(pc.n, dyn[4] * pc.row_len) : pc.n;
+    bool live = idx < limit;
 
     float x = 0.0;
     if (live) {

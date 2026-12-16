@@ -236,7 +236,21 @@ void Engine::build_dspark_graph() {
         r.u[3] = n;
         r.u[4] = rows;
         memcpy(&r.u[5], &epsf, 4);
+        r.u[7] = 2u; // 4-subgroup parallel RMSNorm
         disp(cb, p_rms_, rows, 1, r);
+    };
+    auto rms_q8 = [&](VkCommandBuffer cb, uint32_t in, uint32_t out, uint32_t w, uint32_t n,
+                      uint32_t rows, uint32_t res_off) {
+        PC r{};
+        r.u[0] = in;
+        r.u[1] = out;
+        r.u[2] = w;
+        r.u[3] = n;
+        r.u[4] = rows;
+        memcpy(&r.u[5], &epsf, 4);
+        r.u[6] = (res_off == UINT32_MAX) ? 0u : res_off;
+        r.u[7] = (res_off == UINT32_MAX) ? 0u : 1u;
+        disp(cb, p_rms_q8_, rows, 1, r);
     };
     auto rms_heads = [&](VkCommandBuffer cb, uint32_t src, uint32_t head_off, uint32_t rows,
                          uint32_t tokens, uint32_t w, uint32_t stride) {
@@ -297,11 +311,18 @@ void Engine::build_dspark_graph() {
     const uint32_t gqa_chunks = ((uint32_t)(info_h / info_kv) + 3u) / 4u;
     const uint32_t attn_gx = (uint32_t)info_kv * gqa_chunks;
     const uint32_t attn_gy = ((uint32_t)nb + 3u) / 4u;
+    const bool fuse_rq = l.is_q4_0 && p_rms_q8_ != VK_NULL_HANDLE;
+    const bool fuse_sq = l.is_q4_0 && p_swiglu_q8_ != VK_NULL_HANDLE && (F % 64) == 0;
 
     for (int i = 0; i < L; i++) {
-        rms(cb, l.DX, l.DXB, l.attn_norm[i], (uint32_t)E, (uint32_t)nb);
-        quant(cb, l.DXB, (uint32_t)(nb * E));
-        if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
+        if (fuse_rq) {
+            rms_q8(cb, l.DX, l.DXB, l.attn_norm[i], (uint32_t)E, (uint32_t)nb,
+                   i > 0 ? l.DRES : UINT32_MAX);
+        } else {
+            rms(cb, l.DX, l.DXB, l.attn_norm[i], (uint32_t)E, (uint32_t)nb);
+            quant(cb, l.DXB, (uint32_t)(nb * E));
+            if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
+        }
         hold_bar = true;
         proj(cb, l.w_q[i], l.ws_q[i], (uint32_t)q_rows, (uint32_t)E, l.BLKQKV,
              (uint32_t)qkv_rows);
@@ -390,23 +411,37 @@ void Engine::build_dspark_graph() {
         quant(cb, l.DATTN, (uint32_t)(nb * q_rows));
         if (!l.is_q4_0) cvt(cb, (uint32_t)q_rows, (uint32_t)nb);
         proj(cb, l.w_o[i], l.ws_o[i], (uint32_t)E, (uint32_t)q_rows, l.DRES, (uint32_t)E);
-        {
-            PC ad{};
-            ad.u[0] = l.DX;
-            ad.u[1] = l.DRES;
-            ad.u[2] = (uint32_t)E;
-            ad.u[3] = (uint32_t)E;
-            ad.u[4] = (uint32_t)E;
-            disp(cb, p_add_b_, (uint32_t)(nb * ((E + 255) / 256)), 1, ad);
+        if (fuse_rq) {
+            rms_q8(cb, l.DX, l.DXB, l.ffn_norm[i], (uint32_t)E, (uint32_t)nb, l.DRES);
+        } else {
+            {
+                PC ad{};
+                ad.u[0] = l.DX;
+                ad.u[1] = l.DRES;
+                ad.u[2] = (uint32_t)E;
+                ad.u[3] = (uint32_t)E;
+                ad.u[4] = (uint32_t)E;
+                disp(cb, p_add_b_, (uint32_t)(nb * ((E + 255) / 256)), 1, ad);
+            }
+            rms(cb, l.DX, l.DXB, l.ffn_norm[i], (uint32_t)E, (uint32_t)nb);
+            quant(cb, l.DXB, (uint32_t)(nb * E));
+            if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
         }
-        rms(cb, l.DX, l.DXB, l.ffn_norm[i], (uint32_t)E, (uint32_t)nb);
-        quant(cb, l.DXB, (uint32_t)(nb * E));
-        if (!l.is_q4_0) cvt(cb, (uint32_t)E, (uint32_t)nb);
         hold_bar = true;
         proj(cb, l.w_gate[i], l.ws_gate[i], (uint32_t)F, (uint32_t)E, l.DGU, (uint32_t)F);
         hold_bar = false;
         proj(cb, l.w_up[i], l.ws_up[i], (uint32_t)F, (uint32_t)E, l.DUP, (uint32_t)F);
-        {
+        if (fuse_sq) {
+            PC s{};
+            s.u[0] = l.DGU;
+            s.u[1] = l.DUP;
+            s.u[2] = (uint32_t)(nb * F);
+            s.u[3] = 0;
+            s.u[4] = 0;
+            s.u[5] = 0;
+            s.u[6] = (uint32_t)F;
+            disp(cb, p_swiglu_q8_, ((uint32_t)(nb * F) + 63u) / 64u, 1, s);
+        } else {
             PC s{};
             s.u[0] = l.DGU;
             s.u[1] = l.DUP;
@@ -414,11 +449,11 @@ void Engine::build_dspark_graph() {
             s.u[3] = (uint32_t)F;
             s.u[4] = (uint32_t)F;
             disp(cb, p_swiglu_b_, (uint32_t)(nb * ((F + 255) / 256)), 1, s);
+            quant(cb, l.DGU, (uint32_t)(nb * F));
+            if (!l.is_q4_0) cvt(cb, (uint32_t)F, (uint32_t)nb);
         }
-        quant(cb, l.DGU, (uint32_t)(nb * F));
-        if (!l.is_q4_0) cvt(cb, (uint32_t)F, (uint32_t)nb);
         proj(cb, l.w_down[i], l.ws_down[i], (uint32_t)E, (uint32_t)F, l.DRES, (uint32_t)E);
-        {
+        if (!fuse_rq) {
             PC ad{};
             ad.u[0] = l.DX;
             ad.u[1] = l.DRES;
@@ -434,13 +469,16 @@ void Engine::build_dspark_graph() {
     const bool skip_row0 = l.row_base1 && (head_fmt_ == 2);
     const uint32_t head_rows = skip_row0 ? (uint32_t)dspark_ndraft_ : (uint32_t)nb;
     const uint32_t head_dx = l.DX + (skip_row0 ? (uint32_t)E : 0u);
-    rms(cb, head_dx, l.DXB, l.out_norm, (uint32_t)E, head_rows);
-    quant(cb, l.DXB, head_rows * (uint32_t)E);
+    const uint32_t head_dres = l.DRES + (skip_row0 ? (uint32_t)E : 0u);
+    if (fuse_rq) {
+        rms_q8(cb, head_dx, l.DXB, l.out_norm, (uint32_t)E, head_rows, head_dres);
+    } else {
+        rms(cb, head_dx, l.DXB, l.out_norm, (uint32_t)E, head_rows);
+        quant(cb, l.DXB, head_rows * (uint32_t)E);
+    }
     if (head_fmt_ == 2) {
-        uint32_t sc_bits = 0;
-        if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
-            !getenv("AULTRAI_NO_LOGIT_SCALE"))
-            memcpy(&sc_bits, &cfg.logit_scale, 4);
+        const bool r2 = head_rows <= 5u;
+        const uint32_t gx = r2 ? (((uint32_t)V + 7u) / 8u) : (((uint32_t)V + 3u) / 4u);
         for (uint32_t t0 = 0; t0 < head_rows; t0 += 8u) {
             PC h{};
             h.u[0] = (uint32_t)(head_q_ / 16);
@@ -448,10 +486,10 @@ void Engine::build_dspark_graph() {
             h.u[2] = (uint32_t)E;
             h.u[3] = (uint32_t)V;
             h.u[4] = (uint32_t)V;
-            h.u[5] = t0 | (head_rows << 16u);
-            h.u[6] = sc_bits;
-            h.u[7] = 0u; // no softcap in draft head (strictly monotonic -> same argmax)
-            disp(cb, p_gemv_q5k_m_, ((uint32_t)V + 3u) / 4u, 1, h);
+            h.u[5] = t0 | (head_rows << 16u) | (r2 ? 0x80000000u : 0u);
+            h.u[6] = 0u; // leave draft logits unscaled (same argmax, preserves margin scale)
+            h.u[7] = 0u;
+            disp(cb, p_gemv_q5k_m_, gx, 1, h);
         }
     } else {
         PC h{};
@@ -510,7 +548,6 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
     const dspark::Layout& l = dspark_l_;
     const uint32_t src = act_off_.DSPARK_CAP + (uint32_t)src_row * (uint32_t)cols;
     const uint32_t dst = l.HCTX + (uint32_t)dst_row * (uint32_t)E;
-    const int n = nrows * cols;
     const bool also_kv = (dst_row > 0) && (dst_row == dspark_ctx_done_) &&
     (getenv("AULTRAI_DSPARK_NO_CTX_CACHE") == nullptr);
 
@@ -528,46 +565,56 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         vkCmdDispatch(cb, gx, gy, 1);
         if (!nobarrier_ && !hold_bar) vk.barrier(cb);
     };
-    {
-        PC q{};
-        q.u[0] = src;
-        q.u[3] = (uint32_t)n;
-        disp(p_quant_, (uint32_t)n / 64u, 1, q);
-    }
-    if (l.is_q4_0) {
-        for (int t0 = 0; t0 < nrows; t0 += 8) {
+    // Chunk quantize+fc to <= 64 rows so quantize's 1D grid stays <= 33280 (under Vulkan's 65535 limit).
+    const int kCapChunk = 64;
+    for (int r0 = 0; r0 < nrows; r0 += kCapChunk) {
+        const int nr = std::min(kCapChunk, nrows - r0);
+        const int nc = nr * cols;
+        const uint32_t s_off = src + (uint32_t)r0 * (uint32_t)cols;
+        const uint32_t d_off = dst + (uint32_t)r0 * (uint32_t)E;
+        {
+            PC q{};
+            q.u[0] = s_off;
+            q.u[3] = (uint32_t)nc;
+            disp(p_quant_, (uint32_t)nc / 64u, 1, q);
+        }
+        if (l.is_q4_0) {
+            for (int t0 = 0; t0 < nr; t0 += 8) {
+                hold_bar = (t0 + 8 < nr);
+                PC g{};
+                g.u[0] = l.w_fc >> 3u;
+                g.u[1] = l.ws_fc;
+                g.u[2] = d_off;
+                g.u[3] = (uint32_t)cols;
+                g.u[4] = (uint32_t)E;
+                g.u[5] = (uint32_t)E;
+                g.u[6] = (uint32_t)t0;
+                g.u[7] = (uint32_t)nr;
+                disp(p_dflash_q4_0_m_, ((uint32_t)E + 15u) / 16u, 1, g);
+            }
+            hold_bar = false;
+        } else {
+            {
+                PC c{};
+                c.u[0] = 0;
+                c.u[1] = (uint32_t)cols;
+                disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)nc + 63) / 64), 1, c);
+            }
+            const bool x7 = p_dspark_f16x7_ != VK_NULL_HANDLE && nr <= 7 &&
+                            getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
             PC g{};
-            g.u[0] = l.w_fc >> 3u;
-            g.u[1] = l.ws_fc;
-            g.u[2] = dst;
+            g.u[0] = 0;
+            g.u[1] = l.w_fc;
+            g.u[2] = d_off;
             g.u[3] = (uint32_t)cols;
             g.u[4] = (uint32_t)E;
             g.u[5] = (uint32_t)E;
-            g.u[6] = (uint32_t)t0;
-            g.u[7] = (uint32_t)nrows;
-            disp(p_dflash_q4_0_m_, ((uint32_t)E + 15u) / 16u, 1, g);
-        }
-    } else {
-        {
-            PC c{};
-            c.u[0] = 0;
-            c.u[1] = (uint32_t)cols;
-            disp(p_cvt_q8_f16_, (uint32_t)(((uint64_t)n + 63) / 64), 1, c);
-        }
-        const bool x7 = p_dspark_f16x7_ != VK_NULL_HANDLE && nrows <= 7 &&
-        getenv("AULTRAI_DSPARK_GEMM64") == nullptr;
-        PC g{};
-        g.u[0] = 0;
-        g.u[1] = l.w_fc;
-        g.u[2] = dst;
-        g.u[3] = (uint32_t)cols;
-        g.u[4] = (uint32_t)E;
-        g.u[5] = (uint32_t)E;
-        if (x7) {
-            g.u[6] = (uint32_t)nrows;
-            disp(p_dspark_f16x7_, ((uint32_t)E + 3u) / 4u, 1, g);
-        } else {
-            disp(p_gemm_f16_cm_, ((uint32_t)nrows + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
+            if (x7) {
+                g.u[6] = (uint32_t)nr;
+                disp(p_dspark_f16x7_, ((uint32_t)E + 3u) / 4u, 1, g);
+            } else {
+                disp(p_gemm_f16_cm_, ((uint32_t)nr + 63u) / 64u, ((uint32_t)E + 63u) / 64u, g);
+            }
         }
     }
     {
@@ -579,6 +626,7 @@ void Engine::dspark_ctx_features(int dst_row, int src_row, int nrows) {
         r.u[4] = (uint32_t)nrows;
         float epsf = l.rms_eps;
         memcpy(&r.u[5], &epsf, 4);
+        r.u[7] = 2u;
         disp(p_rms_, (uint32_t)nrows, 1, r);
     }
 

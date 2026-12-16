@@ -154,11 +154,16 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             const int P = (int)prompt.size();
             dspark_hist_ = prompt;
             dspark_ctx_done_ = 0;
-            for (int r = 0; r < P; r += 256) {
-                const int n = std::min(256, P - r);
+            for (int r = 0; r < P;) {
+                int n = std::min(256, P - r);
+                if (r > 0) {
+                    const uint64_t budget = (uint64_t)kPrefillMax * (uint64_t)prefill_kv_span_;
+                    while (n > 1 && (uint64_t)n * ((uint64_t)r + (uint64_t)n) > budget) n >>= 1;
+                }
                 std::vector<int32_t> chunk(prompt.begin() + r, prompt.begin() + r + n);
                 prefill(chunk, r + n == P);
                 dspark_ctx_features(r, 0, n);
+                r += n;
             }
         } else if (start) {
             const std::vector<int32_t> suffix(prompt.begin() + start, prompt.end());
@@ -265,7 +270,8 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         // Below conf_exit the draft's tail is so uncertain that even the short
         // verify loses; put drafting on cooldown.
         const float conf_exit = conf_enter > 0.6f ? conf_enter - 0.6f : 0.0f;
-        bool long_mode = force_on;
+        const bool dflash_mode = !dspark_->info().has_markov;
+        bool long_mode = force_on || dflash_mode;
         // Low measured acceptance puts drafting to sleep for a bounded number
         // of tokens instead of disabling it for the rest of the request. When
         // it wakes, it starts again with the cheap short probe.
@@ -314,8 +320,9 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 dbg_sample += now_ms() - tp;
                 if (!ignore_eog && tok.is_eog(t)) break;
                 if (cooling && plain_cooldown == 0) {
-                    long_mode = false; // wake with the cheap short probe
+                    long_mode = dflash_mode;
                     acc_ema = 0.5f;
+                    s_rounds = s_drafts = s_hits = 0;
                     consec_full_short = 0;
                     low = 0;
                 }
@@ -330,7 +337,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             // enter long above conf_enter, stay until the margin falls below
             // conf_stay for two consecutive steps.
             bool want_long = force_on;
-            if (auto_mode) {
+            if (auto_mode && !dflash_mode) {
                 if (long_mode) {
                     if (dspark_conf_ < conf_stay) {
                         // One low step drops to short; two consecutive below
@@ -351,6 +358,8 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 } else {
                     low = 0;
                 }
+                want_long = long_mode;
+            } else if (auto_mode) {
                 want_long = long_mode;
             }
             const bool short_block = !want_long;
@@ -376,7 +385,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             // Block width: a long round pays for k rows and only wins when the
             // prefix keeps at least 2 drafts and the running rate stays above
             // break-even; promote back on measured acceptance, not on margin.
-            if (auto_mode) {
+            if (auto_mode && !dflash_mode) {
                 if (want_long) {
                     if (accepted < 2 || (s_rounds >= 3 && acc_ema < 0.35f)) {
                         long_mode = false;
@@ -392,6 +401,18 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 // while. Cooldown, not a permanent kill: it wakes later.
                 if ((s_rounds >= 4 && s_hits * 4 < s_drafts) ||
                     (s_rounds >= 6 && acc_ema < 0.20f))
+                    plain_cooldown = kCooldown;
+            } else if (auto_mode) {
+                if (want_long) {
+                    if (s_rounds >= 3 && acc_ema < 0.25f) {
+                        long_mode = false;
+                        consec_full_short = 0;
+                    }
+                } else if (accepted == k || (s_rounds >= 2 && acc_ema >= 0.50f)) {
+                    long_mode = true;
+                }
+                if ((s_rounds >= 4 && s_hits * 4 < s_drafts) ||
+                    (s_rounds >= 5 && acc_ema < 0.20f))
                     plain_cooldown = kCooldown;
             }
             t = nxt;

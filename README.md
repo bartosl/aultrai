@@ -99,7 +99,7 @@ sprints. Exact commands on [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Qwen4-35B-A3B, plain | 15.5 GB | **22.20 t/s** | 666-token prompt, ctx 4096, temp 0 |
 | MiniCPM5-15B-A2.5B, Q4_K_M | 9.1 GB | **34.6 t/s** | 56.3 t/s with the optional draft |
 | Muse Glimmer 30B, IQ2_XXS, plain | 8.4 GB | **7.45 t/s** | pp133 132.95 ms/tok; 2048 ctx 6.75 t/s |
-| Muse Glimmer 30B, IQ2_XXS + DFlash | 8.4 GB + 1.34 GiB | **16.31 t/s** | force k=4, pp133; 9.42 t/s at pp2048 |
+| Muse Glimmer 30B, IQ2_XXS + DFlash | 8.4 GB + 1.34 GiB | **12.64 t/s** | pp133 auto (79.1 ms/tok); 9.14 t/s at pp2048; 18.04 t/s raw 2048 |
 | Qwen3-0.6B, Q8_0 | 0.6 GB | 66 t/s | |
 
 ## Why it is fast: the hardware limit is the design target
@@ -159,7 +159,7 @@ supported yet. GGUF only; no model files are bundled - the engine is a runtime,
 not a downloader. The full table and every exclusion:
 [docs/MODELS.md](docs/MODELS.md).
 
-### Muse Glimmer 30B - fast prefill and 16.3 t/s decode with DFlash
+### Muse Glimmer 30B - fast prefill and DFlash decode up to 18 t/s
 
 Muse Glimmer 30B (`muse-glimmer`, 52 dense layers, 32 Q / 2 KV heads, head dim
 128, 3:1 SWA 2048 / global NoPE + NORM RoPE, sandwich norms, QK-norm, gated
@@ -177,33 +177,34 @@ Measured on **Radeon 780M** (UM790 Pro, 64 GB DDR5, Windows 11, Vulkan,
 | pp 133 | **~90-92 t/s** |
 | pp 512 | **~127-129 t/s** |
 | pp 1024 | **~126.6 t/s** |
-| 2048-token raw prompt | 113.9 t/s |
+| 2048-token raw prompt | ~118-125 t/s |
 
 | Decode | Aultrai |
 |---|---:|
-| short / pp133 prompt | **7.45-7.52 t/s** (133-134 ms/tok) |
+| short / pp133 prompt (plain) | **7.45-7.52 t/s** (133-134 ms/tok) |
 | 2048-token prompt (plain) | 6.75 t/s (148 ms/tok) |
-| pp133 + DFlash, **force k=4** | **16.31 t/s** (61.3 ms/tok) |
-| pp2048 + DFlash, force k=4 | 9.42 t/s (accept 31.9 %) |
-| pp133 / pp2048 + DFlash, auto | 9.48 / 8.97 t/s |
+| pp133 + DFlash auto (k=4) | **12.64 t/s** (79.1 ms/tok; accept 71.2 %) |
+| pp2048 bench + DFlash auto | **9.14 t/s** (109.4 ms/tok; accept 37.2 %) |
+| exact raw 2048 + DFlash auto | **18.04 t/s** (55.4 ms/tok; accept 89.3 %) |
 
 DFlash draft (`dflash-Muse-Glimmer-30B-Q4_0.gguf`, 1.34 GiB, 5 Q4_0 layers,
 target layers `[2,14,26,38,50]`, block 16, mask 201818) is loaded with
-`--draft`; the shared Q5_K head is evaluated for M=5..8 rows. Agreement on the
-8-prompt diagnostic: **mean 0.570** (pos1 0.788 -> pos7 0.395), prefix accept
-3.36/7, draft block 44 ms/round. Auto mode currently uses conservative short
-k=2 rounds unless `AULTRAI_DSPARK=1` forces long rounds; `AULTRAI_DSPARK_K=4`
-selects the optimal k=4 (M=5) verify batch.
+`--draft`; the shared Q5_K head is evaluated for M=5 rows with the row-pair
+kernel. Agreement on the 8-prompt diagnostic (k=4): **mean 0.654** (pos1 0.784
+-> pos4 0.529), prefix accept 2.37/4 (59.2 %), draft block **36.1 ms/round**.
+DFlash defaults to long k=4 (M=5) rounds; `AULTRAI_DSPARK_TIME=1` prints the
+round breakdown (on pp2048: trunk 174.5 ms + head 16.5 ms, block ~40 ms,
+ctx ~2.5 ms), `AULTRAI_DSPARK_K` selects k, and `AULTRAI_DSPARK=0` disables
+speculation.
 
 ```bat
 :: chat / server (Onyx/ATEM template + reasoning_content streaming)
 aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf --serve --port 8080
 
-:: DFlash speculative decode (force long rounds; optimal k=4)
+:: DFlash speculative decode (auto k=4; optimal M=5 verify)
 aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf ^
   --draft llm\muse-glimmer\dflash-Muse-Glimmer-30B-Q4_0.gguf --ctx 4096 ^
   --bench --pp 133 -n 64
-set AULTRAI_DSPARK=1 & set AULTRAI_DSPARK_K=4
 
 :: parity + agreement diagnostics
 aultrai.exe --model llm\muse-glimmer\Muse-Glimmer-30B-IQ2_XXS.gguf --test-prefill "The capital of France is"
@@ -211,12 +212,11 @@ set AULTRAI_DSPARK_AGREE=1
 ```
 
 Known trade-offs: prefill stays strong through ~1k prompt tokens and holds
-113.9 t/s at a 2048-token prompt; plain decode is fastest on short context and
-slows to 6.75 t/s at 2048 tokens; DFlash acceptance drops on long prompts
-(63.9 % at pp133 vs 31.9 % at pp2048) and auto promotion thresholds still
-leave speed on the table. Chat template and streaming `reasoning_content` /
-`content` are native (Step 3), and the draft can be disabled with
-`AULTRAI_DSPARK=0`.
+~118-125 t/s at a 2048-token prompt; plain decode is fastest on short context
+and slows to 6.75 t/s at 2048 tokens; DFlash acceptance is prompt-dependent
+(71.2 % at pp133, 37.2 % on the padded pp2048 bench prompt, 89.3 % on the
+repeated-sentence raw 2048 test prompt). Chat template and streaming
+`reasoning_content` / `content` are native (Step 3).
 
 ### DeepSeek-V4.1-Flash on an iGPU
 
@@ -327,13 +327,13 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Project status
 
-**Version 2.0.0.** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.0.1.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Muse Glimmer 30B prefill reaches ~127-129 t/s
 at pp512 with fused V3 cooperative-matrix GEMMs, plain decode sits near the
-DDR5 bandwidth ceiling, and DFlash speculative decode adds a 1.3-2.2x boost on
-short prompts (16.31 t/s measured); long-context DFlash acceptance and auto
-promotion thresholds are the current tuning focus. The roadmap and the known
+DDR5 bandwidth ceiling, and DFlash speculative decode (auto k=4, M=5 verify)
+reaches **12.64 t/s** on pp133, **9.14 t/s** on the pp2048 bench prompt and
+**18.04 t/s** on the exact raw 2048 test prompt; the roadmap and the known
 gaps are in [docs/LIMITS.md](docs/LIMITS.md).
 
 **Scope:** AMD GPUs - Windows 10/11 x64 and Linux (Ubuntu 24.04+, Vulkan 1.4 /

@@ -1,8 +1,8 @@
 #version 450
 // Native Q4_0 SoA mat-mul for DFlash draft (M = 1..8 tokens per pass, reading
 // weights from dspark_w_ at binding 31).
-// 16 lanes/row, 4 rows/warp, 16 rows/WG, 8-token register tile (low VGPR count
-// for full RDNA3 Wave64 occupancy). Larger batches loop pc.t_off in steps of 8.
+// 16 lanes/row, 4 rows/warp, 16 rows/WG, LDS activation staging (4.5 KB) shares
+// each 512-col tile across all 16 output rows with weight loads overlapped.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_integer_dot_product : require
@@ -28,13 +28,15 @@ layout(push_constant) uniform PC {
     uint n_rows;  // 0 = use dyn[4], else explicit total token count
 } pc;
 
+shared uvec4 s_aq[256];  // 8 tokens x 32 uvec4 (512 int8 cols)
+shared float s_asc[128]; // 8 tokens x 16 f32 scales
+
 #define TOK(I, ACC)                                                                            \
     if (uint(I) < ntok) {                                                                      \
-        uint tt_ = pc.t_off + uint(I);                                                         \
-        uint qoff_ = tt_ * qstride + (k << 1u);                                                \
-        uvec4 av_ = aq[qoff_];                                                                 \
-        uvec4 bv_ = aq[qoff_ + 1u];                                                            \
-        float da_ = float(asc[tt_ * sstride + k]);                                             \
+        uint qoff_ = (uint(I) << 5u) + (l << 1u);                                              \
+        uvec4 av_ = s_aq[qoff_];                                                               \
+        uvec4 bv_ = s_aq[qoff_ + 1u];                                                          \
+        float da_ = s_asc[(uint(I) << 4u) + l];                                                \
         int dot_ = dotPacked4x8EXT(int(l0), int(av_.x)) + dotPacked4x8EXT(int(l1), int(av_.y)) \
                  + dotPacked4x8EXT(int(l2), int(av_.z)) + dotPacked4x8EXT(int(l3), int(av_.w)) \
                  + dotPacked4x8EXT(int(h0), int(bv_.x)) + dotPacked4x8EXT(int(h1), int(bv_.y)) \
@@ -70,15 +72,33 @@ void main() {
     const uint row_q = pc.wq_off + rr * nblk;
     const uint row_s = pc.ws_off + rr * nblk;
 
+    const uint t_aq = tid >> 5u;
+    const uint o_aq = tid & 31u;
+    const uint t_sc = tid >> 4u;
+    const uint o_sc = tid & 15u;
+
     float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
     float a4 = 0.0, a5 = 0.0, a6 = 0.0, a7 = 0.0;
 
     for (uint it = 0u; it < iters; it++) {
-        const uint k = (it << 4u) + l;
-        if (k < nblk) {
-            uvec4 qs = dwq[row_q + k];
-            float dw = float(dws[row_s + k]);
+        uint g_aq = (it << 5u) + o_aq;
+        if (t_aq < ntok && g_aq < qstride)
+            s_aq[tid] = aq[(pc.t_off + t_aq) * qstride + g_aq];
+        uint g_sc = (it << 4u) + o_sc;
+        if (t_sc < ntok && g_sc < sstride)
+            s_asc[tid] = float(asc[(pc.t_off + t_sc) * sstride + g_sc]);
 
+        const uint k = (it << 4u) + l;
+        const bool live = k < nblk;
+        uvec4 qs = uvec4(0u);
+        float dw = 0.0;
+        if (live) {
+            qs = dwq[row_q + k];
+            dw = float(dws[row_s + k]);
+        }
+        barrier();
+
+        if (live) {
             uint l0 = (((qs.x & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
             uint l1 = (((qs.y & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
             uint l2 = (((qs.z & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
@@ -89,10 +109,17 @@ void main() {
             uint h3 = ((((qs.w >> 4u) & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
 
             TOK(0, a0) TOK(1, a1) TOK(2, a2) TOK(3, a3)
-            TOK(4, a4) TOK(5, a5) TOK(6, a6) TOK(7, a7)
+            TOK(4, a4)
+            if (ntok > 5u) {
+                TOK(5, a5) TOK(6, a6) TOK(7, a7)
+            }
         }
+        barrier();
     }
 
     RED(0, a0) RED(1, a1) RED(2, a2) RED(3, a3)
-    RED(4, a4) RED(5, a5) RED(6, a6) RED(7, a7)
+    RED(4, a4)
+    if (ntok > 5u) {
+        RED(5, a5) RED(6, a6) RED(7, a7)
+    }
 }

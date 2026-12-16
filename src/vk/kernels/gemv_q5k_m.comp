@@ -1,8 +1,8 @@
 #version 450
 // Native Q5_K multi-token mat-mul (M = 1..8 tokens per pass, via pc.t_off).
-// Used for Muse Glimmer's shared Q5_K lm_head in both DFlash draft and verify.
-// 64 lanes/row (4 rows/WG), broadcasts hdr (u==0) and qh (u==1,2) via subgroupShuffle,
-// and optionally folds logit_scale and final_logit_softcap into the store epilogue.
+// - pc.t_off bit31 == 1 (r2 mode, M <= 5): 2 output rows per warp (8 rows/WG),
+//   halving workgroup count and activation loads on the 202k lm_head.
+// - pc.t_off bit31 == 0 (M = 1..8): 1 output row per warp (4 rows/WG).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -62,7 +62,7 @@ layout(push_constant) uniform PC {
     uint cols;         // K (multiple of 256)
     uint rows;         // N
     uint ostride;      // float units between output token rows
-    uint t_off;        // starting token row of this <=8-token pass
+    uint t_off;        // bits0..15: t_base, bits16..30: n_override, bit31: r2 (2 rows/warp, M<=5)
     uint scale_bits;   // nonzero = multiply logits by float(scale_bits)
     uint softcap_bits; // nonzero = apply cap * tanh(x / cap)
 } pc;
@@ -105,39 +105,144 @@ float apply_cap(float x, float cap) {
         ACC += t1_ * float(asc[s1_]) + t2_ * float(asc[s1_ + 1u]);                             \
     }
 
-#define STORE(I, ACC)                                                                          \
+#define TOK2(I, A0, A1)                                                                        \
+    if (uint(I) < ntok) {                                                                      \
+        uint tt_ = t_base + uint(I);                                                           \
+        uint b1_ = tt_ * qstride + b1_rel;                                                     \
+        uint s1_ = tt_ * sstride + s1_rel;                                                     \
+        ivec4 vl_ = ivec4(aq[b1_]);                                                            \
+        ivec4 vh_ = ivec4(aq[b1_ + 2u]);                                                       \
+        float da1_ = float(asc[s1_]);                                                          \
+        float da2_ = float(asc[s1_ + 1u]);                                                     \
+        float as1_ = float(asum[b1_]);                                                         \
+        float as2_ = float(asum[b1_ + 2u]);                                                    \
+        int d01_ = dotPacked4x8EXT(il0.x, vl_.x) + dotPacked4x8EXT(il0.y, vl_.y)               \
+                 + dotPacked4x8EXT(il0.z, vl_.z) + dotPacked4x8EXT(il0.w, vl_.w);              \
+        int d02_ = dotPacked4x8EXT(ih0.x, vh_.x) + dotPacked4x8EXT(ih0.y, vh_.y)               \
+                 + dotPacked4x8EXT(ih0.z, vh_.z) + dotPacked4x8EXT(ih0.w, vh_.w);              \
+        A0 += (sc01 * float(d01_) - mn01 * as1_) * da1_                                        \
+            + (sc02 * float(d02_) - mn02 * as2_) * da2_;                                       \
+        if (ok1) {                                                                             \
+            int d11_ = dotPacked4x8EXT(il1.x, vl_.x) + dotPacked4x8EXT(il1.y, vl_.y)           \
+                     + dotPacked4x8EXT(il1.z, vl_.z) + dotPacked4x8EXT(il1.w, vl_.w);          \
+            int d12_ = dotPacked4x8EXT(ih1.x, vh_.x) + dotPacked4x8EXT(ih1.y, vh_.y)           \
+                     + dotPacked4x8EXT(ih1.z, vh_.z) + dotPacked4x8EXT(ih1.w, vh_.w);          \
+            A1 += (sc11 * float(d11_) - mn11 * as1_) * da1_                                    \
+                + (sc12 * float(d12_) - mn12 * as2_) * da2_;                                   \
+        }                                                                                      \
+    }
+
+#define STORE(I, ACC, ROW)                                                                     \
     if (uint(I) < ntok) {                                                                      \
         float s_ = subgroupAdd(ACC);                                                           \
         if (lane == 0u) {                                                                      \
             s_ *= lscale;                                                                      \
             if (has_cap) s_ = apply_cap(s_, cap);                                              \
-            act[pc.out_off + (t_base + uint(I)) * pc.ostride + row] = s_;                      \
+            act[pc.out_off + (t_base + uint(I)) * pc.ostride + (ROW)] = s_;                    \
         }                                                                                      \
     }
 
 void main() {
+    const bool r2 = (pc.t_off & 0x80000000u) != 0u;
     const uint t_base = pc.t_off & 0xFFFFu;
-    const uint n_ov = pc.t_off >> 16u;
+    const uint n_ov = (pc.t_off >> 16u) & 0x7FFFu;
     const uint tot_tok = (n_ov != 0u) ? n_ov : dyn[4];
     if (t_base >= tot_tok) return;
-    const uint ntok = min(tot_tok - t_base, 8u);
 
     const uint wave = gl_SubgroupID;
     const uint lane = gl_SubgroupInvocationID;
-    const uint row = gl_WorkGroupID.x * 4u + wave;
-    if (row >= pc.rows) return;
-
     const uint sb_row = pc.cols >> 8u;
     const uint qstride = pc.cols >> 4u;
     const uint sstride = pc.cols >> 5u;
-    const uint row_off = pc.wq_off + row * sb_row * 11u;
-
     const uint sb = lane >> 3u;
     const uint u = lane & 7u;
     const uint lb = lane & ~7u;
     const uint qh_src = lb + 1u + (u & 1u);
     const uint shl = (u >> 1u) * 2u;
     const uint rel = sb * 256u + (u >> 1u) * 64u + (u & 1u) * 16u;
+
+    const float lscale = (pc.scale_bits != 0u) ? uintBitsToFloat(pc.scale_bits) : 1.0;
+    const bool has_cap = (pc.softcap_bits != 0u);
+    const float cap = has_cap ? uintBitsToFloat(pc.softcap_bits) : 1.0;
+
+    if (r2) {
+        const uint ntok = min(tot_tok - t_base, 5u);
+        const uint row0 = gl_WorkGroupID.x * 8u + wave * 2u;
+        if (row0 >= pc.rows) return;
+        const uint row1 = row0 + 1u;
+        const bool ok1 = row1 < pc.rows;
+        const uint rstride = sb_row * 11u;
+        const uint base0 = pc.wq_off + row0 * rstride;
+        const uint base1 = base0 + rstride;
+
+        float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, a4 = 0.0;
+        float b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0;
+
+        for (uint base = 0u; base < pc.cols; base += 2048u) {
+            const uint blk = (base >> 8u) + sb;
+            const bool live = blk < sb_row;
+            const uint bo = blk * 11u;
+
+            uvec4 aux0 = (live && u < 3u)        ? wq_load(base0 + bo + u) : uvec4(0u);
+            uvec4 qs0  = live                    ? wq_load(base0 + bo + 3u + u) : uvec4(0u);
+            uvec4 aux1 = (live && ok1 && u < 3u) ? wq_load(base1 + bo + u) : uvec4(0u);
+            uvec4 qs1  = (live && ok1)           ? wq_load(base1 + bo + 3u + u) : uvec4(0u);
+
+            uvec4 hdr0 = uvec4(subgroupShuffle(aux0.x, lb), subgroupShuffle(aux0.y, lb),
+                               subgroupShuffle(aux0.z, lb), subgroupShuffle(aux0.w, lb));
+            uvec4 qh0  = uvec4(subgroupShuffle(aux0.x, qh_src), subgroupShuffle(aux0.y, qh_src),
+                               subgroupShuffle(aux0.z, qh_src), subgroupShuffle(aux0.w, qh_src));
+            uvec4 hdr1 = uvec4(subgroupShuffle(aux1.x, lb), subgroupShuffle(aux1.y, lb),
+                               subgroupShuffle(aux1.z, lb), subgroupShuffle(aux1.w, lb));
+            uvec4 qh1  = uvec4(subgroupShuffle(aux1.x, qh_src), subgroupShuffle(aux1.y, qh_src),
+                               subgroupShuffle(aux1.z, qh_src), subgroupShuffle(aux1.w, qh_src));
+
+            if (live) {
+                vec2 dm0 = unpackHalf2x16(hdr0.x);
+                uvec4 hw0 = uvec4(hdr0.y, hdr0.z, hdr0.w, 0u);
+                uint s01_i, m01_i, s02_i, m02_i;
+                kmins(hw0, shl, s01_i, m01_i);
+                kmins(hw0, shl + 1u, s02_i, m02_i);
+                float sc01 = dm0.x * float(s01_i), mn01 = dm0.y * float(m01_i);
+                float sc02 = dm0.x * float(s02_i), mn02 = dm0.y * float(m02_i);
+                uvec4 ml0 = ((qh0 >> shl) & uvec4(0x01010101u)) * 16u;
+                uvec4 mh0 = ((qh0 >> (shl + 1u)) & uvec4(0x01010101u)) * 16u;
+                ivec4 il0 = ivec4((qs0.x & 0x0F0F0F0Fu) | ml0.x, (qs0.y & 0x0F0F0F0Fu) | ml0.y,
+                                  (qs0.z & 0x0F0F0F0Fu) | ml0.z, (qs0.w & 0x0F0F0F0Fu) | ml0.w);
+                ivec4 ih0 = ivec4(((qs0.x >> 4u) & 0x0F0F0F0Fu) | mh0.x, ((qs0.y >> 4u) & 0x0F0F0F0Fu) | mh0.y,
+                                  ((qs0.z >> 4u) & 0x0F0F0F0Fu) | mh0.z, ((qs0.w >> 4u) & 0x0F0F0F0Fu) | mh0.w);
+
+                vec2 dm1 = unpackHalf2x16(hdr1.x);
+                uvec4 hw1 = uvec4(hdr1.y, hdr1.z, hdr1.w, 0u);
+                uint s11_i, m11_i, s12_i, m12_i;
+                kmins(hw1, shl, s11_i, m11_i);
+                kmins(hw1, shl + 1u, s12_i, m12_i);
+                float sc11 = dm1.x * float(s11_i), mn11 = dm1.y * float(m11_i);
+                float sc12 = dm1.x * float(s12_i), mn12 = dm1.y * float(m12_i);
+                uvec4 ml1 = ((qh1 >> shl) & uvec4(0x01010101u)) * 16u;
+                uvec4 mh1 = ((qh1 >> (shl + 1u)) & uvec4(0x01010101u)) * 16u;
+                ivec4 il1 = ivec4((qs1.x & 0x0F0F0F0Fu) | ml1.x, (qs1.y & 0x0F0F0F0Fu) | ml1.y,
+                                  (qs1.z & 0x0F0F0F0Fu) | ml1.z, (qs1.w & 0x0F0F0F0Fu) | ml1.w);
+                ivec4 ih1 = ivec4(((qs1.x >> 4u) & 0x0F0F0F0Fu) | mh1.x, ((qs1.y >> 4u) & 0x0F0F0F0Fu) | mh1.y,
+                                  ((qs1.z >> 4u) & 0x0F0F0F0Fu) | mh1.z, ((qs1.w >> 4u) & 0x0F0F0F0Fu) | mh1.w);
+
+                uint b1_rel = (base + rel) >> 4u;
+                uint s1_rel = b1_rel >> 1u;
+                TOK2(0, a0, b0) TOK2(1, a1, b1) TOK2(2, a2, b2) TOK2(3, a3, b3) TOK2(4, a4, b4)
+            }
+        }
+
+        STORE(0, a0, row0) STORE(1, a1, row0) STORE(2, a2, row0) STORE(3, a3, row0) STORE(4, a4, row0)
+        if (ok1) {
+            STORE(0, b0, row1) STORE(1, b1, row1) STORE(2, b2, row1) STORE(3, b3, row1) STORE(4, b4, row1)
+        }
+        return;
+    }
+
+    const uint ntok = min(tot_tok - t_base, 8u);
+    const uint row = gl_WorkGroupID.x * 4u + wave;
+    if (row >= pc.rows) return;
+    const uint row_off = pc.wq_off + row * sb_row * 11u;
 
     float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
     float a4 = 0.0, a5 = 0.0, a6 = 0.0, a7 = 0.0;
@@ -178,10 +283,6 @@ void main() {
         }
     }
 
-    const float lscale = (pc.scale_bits != 0u) ? uintBitsToFloat(pc.scale_bits) : 1.0;
-    const bool has_cap = (pc.softcap_bits != 0u);
-    const float cap = has_cap ? uintBitsToFloat(pc.softcap_bits) : 1.0;
-
-    STORE(0, a0) STORE(1, a1) STORE(2, a2) STORE(3, a3)
-    STORE(4, a4) STORE(5, a5) STORE(6, a6) STORE(7, a7)
+    STORE(0, a0, row) STORE(1, a1, row) STORE(2, a2, row) STORE(3, a3, row)
+    STORE(4, a4, row) STORE(5, a5, row) STORE(6, a6, row) STORE(7, a7, row)
 }
