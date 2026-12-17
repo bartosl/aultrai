@@ -1,0 +1,24 @@
+#version 450
+// Multiply each selected expert routing weight by wf[scale_off + expert].
+// DYN layout matches moe_route/moe_route_b: [16 + 2*entry] = expert, [+1] = weight.
+layout(local_size_x = 256) in;
+layout(std430, binding = 2) readonly buffer WF { float wf[]; };
+layout(std430, binding = 6) buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint nslot;
+    uint scale_off;
+    uint n_exp;
+    uint _a, _b, _c, _d;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint rows = min(pc.rows, dyn[4]);
+    if (idx >= rows * pc.nslot) return;
+    uint e = dyn[16u + 2u * idx];
+    if (e >= pc.n_exp) return;
+    float w = uintBitsToFloat(dyn[16u + 2u * idx + 1u]);
+    dyn[16u + 2u * idx + 1u] = floatBitsToUint(w * wf[pc.scale_off + e]);
+}

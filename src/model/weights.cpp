@@ -785,6 +785,12 @@ void Engine::alloc_buffers() {
                      s, phys, cfg.ink.loop_start, cfg.ink.loop_end - 1);
         }
     }
+    // Gemma4 layers have per-layer KV head widths (8x256 SWA vs 2x512 full).
+    // L.kv_slot is encoded so layer*(n_kv_heads*head_dim) equals
+    // layer*cfg.g4.max_row_prod; total rows cover all loaded layers.
+    uint64_t kv_rows_total = kv_slots * (uint64_t)cfg.n_kv_heads * (uint64_t)HD;
+    if (arch_ == "gemma4")
+        kv_rows_total = (uint64_t)layers_loaded_ * (uint64_t)cfg.g4.max_row_prod;
 
     act_off_.X = 0;
     act_off_.XB = act_off_.X + (uint32_t)M * E;
@@ -823,6 +829,10 @@ void Engine::alloc_buffers() {
     // sums the k slots into the residual
     const uint32_t dnp_end = act_off_.MOE_DNP +
                              (uint32_t)M * (uint32_t)cfg.n_expert_used * (uint32_t)E;
+    if (arch_ == "gemma4") {
+        act_off_.G4_RIN = dnp_end;
+        act_off_.G4_MLP = dnp_end + (uint32_t)M * (uint32_t)E;
+    }
     if (caps_.qwen4) {
         const uint32_t hc = (uint32_t)cfg.hc_count;
         act_off_.HC = dnp_end;
@@ -851,7 +861,9 @@ void Engine::alloc_buffers() {
         act_off_.HC_LOW = act_off_.HC + (uint32_t)E * hc;
         act_off_.LOGITS = act_off_.HC_LOW + 32u;
     } else {
-        act_off_.LOGITS = dnp_end;
+        act_off_.LOGITS = (arch_ == "gemma4")
+                              ? act_off_.G4_MLP + (uint32_t)M * (uint32_t)E
+                              : dnp_end;
     }
     act_off_.total = act_off_.LOGITS + (uint32_t)cfg.n_vocab + 512; // + scratch for self-tests
     // LFM2 shortconv state: (l_cache - 1) previous values per channel and conv layer.
@@ -1028,7 +1040,26 @@ void Engine::alloc_buffers() {
         for (int i = 0; i < layers_loaded_; i++) {
             std::string pr = "blk." + std::to_string(i) + ".";
             const bool is_moe_layer = i < (int)moe_.size() ? moe_[(size_t)i] != 0 : cfg.n_expert != 0;
-            if (caps_.inkling) {
+            if (arch_ == "gemma4") {
+                // Separate Q/K/V (+ optional V) + dense FFN on every layer.
+                add(pr + "attn_q.weight", true);
+                add(pr + "attn_k.weight", true);
+                if (gguf.find(pr + "attn_v.weight")) add(pr + "attn_v.weight", true);
+                add(pr + "attn_output.weight", true);
+                add(pr + "ffn_gate.weight", false);
+                add(pr + "ffn_up.weight", false);
+                add(pr + "ffn_down.weight", false);
+                // Fused ffn_gate_up_exps [cols, 2*gate_ff, experts] -> gate and up blobs.
+                const GGUFTensor* gu = gguf.find(pr + "ffn_gate_up_exps.weight");
+                if (!gu || gu->ne.size() != 3 || (gu->ne[1] % 2))
+                    fail("gemma4: %sffn_gate_up_exps.weight expected [cols, 2*ff, experts]", pr.c_str());
+                {
+                    const uint64_t rows = (gu->ne[1] / 2) * gu->ne[2];
+                    add_size(gu, rows, gu->ne[0], false, true, false); // gate
+                    add_size(gu, rows, gu->ne[0], false, true, false); // up
+                }
+                add(pr + "ffn_down_exps.weight", dnq8, (uint32_t)cfg.n_expert, true);
+            } else if (caps_.inkling) {
                 // Inkling keeps q/k/v/gate/output separate; attn_v and the Q6_K
                 // GEMM tensors follow the same Q8_0 rule as the generic MoE path.
                 add(pr + "attn_q.weight", fq8(pr + "attn_q.weight"));
@@ -1086,7 +1117,9 @@ void Engine::alloc_buffers() {
             }
             if (caps_.gated_attn)
                 add(pr + "attn_gate.weight", fq8(pr + "attn_gate.weight"));
-            if (is_moe_layer) {
+            if (arch_ == "gemma4") {
+                // Dense FFN + split gate/up + down experts were sized above.
+            } else if (is_moe_layer) {
                 if (caps_.inkling) {
                     // Router is F32 in wf_; experts are the fused gate+up split
                     // plus a separate down tensor.
@@ -1201,6 +1234,7 @@ void Engine::alloc_buffers() {
 
     // float side: inv_freq + per-layer norms + SSM parameters + output_norm + test scratch
     uint64_t wf_floats = (uint64_t)(cfg.n_rot / 2);
+    if (arch_ == "gemma4") wf_floats += (uint64_t)(cfg.g4.n_rot_swa / 2); // SWA + full RoPE tables
     if (caps_.ds41)
         add_ds41_weights_size(gguf, cfg, layers_loaded_, q8_bytes, s_bytes, wf_floats);
     if (caps_.inkling) {
@@ -1214,6 +1248,16 @@ void Engine::alloc_buffers() {
         out_norm_ = (uint32_t)out_norm_off;
     } else {
         for (int i = 0; i < layers_loaded_; i++) {
+            if (arch_ == "gemma4") {
+                const int l_hd = cfg.g4.head_dim[(size_t)i];
+                wf_floats += 7ull * (uint64_t)E; // 7 full-width norms
+                wf_floats += 2ull * (uint64_t)l_hd; // per-head q/k norms
+                wf_floats += (uint64_t)cfg.n_expert * (uint64_t)E; // F32 router table
+                wf_floats += (uint64_t)E;          // ffn_gate_inp.scale
+                wf_floats += (uint64_t)cfg.n_expert; // ffn_down_exps.scale
+                wf_floats += 1ull;                 // layer_output_scale
+                continue;
+            }
             wf_floats += caps_.qwen4 ? 2ull * (uint64_t)E * (uint64_t)cfg.hc_count
                                      : (caps_.sandwich_norm ? 4ull : 2ull) * (uint64_t)E;
             if (kind_[(size_t)i] == LayerKind::SSM)
@@ -1282,7 +1326,7 @@ void Engine::alloc_buffers() {
                 budget_heap,
                 (uint64_t)vk.memprops.memoryHeaps[vk.memprops.memoryTypes[i].heapIndex].size);
     if (cfg.ctx <= 0) {
-        const uint64_t kv_per_tok = kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+        const uint64_t kv_per_tok = kv_rows_total * 2 * 2;
         const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
         const uint64_t fixed =
             (stream_weights_ ? (1ull << 30) : q8_bytes) + s_bytes + (uint64_t)wf_floats * 4 +
@@ -1306,7 +1350,7 @@ void Engine::alloc_buffers() {
     // max_alloc on another and aborts the load, which looks like "the previous
     // model was never freed". Clamp instead of dying.
     {
-        const uint64_t kv_per_tok = kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+        const uint64_t kv_per_tok = kv_rows_total * 2 * 2;
         if (vk.max_alloc && kv_per_tok) {
             const uint64_t cap = (vk.max_alloc / (kv_per_tok / 2)) & ~1023ull;
             if (cap && (uint64_t)cfg.ctx > cap) {
@@ -1356,7 +1400,7 @@ void Engine::alloc_buffers() {
             // act/norms are already in act_off_/wf_floats above; add the weight
             // blob. Explicit --draft keeps the old hard-fail behaviour.
             if (dspark_auto_) {
-                const uint64_t kv_per_tok = (uint64_t)kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+                const uint64_t kv_per_tok = kv_rows_total * 2 * 2;
                 const uint64_t kvb = (uint64_t)cfg.ctx * kv_per_tok;
                 const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
                 const uint64_t fixed =
@@ -1383,16 +1427,36 @@ void Engine::alloc_buffers() {
             }
         }
     }
+    // If the packed weights alone exceed the host-visible heap there is no ctx
+    // that could fit them in Vulkan allocations; switch to the file-backed mmap
+    // cache automatically instead of refusing every --ctx (big-model mode).
+    if (ctx_explicit && budget_heap && !stream_weights_) {
+        const uint64_t state_bytes =
+            (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 +
+            (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1) * 4;
+        const uint64_t side = s_bytes + (uint64_t)wf_floats * 4 + state_bytes;
+        const uint64_t avail = budget_heap > kCtxBudgetMarginBytes
+                                   ? budget_heap - kCtxBudgetMarginBytes : 0;
+        if (q8_bytes + side > avail) {
+            logi("[mem] weights %.1f GB exceed the %.1f GB Vulkan heap; using file-backed "
+                 "weight cache (--stream-weights)",
+                 (double)(q8_bytes + side) / 1e9, (double)budget_heap / 1e9);
+            stream_weights_ = true;
+        }
+    }
     // MEM-DIET: an explicit --ctx / /api/load ctx is never accepted on faith.
     // The requested ctx (not the max-allocation-clamped one) is checked against
     // the host-visible heap; a ctx that cannot fit fails here with the numbers,
     // instead of a bare vkAllocateMemory -2 after a long load. Nothing has been
     // allocated yet at this point.
     if (ctx_explicit && budget_heap) {
-        const uint64_t kv_per_tok = (uint64_t)kv_slots * cfg.n_kv_heads * HD * 2 * 2;
+        const uint64_t kv_per_tok = kv_rows_total * 2 * 2;
         const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
         CtxBudget b;
-        b.weights = q8_bytes + s_bytes + (uint64_t)wf_floats * 4 +
+        // --stream-weights keeps the packed blob in a file-backed mmap imported
+        // as host memory; only a small working window lives in the Vulkan heap.
+        b.weights = (stream_weights_ ? (1ull << 30) : q8_bytes) + s_bytes +
+                    (uint64_t)wf_floats * 4 +
                     (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 * hist +
                     (uint64_t)n_ssm * ssm_ch * (cfg.ssm_conv - 1) * 4 * hist;
         b.kv = kv_per_tok * (uint64_t)ctx_requested;
@@ -1415,7 +1479,7 @@ void Engine::alloc_buffers() {
     }
     logi("[mem] weights %.1f MB (q %.1f + s %.1f) | kv %.1f MB | state %.1f MB | act %.2f MB",
          (q8_bytes + s_bytes) / 1048576.0, q8_bytes / 1048576.0, s_bytes / 1048576.0,
-         (double)kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2 / 1048576.0,
+         (double)kv_rows_total * cfg.ctx * 2 * 2 / 1048576.0,
          (double)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state * cfg.ssm_state * 4 / 1048576.0,
          act_off_.total * 4.0 / 1048576.0);
 
@@ -1437,7 +1501,7 @@ void Engine::alloc_buffers() {
                 if (total && ram_budget_bytes_ > total - (1ull << 30))
                     ram_budget_bytes_ = total - (1ull << 30);
             }
-            const uint64_t kv_est = kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2;
+            const uint64_t kv_est = kv_rows_total * cfg.ctx * 2 * 2;
             const uint64_t hist = has_mtp_ ? (uint64_t)(spec_vm_ + 1) : 1ull;
             const uint64_t state_est = (uint64_t)n_ssm * cfg.ssm_dt_rank * cfg.ssm_state *
                                        cfg.ssm_state * 4 * hist;
@@ -1484,7 +1548,7 @@ void Engine::alloc_buffers() {
         // Refuse a budget that cannot cover it instead of silently exceeding it.
         if (stream_weights_ && weight_cache_gb_ > 0) {
             const uint64_t kv_bytes =
-                (uint64_t)kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2 * 2;
+                kv_rows_total * cfg.ctx * 2 * 2;
             const uint64_t min_resident = q8_bytes + s_bytes + (4ull << 20) + wsc_bytes_ +
                                           (uint64_t)act_off_.total * 4 +
                                           (uint64_t)wf_floats * 4 + kv_bytes + (256ull << 20);
@@ -1620,7 +1684,7 @@ void Engine::alloc_buffers() {
                 fail("Ds41Streamer::init_engram: %s", serr.c_str());
         }
     }
-    uint64_t kv_bytes = kv_slots * cfg.n_kv_heads * cfg.ctx * HD * 2;
+    uint64_t kv_bytes = kv_rows_total * cfg.ctx * 2;
     kc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "kc");
     vc_ = vk.alloc(std::max<uint64_t>(kv_bytes, 16), "vc");
     if (caps_.inkling)

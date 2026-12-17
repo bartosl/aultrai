@@ -509,6 +509,12 @@ void Engine::create_pipelines() {
     p_loop_down_ = vk.make_pipeline_optional("loop_down", 32);
     p_loop_apply_ = vk.make_pipeline_optional("loop_apply", 32);
     p_softcap_ = vk.make_pipeline_optional("softcap", 32);
+    if (arch_ == "gemma4") {
+        p_geglu_b_ = vk.make_pipeline("geglu_batch", 32);
+        p_g4_router_prep_ = vk.make_pipeline("gemma4_router_prep", 32);
+        p_scale_vec_ = vk.make_pipeline("scale_vec", 32);
+        p_moe_scale_w_ = vk.make_pipeline("moe_scale_weights", 32);
+    }
     p_gemv_f32_ = vk.make_pipeline_optional("gemv_f32", 32);
     p_gemm_f32_ = vk.make_pipeline_optional("gemm_f32", 32);
     // Blocked-token router matmul (prefill only); falls back to gemm_f32.

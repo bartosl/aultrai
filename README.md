@@ -111,6 +111,7 @@ sprints. Exact commands on [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Qwen4-35B-A3B, plain | 15.5 GB | **22.20 t/s** | 666-token prompt, ctx 4096, temp 0 |
 | MiniCPM5-15B-A2.5B, Q4_K_M | 9.1 GB | **34.6 t/s** | 56.3 t/s with the optional draft |
 | Muse Glimmer 30B, IQ2_XXS + DFlash Q4_0 | 8.4 GB + 1.34 GiB | **18.04 t/s** | exact raw 2048 + DFlash auto (55.4 ms/tok; accept 89.3 %) |
+| Gemma 4 26B-A4B, UD-Q4_K_M | 15.8 GB | **16.9 t/s** | 64-token sample, prefill ~64 t/s; file-backed weight cache (17.3 GiB pack > 16 GB heap) |
 | Qwen3-0.6B, Q8_0 | 0.6 GB | 66 t/s | |
 
 ## Why it is fast: the hardware limit is the design target
@@ -156,6 +157,7 @@ The full analysis is in [docs/HARDWARE.md](docs/HARDWARE.md).
 | Qwen3.5 (hybrid SSM) | `qwen35`, `qwen35moe` | native, full + sliding attention |
 | MiniCPM5-15B-A2.5B | `minicpm5_moe` | native, DSpark draft |
 | **Muse Glimmer 30B** | `muse-glimmer` | native, 52 dense layers, SWA + NORM RoPE, QK-norm, gated attention, Onyx/ATEM template, **DFlash draft** |
+| **Gemma 4 26B-A4B** | `gemma4` | native, 25 SWA + 5 full-attention layers, 128-expert top-8 GELU MoE + shared MLP, QK-norm, softcap 30, auto file-backed cache |
 | Inkling-2 Mini | `inkling2_loop` | native, 128 experts |
 | LFM2 / Flint / Granite | `lfm2moe`, `flint`, `granite` | native |
 | Llama 3.x dense, MiniCPM5 2B, R1 distills | `llama` | supported, dense - tokenizer-gated |
@@ -215,6 +217,35 @@ set AULTRAI_DSPARK_AGREE=1
 ```
 
 Chat template and streaming `reasoning_content` / `content` are native (Step 3).
+
+### Gemma 4 26B-A4B
+
+Gemma 4 26B-A4B (`gemma4`, 30 layers, hidden 2816, 25 SWA hd 256 + 5 full
+attention hd 512 with proportional RoPE, QK-norm + weightless V norm, shared
+GELU MLP + 128-expert top-8 GELU MoE per layer, F32 router with per-expert
+scales, logit softcap 30) runs natively from the
+`gemma-4-26B-A4B-it-UD-Q4_K_M.gguf` file. This GGUF has no `nextn`/MTP block, so
+MTP is off; the tokenizer/chat template (`gemma4`, `<|turn>`, thinking channel)
+is native and `--no-think` answers directly.
+
+The repacked blob is ~17.3 GiB (q 17700.7 MB + s 595.8 MB), which exceeds the
+16 GB Vulkan heap on the Radeon 780M, so the engine automatically switches to a
+file-backed weight cache (first load repacks once into a ~19.3 GB `.aultrai`
+file next to the GGUF, cached loads ~6-7 s) - no `--stream-weights` flag needed.
+Measured on the Radeon 780M with the old 32.0.32029.2010 driver, ctx 2048:
+prefill ~36-66 t/s (36.1 t/s coverage run, ~64 t/s on a 22-token prompt),
+decode ~15.6-16.9 t/s (~59-68 ms/tok), gpu mem 19155 MB. The 25 SWA layers use
+batched fa2/split-K attention; full hd=512 layers use the legacy attention path.
+
+```bat
+:: chat (direct answer, no thinking preamble)
+aultrai.exe --model llm\gemma4-26b-a4b\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf ^
+  --ctx 2048 --gen "What is the capital of France? Answer briefly." --no-think
+
+:: parity probes (M=1 vs batched prefill)
+aultrai.exe --model llm\gemma4-26b-a4b\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf ^
+  --ctx 2048 --test-prefill "The capital of France is"
+```
 
 ### DeepSeek-V4.1-Flash on an iGPU
 

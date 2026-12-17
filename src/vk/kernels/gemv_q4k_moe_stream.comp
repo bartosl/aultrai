@@ -68,9 +68,9 @@ layout(push_constant) uniform PC {
 } pc;
 
 // One workgroup shares one token and one activation vector (bit1 clear).
-shared uvec4 s_aq[128];
-shared float16_t s_asc[64];
-shared int s_asum[128];
+shared uvec4 s_aq[256];
+shared float16_t s_asc[128];
+shared int s_asum[256];
 shared uint s_ex[16];
 shared uint s_rw[16];
 

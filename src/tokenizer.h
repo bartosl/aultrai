@@ -107,6 +107,7 @@ public:
     bool granite_docling = false; // `granite-docling`: the GPT-2 pre-tokenizer rules
     bool ds41 = false;            // DeepSeek-V4.1 (`joyai-llm` + DSML tools)
     bool muse = false;            // Meta Muse Glimmer (`muse-glimmer`): EOT ends generation
+    bool gemma4 = false;          // Google Gemma 4 (`gemma4`): SPM-style BPE, <|turn>/<turn|>
     bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)
     bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab
     bool add_bos = false;         // GGUF tokenizer.ggml.add_bos_token; encode() is BOS-free
@@ -132,6 +133,7 @@ private:
     void build_byte_map();
     void pre_tokenize(const std::string& text, std::vector<std::pair<size_t, size_t>>& spans) const;
     std::vector<int32_t> bpe_span(const std::string& text, size_t begin, size_t end) const;
+    std::vector<int32_t> bpe_span_gemma4(const std::string& word) const;
 };
 
 } // namespace aul

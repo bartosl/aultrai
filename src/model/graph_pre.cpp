@@ -1294,6 +1294,190 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         // old 1.8 s vs 1.06 s accounting gap
         prof_l0 = profile_; // full per-dispatch table (pool holds ~4000)
         const Layer& L = layers_[(size_t)i];
+        if (arch_ == "gemma4") {
+            // ---- Gemma4 decoder layer ----
+            const int l_hd = cfg.g4.head_dim[(size_t)i];
+            const int l_kv = cfg.g4.kv_heads[(size_t)i];
+            const uint32_t l_q_rows = (uint32_t)(cfg.n_heads * l_hd);
+            const uint32_t l_k_rows = (uint32_t)(l_kv * l_hd);
+            // Attention input norm -> Q/K/V.
+            rmsnorm(act_off_.X, act_off_.XB, L.attn_norm, (uint32_t)E);
+            quantize(act_off_.XB, (uint32_t)M * (uint32_t)E, (M > 1) ? (uint32_t)E : 0u, false);
+            gemm(L.qkv_q, L.qkv_s, l_q_rows, (uint32_t)E, act_off_.QKV, (uint32_t)qkv_rows,
+                 "pre gemma4 q", L.fmt_qkv);
+            gemm(L.k_q, L.k_s, l_k_rows, (uint32_t)E, act_off_.QKV + l_q_rows,
+                 (uint32_t)qkv_rows, "pre gemma4 k", L.fmt_k);
+            if (L.has_v_proj)
+                gemm(L.v_q, L.v_s, l_k_rows, (uint32_t)E,
+                     act_off_.QKV + l_q_rows + l_k_rows, (uint32_t)qkv_rows,
+                     "pre gemma4 v", L.fmt_v);
+            const uint32_t qsrc = act_off_.QKV;
+            const uint32_t ksrc = act_off_.QKV + l_q_rows;
+            const uint32_t vsrc = ksrc + l_k_rows;
+            auto rms_heads = [&](uint32_t src, uint32_t dst, uint32_t w_off, uint32_t n,
+                                 uint32_t rows, const char* label) {
+                PC pc{};
+                pc.u[0] = src;
+                pc.u[1] = dst;
+                pc.u[2] = w_off;
+                pc.u[3] = n;
+                pc.u[4] = rows;
+                memcpy(&pc.u[5], &cfg.rms_eps, 4);
+                pc.u[6] = (uint32_t)qkv_rows;
+                pc.u[7] = 0;
+                dispatch(p_rms_heads_, (uint32_t)M * rows, pc, label);
+            };
+            rms_heads(qsrc, qsrc, L.q_norm, (uint32_t)l_hd, (uint32_t)cfg.n_heads,
+                      "pre gemma4 q_norm");
+            rms_heads(ksrc, ksrc, L.k_norm, (uint32_t)l_hd, (uint32_t)l_kv,
+                      "pre gemma4 k_norm");
+            rms_heads(L.has_v_proj ? vsrc : ksrc, vsrc, UINT32_MAX, (uint32_t)l_hd,
+                      (uint32_t)l_kv, "pre gemma4 v_norm");
+            {
+                PC pc{};
+                pc.u[0] = qsrc;
+                pc.u[1] = ksrc;
+                pc.u[2] = (uint32_t)cfg.n_heads;
+                pc.u[3] = (uint32_t)l_kv;
+                pc.u[4] = (uint32_t)l_hd;
+                pc.u[5] = (uint32_t)(L.sliding ? invfreq_off_ : cfg.g4.invfreq_full_off);
+                pc.u[6] = (uint32_t)qkv_rows;
+                pc.u[7] = (uint32_t)cfg.g4.n_rot[(size_t)i];
+                dispatch(p_rope_b_, (uint32_t)M * (uint32_t)(cfg.n_heads + l_kv), pc,
+                         "pre gemma4 rope");
+            }
+            {
+                PC pc{};
+                pc.u[0] = ksrc;
+                pc.u[1] = vsrc;
+                pc.u[2] = (uint32_t)L.kv_slot;
+                pc.u[3] = (uint32_t)l_kv;
+                pc.u[4] = (uint32_t)l_hd;
+                pc.u[5] = (uint32_t)cfg.ctx;
+                pc.u[6] = (uint32_t)qkv_rows;
+                dispatch(p_kvstore_b_,
+                         (uint32_t)M * (((uint32_t)(l_kv * l_hd) + 255u) / 256u), pc,
+                         "pre gemma4 kv_store");
+            }
+            {
+                PC pc{};
+                pc.u[0] = qsrc;
+                pc.u[1] = act_off_.ATTN;
+                pc.u[2] = (uint32_t)L.kv_slot;
+                pc.u[3] = (uint32_t)cfg.n_heads;
+                pc.u[4] = (uint32_t)l_kv;
+                pc.u[5] = (uint32_t)l_hd;
+                pc.u[6] = (uint32_t)cfg.ctx;
+                pc.u[7] = (uint32_t)qkv_rows; // qstride (variable per layer)
+                pc.u[8] = UINT32_MAX;         // no attention sinks
+                pc.u[9] = attn_window(L.sliding, cfg.sliding_window);
+                const int gqa = cfg.n_heads / l_kv;
+                const bool small_hd = (l_hd == 128 || l_hd == 256);
+                const bool fa2 = !getenv("AULTRAI_ATTN_OLD") && gqa <= 8 && small_hd;
+                const bool split_m = M >= 1 && M <= 8 && small_hd && l_hd != 512 && gqa >= 1 && gqa <= 16 &&
+                                     !getenv("AULTRAI_ATTN_OLD") &&
+                                     !getenv("AULTRAI_NO_ATTN_SPLIT") &&
+                                     p_attn_combine_ != VK_NULL_HANDLE;
+                PC ps = pc;
+                ps.u[11] = attn_scale_bits;
+                if (split_m) {
+                    if (M == 1) {
+                        dispatch2(p_attn_pre_, (uint32_t)l_kv, 48u, ps, "pre gemma4 attn");
+                        dispatch(p_attn_combine_, (uint32_t)cfg.n_heads, ps,
+                                 "pre gemma4 attn combine");
+                    } else {
+                        dispatch3(p_attn_pre_, (uint32_t)l_kv, 48u, (uint32_t)M, ps,
+                                  "pre gemma4 attn");
+                        dispatch2(p_attn_combine_, (uint32_t)cfg.n_heads, (uint32_t)M, ps,
+                                  "pre gemma4 attn combine");
+                    }
+                } else if (fa2) {
+                    PC p2 = ps;
+                    p2.u[10] = attn_scale_bits; // attn_prefill2 QK scale slot
+                    p2.u[11] = 0u;              // no relative bias extent
+                    dispatch(p_attn_pre2_, (uint32_t)M * (uint32_t)l_kv, p2,
+                             "pre gemma4 attn");
+                } else {
+                    dispatch(p_attn_pre_, (uint32_t)M * (uint32_t)cfg.n_heads, ps,
+                             "pre gemma4 attn");
+                }
+            }
+            quantize(act_off_.ATTN, (uint32_t)M * l_q_rows,
+                     (M > 1) ? l_q_rows : 0u, false);
+            gemm(L.wo_q, L.wo_s, (uint32_t)E, l_q_rows, act_off_.RES, (uint32_t)E,
+                 "pre gemma4 wo", L.fmt_wo);
+            rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_attn_norm, (uint32_t)E,
+                        cfg.rms_eps);
+            residual((uint32_t)E);
+            // Dense shared MLP (ffn_gate/up/down, GELU).
+            rmsnorm(act_off_.X, act_off_.XB, L.ffn_norm, (uint32_t)E);
+            quantize(act_off_.XB, (uint32_t)M * (uint32_t)E, (M > 1) ? (uint32_t)E : 0u,
+                     false);
+            gemm(L.gu_q, L.gu_s, (uint32_t)F, (uint32_t)E, act_off_.GU, (uint32_t)F,
+                 "pre gemma4 mlp gate", L.fmt_gu);
+            gemm(L.gu2_q, L.gu2_s, (uint32_t)F, (uint32_t)E, act_off_.UP, (uint32_t)F,
+                 "pre gemma4 mlp up", L.fmt_gu2);
+            {
+                PC pc{};
+                pc.u[0] = act_off_.GU;
+                pc.u[1] = act_off_.UP;
+                pc.u[2] = (uint32_t)F;
+                pc.u[3] = (uint32_t)F;
+                pc.u[4] = (uint32_t)F;
+                dispatch(p_geglu_b_, (uint32_t)M * (((uint32_t)F + 255u) / 256u), pc,
+                         "pre gemma4 mlp geglu");
+            }
+            quantize(act_off_.GU, (uint32_t)M * (uint32_t)F, (M > 1) ? (uint32_t)F : 0u,
+                     false);
+            gemm(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.G4_MLP, (uint32_t)E,
+                 "pre gemma4 mlp down", L.fmt_wd);
+            rmsnorm_eps(act_off_.G4_MLP, act_off_.G4_MLP, L.post_ffn_norm_1, (uint32_t)E,
+                        cfg.rms_eps);
+            // Routed experts.
+            rmsnorm(act_off_.X, act_off_.XB, L.pre_ffn_norm_2, (uint32_t)E);
+            quantize(act_off_.XB, (uint32_t)M * (uint32_t)E, (M > 1) ? (uint32_t)E : 0u,
+                     false);
+            {
+                PC pc{};
+                pc.u[0] = act_off_.X;
+                pc.u[1] = act_off_.G4_RIN;
+                pc.u[2] = L.rt_scale;
+                pc.u[3] = (uint32_t)E;
+                pc.u[4] = (uint32_t)M;
+                memcpy(&pc.u[5], &cfg.rms_eps, 4);
+                dispatch(p_g4_router_prep_, (uint32_t)M, pc, "pre gemma4 router_prep");
+            }
+            zero_f(act_off_.RES, (uint32_t)M * (uint32_t)E);
+            {
+                PreDispatch pd{dispatch, dispatch2, dispatch3, gemm,
+                               [&](uint32_t s, uint32_t n) { quantize(s, n, 0u, false); }};
+                pd.hold_bar = nullptr;
+                pd.xb_dup_blk = 0u;
+                emit_pre_moe(cb, L, M, pd);
+            }
+            rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_ffn_norm_2, (uint32_t)E,
+                        cfg.rms_eps);
+            {
+                PC pc{};
+                pc.u[0] = act_off_.RES;
+                pc.u[1] = act_off_.G4_MLP;
+                pc.u[2] = (uint32_t)M * (uint32_t)E;
+                dispatch(p_add_, ((uint32_t)M * (uint32_t)E + 255u) / 256u, pc,
+                         "pre gemma4 ffn sum");
+            }
+            rmsnorm_eps(act_off_.RES, act_off_.RES, L.post_ffn_norm, (uint32_t)E,
+                        cfg.rms_eps);
+            residual((uint32_t)E);
+            {
+                PC pc{};
+                pc.u[0] = act_off_.X;
+                pc.u[1] = (uint32_t)M * (uint32_t)E;
+                pc.u[2] = L.out_scale;
+                dispatch(p_scale_vec_, ((uint32_t)M * (uint32_t)E + 255u) / 256u, pc,
+                         "pre gemma4 layer scale");
+            }
+            continue;
+        }
         bool ffn_q8_done = false;
         const bool attn_all_cm =
             !L.is_ssm && !L.is_conv && (cfg.n_expert || caps_.sep_qkv) && !q35 &&

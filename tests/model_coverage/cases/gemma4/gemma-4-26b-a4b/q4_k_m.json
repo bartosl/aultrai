@@ -1,0 +1,35 @@
+{
+  "id": "gemma4/gemma-4-26b-a4b/q4_k_m",
+  "family": "gemma4",
+  "model_name": "Gemma-4-26B-A4B-It",
+  "arch": "gemma4",
+  "quant": "UD-Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/gemma4-26b-a4b/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "optional": true,
+  "ctx": 2048,
+  "checks": {
+    "info": {
+      "arch": "gemma4"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    },
+    "gen_chat": {
+      "prompt": "What is the capital of France? Answer briefly.",
+      "n": 16,
+      "contains": "Paris",
+      "args": [
+        "--no-think"
+      ]
+    }
+  }
+}

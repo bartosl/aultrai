@@ -15,6 +15,7 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `qwen35`, `qwen35moe` | Qwen3.5 | gated delta-net SSM, partial RoPE, sliding attention |
 | `minicpm5_moe` | MiniCPM5-15B-A2.5B | 1 dense lead layer + 27 MoE layers, F32 router, DSpark draft file |
 | `muse-glimmer` | Muse Glimmer 30B | 52 dense layers, 32 Q / 2 KV, SWA 2048 + global NoPE / NORM RoPE, QK-norm, gated attention, sandwich norms, logit scale + softcap 20, DFlash draft |
+| `gemma4` | Gemma 4 26B-A4B | 30 layers, 25 SWA (8 KV, hd 256, theta 1e4, window 1024) + 5 full (2 KV, hd 512, theta 1e6, proportional RoPE), QK-norm + weightless V norm, shared dense GELU MLP + 128-expert top-8 GELU MoE per layer, F32 router with expert scales, layer output scales, logit softcap 30, SPM-style `gemma4` BPE |
 | `inkling2_loop` | Inkling-2 Mini | 24 layers in 4 blocks with a loop core, 128 experts top-8 |
 | `lfm2`, `lfm2moe` | LFM2 / LFM2.5 | short-convolution layers next to attention; `lfm2moe` adds sigmoid-routed experts (`lfm2` is the same stack with a dense FFN everywhere) |
 | `flint` | Flint family | gated attention, learned sinks, relative bias, NoPE layers |
@@ -105,7 +106,7 @@ depths - which is exactly what matters when the weights stream from disk.
 | MTP (automatic) | files with a `nextn` block (Qwen4) | speculative decoding, on by default; `--no-mtp` disables, `--mtp-n 1` is the recommended depth |
 | `--draft <gguf>` | MiniCPM5, Muse Glimmer | optional draft: MiniCPM5 DSpark (~0.8 GB) or Muse DFlash Q4_0 (1.34 GiB, auto k=4 / M=5 verify); a compatible draft next to the model is auto-discovered, `AULTRAI_DSPARK=0` disables speculation |
 | `--ctx N` | all | context length; memory grows linearly (KV + SSM state) |
-| `--stream-weights` | any model larger than VRAM | keep the weight blob on disk and read it through the GPU |
+| `--stream-weights` | any model larger than VRAM | keep the weight blob on disk and read it through the GPU; required for the 17.3 GiB Gemma 4 Q4_K_M pack on the 16 GB iGPU test box |
 
 ## Model files
 

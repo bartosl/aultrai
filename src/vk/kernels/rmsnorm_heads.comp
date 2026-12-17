@@ -40,6 +40,13 @@ void main() {
     float rstd = inversesqrt(fma(ss, inv_n, eps));
 
     uint obase = pc.dst + t * pc.tok_stride + pc.head_off + h * pc.n;
+    if (pc.w_off == 0xFFFFFFFFu) {
+        // weightless RMSNorm (Gemma4 V normalization)
+        for (uint i = lane; i < pc.n; i += 64u) {
+            act[obase + i] = act[base + i] * rstd;
+        }
+        return;
+    }
     for (uint i = lane; i < pc.n; i += 64u) {
         act[obase + i] = act[base + i] * rstd * wf[pc.w_off + i];
     }

@@ -1,0 +1,32 @@
+#version 450
+// GEGLU over a batch of token rows: out = gelu_tanh(gate) * up.
+// Same push-constant layout as swiglu_batch.comp (flags unused here).
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 3) buffer ACT { float act[]; };
+layout(std430, binding = 6) readonly buffer DYN { uint dyn[]; };
+
+layout(push_constant) uniform PC {
+    uint gate_off;
+    uint up_off;
+    uint n;
+    uint gstride; // floats between token rows (gate)
+    uint ustride; // floats between token rows (up)
+    uint flags;   // kept for layout compatibility with swiglu_batch
+    uint _d, _e;
+} pc;
+
+void main() {
+    uint per_row = (pc.n + 255u) / 256u;
+    uint wg = gl_WorkGroupID.x;
+    uint row = wg / per_row;
+    uint i = (wg - row * per_row) * 256u + gl_LocalInvocationID.x;
+    if (row >= dyn[4] || i >= pc.n) return;
+    uint g = pc.gate_off + row * pc.gstride + i;
+    float v = act[g];
+    float u = act[pc.up_off + row * pc.ustride + i];
+    float gv = 0.5 * v * (1.0 + tanh(0.7978845608028654 * (v + 0.044715 * v * v * v)));
+    act[g] = gv * u;
+}

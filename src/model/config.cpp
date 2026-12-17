@@ -2,6 +2,7 @@
 #include "model.h"
 #include "model/internal.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace aul {
@@ -131,6 +132,37 @@ static const ArchDesc kArchs[] = {
      true,  /* swa_nope */
      true,  /* rope_norm */
      true}, /* iq2_c66 */
+    // Google Gemma 4 26B-A4B (`gemma4`): 30 hybrid SWA(1024)/full layers with
+    // per-layer KV heads/dims (8x256 SWA vs 2x512 full), QK norms + weightless V
+    // norm, proportional RoPE on full layers, dense GELU MLP + 128-expert top-8
+    // GELU MoE per layer, F32 router with scales, output softcap 30.
+    {"gemma4",
+     false, /* hybrid */
+     true,  /* moe */
+     false, /* shared_expert */
+     false, /* ssm_ba */
+     false, /* ssm_qk_repeat */
+     false, /* shortconv */
+     false, /* sigmoid_route */
+     false, /* dense_lead */
+     false, /* shexp_add */
+     false, /* qwen4 */
+     false, /* inkling */
+     false, /* loop */
+     false, /* rel_bias */
+     false, /* no_rope */
+     true,  /* fused_gate_up */
+     false, /* padded_vocab */
+     true,  /* f32_router */
+     false, /* gated_attn */
+     false, /* no_qk_norm */
+     false, /* qkv_bias */
+     false, /* ds41 */
+     false, /* sandwich_norm */
+     false, /* sep_qkv */
+     false, /* swa_nope */
+     false, /* rope_norm */
+     false},/* iq2_c66 */
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -159,6 +191,9 @@ bool engine_supports_arch(const std::string& name, const std::string& pre) {
     // other pre means the file is not the model this row was written for.
     if (name == "muse-glimmer")
         return pre == "llama4";
+    // Gemma 4 GGUFs omit tokenizer.ggml.pre; the tokenizer model key is "gemma4".
+    if (name == "gemma4")
+        return pre.empty() || pre == "gemma4";
     return find_arch(name) != nullptr;
 }
 
@@ -259,10 +294,16 @@ void Engine::load_config() {
         int mx = 0;
         for (const auto& e : v->as_a()) mx = std::max(mx, (int)e.as_i());
         cfg.n_kv_heads = mx;
-        for (int i = 0; i < (int)v->as_a().size() && i < cfg.n_layers; i++) {
-            const int kv = (int)v->as_a()[(size_t)i].as_i();
-            if (kv && kv != cfg.n_kv_heads)
-                fail("layer %d: mixed attention.head_count_kv (%d vs %d)", i, kv, cfg.n_kv_heads);
+        if (arch_ == "gemma4") {
+            if (v->as_a().size() != (size_t)cfg.n_layers_all)
+                fail("gemma4: attention.head_count_kv has %zu entries, expected %d",
+                     v->as_a().size(), cfg.n_layers_all);
+        } else {
+            for (int i = 0; i < (int)v->as_a().size() && i < cfg.n_layers; i++) {
+                const int kv = (int)v->as_a()[(size_t)i].as_i();
+                if (kv && kv != cfg.n_kv_heads)
+                    fail("layer %d: mixed attention.head_count_kv (%d vs %d)", i, kv, cfg.n_kv_heads);
+            }
         }
     }
     if (caps_.inkling) {
@@ -288,6 +329,59 @@ void Engine::load_config() {
     cfg.rms_eps = (float)gd("attention.layer_norm_rms_epsilon", 1e-6);
     cfg.rope_theta = (float)gd("rope.freq_base", 1000000.0);
     cfg.sliding_window = gi("attention.sliding_window", 0);
+    if (arch_ == "gemma4") {
+        const GGUFValue* kvp = gguf.find_kv(meta_arch_ + ".attention.head_count_kv");
+        const GGUFValue* swp = gguf.find_kv(meta_arch_ + ".attention.sliding_window_pattern");
+        if (!kvp || kvp->type != GGUF_ARRAY || kvp->as_a().size() != (size_t)cfg.n_layers_all)
+            fail("gemma4: attention.head_count_kv array missing or wrong length");
+        if (!swp || swp->type != GGUF_ARRAY || swp->as_a().size() != (size_t)cfg.n_layers_all)
+            fail("gemma4: attention.sliding_window_pattern array missing or wrong length");
+        if (cfg.sliding_window <= 0)
+            fail("gemma4: attention.sliding_window missing");
+        cfg.g4.hd_full = cfg.head_dim;
+        cfg.g4.hd_swa = gi("attention.key_length_swa", cfg.head_dim);
+        cfg.g4.n_rot_full = cfg.n_rot;
+        cfg.g4.n_rot_swa = gi("rope.dimension_count_swa", cfg.g4.hd_swa);
+        cfg.g4.theta_full = cfg.rope_theta;
+        cfg.g4.theta_swa = (float)gd("rope.freq_base_swa", 10000.0);
+        cfg.g4.invfreq_full_off = cfg.g4.n_rot_swa / 2;
+        cfg.g4.kv_heads.assign((size_t)cfg.n_layers_all, 0);
+        cfg.g4.head_dim.assign((size_t)cfg.n_layers_all, 0);
+        cfg.g4.n_rot.assign((size_t)cfg.n_layers_all, 0);
+        int max_prod = 0;
+        int n_swa = 0, n_full = 0;
+        for (int i = 0; i < cfg.n_layers_all; i++) {
+            const bool sliding = swp->as_a()[(size_t)i].as_i() != 0;
+            const int kv = (int)kvp->as_a()[(size_t)i].as_i();
+            const int l_hd = sliding ? cfg.g4.hd_swa : cfg.g4.hd_full;
+            const int l_rot = sliding ? cfg.g4.n_rot_swa : cfg.g4.n_rot_full;
+            if (kv <= 0 || cfg.n_heads % kv)
+                fail("gemma4: layer %d bad head_count_kv=%d (heads %d)", i, kv, cfg.n_heads);
+            if (l_hd <= 0 || (l_hd & 31) || l_rot <= 0 || l_rot > l_hd || (l_rot & 1))
+                fail("gemma4: layer %d bad head_dim=%d / rope_dim=%d", i, l_hd, l_rot);
+            cfg.g4.kv_heads[(size_t)i] = kv;
+            cfg.g4.head_dim[(size_t)i] = l_hd;
+            cfg.g4.n_rot[(size_t)i] = l_rot;
+            if (i < cfg.n_layers) max_prod = std::max(max_prod, kv * l_hd);
+            if (sliding) n_swa++; else n_full++;
+        }
+        cfg.g4.kv_swa = cfg.g4.kv_heads.empty() ? cfg.n_kv_heads : cfg.g4.kv_heads[0];
+        cfg.g4.kv_full = cfg.n_kv_heads;
+        for (int i = 0; i < cfg.n_layers; i++)
+            if (swp->as_a()[(size_t)i].as_i() == 0) { cfg.g4.kv_full = cfg.g4.kv_heads[(size_t)i]; break; }
+        cfg.g4.max_row_prod = max_prod;
+        cfg.final_logit_softcap = (float)gd("final_logit_softcapping", 30.0);
+        cfg.attn_scale = 1.0f; // Gemma4 self.scaling = 1.0 (QK-norm replaces 1/sqrt(hd))
+        cfg.emb_scale = sqrtf((float)cfg.n_embd); // scaled word embedding by sqrt(hidden)
+        cfg.post_rms_eps = cfg.rms_eps;
+        if (cfg.final_logit_softcap < 0.0f) fail("gemma4: bad final_logit_softcapping");
+        logi("[model] gemma4: %d SWA / %d full | hd %d/%d kv %d/%d rope %d/%d theta %.0f/%.0f "
+             "softcap %.1f emb_scale %.4f scale %.1f",
+             n_swa, n_full, cfg.g4.hd_swa, cfg.g4.hd_full, cfg.g4.kv_swa, cfg.g4.kv_full,
+             cfg.g4.n_rot_swa, cfg.g4.n_rot_full, (double)cfg.g4.theta_swa,
+             (double)cfg.g4.theta_full, (double)cfg.final_logit_softcap,
+             (double)cfg.emb_scale, (double)cfg.attn_scale);
+    }
     // Granite 4.x: its QK scale is 1/128 (not 1/sqrt(128)); the three
     // multipliers are 1.0 for the 8B size but must be honoured generically.
     if (arch_ == "granite") {

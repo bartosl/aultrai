@@ -227,6 +227,186 @@ void Engine::repack_weights() {
         repack_ds41_weights(*this);
         return;
     }
+    if (arch_ == "gemma4") {
+        const int E = cfg.n_embd;
+        uint8_t* ws = (uint8_t*)ws_.ptr;
+        float* wf = (float*)wf_.ptr;
+        uint64_t qcur = 0, scur = 0, wfcur = 0;
+        // RoPE tables: SWA layers use theta_swa over n_rot_swa dims; full layers
+        // use theta_full with proportional RoPE (rope_freqs.weight factors:
+        // only the first pairs rotate, the rest have zero frequency).
+        {
+            const int half_swa = std::max(1, cfg.g4.n_rot_swa / 2);
+            std::vector<float> inv((size_t)half_swa);
+            for (int j = 0; j < half_swa; j++)
+                inv[(size_t)j] = 1.0f / powf(cfg.g4.theta_swa, (float)(2 * j) / (float)cfg.g4.n_rot_swa);
+            invfreq_off_ = 0;
+            memcpy(wf + invfreq_off_, inv.data(), (size_t)half_swa * 4);
+            const int half_full = std::max(1, cfg.g4.n_rot_full / 2);
+            std::vector<float> ff((size_t)half_full, 0.0f);
+            const GGUFTensor* rf = gguf.find("rope_freqs.weight");
+            const float* rf_data = (rf && rf->type == 0 && (int)rf->n_elements >= half_full)
+                                       ? (const float*)gguf.tensor_data(*rf)
+                                       : nullptr;
+            for (int j = 0; j < half_full; j++) {
+                const float factor = rf_data ? rf_data[j]
+                                             : (j < cfg.g4.n_rot_full / 8 ? 1.0f : 1e30f);
+                ff[(size_t)j] = (factor >= 1e6f)
+                                    ? 0.0f
+                                    : (1.0f / powf(cfg.g4.theta_full,
+                                                   (float)(2 * j) / (float)cfg.g4.n_rot_full)) /
+                                          factor;
+            }
+            memcpy(wf + cfg.g4.invfreq_full_off, ff.data(), (size_t)half_full * 4);
+            wfcur = (uint64_t)(half_swa + half_full);
+        }
+        auto append_q8 = [&](const std::string& name, uint64_t& qoff, uint64_t& soff,
+                             uint8_t* fmt = nullptr, bool force_q8 = false,
+                             uint32_t rows_mul = 1, bool compact = false) {
+            repack_append(name, qoff, soff, fmt, force_q8, rows_mul, compact, qcur, scur);
+        };
+        auto copy_float = [&](const std::string& name, uint32_t& off, int count) {
+            const GGUFTensor* t = gguf.find(name);
+            if (!t) fail("gemma4: Missing tensor %s", name.c_str());
+            if ((int)t->n_elements != count)
+                fail("gemma4: Tensor %s expected %d floats, got %llu", name.c_str(), count,
+                     (unsigned long long)t->n_elements);
+            off = (uint32_t)wfcur;
+            memcpy(wf + wfcur, gguf.tensor_data(*t), (size_t)count * 4);
+            wfcur += (uint64_t)count;
+        };
+        const bool dnq8 = getenv("AULTRAI_DN_Q8") != nullptr;
+        const GGUFValue* swp = gguf.find_kv(meta_arch_ + ".attention.sliding_window_pattern");
+        layers_.resize((size_t)layers_loaded_);
+        for (int i = 0; i < layers_loaded_; i++) {
+            if (layers_loaded_ > 8 && (i % 4) == 0)
+                logi("[mem] gemma4 repack layer %d/%d (%.0f MB so far)", i, layers_loaded_,
+                     qcur / 1048576.0);
+            Layer& L = layers_[(size_t)i];
+            const std::string p = "blk." + std::to_string(i) + ".";
+            L.is_ssm = false;
+            L.is_conv = false;
+            L.is_moe = true;
+            L.has_rope = true;
+            L.sliding = (swp && swp->type == GGUF_ARRAY && (size_t)i < swp->as_a().size())
+                            ? (swp->as_a()[(size_t)i].as_i() != 0)
+                            : false;
+            const int l_hd = cfg.g4.head_dim[(size_t)i];
+            const int l_kv = cfg.g4.kv_heads[(size_t)i];
+            const int prod = l_kv * l_hd;
+            if (prod <= 0 || (cfg.g4.max_row_prod % prod) != 0)
+                fail("gemma4: layer %d bad KV row product %d (max %d)", i, prod,
+                     cfg.g4.max_row_prod);
+            L.kv_slot = i * (cfg.g4.max_row_prod / prod);
+            L.attn_sinks = UINT32_MAX;
+            append_q8(p + "attn_q.weight", L.qkv_q, L.qkv_s, &L.fmt_qkv, true);
+            append_q8(p + "attn_k.weight", L.k_q, L.k_s, &L.fmt_k, true);
+            if (gguf.find(p + "attn_v.weight")) {
+                append_q8(p + "attn_v.weight", L.v_q, L.v_s, &L.fmt_v, true);
+                L.has_v_proj = true;
+            } else {
+                L.has_v_proj = false;
+                L.v_q = 0; L.v_s = 0; L.fmt_v = 0;
+            }
+            append_q8(p + "attn_output.weight", L.wo_q, L.wo_s, &L.fmt_wo, true);
+            copy_float(p + "attn_norm.weight", L.attn_norm, E);
+            copy_float(p + "post_attention_norm.weight", L.post_attn_norm, E);
+            copy_float(p + "ffn_norm.weight", L.ffn_norm, E);
+            copy_float(p + "post_ffw_norm.weight", L.post_ffn_norm, E);
+            copy_float(p + "post_ffw_norm_1.weight", L.post_ffn_norm_1, E);
+            copy_float(p + "post_ffw_norm_2.weight", L.post_ffn_norm_2, E);
+            copy_float(p + "pre_ffw_norm_2.weight", L.pre_ffn_norm_2, E);
+            copy_float(p + "attn_q_norm.weight", L.q_norm, l_hd);
+            copy_float(p + "attn_k_norm.weight", L.k_norm, l_hd);
+            append_q8(p + "ffn_gate.weight", L.gu_q, L.gu_s, &L.fmt_gu, true);
+            append_q8(p + "ffn_up.weight", L.gu2_q, L.gu2_s, &L.fmt_gu2, true);
+            append_q8(p + "ffn_down.weight", L.wd_q, L.wd_s, &L.fmt_wd, true);
+            // Router (F32 weight copied to wf; scale vector) and per-layer scales.
+            copy_float(p + "ffn_gate_inp.weight", L.rt_f32, cfg.n_expert * E);
+            copy_float(p + "ffn_gate_inp.scale", L.rt_scale, E);
+            copy_float(p + "ffn_down_exps.scale", L.de_scale, cfg.n_expert);
+            copy_float(p + "layer_output_scale.weight", L.out_scale, 1);
+            // Fused ffn_gate_up_exps [cols, 2*ff, experts] -> gate/up expert blobs.
+            {
+                const char* nm = "ffn_gate_up_exps.weight";
+                const std::string full_name = p + nm;
+                const GGUFTensor* t = gguf.find(full_name);
+                if (!t) fail("gemma4: Missing tensor %s", full_name.c_str());
+                if (t->ne.size() != 3 || (t->ne[1] % 2) || t->ne[2] != (uint64_t)cfg.n_expert)
+                    fail("gemma4: %s expected [cols, 2*ff, %d experts]", full_name.c_str(),
+                         cfg.n_expert);
+                const uint32_t cols = (uint32_t)t->ne[0], full = (uint32_t)t->ne[1];
+                const uint32_t half = full / 2, experts = (uint32_t)t->ne[2];
+                const size_t be = gguf_type_block_elems(t->type), bb = gguf_type_block_bytes(t->type);
+                if (!be || !bb || (cols % be) != 0)
+                    fail("gemma4: %s bad block type %s", full_name.c_str(),
+                         gguf_type_name(t->type));
+                const uint64_t row_bytes = (uint64_t)(cols / be) * bb;
+                const uint8_t* base = gguf.tensor_data(*t);
+                uint64_t q_gate = qcur, s_gate = scur;
+                uint64_t gate_qbytes = 0, gate_sbytes = 0, up_qbytes = 0, up_sbytes = 0;
+                repack_blob_at(full_name, base, half, cols, t->type, q_gate, s_gate,
+                               &L.fmt_ge, false, true, false, gate_qbytes, gate_sbytes);
+                const uint64_t q_up = q_gate + (uint64_t)experts * gate_qbytes;
+                const uint64_t s_up = s_gate + (uint64_t)experts * gate_sbytes;
+                repack_blob_at(full_name, base + (uint64_t)half * row_bytes, half, cols, t->type,
+                               q_up, s_up, &L.fmt_ue, false, true, false, up_qbytes, up_sbytes);
+                for (uint32_t e = 1; e < experts; e++) {
+                    const uint8_t* src = base + (uint64_t)e * full * row_bytes;
+                    uint64_t tq = 0, ts = 0;
+                    repack_blob_at(full_name, src, half, cols, t->type,
+                                   q_gate + (uint64_t)e * gate_qbytes,
+                                   s_gate + (uint64_t)e * gate_sbytes, nullptr, false, true,
+                                   false, tq, ts);
+                    if (tq != gate_qbytes || ts != gate_sbytes)
+                        fail("gemma4: %s expert %u gate blob size drift", full_name.c_str(), e);
+                    repack_blob_at(full_name, src + (uint64_t)half * row_bytes, half, cols,
+                                   t->type, q_up + (uint64_t)e * up_qbytes,
+                                   s_up + (uint64_t)e * up_sbytes, nullptr, false, true, false,
+                                   tq, ts);
+                    if (tq != up_qbytes || ts != up_sbytes)
+                        fail("gemma4: %s expert %u up blob size drift", full_name.c_str(), e);
+                }
+                qcur = q_up + (uint64_t)experts * up_qbytes;
+                scur = s_up + (uint64_t)experts * up_sbytes;
+                L.ge_q = q_gate; L.ge_s = s_gate;
+                L.ue_q = q_up;   L.ue_s = s_up;
+                L.ge_stride = (uint32_t)(gate_qbytes / 16u);
+                L.ue_stride = (uint32_t)(up_qbytes / 16u);
+            }
+            {
+                const char* nm = "ffn_down_exps.weight";
+                append_q8(p + nm, L.de_q, L.de_s, &L.fmt_de, dnq8,
+                          (uint32_t)cfg.n_expert, true);
+                const GGUFTensor* t = gguf.find(p + nm);
+                if (!t) fail("gemma4: Missing tensor %s%s", p.c_str(), nm);
+                const uint64_t cols = (uint64_t)cfg.n_ff_exp, rows = (uint64_t)E;
+                const bool nat = L.fmt_de && native_row_bytes(t->type) && ((cols % 256) == 0);
+                const uint64_t rowb = nat ? (uint64_t)native_row_bytes(t->type) : 0;
+                const uint64_t bytes = nat ? (cols / 256) * rowb * rows : cols * rows;
+                L.de_stride = (uint32_t)(bytes / 16u);
+            }
+        }
+        append_q8("token_embd.weight", emb_q_, emb_s_, &emb_fmt_, true);
+        if (gguf.find("output.weight")) {
+            append_q8("output.weight", head_q_, head_s_, &head_fmt_, false);
+        } else {
+            head_q_ = emb_q_;
+            head_s_ = emb_s_;
+            head_fmt_ = emb_fmt_;
+        }
+        const GGUFTensor* on = gguf.find("output_norm.weight");
+        if (!on) fail("gemma4: Missing tensor output_norm.weight");
+        if (wfcur > out_norm_) fail("gemma4: wf overflow (%llu > %u)", (unsigned long long)wfcur, out_norm_);
+        memcpy(wf + out_norm_, gguf.tensor_data(*on), (size_t)E * 4);
+        (void)ws;
+        wq_flush();
+        vk.flush(ws_);
+        vk.flush(wf_);
+        logi("[mem] gemma4 repacked: %.1f MB quants + %.1f MB scales", qcur / 1048576.0,
+             scur / 1048576.0);
+        return;
+    }
     const int E = cfg.n_embd, HD = cfg.head_dim;
     const bool q35 = caps_.hybrid;
     const int ssm_ch = q35 ? (2 * cfg.ssm_group * cfg.ssm_state + cfg.ssm_dt_rank * cfg.ssm_state) : 0;

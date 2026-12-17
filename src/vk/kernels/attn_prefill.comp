@@ -527,26 +527,27 @@ void main() {
         return;
     }
 
-    const bool seg0 = d0 < pc.head_dim;
-    const bool seg1 = d0 + 128u < pc.head_dim;
-    float q00 = 0.0, q01 = 0.0, q10 = 0.0, q11 = 0.0;
-    if (seg0) { q00 = act[qbase + d0]; q01 = act[qbase + d0 + 1u]; }
-    if (seg1) { q10 = act[qbase + d0 + 128u]; q11 = act[qbase + d0 + 129u]; }
+    // Up to 4 x 128-dim segments cover head_dim 512 (Gemma4 full layers).
+    float q0[4], q1[4], a0[4], a1[4];
+    bool seg_ok[4];
+    for (uint sg = 0u; sg < 4u; sg++) {
+        uint d = d0 + sg * 128u;
+        seg_ok[sg] = d < pc.head_dim;
+        q0[sg] = seg_ok[sg] ? act[qbase + d] : 0.0;
+        q1[sg] = seg_ok[sg] ? act[qbase + d + 1u] : 0.0;
+        a0[sg] = 0.0; a1[sg] = 0.0;
+    }
     float m = has_sink ? sink : -3.0e38;
     float l = has_sink ? 1.0 : 0.0;
-    float a00 = 0.0, a01 = 0.0;
-    float a10 = 0.0, a11 = 0.0;
     for (uint start = p0; start < n_kv; start += MAX_SCORES) {
         const uint cnt = min(MAX_SCORES, n_kv - start);
         for (uint k = 0u; k < cnt; k++) {
             float s = 0.0;
-            if (seg0) {
-                uint off = kvbase + (start + k) * pc.head_dim + d0;
-                s += q00 * float(kc[off]) + q01 * float(kc[off + 1u]);
-            }
-            if (seg1) {
-                uint off = kvbase + (start + k) * pc.head_dim + d0 + 128u;
-                s += q10 * float(kc[off]) + q11 * float(kc[off + 1u]);
+            for (uint sg = 0u; sg < 4u; sg++) {
+                if (seg_ok[sg]) {
+                    uint off = kvbase + (start + k) * pc.head_dim + d0 + sg * 128u;
+                    s += q0[sg] * float(kc[off]) + q1[sg] * float(kc[off + 1u]);
+                }
             }
             s = subgroupAdd(s * scale);
             if (lane == 0u) s_buf[k] = floatBitsToUint(s);
@@ -566,25 +567,17 @@ void main() {
         for (uint k = lane; k < cnt; k += 64u) ts += uintBitsToFloat(s_buf[k]);
         l += subgroupAdd(ts);
 
-        if (seg0) {
-            float x0 = a00 * r, x1 = a01 * r;
-            for (uint k = 0u; k < cnt; k++) {
-                float w = uintBitsToFloat(s_buf[k]);
-                uint off = kvbase + (start + k) * pc.head_dim + d0;
-                x0 += w * float(vc[off]);
-                x1 += w * float(vc[off + 1u]);
+        for (uint sg = 0u; sg < 4u; sg++) {
+            if (seg_ok[sg]) {
+                float x0 = a0[sg] * r, x1 = a1[sg] * r;
+                for (uint k = 0u; k < cnt; k++) {
+                    float w = uintBitsToFloat(s_buf[k]);
+                    uint off = kvbase + (start + k) * pc.head_dim + d0 + sg * 128u;
+                    x0 += w * float(vc[off]);
+                    x1 += w * float(vc[off + 1u]);
+                }
+                a0[sg] = x0; a1[sg] = x1;
             }
-            a00 = x0; a01 = x1;
-        }
-        if (seg1) {
-            float x0 = a10 * r, x1 = a11 * r;
-            for (uint k = 0u; k < cnt; k++) {
-                float w = uintBitsToFloat(s_buf[k]);
-                uint off = kvbase + (start + k) * pc.head_dim + d0 + 128u;
-                x0 += w * float(vc[off]);
-                x1 += w * float(vc[off + 1u]);
-            }
-            a10 = x0; a11 = x1;
         }
         barrier();
         m = nm;
@@ -592,12 +585,10 @@ void main() {
 
     const float inv = 1.0 / l;
     uint obase = pc.out_off + row * ostride + h * pc.head_dim;
-    if (seg0) {
-        act[obase + d0] = a00 * inv;
-        act[obase + d0 + 1u] = a01 * inv;
-    }
-    if (seg1) {
-        act[obase + d0 + 128u] = a10 * inv;
-        act[obase + d0 + 129u] = a11 * inv;
+    for (uint sg = 0u; sg < 4u; sg++) {
+        if (seg_ok[sg]) {
+            act[obase + d0 + sg * 128u] = a0[sg] * inv;
+            act[obase + d0 + sg * 128u + 1u] = a1[sg] * inv;
+        }
     }
 }

@@ -285,6 +285,16 @@ public:
         int n_dense_lead = 0; // LFM2: first N layers use the dense FFN
         int shortconv = 0;    // LFM2: shortconv kernel width (l_cache)
         int sliding_window = 0; // flint: sliding-attention window (0 = no sliding layers)
+        // Gemma 4 (`gemma4`): per-layer SWA/full attention shapes (the global
+        // head_dim/n_kv_heads/n_rot above carry the full-attention maxima).
+        struct Gemma4Cfg {
+            int hd_full = 0, hd_swa = 0, kv_full = 0, kv_swa = 0;
+            int n_rot_full = 0, n_rot_swa = 0;
+            float theta_full = 1e6f, theta_swa = 1e4f;
+            int invfreq_full_off = 0; // wf float offset of the full-layer RoPE table
+            int max_row_prod = 0;     // max(n_kv_heads * head_dim) over layers
+            std::vector<int> kv_heads, head_dim, n_rot; // one entry per layer
+        } g4;
         int hc_count = 0, hc_low_rank = 0; // qwen4exp hyper-connections
         int ple_layer = -1, ple_ngram = 0, ple_heads_per_ngram = 0, ple_conv = 0;
         int ple_head_dim = 0, ple_n_heads = 0, ple_eos = 0, ple_image = 0;
@@ -688,6 +698,9 @@ VkPipeline p_gemv_q2k_m_ = VK_NULL_HANDLE; // Q2_K GEMV for a 1..5-row verify ba
                p_loop_apply_ = VK_NULL_HANDLE,
                p_softcap_ = VK_NULL_HANDLE, p_gemv_f32_ = VK_NULL_HANDLE,
                p_gemm_f32_ = VK_NULL_HANDLE, p_gemm_f32_tiled_ = VK_NULL_HANDLE;
+    // Gemma4 kernels (created only when arch_ == "gemma4")
+    VkPipeline p_geglu_b_ = VK_NULL_HANDLE, p_g4_router_prep_ = VK_NULL_HANDLE,
+               p_scale_vec_ = VK_NULL_HANDLE, p_moe_scale_w_ = VK_NULL_HANDLE;
     VkPipeline p_gemv_iq1s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xs_moe_ = VK_NULL_HANDLE,
                p_gemv_iq2s_moe_ = VK_NULL_HANDLE, p_gemv_iq2xxs_moe_ = VK_NULL_HANDLE,
                p_gemv_iq1m_moe_ = VK_NULL_HANDLE;
@@ -746,7 +759,14 @@ VkPipeline p_gemv_q2k_m_ = VK_NULL_HANDLE; // Q2_K GEMV for a 1..5-row verify ba
         uint8_t fmt_ple_key = 0, fmt_ple_value = 0;
         uint32_t ple_norm_key = 0, ple_norm_query = 0, ple_norm_conv = 0, ple_conv_w = 0;
         uint32_t attn_norm = 0, ffn_norm = 0, q_norm = 0, k_norm = 0; // wf offsets (floats)
-        uint32_t post_attn_norm = UINT32_MAX, post_ffn_norm = UINT32_MAX; // sandwich norms (wf)
+        uint32_t post_attn_norm = UINT32_MAX, post_ffn_norm = UINT32_MAX; // sandwich / Gemma4 final norms (wf)
+        // Gemma4 extra norms/scales (wf float offsets; UINT32_MAX = absent)
+        uint32_t post_ffn_norm_1 = UINT32_MAX, post_ffn_norm_2 = UINT32_MAX;
+        uint32_t pre_ffn_norm_2 = UINT32_MAX;
+        uint32_t rt_scale = UINT32_MAX; // ffn_gate_inp.scale [E]
+        uint32_t de_scale = UINT32_MAX; // ffn_down_exps.scale [n_expert]
+        uint32_t out_scale = UINT32_MAX; // layer_output_scale.weight [1]
+        bool has_v_proj = true;         // false on Gemma4 full layers (V = K projection)
         uint32_t qkv_bias = UINT32_MAX; // wf offset of fused [q|k|v bias] (caps_.qkv_bias)
         uint32_t attn_sinks = UINT32_MAX; // wf offset of per-head attention sinks (flint)
         bool sliding = false;             // flint sliding-attention layer (window mask)
@@ -879,6 +899,8 @@ VkPipeline p_gemv_q2k_m_ = VK_NULL_HANDLE; // Q2_K GEMV for a 1..5-row verify ba
     // qwen4exp hyper-connection scratch (only allocated for caps_.qwen4)
     uint32_t HC = 0, HC_XN = 0, HC_GATE = 0, HC_LOW = 0, HC_LOWC = 0, HC_INJA = 0, HC_INJF = 0;
     uint32_t PLE_EMB = 0, PLE_KEY = 0, PLE_VAL = 0, PLE_GATED = 0, PLE_NORM = 0, PLE_CONV = 0, PLE_HIST = 0;
+        // Gemma4 scratch: router-normalized input and dense-MLP output [M][E]
+        uint32_t G4_RIN = 0, G4_MLP = 0;
         uint32_t MTP_IN = 0, MTP_EMB = 0, MTP_LOGITS = 0; // MTP draft buffers
         uint32_t SPEC_LOGITS = 0;                          // 2 rows for the verify batch
         uint32_t MTP_H = 0, MTP_X = 0, MTP_HB = 0;        // pending h, MTP stream, chunk h rows

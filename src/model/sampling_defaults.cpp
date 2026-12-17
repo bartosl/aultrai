@@ -85,6 +85,11 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
         d.temp = 0.6f;
         d.top_p = 0.95f;
         d.top_k = 0;
+    } else if (arch == "gemma4") {
+        // Gemma 4 GGUF general.sampling: temp 1.0 / top_p 0.95 / top_k 64.
+        d.temp = 1.0f;
+        d.top_p = 0.95f;
+        d.top_k = 64;
     } else if (arch == "granite") {
         // IBM Granite 4.x balanced config: temperature 1.0 / top_p 0.95. The
         // GGUF's general.sampling.* keys (same value here) are overlaid by the

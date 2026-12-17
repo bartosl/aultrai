@@ -44,6 +44,174 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
     const bool no_dn = getenv("AULTRAI_SKIP_MOE_DN") != nullptr;
     const bool no_sh = getenv("AULTRAI_SKIP_MOE_SH") != nullptr;
 
+    if (arch_ == "gemma4") {
+        // Gemma4 MoE: F32 router from the pre-normalized G4_RIN buffer, softmax
+        // top-k, per-expert scale folded into the weights, GELU experts. The
+        // graph provides the quantized expert input in XB and the residual gate
+        // output buffer as RES (zeroed by the caller).
+        const uint32_t nfe = (uint32_t)cfg.n_ff_exp;
+        const uint32_t nact = (uint32_t)cfg.n_expert_used * nfe;
+        if (p_gemm_f32_ == VK_NULL_HANDLE || p_moe_route_b_ == VK_NULL_HANDLE)
+            fail("gemma4: MoE router shaders missing");
+        {
+            PC g{};
+            g.u[0] = L.rt_f32;
+            g.u[1] = act_off_.G4_RIN;
+            g.u[2] = act_off_.MOE_LOG;
+            g.u[3] = (uint32_t)cfg.n_expert;
+            g.u[4] = (uint32_t)E;
+            g.u[5] = (uint32_t)M;
+            g.u[6] = (uint32_t)cfg.n_expert;
+            dispatch2(p_gemm_f32_, (uint32_t)cfg.n_expert, (uint32_t)M, g,
+                      "pre gemma4 router f32");
+        }
+        {
+            PC pc{};
+            pc.u[0] = act_off_.MOE_LOG;
+            pc.u[1] = (uint32_t)cfg.n_expert;
+            pc.u[2] = (uint32_t)cfg.n_expert_used;
+            pc.u[3] = (uint32_t)cfg.n_expert;
+            pc.u[4] = 0u; // softmax, no selection bias
+            pc.u[5] = 0u;
+            const float one = 1.0f;
+            memcpy(&pc.u[6], &one, 4);
+            dispatch2(p_moe_route_b_, 1u, (uint32_t)M, pc, "pre gemma4 route_b");
+        }
+        {
+            PC pc{};
+            pc.u[0] = (uint32_t)M;
+            pc.u[1] = (uint32_t)cfg.n_expert_used;
+            pc.u[2] = L.de_scale;
+            pc.u[3] = (uint32_t)cfg.n_expert;
+            dispatch(p_moe_scale_w_,
+                     ((uint32_t)M * (uint32_t)cfg.n_expert_used + 255u) / 256u, pc,
+                     "pre gemma4 moe scale");
+        }
+        auto g4_mv = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols, uint32_t out,
+                         uint8_t fmt, uint32_t stride, uint32_t flags, const char* label) {
+            PC pc{};
+            pc.u[0] = (uint32_t)(q / 16);
+            pc.u[1] = (uint32_t)(so / 2);
+            pc.u[2] = cols;
+            pc.u[3] = out;
+            pc.u[4] = rows;
+            pc.u[5] = flags;
+            pc.u[6] = (uint32_t)cfg.n_expert_used;
+            pc.u[7] = stride;
+            VkPipeline pl = VK_NULL_HANDLE;
+            if (fmt == 1) pl = p_gemv_q4k_moe_b_;
+            else if (fmt == 0) pl = p_gemv_q8_moe_b_;
+            else if (fmt == 4) pl = p_gemv_q6k_moe_b_;
+            else if (fmt == 2) pl = p_gemv_q5k_moe_b_;
+            else fail("gemma4: unsupported expert format %u", (unsigned)fmt);
+            const bool can_b2 = getenv("AULTRAI_G4_NO_MOE_B2") == nullptr &&
+                                M == 1 && fmt == 1 && (flags & 4u) != 0u &&
+                                (uint32_t)cfg.n_expert_used <= 16u;
+            if (can_b2 && cols == 2816u && p_gemv_q4k_moe_stream_ != VK_NULL_HANDLE)
+                pl = p_gemv_q4k_moe_stream_;
+            else if (can_b2 && p_gemv_q4k_moe_b2_ != VK_NULL_HANDLE)
+                pl = p_gemv_q4k_moe_b2_;
+            dispatch2(pl, (uint32_t)M, (rows + 3u) / 4u, pc, label);
+        };
+        const uint32_t map_off = 16u + 2u * (uint32_t)M * (uint32_t)cfg.n_expert_used;
+        const bool use_grouped_gu = M >= 8 && L.fmt_ge == 1 && L.fmt_ue == 1 &&
+                                    p_moe_sort_b_ != VK_NULL_HANDLE &&
+                                    p_gemm_q4k_moe_g_ != VK_NULL_HANDLE &&
+                                    getenv("AULTRAI_G4_NO_GROUP_GU") == nullptr;
+        bool g4_map_ready = false;
+        if (use_grouped_gu) {
+            PC sp{};
+            sp.u[0] = map_off;
+            sp.u[1] = (uint32_t)cfg.n_expert;
+            sp.u[2] = (uint32_t)cfg.n_expert_used;
+            sp.u[3] = (uint32_t)M;
+            dispatch(p_moe_sort_b_, 1u, sp, "pre gemma4 moe sort_b");
+            g4_map_ready = true;
+            auto g4_grp_gu = [&](uint64_t q, uint32_t out, uint32_t stride, const char* label) {
+                PC m{};
+                m.u[0] = (uint32_t)(q / 16);
+                m.u[1] = map_off;
+                m.u[2] = (uint32_t)E;
+                m.u[3] = out;
+                m.u[4] = nfe;
+                m.u[5] = 4u;
+                m.u[6] = (uint32_t)cfg.n_expert_used;
+                m.u[7] = stride;
+                dispatch2(p_gemm_q4k_moe_g_, egrid, (nfe + 3u) / 4u, m, label);
+            };
+            g4_grp_gu(L.ge_q, act_off_.MOE_GU, L.ge_stride, "pre gemma4 moe grp gate");
+            g4_grp_gu(L.ue_q, act_off_.MOE_UP, L.ue_stride, "pre gemma4 moe grp up");
+        } else {
+            g4_mv(L.ge_q, L.ge_s, nfe, (uint32_t)E, act_off_.MOE_GU, L.fmt_ge, L.ge_stride, 4u,
+                  "pre gemma4 moe gate");
+            g4_mv(L.ue_q, L.ue_s, nfe, (uint32_t)E, act_off_.MOE_UP, L.fmt_ue, L.ue_stride, 4u,
+                  "pre gemma4 moe up");
+        }
+        {
+            PC pc{};
+            pc.u[0] = act_off_.MOE_GU;
+            pc.u[1] = act_off_.MOE_UP;
+            pc.u[2] = nact;
+            pc.u[3] = nact;
+            pc.u[4] = nact;
+            dispatch(p_geglu_b_, (uint32_t)M * ((nact + 255u) / 256u), pc,
+                     "pre gemma4 moe geglu");
+        }
+        quantize(act_off_.MOE_GU, (uint32_t)M * nact);
+        const VkPipeline dn_grp = (M >= 8 && L.fmt_de == 0 && getenv("AULTRAI_G4_NO_GROUP_DN") == nullptr)
+                                      ? (p_moe_q8_mg16_ != VK_NULL_HANDLE ? p_moe_q8_mg16_ : p_moe_q8_mg_)
+                                      : VK_NULL_HANDLE;
+        if (dn_grp != VK_NULL_HANDLE && p_moe_sort_b_ != VK_NULL_HANDLE &&
+            p_moe_reduce_b_ != VK_NULL_HANDLE) {
+            if (!g4_map_ready) {
+                PC sp{};
+                sp.u[0] = map_off;
+                sp.u[1] = (uint32_t)cfg.n_expert;
+                sp.u[2] = (uint32_t)cfg.n_expert_used;
+                sp.u[3] = (uint32_t)M;
+                dispatch(p_moe_sort_b_, 1u, sp, "pre gemma4 moe dn sort_b");
+            }
+            PC md{};
+            md.u[0] = (uint32_t)(L.de_q / 16);
+            md.u[1] = (uint32_t)(L.de_s / 2);
+            md.u[2] = map_off;
+            md.u[3] = nfe;
+            md.u[4] = act_off_.MOE_DNP;
+            md.u[5] = (uint32_t)E;
+            md.u[6] = 2u | 8u; // per-entry activation rows; fold the scaled routing weight
+            md.u[7] = (uint32_t)cfg.n_expert_used;
+            md.u[8] = L.de_stride;
+            dispatch2(dn_grp, egrid, ((uint32_t)E + 15u) / 16u, md, "pre gemma4 moe grp down");
+            PC rp{};
+            rp.u[0] = act_off_.MOE_DNP;
+            rp.u[1] = act_off_.RES;
+            rp.u[2] = (uint32_t)E;
+            rp.u[3] = (uint32_t)cfg.n_expert_used;
+            dispatch(p_moe_reduce_b_, (uint32_t)M * (((uint32_t)E + 255u) / 256u), rp,
+                     "pre gemma4 moe dn sum");
+        } else {
+            auto g4_dn_mv = [&](uint64_t q, uint64_t so, uint32_t rows, uint32_t cols,
+                                uint32_t out, uint8_t fmt, uint32_t stride, uint32_t flags) {
+                PC pc{};
+                pc.u[0] = (uint32_t)(q / 16);
+                pc.u[1] = (uint32_t)(so / 2);
+                pc.u[2] = cols;
+                pc.u[3] = out;
+                pc.u[4] = rows;
+                pc.u[5] = flags;
+                pc.u[6] = (uint32_t)cfg.n_expert_used;
+                pc.u[7] = stride;
+                VkPipeline pl = (fmt == 0) ? p_gemv_q8_moe_b_
+                              : (fmt == 1) ? p_gemv_q4k_moe_b_
+                              : (fmt == 4) ? p_gemv_q6k_moe_b_
+                                           : p_gemv_q5k_moe_b_;
+                dispatch2(pl, (uint32_t)M, (rows + 3u) / 4u, pc, "pre gemma4 moe down");
+            };
+            g4_dn_mv(L.de_q, L.de_s, (uint32_t)E, nfe, act_off_.RES, L.fmt_de, L.de_stride, 11u);
+        }
+        return;
+    }
+
     auto moe_gemv_g = [&](uint64_t q, uint32_t rows, uint32_t cols, uint32_t out,
                           uint32_t stride, uint32_t flags, uint8_t fmt) {
         PC pc{};

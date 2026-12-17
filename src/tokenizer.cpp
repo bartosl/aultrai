@@ -206,6 +206,8 @@ void Tokenizer::load(const GGUF& g) {
             token_type_[i] = (uint8_t)tt->as_a()[i].as_i();
     }
     pre_type = g.get<std::string>("tokenizer.ggml.pre", "qwen2");
+    const std::string tok_model = g.get<std::string>("tokenizer.ggml.model", "");
+    if (tok_model == "gemma4") pre_type = "gemma4";
     // the reference maps `inkling2` and `llama4` to the GPT4O pre-type.
     // ignore_merges is forced only for inkling2 (llama4 keeps the GGUF value).
     gpt4o = (pre_type == "inkling2" || pre_type == "llama4");
@@ -216,12 +218,13 @@ void Tokenizer::load(const GGUF& g) {
     clean_spaces = g.get<bool>("tokenizer.ggml.clean_spaces", false);
     if (gpt4o) clean_spaces = false; // the reference forces this for gpt-4o/llama4
     if (pre_type == "inkling2") add_bos = false; // special_bos_id = null (inkling2 only)
+    if (pre_type == "gemma4") { add_bos = true; clean_spaces = false; }
     // Documented fallback for pre types this engine does not model: the GPT-2 /
     // Qwen2 rules below (E-9). Keep the warning so a wrong split is diagnosable.
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
         "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "joyai-llm", "deepseek3-llm", "minicpm5",
-        "granite-docling", "deepseek-r1-qwen", "llama4",
+        "granite-docling", "deepseek-r1-qwen", "llama4", "gemma4",
     };
     bool known_pre = false;
     for (const char* p : kKnownPre) known_pre = known_pre || pre_type == p;
@@ -290,6 +293,7 @@ void Tokenizer::load(const GGUF& g) {
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
         ds41 = (arch == "deepseek41" || pre_type == "joyai-llm");
         muse = (arch == "muse-glimmer");
+        gemma4 = (tok_model == "gemma4" || pre_type == "gemma4" || arch == "gemma4");
         granite = (arch == "granite");
         granite_docling = (pre_type == "granite-docling");
         // DeepSeek-R1 distills on the Qwen2 base ship the R1 GGUF chat template
@@ -313,6 +317,16 @@ void Tokenizer::load(const GGUF& g) {
         for (const auto& e : eog->as_a()) eog_ids_.push_back((int32_t)e.as_i());
     }
     if (eog_ids_.empty() && eos_id >= 0) eog_ids_.push_back(eos_id);
+    if (gemma4) {
+        // Reference EOG set for Gemma4: <turn|> (eos), <eos>, <|tool_response>.
+        for (const char* m : {"<turn|>", "<eos>", "<|tool_response>"}) {
+            const int32_t id = token_id(m);
+            if (id >= 0 && std::find(eog_ids_.begin(), eog_ids_.end(), id) == eog_ids_.end())
+                eog_ids_.push_back(id);
+        }
+        if (eos_id >= 0 && std::find(eog_ids_.begin(), eog_ids_.end(), eos_id) == eog_ids_.end())
+            eog_ids_.push_back(eos_id);
+    }
     // Muse ends assistant turns with <|eot|> (200008); <|eom|> ends a message
     // inside a turn and must NOT stop generation.
     if (muse && eot_id >= 0 &&
@@ -341,6 +355,20 @@ void Tokenizer::load(const GGUF& g) {
     for (int32_t i = 0; i < n_vocab; i++) {
         uint8_t t = token_type_[(size_t)i];
         if (t == 3 || t == 4) specials_.emplace_back(tok_[(size_t)i], i);
+    }
+    if (gemma4) {
+        // Make sure the chat markers are matched as single tokens even if the
+        // vocab marks one of them as a normal token.
+        for (const char* m : {"<|turn>", "<turn|>", "<|channel>", "<channel|>",
+                              "<|think|>", "<|tool>", "<tool|>", "<|tool_call>", "<tool_call|>",
+                              "<|tool_response>", "<tool_response|>", "<|\"|>", "<|image|>",
+                              "<|audio|>", "<|video|>"}) {
+            const int32_t id = token_id(m);
+            if (id < 0) continue;
+            bool have = false;
+            for (const auto& s : specials_) if (s.second == id) { have = true; break; }
+            if (!have) specials_.emplace_back(m, id);
+        }
     }
     std::sort(specials_.begin(), specials_.end(),
               [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
@@ -372,6 +400,21 @@ bool Tokenizer::is_eog(int32_t id) const {
 
 void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size_t, size_t>>& spans) const {
     if (ds41) { pre_tokenize_ds3(text, spans); return; }
+    if (gemma4) {
+        // SPM-style BPE: only split on newline runs; the whole rest of the text
+        // is one span (spaces are replaced with U+2581 before BPE).
+        for (size_t i = 0; i < text.size();) {
+            size_t j = i;
+            if (text[i] == '\n') {
+                while (j < text.size() && text[j] == '\n') j++;
+            } else {
+                while (j < text.size() && text[j] != '\n') j++;
+            }
+            spans.emplace_back(i, j);
+            i = j;
+        }
+        return;
+    }
     // decode to codepoints with byte offsets
     std::vector<CP> cps;
     cps.reserve(text.size());
@@ -661,6 +704,65 @@ void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size
     }
 }
 
+std::vector<int32_t> Tokenizer::bpe_span_gemma4(const std::string& word) const {
+    // Raw UTF-8 BPE: initial symbols are Unicode codepoints (not GPT-2 bytes);
+    // merges are keyed by token ids, identical to the SPM-style BPE reference.
+    if (word.empty()) return {};
+    if (word.find_first_not_of('\n') == std::string::npos) {
+        int32_t id = token_id(word);
+        if (id >= 0) return {id};
+    }
+    struct Sym {
+        std::string txt;
+        int32_t id;
+    };
+    std::vector<Sym> syms;
+    syms.reserve(word.size());
+    for (size_t i = 0; i < word.size();) {
+        const unsigned char c = (unsigned char)word[i];
+        size_t n = 1;
+        if (c >= 0xF0) n = 4;
+        else if (c >= 0xE0) n = 3;
+        else if (c >= 0xC0) n = 2;
+        if (i + n > word.size()) n = 1;
+        const std::string ch = word.substr(i, n);
+        syms.push_back({ch, token_id(ch)});
+        i += n;
+    }
+    while (syms.size() > 1) {
+        int32_t best_rank = INT32_MAX, best_out = -1;
+        size_t best_i = 0;
+        for (size_t i = 0; i + 1 < syms.size(); i++) {
+            if (syms[i].id < 0 || syms[i + 1].id < 0) continue;
+            const uint64_t k = pair_key(syms[i].id, syms[i + 1].id);
+            auto it = merge_rank_.find(k);
+            if (it != merge_rank_.end() && it->second < best_rank) {
+                best_rank = it->second;
+                best_i = i;
+                best_out = merge_out_.at(k);
+            }
+        }
+        if (best_out < 0) break;
+        syms[best_i].txt += syms[best_i + 1].txt;
+        syms[best_i].id = best_out;
+        syms.erase(syms.begin() + (long)best_i + 1);
+    }
+    std::vector<int32_t> out;
+    static const char* hex = "0123456789ABCDEF";
+    for (const auto& s : syms) {
+        if (s.id >= 0) {
+            out.push_back(s.id);
+            continue;
+        }
+        for (unsigned char ch : s.txt) {
+            const char buf[7] = {'<', '0', 'x', hex[ch >> 4], hex[ch & 15], '>', 0};
+            const int32_t id = token_id(std::string(buf, 6));
+            if (id >= 0) out.push_back(id);
+        }
+    }
+    return out;
+}
+
 std::vector<int32_t> Tokenizer::bpe_span(const std::string& text, size_t begin, size_t end) const {
     std::vector<int32_t> syms;
     syms.reserve(end - begin);
@@ -701,6 +803,25 @@ std::vector<int32_t> Tokenizer::encode(const std::string& text, bool allow_speci
         pre_tokenize(text.substr(b, e - b), spans);
         for (auto& sp : spans) {
             const size_t sb = b + sp.first, se = b + sp.second;
+            if (gemma4) {
+                // Replace ASCII spaces by U+2581 (SPM-style BPE) before merging.
+                std::string piece;
+                piece.reserve((se - sb) + 4);
+                for (size_t k = sb; k < se; k++) {
+                    if (text[k] == ' ') piece += "\xE2\x96\x81";
+                    else piece.push_back(text[k]);
+                }
+                auto ids = bpe_span_gemma4(piece);
+                if (ids.empty()) {
+                    for (size_t k = sb; k < se; k++) {
+                        const int32_t id = byte_id_[(size_t)(uint8_t)text[k]];
+                        if (id >= 0) out.push_back(id);
+                    }
+                } else {
+                    out.insert(out.end(), ids.begin(), ids.end());
+                }
+                continue;
+            }
             if (ignore_merges) {
                 // reference behaviour: if the whole pre-token (in GPT-2 byte-encoded form)
                 // is a vocab entry, emit that id without running BPE.
@@ -767,6 +888,38 @@ std::vector<int32_t> Tokenizer::raw_prompt_ids(const std::string& text) const {
 std::string Tokenizer::decode(const std::vector<int32_t>& ids, bool skip_special) const {
     std::string out;
     out.reserve(ids.size() * 4);
+    if (gemma4) {
+        // Raw UTF-8 vocab: bypass the GPT-2 byte map and unescape U+2581 -> space.
+        for (int32_t id : ids) {
+            if (id < 0 || id >= n_vocab) continue;
+            if (skip_special && is_special(id)) continue;
+            const std::string& s = tok_[(size_t)id];
+            if (s.size() == 6 && s[0] == '<' && s[1] == '0' && s[2] == 'x' && s[5] == '>') {
+                auto hex = [](char c) -> int {
+                    if (c >= '0' && c <= '9') return c - '0';
+                    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                    return -1;
+                };
+                const int hi = hex(s[3]), lo = hex(s[4]);
+                if (hi >= 0 && lo >= 0) {
+                    out.push_back((char)(hi * 16 + lo));
+                    continue;
+                }
+            }
+            for (size_t i = 0; i < s.size();) {
+                if (i + 2 < s.size() && (unsigned char)s[i] == 0xE2 &&
+                    (unsigned char)s[i + 1] == 0x96 && (unsigned char)s[i + 2] == 0x81) {
+                    out.push_back(' ');
+                    i += 3;
+                } else {
+                    out.push_back(s[i]);
+                    i++;
+                }
+            }
+        }
+        return out;
+    }
     for (int32_t id : ids) {
         if (id < 0 || id >= n_vocab) continue;
         if (skip_special && is_special(id)) continue;
@@ -819,6 +972,11 @@ std::string Tokenizer::decode_stream(int32_t id) const {
         // Muse Onyx turn delimiters are handled by token id in gen_run; hide
         // them here so they never leak into visible text even if non-control.
         if (s == "<|start|>" || s == "<|message|>" || s == "<|eom|>" || s == "<|eot|>")
+            return {};
+    }
+    if (gemma4) {
+        if (s == "<|turn>" || s == "<turn|>" || s == "<|channel>" || s == "<channel|>" ||
+            s == "<|think|>")
             return {};
     }
     if (token_type_[(size_t)id] == 3) {
@@ -1594,10 +1752,101 @@ static std::string chat_prompt_r1_qwen(const std::vector<ChatMsg>& msgs, bool ge
     return out;
 }
 
+// Google Gemma 4 (`gemma4`) chat template (<|turn>roles, thinking channel,
+// Gemma tool DSL). BOS is supplied by encode() (add_bos_token=true).
+static std::string chat_prompt_gemma4(const std::vector<ChatMsg>& msgs,
+                                      bool add_generation_prompt, bool enable_thinking,
+                                      const std::string& system_block,
+                                      const std::vector<ChatTool>& tools) {
+    std::string out;
+    size_t start = 0;
+    const bool has_sys = !msgs.empty() &&
+                         (msgs[0].role == "system" || msgs[0].role == "developer");
+    if (enable_thinking || !tools.empty() || has_sys) {
+        out += "<|turn>system\n";
+        if (enable_thinking) out += "<|think|>\n";
+        if (has_sys) {
+            out += trim_ws_tok(msgs[0].content);
+            start = 1;
+        } else if (!system_block.empty()) {
+            out += trim_ws_tok(system_block);
+        }
+        // Tool declarations use the Gemma <|tool>name{...}<tool|> DSL.
+        for (const auto& t : tools) {
+            out += "<|tool>" + t.name + "{";
+            if (!t.description.empty()) out += "description:<|\"|>" + t.description + "<|\"|>";
+            const std::string& pj = t.parameters_json;
+            if (!pj.empty() && pj != "{}") {
+                if (!t.description.empty() && pj.size() > 2) out += ",";
+                std::string body = pj;
+                size_t a = body.find_first_not_of(" \t\r\n");
+                size_t b = body.find_last_not_of(" \t\r\n");
+                if (a != std::string::npos) body = body.substr(a, b - a + 1);
+                if (body.size() >= 2 && body.front() == '{' && body.back() == '}')
+                    body = body.substr(1, body.size() - 2);
+                out += body;
+            }
+            out += "}<tool|>";
+        }
+        out += "<turn|>\n";
+    }
+    bool prev_non_tool_assistant = false;
+    for (size_t i = start; i < msgs.size(); i++) {
+        const ChatMsg& m = msgs[i];
+        if (m.role == "tool") {
+            // Basic standalone tool response block (the GGUF template folds
+            // consecutive role:tool messages into the preceding assistant turn).
+            std::string body = trim_ws_tok(m.content);
+            std::string name = m.name.empty() ? "unknown" : m.name;
+            out += "<|tool_response>response:" + name + "{value:" + body + "}<tool_response|>";
+            prev_non_tool_assistant = false;
+            continue;
+        }
+        if (m.role == "system" || m.role == "developer") continue;
+        const std::string role = (m.role == "assistant") ? "model" : m.role;
+        const bool continue_same =
+            (role == "model" && prev_non_tool_assistant);
+        if (!continue_same) out += "<|turn>" + role + "\n";
+        if (!m.reasoning_content.empty()) {
+            out += "<|channel>thought\n" + trim_ws_tok(m.reasoning_content) + "\n<channel|>";
+        }
+        if (!m.tool_calls.empty()) {
+            out += m.tool_calls;
+            if (!m.content.empty()) out += "</tool_call>" + trim_ws_tok(m.content);
+            else out += "<tool_call|>";
+            out += "<|tool_response>";
+            prev_non_tool_assistant = true;
+            continue;
+        }
+        if (!m.parts.empty()) {
+            std::string body;
+            for (const auto& p : m.parts) {
+                if (p.type.empty() || p.type == "text" || p.type == "input_text") body += p.text;
+                else if (p.type == "image" || p.type == "image_url") body += "<|image|>";
+                else if (p.type == "audio" || p.type == "input_audio") body += "<|audio|>";
+                else if (p.type == "video") body += "<|video|>";
+                else body += p.text;
+            }
+            out += trim_ws_tok(body);
+        } else {
+            out += trim_ws_tok(m.content);
+        }
+        out += "<turn|>\n";
+        prev_non_tool_assistant = (m.role == "assistant");
+    }
+    if (add_generation_prompt) {
+        out += "<|turn>model\n";
+        if (!enable_thinking) out += "<|channel>thought\n<channel|>";
+    }
+    return out;
+}
+
 std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_generation_prompt,
                                   bool enable_thinking, const std::string& system_block,
                                   const std::vector<ChatTool>& tools,
                                   const std::string& reasoning_effort) const {
+    if (gemma4)
+        return chat_prompt_gemma4(msgs, add_generation_prompt, enable_thinking, system_block, tools);
     if (ds41)
         return chat_prompt_ds41(msgs, add_generation_prompt, enable_thinking, system_block, tools, reasoning_effort);
     if (inkling)
