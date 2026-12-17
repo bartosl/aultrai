@@ -32,6 +32,15 @@ the 5 GB of resident weights stay in memory and the 192 experts stream from the
 SSD through a 3.5 GiB GPU cache and a 38 GiB host LRU - see
 [DeepSeek-V4.1-Flash on an iGPU](#deepseek-v41-flash-on-an-igpu).
 
+> [!WARNING]
+> **AMD Software 26.12.1 / display driver 32.0.32031.5009 (Radeon 780M) can crash
+> the GPU driver.** On this driver longer runs fail with
+> `VK_ERROR_DEVICE_LOST`; `dwm.exe` may crash during the driver install and leave
+> the desktop corrupted. If you have this update, roll back **both** the display
+> driver and **AMD-Vulkan User Mode Driver** to **32.0.32029.2010** and disable
+> automatic updates in AMD Install Manager. Exact versions, reproduction and the
+> workaround are in the **Known issue** section below.
+
 <p align="center">
   <img src="docs/xray-ui-agent-folder.png" alt="Aultrai web UI with the HW X-Ray inspector" width="820"><br>
   <sub>The web UI: chat with tool calling, the HW X-Ray silicon inspector, and the workspace sandbox.</sub>
