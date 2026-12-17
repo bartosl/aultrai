@@ -389,10 +389,12 @@ same failure.
 3. Disable automatic updates in AMD Install Manager so the 26.12.1 package is not
    silently reinstalled.
 
-**Status:** the fix is being worked on against the latest driver
-**32.0.32031.5009** - the rollback is a temporary workaround, not a permanent
-solution. Reproduced and reported 2026-12-17 (Aultrai report draft prepared for
-AMD).
+**Status:** reproduced 2026-12-17 and reported to AMD; the previous driver
+**32.0.32029.2010** works without problems (rolled back on the test machine).
+The fix is being worked on against the latest driver **32.0.32031.5009** - the
+rollback is a temporary workaround, not a permanent solution. The official AMD
+26.12.1 release notes do not list this 780M/iGPU/Vulkan issue (only game-specific
+known issues).
 
 ## Feedback
 
