@@ -1,0 +1,25 @@
+{
+  "id": "qwen3/qwen3-0.6b/q4_k_m",
+  "family": "qwen3",
+  "model_name": "Qwen3-0.6B",
+  "arch": "qwen3",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/tiny/qwen3-0.6b/Qwen3-0.6B-Q4_K_M.gguf",
+  "checks": {
+    "info": {
+      "arch": "qwen3"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    }
+  }
+}

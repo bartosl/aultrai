@@ -140,6 +140,64 @@ static void test_q2_0_regression() {
     check(worst < 1e-6, "Q2_0 known block unchanged", detail);
 }
 
+static void test_q5_0_q5_1() {
+    check(gguf_type_block_elems(6) == 32 && gguf_type_block_bytes(6) == 22,
+          "Q5_0 block layout is 32 values / 22 B");
+    check(gguf_type_block_elems(7) == 32 && gguf_type_block_bytes(7) == 24,
+          "Q5_1 block layout is 32 values / 24 B");
+    check(native_row_bytes(6) == 0 && native_row_bytes(7) == 0,
+          "Q5_0/Q5_1 are not native GPU formats (repack dequants to Q8_0)");
+
+    // Hand-built Q5_0 block: f16 d + qh[4] + qs[16]; each 5-bit q = low nibble
+    // plus qh bit (i for values 0..15, i+16 for values 16..31), value (q-16)*d.
+    uint8_t b50[22];
+    memset(b50, 0, sizeof(b50));
+    const uint16_t d50 = 0x3800; // 0.5
+    memcpy(b50, &d50, 2);
+    const uint32_t qh50 = 0x8001F00Fu; // exercises low, middle and top qh bits
+    memcpy(b50 + 2, &qh50, 4);
+    for (int j = 0; j < 16; j++) b50[6 + j] = (uint8_t)(((j * 7 + 1) & 0xF) | (((15 - j) & 0xF) << 4));
+    float got50[32];
+    dequant_blocks(6, b50, 32, got50);
+    double worst50 = 0;
+    for (int j = 0; j < 16; j++) {
+        const int q0 = (b50[6 + j] & 0x0F) | (int)(((qh50 >> j) & 1u) << 4);
+        const int q1 = (b50[6 + j] >> 4) | (int)(((qh50 >> (j + 16)) & 1u) << 4);
+        worst50 = std::max(worst50, fabs((double)got50[j] - (double)((q0 - 16) * 0.5f)));
+        worst50 = std::max(worst50, fabs((double)got50[j + 16] - (double)((q1 - 16) * 0.5f)));
+    }
+    char detail50[96];
+    snprintf(detail50, sizeof(detail50), "max abs diff %.3e", worst50);
+    check(worst50 < 1e-6, "Q5_0 known block vs independent reference", detail50);
+
+    // Hand-built Q5_1 block: f16 d + f16 m + qh[4] + qs[16]; value q*d + m.
+    uint8_t b51[24];
+    memset(b51, 0, sizeof(b51));
+    const uint16_t d51 = 0x3400; // 0.25
+    const uint16_t m51 = 0xB800; // -0.5
+    memcpy(b51, &d51, 2);
+    memcpy(b51 + 2, &m51, 2);
+    const uint32_t qh51 = 0x5A5AA5A5u;
+    memcpy(b51 + 4, &qh51, 4);
+    for (int j = 0; j < 16; j++) b51[8 + j] = (uint8_t)(((j * 3 + 5) & 0xF) | ((j & 0xF) << 4));
+    float got51[32];
+    dequant_blocks(7, b51, 32, got51);
+    double worst51 = 0;
+    for (int j = 0; j < 16; j++) {
+        const int q0 = (b51[8 + j] & 0x0F) | (int)(((qh51 >> j) & 1u) << 4);
+        const int q1 = (b51[8 + j] >> 4) | (int)(((qh51 >> (j + 16)) & 1u) << 4);
+        worst51 = std::max(worst51, fabs((double)got51[j] - (double)(q0 * 0.25f - 0.5f)));
+        worst51 = std::max(worst51, fabs((double)got51[j + 16] - (double)(q1 * 0.25f - 0.5f)));
+    }
+    char detail51[96];
+    snprintf(detail51, sizeof(detail51), "max abs diff %.3e", worst51);
+    check(worst51 < 1e-6, "Q5_1 known block vs independent reference", detail51);
+
+    bool finite = true;
+    for (int i = 0; i < 32; i++) finite = finite && std::isfinite(got50[i]) && std::isfinite(got51[i]);
+    check(finite, "Q5_0/Q5_1 dequant is finite");
+}
+
 // ---- Q4_K encoder: must invert dequant_blocks type 12 exactly ----
 // 144 B / 256 values = f16 d, f16 dmin, 12 scale bytes (8x 6-bit scale +
 // 8x 6-bit min codes), then 128 B of nibbles at offset 16. Read the codes back
@@ -400,6 +458,7 @@ int main(int argc, char** argv) {
 
     test_iq4_nl();
     test_q2_0_regression();
+    test_q5_0_q5_1();
     test_q4k_distinct_subblocks();
     test_q4k_positive_min();
     test_q4k_stride();

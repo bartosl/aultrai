@@ -60,6 +60,10 @@ static const ArchDesc kArchs[] = {
     // attention + shared expert) but alpha/beta are separate tensors like qwen35
     {"qwen35moe", true, true, true, false, false, false, false, false, false,
      false, false, false, false, false, false, false, false},
+    // LFM2.5 dense (LiquidAI): the same shortconv + full-attention layer mix as
+    // lfm2moe without experts - every layer keeps the dense SwiGLU FFN.
+    {"lfm2", false, false, false, false, false, true, false, false, false,
+     false, false, false, false, false, false, false, false},
     // LFM2.5 (LiquidAI): shortconv layers mixed with full attention, dense FFN in
     // the first `leading_dense_block_count` layers, sigmoid MoE routing with an
     // expert-selection bias, head_dim 64.
@@ -641,7 +645,7 @@ void Engine::load_config() {
                               : 0;
         n_moe_eff += moe_[(size_t)i];
     }
-    if (caps_.shortconv && !n_conv) fail("lfm2moe: no shortconv layers found");
+    if (caps_.shortconv && !n_conv) fail("%s: no shortconv layers found", arch_.c_str());
     if (caps_.moe && !n_moe_eff) fail("MoE arch but no ffn_gate_exps/ffn_gate_up_exps tensors");
     if (caps_.dense_lead && n_moe_eff != cfg.n_layers - cfg.n_dense_lead)
         fail("leading_dense_block_count=%d does not match the tensor layout (%d MoE layers)",

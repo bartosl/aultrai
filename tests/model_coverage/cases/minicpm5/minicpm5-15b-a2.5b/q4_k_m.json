@@ -1,0 +1,25 @@
+{
+  "id": "minicpm5/minicpm5-15b-a2.5b/q4_k_m",
+  "family": "minicpm5",
+  "model_name": "MiniCPM5-15B-A2.5B",
+  "arch": "minicpm5_moe",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/mini/minicpm5-15b-a2.5b-q4_k_m.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "minicpm5_moe"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16
+    }
+  }
+}

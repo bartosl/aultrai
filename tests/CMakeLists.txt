@@ -14,6 +14,8 @@ set(AULTRAI_TEST_MUSE "" CACHE FILEPATH
     "Optional Muse Glimmer GGUF for the llama4 pre-tokenizer parity test")
 set(AULTRAI_TEST_LLAMA_BPE "" CACHE FILEPATH
     "Optional DeepSeek-R1-Distill-Llama GGUF for the llama-bpe tokenizer test")
+set(AULTRAI_TEST_LFM2 "" CACHE FILEPATH
+    "Optional LFM2/LFM2.5 GGUF for the raw-prompt BOS tokenizer test")
 set(AULTRAI_TEST_DSPARK "" CACHE FILEPATH
     "Optional MiniCPM5 DSpark draft GGUF for the draft loader test")
 
@@ -94,6 +96,13 @@ aul_add_test_target(aultrai_llama_bpe_tok
 # --- Qwen2 (R1 distill) tokenizer / DeepSeek chat template (needs the GGUF) --
 aul_add_test_target(aultrai_qwen2_tok
     "${CMAKE_SOURCE_DIR}/tests/chat/qwen2_tokenizer_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+
+# --- LFM2 family raw-prompt BOS (needs an LFM2/LFM2.5 GGUF) ------------------
+aul_add_test_target(aultrai_lfm2_tok
+    "${CMAKE_SOURCE_DIR}/tests/chat/lfm2_tokenizer_test.cpp"
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
@@ -385,6 +394,15 @@ if(AULTRAI_TEST_QWEN2_R1)
     add_test(NAME qwen2_tokenizer
         COMMAND aultrai_qwen2_tok "${AULTRAI_TEST_QWEN2_R1}")
     set_tests_properties(qwen2_tokenizer PROPERTIES
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2)
+endif()
+
+# --- LFM2 family raw-prompt BOS ---------------------------------------------
+if(AULTRAI_TEST_LFM2)
+    add_test(NAME lfm2_tokenizer
+        COMMAND aultrai_lfm2_tok "${AULTRAI_TEST_LFM2}")
+    set_tests_properties(lfm2_tokenizer PROPERTIES
         LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2)
 endif()

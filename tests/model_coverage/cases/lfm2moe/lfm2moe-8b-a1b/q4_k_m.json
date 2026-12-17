@@ -1,0 +1,25 @@
+{
+  "id": "lfm2moe/lfm2moe-8b-a1b/q4_k_m",
+  "family": "lfm2moe",
+  "model_name": "LFM2.5-8B-A1B",
+  "arch": "lfm2moe",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/tiny/lfm2moe-8b-a1b/LFM2.5-8B-A1B-Q4_K_M.gguf",
+  "checks": {
+    "info": {
+      "arch": "lfm2moe"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    }
+  }
+}

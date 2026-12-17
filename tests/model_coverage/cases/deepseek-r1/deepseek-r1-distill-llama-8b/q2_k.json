@@ -1,0 +1,25 @@
+{
+  "id": "deepseek-r1/deepseek-r1-distill-llama-8b/q2_k",
+  "family": "deepseek-r1",
+  "model_name": "DeepSeek-R1-Distill-Llama-8B",
+  "arch": "llama",
+  "quant": "Q2_K",
+  "verdict": "pass",
+  "model": "llm/tiny/r1-distill-llama-8b/DeepSeek-R1-Distill-Llama-8B-Q2_K.gguf",
+  "checks": {
+    "info": {
+      "arch": "llama"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    }
+  }
+}

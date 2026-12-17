@@ -1,0 +1,25 @@
+{
+  "id": "deepseek41/deepseek41-flash/iq2_xxs",
+  "family": "deepseek41",
+  "model_name": "DeepSeek-V4.1-Flash",
+  "arch": "deepseek41",
+  "quant": "IQ2_XXS",
+  "verdict": "pass",
+  "model": "llm/deepseekV4.1-flash/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "deepseek41"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16
+    }
+  }
+}

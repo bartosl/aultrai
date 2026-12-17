@@ -55,9 +55,10 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
         d.temp = thinking ? 1.0f : 0.7f;
         d.top_k = 20;
         d.presence_penalty = 1.5f;
-    } else if (arch == "lfm2moe") {
-        // LiquidAI LFM2.5-24B-A2B: 0.1 / top_k 50 / repetition 1.05. top_p is not
-        // published, so the legacy 0.9 stays.
+    } else if (arch == "lfm2moe" || arch == "lfm2") {
+        // LiquidAI LFM2.5 (8B-A1B and the dense 1.2B share the card): 0.1 /
+        // top_k 50 / repetition 1.05. top_p is not published, so the legacy 0.9
+        // stays.
         d.temp = 0.1f;
         d.top_k = 50;
         d.repetition_penalty = 1.05f;

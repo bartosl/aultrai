@@ -1,0 +1,25 @@
+{
+  "id": "muse-glimmer/muse-glimmer-30b/iq2_xxs",
+  "family": "muse-glimmer",
+  "model_name": "Muse Glimmer 30B",
+  "arch": "muse-glimmer",
+  "quant": "IQ2_XXS",
+  "verdict": "pass",
+  "model": "llm/muse-glimmer/Muse-Glimmer-30B-IQ2_XXS.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "muse-glimmer"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16
+    }
+  }
+}

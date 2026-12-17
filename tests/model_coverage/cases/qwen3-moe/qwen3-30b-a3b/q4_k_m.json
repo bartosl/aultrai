@@ -1,0 +1,25 @@
+{
+  "id": "qwen3-moe/qwen3-30b-a3b/q4_k_m",
+  "family": "qwen3-moe",
+  "model_name": "Qwen3-30B-A3B",
+  "arch": "qwen3moe",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/big/Qwen3-30B-A3B-Q4_K_M.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "qwen3moe"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16
+    }
+  }
+}

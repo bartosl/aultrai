@@ -1,0 +1,30 @@
+{
+  "id": "llama3.2/llama3.2-3b/q4_k_m",
+  "family": "llama3.2",
+  "model_name": "Llama-3.2-3B-Instruct",
+  "arch": "llama",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/tiny/llama3.2-3b/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+  "checks": {
+    "info": {
+      "arch": "llama"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    },
+    "gen_chat": {
+      "prompt": "What is the capital of France? Answer briefly.",
+      "n": 32,
+      "contains": "Paris"
+    }
+  }
+}

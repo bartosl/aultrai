@@ -16,7 +16,7 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `minicpm5_moe` | MiniCPM5-15B-A2.5B | 1 dense lead layer + 27 MoE layers, F32 router, DSpark draft file |
 | `muse-glimmer` | Muse Glimmer 30B | 52 dense layers, 32 Q / 2 KV, SWA 2048 + global NoPE / NORM RoPE, QK-norm, gated attention, sandwich norms, logit scale + softcap 20, DFlash draft |
 | `inkling2_loop` | Inkling-2 Mini | 24 layers in 4 blocks with a loop core, 128 experts top-8 |
-| `lfm2moe` | LFM2 | short-convolution layers next to attention |
+| `lfm2`, `lfm2moe` | LFM2 / LFM2.5 | short-convolution layers next to attention; `lfm2moe` adds sigmoid-routed experts (`lfm2` is the same stack with a dense FFN everywhere) |
 | `flint` | Flint family | gated attention, learned sinks, relative bias, NoPE layers |
 | `granite` | Granite | explicit attention scale, embedding/residual/logit scales, no QK norm |
 | `llama` | Llama 3.x-style dense, DeepSeek-R1 distills on Llama, MiniCPM5 2B dense | plain dense transformer, all dimensions KV-driven; loads only with a known tokenizer pre (`llama-bpe` / `llama3` / `llama-v3` or `minicpm5`) |
@@ -47,6 +47,17 @@ it never falls back silently.
 These are architecture-level answers, not a promise about a specific file: a
 file that carries tensors the graph cannot run is refused with a message
 naming the tensor, even when its architecture key is supported.
+
+## Small-model verification (2026-12-16)
+
+The smallest available GGUF of each family (and 2-4B variants where they exist)
+was downloaded and smoke-tested; the full table, failures and known issues are
+in [SMALL-MODELS.md](SMALL-MODELS.md). Summary: Qwen3.5, Qwen3, Qwen2.5
+(including the Q5_0/Q5_1 quants), Llama 3.2, MiniCPM5-2B, the R1 distills,
+Granite 4.0 (micro and 1B), Qwen4-35B-A3B and both LFM2.5 sizes (dense 1.2B and
+8B-A1B MoE) pass. The LFM2.5-8B-A1B MoE raw path was fixed by guarding the
+wide-row Q4_K down arm to the 512-multiple K it actually supports (it silently
+wrote nothing at K=1792) and by starting raw LFM2 prompts with BOS.
 
 ## Load-time checks
 

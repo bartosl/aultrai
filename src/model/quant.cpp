@@ -189,6 +189,43 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         }
         return;
     }
+    if (type == 6) { // Q5_0: 22 B = f16 d + qh[4] + qs[16]; (q - 16) * d
+        const int nb = n / 32;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 22;
+            const float d = half_to_float(*(const uint16_t*)p);
+            uint32_t qh;
+            memcpy(&qh, p + 2, 4);
+            const uint8_t* qs = p + 6;
+            float* y = out + b * 32;
+            for (int i = 0; i < 16; i++) {
+                const int lo = (int)(qs[i] & 0x0F) | (int)(((qh >> i) & 1u) << 4);
+                const int hi = (int)(qs[i] >> 4) | (int)(((qh >> (i + 16)) & 1u) << 4);
+                y[i] = (float)(lo - 16) * d;
+                y[i + 16] = (float)(hi - 16) * d;
+            }
+        }
+        return;
+    }
+    if (type == 7) { // Q5_1: 24 B = f16 d + f16 m + qh[4] + qs[16]; q * d + m
+        const int nb = n / 32;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t* p = src + (size_t)b * 24;
+            const float d = half_to_float(*(const uint16_t*)p);
+            const float m = half_to_float(*(const uint16_t*)(p + 2));
+            uint32_t qh;
+            memcpy(&qh, p + 4, 4);
+            const uint8_t* qs = p + 8;
+            float* y = out + b * 32;
+            for (int i = 0; i < 16; i++) {
+                const int lo = (int)(qs[i] & 0x0F) | (int)(((qh >> i) & 1u) << 4);
+                const int hi = (int)(qs[i] >> 4) | (int)(((qh >> (i + 16)) & 1u) << 4);
+                y[i] = (float)lo * d + m;
+                y[i + 16] = (float)hi * d + m;
+            }
+        }
+        return;
+    }
     if (type == 10) { // Q2_K: 84 B = scales[16] + qs[64] + f16 d + f16 dmin
         const int nb = n / 256;
         for (int b = 0; b < nb; b++) {
@@ -588,7 +625,7 @@ void dequant_blocks(uint32_t type, const uint8_t* src, int n, float* out) {
         return;
     }
     if (dll_dequant(type, src, n, out)) return;
-    fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q2_0, Q2_K, Q3_K, "
+    fail("cannot dequantize %s weights (CPU path: F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q5_1, Q2_0, Q2_K, Q3_K, "
          "Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XS, IQ2_S, IQ3_S, IQ4_NL, IQ4_XS; "
          "IQ2_XXS/IQ3_XXS are native-only)",
          gguf_type_name(type));

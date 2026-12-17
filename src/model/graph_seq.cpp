@@ -319,6 +319,18 @@ void Engine::build_graph(bool with_head) {
                 addp.u[1] = act_off_.RES;
                 addp.u[2] = (uint32_t)E;
                 dispatch(p_add_, ((uint32_t)E + 255) / 256, addp, "post_attn_add");
+            } else if (arch_ == "granite" && cfg.res_scale != 1.0f) {
+                // Granite: residual + attn_out * residual_multiplier.
+                gemv(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.RES, L.fmt_wo);
+                PC addp{};
+                addp.u[0] = act_off_.X;
+                addp.u[1] = act_off_.RES;
+                addp.u[2] = (uint32_t)E;
+                addp.u[3] = (uint32_t)E;
+                addp.u[4] = (uint32_t)E;
+                float rs = cfg.res_scale;
+                memcpy(&addp.u[6], &rs, 4);
+                dispatch(p_add_b_, ((uint32_t)E + 255) / 256, addp, "post_attn_add_scaled");
             } else {
                 gemv_add(L.wo_q, L.wo_s, (uint32_t)E, (uint32_t)q_rows, act_off_.X, L.fmt_wo);
             }
@@ -521,6 +533,18 @@ void Engine::build_graph(bool with_head) {
             addp.u[1] = act_off_.RES;
             addp.u[2] = (uint32_t)E;
             dispatch(p_add_, ((uint32_t)E + 255) / 256, addp, "post_ffn_add");
+        } else if (arch_ == "granite" && cfg.res_scale != 1.0f) {
+            // Granite: residual + ffn_out * residual_multiplier.
+            gemv(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.RES, L.fmt_wd);
+            PC addp{};
+            addp.u[0] = act_off_.X;
+            addp.u[1] = act_off_.RES;
+            addp.u[2] = (uint32_t)E;
+            addp.u[3] = (uint32_t)E;
+            addp.u[4] = (uint32_t)E;
+            float rs = cfg.res_scale;
+            memcpy(&addp.u[6], &rs, 4);
+            dispatch(p_add_b_, ((uint32_t)E + 255) / 256, addp, "post_ffn_add_scaled");
         } else {
             gemv_add(L.wd_q, L.wd_s, (uint32_t)E, (uint32_t)F, act_off_.X, L.fmt_wd);
         }
@@ -552,7 +576,7 @@ void Engine::build_graph(bool with_head) {
     }
 
     if (with_head) {
-        if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
+        if ((arch_ == "muse-glimmer" || arch_ == "granite") && cfg.logit_scale != 1.0f &&
             !getenv("AULTRAI_NO_LOGIT_SCALE")) {
             PC pc{};
             pc.u[0] = act_off_.X;
@@ -561,7 +585,9 @@ void Engine::build_graph(bool with_head) {
             pc.u[3] = (uint32_t)E;
             pc.u[4] = 3; // dyn[3] == 0 in run_token
             memcpy(&pc.u[5], &cfg.rms_eps, 4);
-            memcpy(&pc.u[6], &cfg.logit_scale, 4);
+            // Muse stores a multiplier; Granite stores logits_scaling (a divisor).
+            float ls = arch_ == "granite" ? 1.0f / cfg.logit_scale : cfg.logit_scale;
+            memcpy(&pc.u[6], &ls, 4);
             dispatch(p_rms_last_, 1, pc, "out_norm");
         } else {
             rmsnorm(act_off_.X, act_off_.XB, out_norm_, (uint32_t)E, 1);

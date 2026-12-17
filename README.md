@@ -304,6 +304,8 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | download, verify, first run, build from source |
 | [docs/MODELS.md](docs/MODELS.md) | supported architectures, formats, what each needs |
+| [docs/SMALL-MODELS.md](docs/SMALL-MODELS.md) | small (2-4B and below) model verification matrix and known issues |
+| [docs/MODEL-COVERAGE.md](docs/MODEL-COVERAGE.md) | per-model isolated smoke cases, known-issue verdicts and perf baselines |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | every measured number with command, ctx, build, date |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | the bandwidth model and where the remaining time goes |
 | [docs/UI.md](docs/UI.md) | web UI tour (chat, think panel, workspace, HW X-Ray), HTTP API, screenshots |

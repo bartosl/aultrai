@@ -1,0 +1,25 @@
+{
+  "id": "inkling2/inkling2-mini/iq3_s",
+  "family": "inkling2",
+  "model_name": "Inkling-2 Mini",
+  "arch": "inkling2_loop",
+  "quant": "IQ3_S",
+  "verdict": "pass",
+  "model": "llm/big/Inkling-2-Mini-IQ3_S.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "inkling2_loop"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "id": "qwen2.5/qwen2.5-0.5b/iq4_xs",
+  "family": "qwen2.5",
+  "model_name": "Qwen2.5-0.5B-Instruct",
+  "arch": "qwen2",
+  "quant": "IQ4_XS",
+  "verdict": "pass",
+  "model": "llm/tiny/qwen2.5-0.5b-iq4xs/Qwen2.5-0.5B-Instruct-IQ4_XS.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "qwen2"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    }
+  }
+}

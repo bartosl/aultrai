@@ -1,0 +1,33 @@
+{
+  "id": "granite/granite-4.0-micro/q4_k_m",
+  "family": "granite",
+  "model_name": "Granite 4.0 micro (3B)",
+  "arch": "granite",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/tiny/granite-4.0-micro/granite-4.0-micro-Q4_K_M.gguf",
+  "checks": {
+    "info": {
+      "arch": "granite"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24,
+      "contains": "Paris"
+    },
+    "gen_chat": {
+      "prompt": "What is the capital of France? Answer briefly.",
+      "n": 24,
+      "args": [
+        "--no-think"
+      ],
+      "contains": "Paris"
+    }
+  }
+}

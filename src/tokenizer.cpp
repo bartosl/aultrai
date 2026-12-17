@@ -753,6 +753,17 @@ std::vector<int32_t> Tokenizer::encode(const std::string& text, bool allow_speci
     return out;
 }
 
+std::vector<int32_t> Tokenizer::raw_prompt_ids(const std::string& text) const {
+    std::vector<int32_t> ids = encode(text);
+    // LFM2 family: the reference tokenizer starts every sequence with BOS. The
+    // GGUF may omit add_bos_token (LFM2.5-8B-A1B does), and the chat template
+    // already emits BOS itself, so this only applies to raw prompts. A file
+    // that sets add_bos_token already produced it in encode(): no duplicate.
+    if (lfm2 && bos_id >= 0 && (ids.empty() || ids.front() != bos_id))
+        ids.insert(ids.begin(), bos_id);
+    return ids;
+}
+
 std::string Tokenizer::decode(const std::vector<int32_t>& ids, bool skip_special) const {
     std::string out;
     out.reserve(ids.size() * 4);
@@ -1454,19 +1465,30 @@ static std::string chat_prompt_muse(const std::vector<ChatMsg>& msgs,
     return out;
 }
 
-// IBM Granite 4.x: plain ChatML turns using the tokenizer's <|im_start|> /
-// <|im_end|> control tokens. No reasoning-effort block and no  thinking wrapper.
-static std::string chat_prompt_granite(const std::vector<ChatMsg>& msgs, bool gen) {
-    std::string out;
+// IBM Granite 4.x: <|start_of_role|>role<|end_of_role|>content<|end_of_text|>
+// turns (the GGUF's own template). A system turn is always present; the
+// template supplies its default text when the caller did not set one.
+static std::string chat_prompt_granite(const std::vector<ChatMsg>& msgs, bool gen,
+                                       const std::string& system_block) {
+    static const char* kDefaultSystem =
+        "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.";
+    std::string sys = system_block;
     for (const ChatMsg& m : msgs) {
-        std::string role = (m.role == "developer") ? "system" : m.role;
-        if (role != "system" && role != "user" && role != "assistant" && role != "tool")
-            role = "user";
-        out += "<|im_start|>" + role + "\n" + m.content;
-        if (!m.tool_calls.empty()) out += m.tool_calls;
-        out += "<|im_end|>\n";
+        if (m.role != "system" && m.role != "developer") continue;
+        if (!sys.empty()) sys += "\n";
+        sys += m.content;
     }
-    if (gen) out += "<|im_start|>assistant\n";
+    if (sys.empty()) sys = kDefaultSystem;
+    std::string out = "<|start_of_role|>system<|end_of_role|>" + sys + "<|end_of_text|>\n";
+    for (const ChatMsg& m : msgs) {
+        if (m.role == "system" || m.role == "developer") continue;
+        std::string role = (m.role == "tool") ? "user" : m.role;
+        if (role != "user" && role != "assistant") role = "user";
+        out += "<|start_of_role|>" + role + "<|end_of_role|>" + m.content;
+        if (!m.tool_calls.empty()) out += m.tool_calls;
+        out += "<|end_of_text|>\n";
+    }
+    if (gen) out += "<|start_of_role|>assistant<|end_of_role|>";
     return out;
 }
 
@@ -1584,7 +1606,7 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
         return chat_prompt_muse(msgs, add_generation_prompt, enable_thinking, tools,
                                 reasoning_effort,
                                 (!add_bos && bos_id >= 0) ? token_str(bos_id) : std::string());
-    if (granite) return chat_prompt_granite(msgs, add_generation_prompt);
+    if (granite) return chat_prompt_granite(msgs, add_generation_prompt, system_block);
     if (r1_qwen_template)
         return chat_prompt_r1_qwen(msgs, add_generation_prompt, system_block,
                                    bos_id >= 0 ? token_str(bos_id) : std::string());

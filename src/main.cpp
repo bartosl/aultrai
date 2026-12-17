@@ -741,7 +741,7 @@ int real_main(int argc, char** argv) {
                 std::vector<ChatMsg> msgs{{"user", text}};
                 prompt_ids = engine.tok.encode(engine.tok.chat_prompt(msgs, true, !no_think));
             } else {
-                prompt_ids = engine.tok.encode(text);
+                prompt_ids = engine.tok.raw_prompt_ids(text);
             }
             std::vector<int32_t> out;
             bool printed = false;

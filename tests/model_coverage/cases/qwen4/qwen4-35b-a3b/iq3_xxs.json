@@ -1,0 +1,30 @@
+{
+  "id": "qwen4/qwen4-35b-a3b/iq3_xxs",
+  "family": "qwen4",
+  "model_name": "Qwen4-35B-A3B",
+  "arch": "qwen4exp",
+  "quant": "IQ3_XXS",
+  "verdict": "pass",
+  "model": "llm/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+  "optional": true,
+  "model_args": [
+    "--ple",
+    "llm/Qwen4-35B-A3B-engram-IQ4_NL.gguf"
+  ],
+  "checks": {
+    "info": {
+      "arch": "qwen4exp"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16,
+      "contains": "Paris"
+    }
+  }
+}

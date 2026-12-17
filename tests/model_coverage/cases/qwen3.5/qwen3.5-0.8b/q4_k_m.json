@@ -1,0 +1,32 @@
+{
+  "id": "qwen3.5/qwen3.5-0.8b/q4_k_m",
+  "family": "qwen3.5",
+  "model_name": "Qwen3.5-0.8B",
+  "arch": "qwen35",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/tiny/qwen35-0.8b/Qwen3.5-0.8B-Q4_K_M.gguf",
+  "checks": {
+    "info": {
+      "arch": "qwen35"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 24
+    },
+    "gen_chat": {
+      "prompt": "What is the capital of France? Answer in one word.",
+      "n": 16,
+      "args": [
+        "--no-think"
+      ],
+      "contains": "Paris"
+    }
+  }
+}

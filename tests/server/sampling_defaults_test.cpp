@@ -55,6 +55,7 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail) {
     row("qwen35", true, 1.0f, 0.95f, 20, 1.5f, 1.0f, "defaults: qwen35 thinking");
     row("qwen35", false, 0.7f, 0.80f, 20, 1.5f, 1.0f, "defaults: qwen35 non-thinking");
     row("lfm2moe", true, 0.1f, 0.9f, 50, 0.0f, 1.05f, "defaults: lfm2moe (top_p stays legacy)");
+    row("lfm2", true, 0.1f, 0.9f, 50, 0.0f, 1.05f, "defaults: lfm2 (shares the LFM2.5 row)");
     row("inkling2_loop", true, 1.0f, 0.9f, 40, 0.0f, 1.0f, "defaults: inkling2_loop temp only");
     row("flint", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: flint");
     // Granite: 1.0/0.95 balanced, no top-k cut, neutral penalties (thinking and

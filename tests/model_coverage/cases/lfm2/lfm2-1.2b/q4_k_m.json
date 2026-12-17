@@ -1,0 +1,25 @@
+{
+  "id": "lfm2/lfm2-1.2b/q4_k_m",
+  "family": "lfm2",
+  "model_name": "LFM2.5-1.2B-Instruct",
+  "arch": "lfm2",
+  "quant": "Q4_K_M",
+  "verdict": "pass",
+  "model": "llm/tiny/lfm2-1.2b/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+  "checks": {
+    "info": {
+      "arch": "lfm2"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16,
+      "contains": "Paris"
+    }
+  }
+}

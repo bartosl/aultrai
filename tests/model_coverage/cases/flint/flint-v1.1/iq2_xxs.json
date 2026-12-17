@@ -1,0 +1,25 @@
+{
+  "id": "flint/flint-v1.1/iq2_xxs",
+  "family": "flint",
+  "model_name": "Flint v1.1",
+  "arch": "flint",
+  "quant": "IQ2_XXS",
+  "verdict": "pass",
+  "model": "llm/big/flint-v1.1-IQ2_XXS.gguf",
+  "optional": true,
+  "checks": {
+    "info": {
+      "arch": "flint"
+    },
+    "chat": true,
+    "prefill": {
+      "prompt": "The capital of France is",
+      "ok": 2,
+      "mismatch": 0
+    },
+    "gen_raw": {
+      "prompt": "The capital of France is",
+      "n": 16
+    }
+  }
+}

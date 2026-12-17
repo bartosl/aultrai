@@ -453,7 +453,12 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
                                 L.ue_stride, 4u, "pre moe g16 up");
                 } else if ((coopmat_ || p_moe_q4k_m8_ != VK_NULL_HANDLE) &&
                     !getenv("AULTRAI_NO_MOE_CM") && L.fmt_ge == 1 && L.fmt_ue == 1 &&
-                    (nfe % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_GU") == nullptr) {
+                    (nfe % 64) == 0 && getenv("AULTRAI_MOE_CM_NO_GU") == nullptr &&
+                    // LFM2.5-8B-A1B: the Q4_K m8/cm gate/up arm drifts from the
+                    // grouped-exact kernel at this model's expert shape and flips
+                    // the post-prompt top-1; keep the verified grouped arm until
+                    // the m8wf numerics are fixed.
+                    !caps_.shortconv) {
                     // m8 needs cols%1024==0 (its 64-word passes); otherwise stay on coopmat
                     const bool use_m8 = (p_moe_q4k_m8_ != VK_NULL_HANDLE ||
                                          p_moe_q4k_m8b_ != VK_NULL_HANDLE) &&
@@ -737,8 +742,12 @@ void Engine::emit_pre_moe(VkCommandBuffer cb, const Layer& L, int M,
             // Q4_K down does not need the gate/up formats to match: the sort
             // map is built by whichever grouped GU arm ran (or mg_sort below).
             // This keeps the 5 mixed Q4_K-down layers off the slow mg16 arm.
+            // The wide-row kernel stages full 512-value passes (NW=32 words) and
+            // returns without writing anything when K is not a 512 multiple
+            // (LFM2.5-8B-A1B down K=1792): the reduce would then sum stale
+            // partials. Only dispatch it for shapes it actually covers.
             const bool m8wd_dn = p_moe_q4k_m8wd_ != VK_NULL_HANDLE &&
-                                 L.fmt_de == 1 && (nfe % 16u) == 0u &&
+                                 L.fmt_de == 1 && (nfe % 512u) == 0u &&
                                  getenv("AULTRAI_MOE_NO_DN_M8WD") == nullptr;
             const bool q8_dn = p_moe_q8_m8_ != VK_NULL_HANDLE && grouped_gu && L.fmt_de == 0 &&
                                getenv("AULTRAI_DN_Q8") != nullptr && (nfe % 16u) == 0u;

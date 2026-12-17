@@ -53,6 +53,11 @@ public:
     void load(const GGUF& g);
 
     std::vector<int32_t> encode(const std::string& text, bool allow_special = true) const;
+    // Raw (non-chat) prompt ids. Identical to encode() except that the LFM2
+    // family always starts a raw sequence with BOS, like the reference
+    // tokenizer: these GGUFs may omit add_bos_token (the chat template emits
+    // BOS itself, so only the raw path needs the guarantee).
+    std::vector<int32_t> raw_prompt_ids(const std::string& text) const;
     std::string decode(const std::vector<int32_t>& ids, bool skip_special = false) const;
     // Streaming decode of one token: CONTROL tokens (<|im_start|>, eos, ...) are
     // dropped, but USER_DEFINED ones (<tool_call>, <|fim_...|>) are kept - they

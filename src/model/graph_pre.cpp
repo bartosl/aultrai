@@ -693,6 +693,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
         pc.u[2] = n;
         pc.u[3] = n; // RES stride
         pc.u[4] = n; // X stride
+        if (arch_ == "granite" && cfg.res_scale != 1.0f) { // X += RES * residual_scale
+            float rs = cfg.res_scale;
+            memcpy(&pc.u[6], &rs, 4);
+        }
         dispatch(p_add_b_, (uint32_t)M * ((n + 255) / 256), pc, "pre residual");
     };
     // Fused (residual +) rmsnorm + quantize, one dispatch. The original 64-lane
@@ -734,7 +738,10 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
                       uint32_t res, bool f16_only = false) {
         static const bool force_on = getenv("AULTRAI_FUSE_RQ") != nullptr;
         static const bool force_off = getenv("AULTRAI_RMSQ8_OLD") != nullptr;
-        const bool use_fused = !force_off && (force_on || M == 1 || caps_.sandwich_norm);
+        // Granite scales the residual before the add, which the fused rms+q8
+        // kernel cannot express: keep the split path so residual() applies it.
+        const bool use_fused = !force_off && (force_on || M == 1 || caps_.sandwich_norm) &&
+                               arch_ != "granite";
         if (!use_fused || skip_quant) {
             if (res != UINT32_MAX) residual(n);
             rmsnorm(in_off, out_off, w_off, n);
@@ -1932,11 +1939,17 @@ void Engine::build_prefill_graph(bool with_head, int mrows, VkCommandBuffer* dst
             pc.u[3] = (uint32_t)E;
             pc.u[4] = 3; // dyn[3] = row of the last token in the chunk
             memcpy(&pc.u[5], &cfg.rms_eps, 4);
-            // Muse logit_scale is applied here: it commutes with the head's
-            // linear projection + block Q8 quantisation, so the head sees it exactly.
-            if (arch_ == "muse-glimmer" && cfg.logit_scale != 1.0f &&
-                !getenv("AULTRAI_NO_LOGIT_SCALE"))
-                memcpy(&pc.u[6], &cfg.logit_scale, 4);
+            // logit_scale is applied here: it commutes with the head's linear
+            // projection + block Q8 quantisation, so the head sees it exactly.
+            // Muse stores a multiplier; Granite stores logits_scaling (a divisor).
+            if (cfg.logit_scale != 1.0f && !getenv("AULTRAI_NO_LOGIT_SCALE")) {
+                if (arch_ == "muse-glimmer") {
+                    memcpy(&pc.u[6], &cfg.logit_scale, 4);
+                } else if (arch_ == "granite") {
+                    float inv = 1.0f / cfg.logit_scale;
+                    memcpy(&pc.u[6], &inv, 4);
+                }
+            }
             dispatch(p_rms_last_, 1, pc, "pre out_norm");
             quantize(act_off_.XB, (uint32_t)E);
         }
