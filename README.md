@@ -333,6 +333,58 @@ target. A ROCm/HIP backend for AMD Instinct is planned.
 
 Aultrai is built around **Hardware Native Language (HNL)** — a concept introduced by Ľuboš Bartoš defining the execution path and memory layout revealed only when empirical measurements on a specific chip dictate how data should move and compute. Current Aultrai releases ship a broad baseline tuned for most AMD devices, not the hardware ceiling. Reaching the true ceiling of any specific APU/GPU requires eliminating memory fragmentation, non-contiguous access bursts, and the hidden overhead of memory controllers and internal interconnects directly on the target silicon.
 
+## Known issue: AMD Software 26.12.1 / driver 32.0.32031.5009 on Radeon 780M
+
+Installing AMD Software 26.12.1 (display driver **32.0.32031.5009**, 13 Dec 2026)
+breaks sustained Vulkan compute on the Radeon 780M iGPU. The package also updates
+the separate **AMD-Vulkan User Mode Driver** (`amdvlk`). Rolling back only the
+display driver in Device Manager is not enough - the new Vulkan driver remains
+active.
+
+Symptoms: `dwm.exe` crashes in `amdxx64.dll` while the display device restarts
+(the desktop stays half-rendered/corrupted); afterwards longer Aultrai runs fail
+with `FATAL: vkQueueSubmit(queue, 1, &si, fence) -> VkResult -4`
+(`VK_ERROR_DEVICE_LOST`), sometimes with a ~1 s screen freeze. Short generations
+may still work. The failure is independent of the app build (a clean `v2.1.0`
+reproduces it).
+
+| Stack | Display driver | AMD-Vulkan User Mode Driver | Result |
+|---|---|---|---|
+| **working** | 32.0.32029.2010 (18 Nov 2026) | 32.0.32029.2010 (`oem115.inf`, Vulkan api 1.4.359, driverVersion 2.0.416) | Muse Glimmer 30B exact raw 2048 + DFlash: **17.30 t/s**, 89.3 % accept |
+| **failing** | 32.0.32031.5009 (13 Dec 2026) | 32.0.32031.5009 (`oem66.inf`, Vulkan api 1.4.367, driverVersion 2.0.424) | `VK_ERROR_DEVICE_LOST`; desktop freeze at crash |
+
+Reproduction (Muse Glimmer 30B IQ2_XXS + DFlash Q4_0, `--ctx 8192`):
+
+```powershell
+.\aultrai.exe --model Muse-Glimmer-30B-IQ2_XXS.gguf --ctx 8192 `
+  --gen-raw (Get-Content prompt2048.txt -Raw) -n 64 --temp 0
+
+# which Vulkan driver is active:
+C:\VulkanSDK\1.4.363.0\Bin\vulkaninfoSDK.exe --summary |
+  Select-String 'apiVersion|driverVersion|driverInfo'
+```
+
+Working stack: no `FATAL`, prefill ~115 t/s, decode ~17.3 t/s, drafts accepted
+89.3 %. Failing stack: `[model] ready ...` then
+`FATAL: vkQueueSubmit ... VkResult -4`. MiniCPM5-15B with DSpark reproduces the
+same failure.
+
+**Workaround** (roll back both components in Device Manager, then reboot):
+
+1. Display adapters -> AMD Radeon 780M Graphics -> Roll Back Driver (to
+   `32.0.32029.2010`).
+2. Software components -> AMD-Vulkan User Mode Driver -> Update driver ->
+   Browse my computer -> Let me pick from a list -> **32.0.32029.2010
+   (18 Nov 2026)**; if it is not listed, use Have Disk on
+   `...\amdvlk.inf_amd64_1d6da6c2496b97d2\amdvlk.inf`.
+3. Disable automatic updates in AMD Install Manager so the 26.12.1 package is not
+   silently reinstalled.
+
+**Status:** the fix is being worked on against the latest driver
+**32.0.32031.5009** - the rollback is a temporary workaround, not a permanent
+solution. Reproduced and reported 2026-12-17 (Aultrai report draft prepared for
+AMD).
+
 ## Feedback
 
 Built something with it, or want something added or changed? Write to
