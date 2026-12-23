@@ -167,7 +167,10 @@ body.dark .lang-menu{background:#11161d;border:1px solid #1b222b;box-shadow:0 18
 .pm-history[hidden]{display:none}
 .pm-history::-webkit-scrollbar{width:8px}
 .pm-history::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:8px}
-.pm-hist-item{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.pm-hist-row{display:flex;align-items:center;gap:2px;border-radius:10px}
+.pm-hist-item{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.pm-hist-del{flex:0 0 auto;display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;padding:0}
+.pm-hist-del:hover{color:var(--danger);background:rgba(239,91,107,.12)}
 .pm-hist-item .pm-icon{flex:0 0 34px;width:34px;height:34px;border-radius:10px;box-shadow:none}
 .pm-hist-item .pm-main{display:block;min-width:0;flex:1}
 .pm-hist-item .pm-name{display:block;font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -183,8 +186,8 @@ body.dark .pm-hist-item{color:#e6edf3}
 .pm-main{display:block;min-width:0;flex:1}
 .pm-name{display:block;font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pm-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:pre-line}
-.pm-gear{flex:0 0 auto;display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);cursor:pointer;padding:0}
-.pm-gear:hover,.pm-gear[aria-expanded="true"]{color:var(--accent);border-color:rgba(47,129,247,.55)}
+.pm-gear,.pm-add{flex:0 0 auto;display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);cursor:pointer;padding:0}
+.pm-gear:hover,.pm-gear[aria-expanded="true"],.pm-add:hover{color:var(--accent);border-color:rgba(47,129,247,.55)}
 .pm-special{margin:6px 0 2px;padding:12px 14px;border:1px dashed var(--line-2);border-radius:14px;display:flex;flex-direction:column;gap:10px}
 .pm-special[hidden]{display:none}
 .pm-row{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
@@ -275,15 +278,15 @@ body.dark .copy-val{color:#c8d6e3}
   width:100%;box-sizing:border-box;padding:9px 12px;border-radius:12px;
   border:1px solid var(--line);background:rgba(255,255,255,.7);
   font:inherit;font-size:13px;color:var(--ink);outline:none;
-  transition:border-color .12s,box-shadow .12s
+)HTML"
+R"HTML(  transition:border-color .12s,box-shadow .12s
 }
 .search::placeholder{color:var(--muted)}
 .search:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(31,111,235,.12)}
 .list{flex:1;overflow:auto;margin:10px -6px 0;padding:0 6px}
 .group{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.09em;margin:12px 8px 6px}
 .item{
-)HTML"
-R"HTML(  display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:12px;
+  display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:12px;
   cursor:pointer;color:var(--ink-2);font-size:13.5px;margin-bottom:2px;transition:background .12s
 }
 .item:hover{background:#eef2f7}
@@ -419,13 +422,13 @@ body.dark .think-body{color:#9aa7b5}
 .trace pre{margin:4px 0 0;padding:0;white-space:pre-wrap;font:11.5px/1.45 var(--mono);color:var(--muted);max-height:160px;overflow:auto;border:0;background:transparent}
 .meta-line{margin-top:10px;font-size:11.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:var(--panel-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .meta-line:empty{display:none}
-.ws-note{margin-top:8px;font-size:12px;color:var(--muted)}
+)HTML"
+R"HTML(.ws-note{margin-top:8px;font-size:12px;color:var(--muted)}
 .ws-note[hidden]{display:none}
 body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 .empty{height:100%;display:grid;place-items:center;text-align:center;color:var(--muted)}
 .empty .big{font-family:var(--serif);font-size:30px;font-weight:600;color:var(--ink);letter-spacing:-.01em;margin-bottom:6px}
-)HTML"
-R"HTML(.empty .sub{max-width:460px;margin:0 auto;line-height:1.6}
+.empty .sub{max-width:460px;margin:0 auto;line-height:1.6}
 .empty .logo-lg{display:grid;place-items:center;width:290px;height:104px;padding:12px 20px;margin:0 auto 20px;border-radius:20px;background:linear-gradient(135deg,#071a2e 0%,#0d2b47 55%,#123c60 100%);border:1px solid rgba(56,189,248,.22);box-shadow:0 18px 40px rgba(7,26,46,.28)}
 .empty .logo-lg img{display:block;max-width:100%;max-height:100%;width:auto;height:auto}
 
@@ -553,15 +556,15 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .snippet pre{margin:0;padding:0 12px 12px;overflow:auto;font:11.5px/1.55 var(--mono);color:var(--ink-2);white-space:pre-wrap}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;z-index:40;max-width:min(560px,92vw);padding:10px 16px;border-radius:12px;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;box-shadow:var(--shadow);transition:opacity .18s,transform .18s}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-@media (max-width:700px){.conn-grid{grid-template-columns:1fr}.models-dir-row{flex-wrap:wrap}.models-dir-row .ghost{width:100%}}
+)HTML"
+R"HTML(@media (max-width:700px){.conn-grid{grid-template-columns:1fr}.models-dir-row{flex-wrap:wrap}.models-dir-row .ghost{width:100%}}
 
 @media (max-width:900px){
   .app{padding:8px;gap:8px}
   .appbar{padding:0 10px;gap:8px}
   .appbar .fc-badge,.appbar-sep,.appbar .metrics{display:none}
   .appbar .chip{max-width:26vw}
-)HTML"
-R"HTML(  .side{position:fixed;left:8px;top:64px;bottom:8px;z-index:10;transform:translateX(-110%);transition:transform .2s}
+  .side{position:fixed;left:8px;top:64px;bottom:8px;z-index:10;transform:translateX(-110%);transition:transform .2s}
   .side.open{transform:none}
   .side.collapsed{width:286px;flex-basis:286px;padding:16px}
   .side.collapsed .side-body{display:flex}
@@ -758,14 +761,14 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .models-apply button{border:0;border-radius:11px;padding:10px 22px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
 .models-apply button:disabled{opacity:.55;cursor:default}
 body.dark .models-apply{background:#0f151c}
-.ctx-note { max-width: 240px; }
+)HTML"
+R"HTML(.ctx-note { max-width: 240px; }
 
 /* corner brand on the empty screen: out of the centered content, subtle */
 .empty-brand.corner{
   position:fixed; right:16px; bottom:104px; margin:0; z-index:4;
   padding:5px 10px 5px 6px; font-size:10px; letter-spacing:.14em;
-)HTML"
-R"HTML(  opacity:.72; background:transparent; border-color:transparent;
+  opacity:.72; background:transparent; border-color:transparent;
 }
 .empty-brand.corner:hover{opacity:1; border-color:var(--line); background:rgba(47,129,247,.07); transform:none}
 .empty-brand.corner em{display:none}
@@ -1141,6 +1144,12 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     </div>
 
     <div class="picked-model" id="pickedModel" role="button" tabindex="0">
+      <button type="button" class="pm-add" id="pmAdd" data-i18n-title="addProfile" title="Add model profile">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          <path d="M12 11.5v5M9.5 14h5"/>
+        </svg>
+      </button>
       <span class="pm-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>
@@ -1151,14 +1160,14 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
         <span class="pm-name" id="pickedModelName">Open model file…</span>
         <span class="pm-meta" id="pickedModelMeta"></span>
       </span>
+      <button type="button" class="pm-change" id="pmHistory" aria-expanded="false" aria-controls="pmHistoryMenu" data-i18n-title="modelHistory" title="Previously opened models">⌄</button>
       <button type="button" class="pm-gear" id="pmGear" aria-expanded="false" aria-controls="pmSpecial" data-i18n-title="specialPaths" title="Special file paths">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"/>
-          <path d="M12 11v5.2"/>
-          <circle cx="12" cy="7.8" r=".7" fill="currentColor" stroke="none"/>
+          <path d="M12 3 3 8l9 5 9-5-9-5z"/>
+          <path d="M3 12l9 5 9-5"/>
+          <path d="M3 16l9 5 9-5"/>
         </svg>
       </button>
-      <button type="button" class="pm-change" id="pmHistory" aria-expanded="false" aria-controls="pmHistoryMenu" data-i18n-title="modelHistory" title="Previously opened models">⌄</button>
       <div class="pm-history" id="pmHistoryMenu" hidden></div>
     </div>
     <div class="pm-special" id="pmSpecial" hidden>
@@ -1166,7 +1175,8 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
         <span data-i18n="drafterPath">Drafter / DSpark draft</span>
         <span class="pm-input">
           <input id="pmDraft" type="text" spellcheck="false" autocomplete="off" placeholder="…">
-          <button type="button" class="ghost" data-pick="draft" data-i18n="browse">Browse</button>
+)HTML"
+R"HTML(          <button type="button" class="ghost" data-pick="draft" data-i18n="browse">Browse</button>
         </span>
       </div>
       <div class="pm-row">
@@ -1174,8 +1184,7 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
         <span class="pm-input">
           <input id="pmMmproj" type="text" spellcheck="false" autocomplete="off" placeholder="…">
           <button type="button" class="ghost" data-pick="mmproj" data-i18n="browse">Browse</button>
-)HTML"
-R"HTML(        </span>
+        </span>
       </div>
       <div class="pm-row">
         <span data-i18n="plePath">N-gram / PLE shard</span>
@@ -1379,10 +1388,10 @@ R"HTML(        </span>
   const C_KW = 'auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while class namespace public private protected virtual override final template typename using new delete try catch throw constexpr noexcept bool true false nullptr this operator friend mutable explicit static_cast reinterpret_cast const_cast dynamic_cast wchar_t char8_t char16_t char32_t uint8_t uint16_t uint32_t uint64_t int8_t int16_t int32_t int64_t size_t ssize_t NULL';
   const JAVA_KW = 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while var record sealed permits yield true false null';
   const CS_KW = 'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await yield record init get set value nameof when';
-  const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
-  const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
 )HTML"
-R"HTML(  const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
+R"HTML(  const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
+  const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
+  const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
   const SWIFT_KW = 'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try';
   const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
   const RUBY_KW = 'alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require require_relative attr_accessor attr_reader attr_writer puts';
@@ -1528,7 +1537,8 @@ R"HTML(  const KOTLIN_KW = 'as break class continue do else false for fun if in 
       ['^ {0,3}(?:[-*+]|\\d+[.)])[ \\t]+', 'tok-meta'],
       ['`[^`\\n]+`', 'tok-str'],
       ['\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__', 'tok-key'],
-      ['\\[[^\\]\\n]*\\]\\([^)\\n]*\\)', 'tok-str'],
+)HTML"
+R"HTML(      ['\\[[^\\]\\n]*\\]\\([^)\\n]*\\)', 'tok-str'],
       ['<[^>\\n]+>', 'tok-tag']
     ],
     yaml: [
@@ -1540,8 +1550,7 @@ R"HTML(  const KOTLIN_KW = 'as break class continue do else false for fun if in 
     toml: [
       ['^[ \\t]*\\[\\[?[^\\]\\n]+\\]\\]?', 'tok-key'],
       ['^[ \\t]*[A-Za-z0-9_.-]+(?=\\s*=)', 'tok-key'],
-)HTML"
-R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
+      ['\\b(?:true|false)\\b', 'tok-key'],
       ['\\d{4}-\\d{2}-\\d{2}(?:[T ][\\d:.+-]+)?', 'tok-num']
     ],
     dockerfile: [
@@ -1826,7 +1835,8 @@ R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
     if (!pane || pane.hidden) return;
     pane.hidden = true;
     document.body.classList.remove('preview-open');
-    const sp = document.getElementById('previewSplitter');
+)HTML"
+R"HTML(    const sp = document.getElementById('previewSplitter');
     if (sp) sp.hidden = true;
     const side = document.querySelector('.side');
     if (side && pane.__sideWasOpen) {
@@ -1839,8 +1849,7 @@ R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
     const pane = document.getElementById('previewPane');
     const frame = document.getElementById('previewFrame');
     if (!pane || !frame) return;
-)HTML"
-R"HTML(    // sandbox without allow-same-origin: the page cannot touch this origin,
+    // sandbox without allow-same-origin: the page cannot touch this origin,
     // its storage or the API; allow-scripts is enough for CDN libraries.
     pane.__code = code;
     frame.srcdoc = code;
@@ -2131,7 +2140,8 @@ R"HTML(    // sandbox without allow-same-origin: the page cannot touch this orig
     const list = msgs || [];
     if (estimateTokens(list) <= budget * ratio) return 0;
     const toolIdx = [];
-    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role === 'tool') toolIdx.push(i);
+)HTML"
+R"HTML(    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role === 'tool') toolIdx.push(i);
     const protectedIdx = new Set(toolIdx.slice(-keep));
     let replaced = 0;
     for (const i of toolIdx) {
@@ -2143,8 +2153,7 @@ R"HTML(    // sandbox without allow-same-origin: the page cannot touch this orig
     return replaced;
   }
 
-)HTML"
-R"HTML(  // Scratchpad -------------------------------------------------------------
+  // Scratchpad -------------------------------------------------------------
   function planHeader(request) {
     return '# Agent plan\n\nRequest:\n' + String(request || '').slice(0, 2000) + '\n\nRounds:\n';
   }
@@ -2286,7 +2295,8 @@ R"HTML(  // Scratchpad ---------------------------------------------------------
       apply: 'Apply',
       loadBtn: 'Load',
       modelHistory: 'Previously opened models', historyNone: 'None',
-      historyEmpty: 'No models opened yet',
+      historyEmpty: 'No models opened yet', addProfile: 'Add model profile',
+      historyRemove: 'Remove from list',
       weightsRam: 'Weights in RAM',
       weightsRamNote: 'Rest is streamed from disk. Apply reloads the model.',
       copy: 'Copy', copied: 'Copied',
@@ -2320,7 +2330,8 @@ R"HTML(  // Scratchpad ---------------------------------------------------------
       workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
-      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
+)HTML"
+R"HTML(      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
       plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
@@ -2328,8 +2339,7 @@ R"HTML(  // Scratchpad ---------------------------------------------------------
       browseUp: 'Vyššie', browseClose: 'Zavrieť', browseEmpty: 'Žiadne podpriečinky ani .gguf súbory.',
       browseError: 'Prehliadanie zlyhalo:',
       draftPath: 'Draft model (voliteľné)',
-)HTML"
-R"HTML(      draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
+      draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
       draftAttached: 'priložený; použije sa pri špekulatívnom dekódovaní, keď je zapnuté',
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
@@ -2359,7 +2369,8 @@ R"HTML(      draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
       apply: 'Použiť',
       loadBtn: 'Načítať',
       modelHistory: 'Predtým otvorené modely', historyNone: 'Žiadny',
-      historyEmpty: 'Zatiaľ žiadne otvorené modely',
+      historyEmpty: 'Zatiaľ žiadne otvorené modely', addProfile: 'Pridať profil modelu',
+      historyRemove: 'Odstrániť zo zoznamu',
       weightsRam: 'Váhy v RAM',
       weightsRamNote: 'Zvyšok sa streamuje z disku. Použiť znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
@@ -2531,7 +2542,8 @@ R"HTML(      draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
   // Per-model reasoning preference (true = thinking on). The wire field stays
   // `nothink`; this map only remembers what the user chose for each model.
   const LS_REASON = 'aultrai_reason_v1';
-  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
+)HTML"
+R"HTML(  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
   let currentArch = '';
   const THINKING_ARCHS = ['minicpm5_moe', 'qwen4exp', 'qwen3next', 'qwen3', 'qwen3moe',
                           'qwen35', 'lfm2moe', 'inkling2_loop'];
@@ -2545,8 +2557,7 @@ R"HTML(      draftHint: 'DSpark draft GGUF pre špekulatívne dekódovanie.',
       arch = (m && m.arch) || '';
     }
     if (Object.prototype.hasOwnProperty.call(reasonPrefs, key))
-)HTML"
-R"HTML(      settings.nothink = !reasonPrefs[key];
+      settings.nothink = !reasonPrefs[key];
     else
       settings.nothink = !thinkingSupported(arch);
     saveSettings();
@@ -4701,7 +4712,7 @@ R"HTML(    delete assistant.metrics;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
-  $('#pickedModel').onclick = async () => {
+  async function pickModelFile() {
     if (loading) return;
     const btn = $('#pickedModel');
     if (btn) btn.disabled = true;
@@ -4720,7 +4731,11 @@ R"HTML(    delete assistant.metrics;
     } finally {
       if (btn) btn.disabled = false;
     }
-  };
+  }
+  $('#pickedModel').onclick = pickModelFile;
+  // The plus next to the chip adds another model profile (same file picker).
+  const pmAddBtn = $('#pmAdd');
+  if (pmAddBtn) pmAddBtn.onclick = (e) => { e.stopPropagation(); pickModelFile(); };
   // The whole tile opens the picker; the gear (and its panel) must not.
   const pmCard = $('#pickedModel');
   if (pmCard) pmCard.addEventListener('keydown', (e) => {
@@ -4814,11 +4829,11 @@ R"HTML(    delete assistant.metrics;
   if (modelsApply) {
     modelsApply.onclick = async () => {
       if (loading) return;
-      const path = pendingModelPath();
+)HTML"
+R"HTML(      const path = pendingModelPath();
       if (!path) { toast(L().pathRequired, true); return; }
       const wantCtx = ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx);
-)HTML"
-R"HTML(      const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
+      const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
       modelsApply.disabled = true;
       if (companions.path !== path) await discoverCompanions(path);
       const ok = await startLoad(path, wantCtx, wantWeights);
@@ -4886,6 +4901,11 @@ R"HTML(      const wantWeights = weightsSlider ? +weightsSlider.value : settings
     updateModelsApply();
   }
   const PM_CHIP_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>';
+  function removeHistory(p) {
+    modelHistory = modelHistory.filter(x => x !== p);
+    saveHistory();
+    renderHistory();
+  }
   function renderHistory() {
     const menu = $('#pmHistoryMenu');
     if (!menu) return;
@@ -4904,6 +4924,8 @@ R"HTML(      const wantWeights = weightsSlider ? +weightsSlider.value : settings
       return;
     }
     for (const p of modelHistory) {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'pm-hist-row';
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'pm-hist-item' + (p === pickedPath ? ' active' : '');
@@ -4913,7 +4935,15 @@ R"HTML(      const wantWeights = weightsSlider ? +weightsSlider.value : settings
       b.querySelector('.pm-name').textContent = pickedName(p);
       b.querySelector('.pm-meta').textContent = pathDir(p);
       b.onclick = (e) => { e.stopPropagation(); closeHistory(); selectModel(p); };
-      menu.appendChild(b);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'pm-hist-del';
+      del.title = L().historyRemove;
+      del.setAttribute('aria-label', L().historyRemove);
+      del.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 9h6.6l.7-9M6.6 7v4M9.4 7v4"/></svg>';
+      del.onclick = (e) => { e.stopPropagation(); removeHistory(p); };
+      rowEl.append(b, del);
+      menu.appendChild(rowEl);
     }
   }
   const pmHistoryBtn = $('#pmHistory');
@@ -5078,7 +5108,8 @@ R"HTML(      const wantWeights = weightsSlider ? +weightsSlider.value : settings
   function hwEnsureSrc(force) {
     const f = $('#hwFrame');
     if (!f) return;
-    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
+)HTML"
+R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
   }
   function hwSetOpen(open, opts) {
     const pane = $('#hwPane'), splitter = $('#hwSplitter'), btn = $('#hwBtn');
@@ -5104,8 +5135,7 @@ R"HTML(      const wantWeights = weightsSlider ? +weightsSlider.value : settings
     if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
   }
   function hwAutoEnd() {
-)HTML"
-R"HTML(    if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpened = false; }
+    if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpened = false; }
   }
   const hwBtn = $('#hwBtn');
   if (hwBtn) hwBtn.onclick = () => {
@@ -5392,7 +5422,8 @@ R"HTML(    if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpen
         try {
           await call('/api/schedules/' + encodeURIComponent(id), { method: 'DELETE' });
           toast('Task deleted');
-          refresh();
+)HTML"
+R"HTML(          refresh();
         } catch (err) {
           toast(err.message, true);
         }
@@ -5422,8 +5453,7 @@ R"HTML(    if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpen
       try {
         const j = await call('/api/schedules/' + encodeURIComponent(id) + '/last');
         // The claim writes last_run with status "running"; wait for a final one.
-)HTML"
-R"HTML(        if (j.last_status === 'running') return;
+        if (j.last_status === 'running') return;
         if (j.last_run && j.last_run !== before) {
           clearInterval(pollTimer);
           pollTimer = null;
@@ -5693,7 +5723,8 @@ R"HTML(        if (j.last_status === 'running') return;
         throw new Error('profile revision conflict');
       });
     } catch (e) {
-      if (unsupported(e)) { profileBad = true; status('off', e.message); } else status('offline', e.message);
+)HTML"
+R"HTML(      if (unsupported(e)) { profileBad = true; status('off', e.message); } else status('offline', e.message);
     }
   }
   function mutateProfile(fn) {
@@ -5716,8 +5747,7 @@ R"HTML(        if (j.last_status === 'running') return;
 
   /* ----------------------------------------------------------------- CSS */
   function injectCSS() {
-)HTML"
-R"HTML(    if ($('#extStyle')) return;
+    if ($('#extStyle')) return;
     const s = document.createElement('style');
     s.id = 'extStyle';
     s.textContent = `
@@ -5833,7 +5863,8 @@ R"HTML(    if ($('#extStyle')) return;
     n = Number(n) || 0;
     const u = ['B', 'KB', 'MB', 'GB', 'TB'];
     let i = 0;
-    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+)HTML"
+R"HTML(    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
   }
   function wsJoin(p, name) { return p ? p + '/' + name : name; }
@@ -5852,8 +5883,7 @@ R"HTML(    if ($('#extStyle')) return;
     s.tools = Object.assign({}, s.tools || {}, { files: !!on });
     localStorage.setItem('aultrai_web_settings_v1', JSON.stringify(s));
     try { window.dispatchEvent(new CustomEvent('aultrai:settings-changed')); } catch (e) {}
-)HTML"
-R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
+    toast(on ? 'Model file tools on' : 'Model file tools off');
   }
   function renderWorkspace() {
     const b = $('#extBody');
@@ -6040,7 +6070,8 @@ R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
     // Render catalog cards (always render, even if cfg empty)
     if (catalog && catalog.length) {
       const cardHtml = catalog.map((s) => {
-        const isNew = !cfg.some((c) => c.id === s.id);
+)HTML"
+R"HTML(        const isNew = !cfg.some((c) => c.id === s.id);
         const badge = isNew ? ' <span class="ext-badge">full</span>' : '';
         return '<div class="ext-tool"><div>' + (isNew ? '<b>[new]</b> ' : '') + '</div>' +
           '<span>' + esc(s.name || s.id) + '</span>' +
@@ -6056,8 +6087,7 @@ R"HTML(    toast(on ? 'Model file tools on' : 'Model file tools off');
         b.onclick = () => {
           const id = b.dataset.id;
           if (!confirm('Add MCP server "' + id + '" from catalog?')) return;
-)HTML"
-R"HTML(          const entry = catalog.find((c) => c.id === id);
+          const entry = catalog.find((c) => c.id === id);
           if (entry) mcpForm(entry);
         };
       });
@@ -6228,7 +6258,8 @@ R"HTML(          const entry = catalog.find((c) => c.id === id);
       workspace: 'Workspace', newFile: '+ File', newFolder: '+ Folder', upload: 'Upload',
       zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
-      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
+)HTML"
+R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
       inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation', openFolder: 'Open folder in file manager',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
@@ -6239,8 +6270,7 @@ R"HTML(          const entry = catalog.find((c) => c.id === id);
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
       offline: 'Čakám na server…', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
       inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
-)HTML"
-R"HTML(      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia', openFolder: 'Otvoriť zložku v správcovi súborov',
+      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia', openFolder: 'Otvoriť zložku v správcovi súborov',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
     }
   };
@@ -6475,7 +6505,8 @@ R"HTML(      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna ko
       if (rel === base) continue;
       if (!rel.startsWith(base + '/')) continue;
       rel = rel.slice(base.length + 1);
-      const segs = rel.split('/').filter(Boolean);
+)HTML"
+R"HTML(      const segs = rel.split('/').filter(Boolean);
       let node = top, acc = '';
       for (let i = 0; i < segs.length; i++) {
         acc = acc ? acc + '/' + segs[i] : segs[i];
@@ -6502,8 +6533,7 @@ R"HTML(      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna ko
   function renderTree() {
     const box = $('#wsTree'); if (!box) return;
     if (trash) return;
-)HTML"
-R"HTML(    if (!convId) { box.innerHTML = '<div class="ws-empty">' + esc(t('noConv')) + '</div>'; return; }
+    if (!convId) { box.innerHTML = '<div class="ws-empty">' + esc(t('noConv')) + '</div>'; return; }
     if (!online) { box.innerHTML = '<div class="ws-wait">' + esc(t('offline')) + '</div>'; return; }
     const q = filter.trim().toLowerCase();
     const top = buildTree();
@@ -6717,7 +6747,8 @@ R"HTML(    if (!convId) { box.innerHTML = '<div class="ws-empty">' + esc(t('noCo
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+)HTML"
+R"HTML(  else init();
 })();
 
 </script>

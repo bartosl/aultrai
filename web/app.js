@@ -78,7 +78,8 @@
       apply: 'Apply',
       loadBtn: 'Load',
       modelHistory: 'Previously opened models', historyNone: 'None',
-      historyEmpty: 'No models opened yet',
+      historyEmpty: 'No models opened yet', addProfile: 'Add model profile',
+      historyRemove: 'Remove from list',
       weightsRam: 'Weights in RAM',
       weightsRamNote: 'Rest is streamed from disk. Apply reloads the model.',
       copy: 'Copy', copied: 'Copied',
@@ -150,7 +151,8 @@
       apply: 'Použiť',
       loadBtn: 'Načítať',
       modelHistory: 'Predtým otvorené modely', historyNone: 'Žiadny',
-      historyEmpty: 'Zatiaľ žiadne otvorené modely',
+      historyEmpty: 'Zatiaľ žiadne otvorené modely', addProfile: 'Pridať profil modelu',
+      historyRemove: 'Odstrániť zo zoznamu',
       weightsRam: 'Váhy v RAM',
       weightsRamNote: 'Zvyšok sa streamuje z disku. Použiť znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
@@ -2477,7 +2479,7 @@
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
-  $('#pickedModel').onclick = async () => {
+  async function pickModelFile() {
     if (loading) return;
     const btn = $('#pickedModel');
     if (btn) btn.disabled = true;
@@ -2496,7 +2498,11 @@
     } finally {
       if (btn) btn.disabled = false;
     }
-  };
+  }
+  $('#pickedModel').onclick = pickModelFile;
+  // The plus next to the chip adds another model profile (same file picker).
+  const pmAddBtn = $('#pmAdd');
+  if (pmAddBtn) pmAddBtn.onclick = (e) => { e.stopPropagation(); pickModelFile(); };
   // The whole tile opens the picker; the gear (and its panel) must not.
   const pmCard = $('#pickedModel');
   if (pmCard) pmCard.addEventListener('keydown', (e) => {
@@ -2661,6 +2667,11 @@
     updateModelsApply();
   }
   const PM_CHIP_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>';
+  function removeHistory(p) {
+    modelHistory = modelHistory.filter(x => x !== p);
+    saveHistory();
+    renderHistory();
+  }
   function renderHistory() {
     const menu = $('#pmHistoryMenu');
     if (!menu) return;
@@ -2679,6 +2690,8 @@
       return;
     }
     for (const p of modelHistory) {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'pm-hist-row';
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'pm-hist-item' + (p === pickedPath ? ' active' : '');
@@ -2688,7 +2701,15 @@
       b.querySelector('.pm-name').textContent = pickedName(p);
       b.querySelector('.pm-meta').textContent = pathDir(p);
       b.onclick = (e) => { e.stopPropagation(); closeHistory(); selectModel(p); };
-      menu.appendChild(b);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'pm-hist-del';
+      del.title = L().historyRemove;
+      del.setAttribute('aria-label', L().historyRemove);
+      del.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 9h6.6l.7-9M6.6 7v4M9.4 7v4"/></svg>';
+      del.onclick = (e) => { e.stopPropagation(); removeHistory(p); };
+      rowEl.append(b, del);
+      menu.appendChild(rowEl);
     }
   }
   const pmHistoryBtn = $('#pmHistory');

@@ -152,7 +152,10 @@ body.dark .lang-menu{background:#11161d;border:1px solid #1b222b;box-shadow:0 18
 .pm-history[hidden]{display:none}
 .pm-history::-webkit-scrollbar{width:8px}
 .pm-history::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:8px}
-.pm-hist-item{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.pm-hist-row{display:flex;align-items:center;gap:2px;border-radius:10px}
+.pm-hist-item{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.pm-hist-del{flex:0 0 auto;display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;padding:0}
+.pm-hist-del:hover{color:var(--danger);background:rgba(239,91,107,.12)}
 .pm-hist-item .pm-icon{flex:0 0 34px;width:34px;height:34px;border-radius:10px;box-shadow:none}
 .pm-hist-item .pm-main{display:block;min-width:0;flex:1}
 .pm-hist-item .pm-name{display:block;font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -168,8 +171,8 @@ body.dark .pm-hist-item{color:#e6edf3}
 .pm-main{display:block;min-width:0;flex:1}
 .pm-name{display:block;font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pm-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:pre-line}
-.pm-gear{flex:0 0 auto;display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);cursor:pointer;padding:0}
-.pm-gear:hover,.pm-gear[aria-expanded="true"]{color:var(--accent);border-color:rgba(47,129,247,.55)}
+.pm-gear,.pm-add{flex:0 0 auto;display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);cursor:pointer;padding:0}
+.pm-gear:hover,.pm-gear[aria-expanded="true"],.pm-add:hover{color:var(--accent);border-color:rgba(47,129,247,.55)}
 .pm-special{margin:6px 0 2px;padding:12px 14px;border:1px dashed var(--line-2);border-radius:14px;display:flex;flex-direction:column;gap:10px}
 .pm-special[hidden]{display:none}
 .pm-row{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
