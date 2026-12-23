@@ -6,6 +6,7 @@
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | SDK 1.3+ (minimum; built with 1.4.363) | Apache-2.0 | Vulkan API declarations (provided by the Vulkan SDK) |
 | Vulkan loader (`vulkan-1`) | SDK 1.3+ | Apache-2.0 | Runtime, linked from the Vulkan SDK |
 | Unicode Character Database | 15.x | Unicode License | Character tables in `src/unicode_tables.h` |
+| [Three.js](https://threejs.org/) | 0.160.0 | MIT | 3D rendering in the HW X-Ray inspector (vendored under `web/vendor/three`) |
 | GGUF format | v3 | specification only | File format |
 
 `src/` and `src/vk/kernels/` are original code. No code from another inference

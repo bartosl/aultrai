@@ -523,6 +523,26 @@ int serve(const ServeOptions& opt_in) {
                     return;
                 res.set_content(kInspectorHtml, "text/html; charset=utf-8");
             });
+    // Vendored web assets (Three.js for the HW X-Ray inspector): web/ first,
+    // then the copy embedded in the binary so the lone .exe works offline.
+    svr.Get(R"(/vendor/(.+))", [](const httplib::Request& req, httplib::Response& res) {
+        const std::string rel = "vendor/" + req.matches[1].str();
+        if (!safe_static_rel(rel)) {
+            res.status = 404;
+            return;
+        }
+        res.set_header("Cache-Control", "no-cache");
+        const std::string dir = web_dir();
+        if (!dir.empty() && send_web_file(dir, rel.c_str(), "application/javascript; charset=utf-8", res))
+            return;
+        for (int i = 0; i < kEmbeddedAssetsCount; ++i) {
+            if (rel == kEmbeddedAssets[i].path) {
+                res.set_content(kEmbeddedAssets[i].data, "application/javascript; charset=utf-8");
+                return;
+            }
+        }
+        res.status = 404;
+    });
     // ---- static workspace files: /ws/<path> (local only) ------------------
     // Registered before the generic web/ static handler: a file such as
     // chats/<id>/index.html must be read from the workspace, not from web/.

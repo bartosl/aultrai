@@ -113,13 +113,31 @@ inspector = (WEB / "aultrai_3d_silicon_hardware_x_ray_inspector.html").read_text
 body = "\n".join('R"HTML(' + part + ')HTML"' for part in chunks(html))
 insp_body = "\n".join('R"HTML(' + part + ')HTML"' for part in chunks(inspector))
 cat_body = "\n".join('R"JSON(' + part + ')JSON"' for part in chunks(cat_json))
+
+# Vendored web assets (Three.js for the HW X-Ray inspector): path -> source.
+# Served from web/ when it exists, from this table in the single-exe release.
+vendor_root = WEB / "vendor"
+asset_entries = []
+if vendor_root.is_dir():
+    for f in sorted(p for p in vendor_root.rglob("*") if p.is_file()):
+        rel = f.relative_to(WEB).as_posix()
+        text = f.read_text(encoding="utf-8")
+        data = "\n".join('R"ASSET(' + part + ')ASSET"' for part in chunks(text))
+        asset_entries.append('    {"' + rel + '",\n' + data + '},')
+assets = (
+    "struct EmbeddedAsset { const char* path; const char* data; };\n"
+    "const EmbeddedAsset kEmbeddedAssets[] = {\n" + "\n".join(asset_entries) + "\n};\n"
+    "const int kEmbeddedAssetsCount = " + str(len(asset_entries)) + ";\n"
+)
+
 out = (
     "#pragma once\n"
     "namespace aul {\n\n"
     "const char* kIndexHtml =\n" + body + ";\n\n"
     "const char* kInspectorHtml =\n" + insp_body + ";\n\n"
     "const char* kMcpCatalogJson =\n" + cat_body + ";\n\n"
-    "} // namespace aul\n"
+    + assets +
+    "\n} // namespace aul\n"
 )
 
 dest = ROOT / "src" / "server" / "webui_html.h"

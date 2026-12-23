@@ -14,8 +14,8 @@
 # Aultrai Engine
 
 <p align="center">
-  <a href="https://github.com/bartosl/aultrai/releases/download/v2.1.2/aultrai.exe">
-    <img alt="Download Aultrai Engine 2.1.2 for Windows x64" src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD_AULTRAI_2.1.2-Windows_x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white" height="44">
+  <a href="https://github.com/bartosl/aultrai/releases/download/v2.1.3/aultrai.exe">
+    <img alt="Download Aultrai Engine 2.1.3 for Windows x64" src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD_AULTRAI_2.1.3-Windows_x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white" height="44">
   </a>
   <a href="https://github.com/bartosl/aultrai/releases">
     <img alt="All releases" src="https://img.shields.io/badge/RELEASES-ALL_BUILDS-0078D4?style=for-the-badge&logo=github&logoColor=white" height="44">
@@ -30,11 +30,11 @@ No install step, no Python, no runtime folder, no DLLs beyond the Vulkan driver 
 
 | File | What it is |
 |---|---|
-| **[&#11015; `aultrai.exe` - stable 2.1.2 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.1.2/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
-| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.2/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
-| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.2/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.2/VERSION.txt) | checksum and build identity |
+| **[&#11015; `aultrai.exe` - stable 2.1.3 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.1.3/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
+| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.3/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
+| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.3/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.3/VERSION.txt) | checksum and build identity |
 
-**Latest stable release:** [v2.1.2 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.1.2)  
+**Latest stable release:** [v2.1.3 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.1.3)  
 **Nightly build:** [`release` branch](https://github.com/bartosl/aultrai/tree/release) / [nightly release](https://github.com/bartosl/aultrai/releases/tag/nightly) (rebuilt once a night at 03:00 UTC)
 
 ```bat
@@ -367,7 +367,7 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Project status
 
-**Version 2.1.2.** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.1.3.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Muse Glimmer 30B (IQ2_XXS + DFlash Q4_0) reaches
 **18.04 t/s** decode on exact raw 2048 + DFlash auto (55.4 ms/tok, accept 89.3 %)
@@ -445,5 +445,5 @@ and so are bug reports with the model, GPU and command that produced them.
 ## License
 
 MIT - see [LICENSE](LICENSE). Third-party components and their licenses:
-[THIRD_PARTY.md](THIRD_PARTY.md). Models you download are covered by their own
-licenses.
+[THIRD_PARTY.md](THIRD_PARTY.md) - the HW X-Ray inspector vendors Three.js (MIT).
+Models you download are covered by their own licenses.
