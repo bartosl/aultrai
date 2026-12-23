@@ -67,7 +67,8 @@ struct App {
                     const std::string& ple = "", const std::string& draft = "",
                     int want_mtp = -1, int want_mtp_n = 0,
                     int want_layers = -1, int want_stream = -1, int want_auto = -1,
-                    int want_cache_gb = -1, bool autofit = false) {
+                    int want_cache_gb = -1, bool autofit = false,
+                    const std::string& mmproj = "") {
         std::lock_guard<std::mutex> start_lk(start_mu);
         if (load_state.load() == 1) return false;
         if (load_thread.joinable()) load_thread.join();
@@ -95,7 +96,7 @@ struct App {
             if (!autofit) autofit_failures = 0; // a manual load starts a fresh budget
             load_state.store(1); // publish state together with the fields
         }
-        load_thread = std::thread([this, path, want_ctx, want_ram, ple, draft, want_mtp, want_mtp_n]() {
+        load_thread = std::thread([this, path, want_ctx, want_ram, ple, draft, want_mtp, want_mtp_n, mmproj]() {
             std::string err;
             LoadError lerr;
             bool ok = false;
@@ -117,7 +118,7 @@ struct App {
                 if (want_mtp >= 0) opt.mtp = want_mtp != 0;
                 if (want_mtp_n >= 1)
                     opt.mtp_n = std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
-                ok = load(path, ple, draft, &err, &lerr);
+                ok = load(path, ple, draft, mmproj, &err, &lerr);
             }
             {
                 std::lock_guard<std::mutex> lk(load_mu);
@@ -193,12 +194,12 @@ struct App {
     double t_start = now_ms();
 
     bool load_impl(const std::string& path, const std::string& ple, const std::string& draft,
-                   std::string* err, LoadError* lerr = nullptr) {
+                   const std::string& mmproj, std::string* err, LoadError* lerr = nullptr) {
         auto e = std::make_unique<Engine>();
         Engine::Options eo;
         eo.model = path;
         eo.ple_path = ple.empty() ? opt.ple_path : ple;
-        eo.mmproj = opt.mmproj;
+        eo.mmproj = mmproj.empty() ? opt.mmproj : mmproj;
         eo.draft = draft;
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;
@@ -268,14 +269,14 @@ struct App {
     // Frees the current model first (UMA machines cannot hold two of them),
     // and restores the previous one if the new file cannot be loaded.
     bool load(const std::string& path, const std::string& ple, const std::string& draft,
-              std::string* err, LoadError* lerr = nullptr) {
+              const std::string& mmproj, std::string* err, LoadError* lerr = nullptr) {
         std::string prev = model_path, prev_ple = model_ple, prev_draft = model_draft;
         if (engine) {
             engine->shutdown();
             engine.reset();
         }
         model_path.clear();
-        if (load_impl(path, ple, draft, err, lerr)) return true;
+        if (load_impl(path, ple, draft, mmproj, err, lerr)) return true;
         if (!prev.empty() && prev != path) {
             // Restore the previous model with the server defaults, not with the
             // failed plan's layer/streaming overrides (they describe another
@@ -287,7 +288,7 @@ struct App {
             load_weights_ram = std::max(0, std::min(100, opt.weights_ram_pct));
             std::string e2;
             LoadError l2;
-            load_impl(prev, prev_ple, prev_draft, &e2, &l2);
+            load_impl(prev, prev_ple, prev_draft, "", &e2, &l2);
         }
         return false;
     }

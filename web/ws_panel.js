@@ -21,7 +21,7 @@
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
       offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
       inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
-      restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
+      restore: 'Restore', back: 'Back to files', noConv: 'No conversation', openFolder: 'Open folder in file manager',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
     sk: {
@@ -30,7 +30,7 @@
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
       offline: 'Čakám na server…', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
       inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
-      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia',
+      restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia', openFolder: 'Otvoriť zložku v správcovi súborov',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
     }
   };
@@ -121,6 +121,7 @@
       '<span class="ws-folder" id="wsFolder"></span></div>' +
       '<div class="ws-head-actions">' +
       '<button type="button" class="ws-btn" id="wsRefresh" data-ws-title="refresh">↻</button>' +
+      '<button type="button" class="ws-btn" id="wsReveal" data-ws-title="openFolder"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 3.5h4l1.4 1.7h7.6v7.3H1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>' +
       '</div></div>' +
       '<div class="ws-actions">' +
       '<button type="button" class="ws-btn" id="wsNewFile" data-ws-label="newFile">+ File</button>' +
@@ -138,6 +139,15 @@
     app.appendChild(pane);
 
     $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+    $('#wsReveal').onclick = async () => {
+      if (!convId) { toast(t('noConv'), true); return; }
+      // Trash entries are server-managed: there the workspace root is shown.
+      const path = trash ? '' : joinRoot(state && state.folder ? state.folder : '');
+      try {
+        const r = await req('/api/ws/reveal?path=' + enc(path), { method: 'POST' });
+        if (!r.ok) throw new Error(await errText(r));
+      } catch (e) { toast(String((e && e.message) || e), true); }
+    };
     $('#wsNewFile').onclick = newFile;
     $('#wsNewFolder').onclick = newFolder;
     $('#wsUploadBtn').onclick = () => $('#wsUpload').click();

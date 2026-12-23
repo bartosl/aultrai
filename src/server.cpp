@@ -781,6 +781,21 @@ int serve(const ServeOptions& opt_in) {
         if (!ws_restore(name, &err)) { ws_error(res, 400, err); return; }
         res.set_content("{\"ok\":true}", "application/json");
     });
+    // Show a workspace folder in the system file manager (the UI's folder
+    // button). The path is sandboxed exactly like every other ws route.
+    svr.Post("/api/ws/reveal", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string path = req.has_param("path") ? req.get_param_value("path") : "";
+        std::string full, err;
+        if (!ws_abs(path, full, &err)) { ws_error(res, 400, err); return; }
+        std::error_code ec;
+        if (!fs::is_directory(full, ec)) full = fs::path(full).parent_path().string();
+        if (full.empty() || !plat::open_url(full)) {
+            ws_error(res, 500, "cannot open " + full);
+            return;
+        }
+        res.set_content("{\"ok\":true,\"path\":" + jstr(full) + "}", "application/json");
+    });
 
     // ---- MCP: live registry, tool discovery, tool calls ----
     // Spawning follows the startup policy (loopback/--allow-mcp/--no-mcp) and
@@ -1057,10 +1072,17 @@ int serve(const ServeOptions& opt_in) {
     });
 
     // Native file picker on the engine PC (first-run "Open model file...").
-    // Returns the chosen path; the UI then POSTs it to /api/load.
-    svr.Post("/api/pick-model", [](const httplib::Request&, httplib::Response& res) {
+    // Returns the chosen path; the UI then POSTs it to /api/load. The optional
+    // JSON body {title, filter} labels the dialog for the special-file fields.
+    svr.Post("/api/pick-model", [](const httplib::Request& req, httplib::Response& res) {
+        std::string title = "Open GGUF model", filter = "*.gguf";
+        JV j;
+        if (!req.body.empty() && json_parse(req.body, j)) {
+            if (auto* t = j.get("title")) title = t->s();
+            if (auto* f = j.get("filter")) filter = f->s();
+        }
         std::string path, err;
-        if (!plat::pick_file("Open GGUF model", "*.gguf", path, err)) {
+        if (!plat::pick_file(title, filter, path, err)) {
             res.status = 409;
             res.set_content("{\"ok\":false,\"error\":" + jstr(err) + "}", "application/json");
             return;
@@ -1119,7 +1141,7 @@ int serve(const ServeOptions& opt_in) {
     svr.Post("/api/load", [&app, &autofit_device](const httplib::Request& req,
                                                   httplib::Response& res) {
         JV j;
-        std::string name, ple, draft;
+        std::string name, ple, draft, mmproj;
         int want_ctx = 0;
         int want_ram = -1;
         int want_mtp = -1;  // -1 = server default (on; auto-off without a nextn block)
@@ -1131,6 +1153,7 @@ int serve(const ServeOptions& opt_in) {
             if (m) name = m->s();
             if (auto* p = j.get("ple")) ple = p->s();
             if (auto* dr = j.get("draft")) draft = dr->s();
+            if (auto* mp = j.get("mmproj")) mmproj = mp->s();
             if (auto* c = j.get("ctx")) want_ctx = (int)c->n(0);
             if (auto* w = j.get("weights_ram")) want_ram = (int)w->n(100);
             if (auto* t = j.get("mtp"))
@@ -1194,6 +1217,25 @@ int serve(const ServeOptions& opt_in) {
                 res.status = 404;
                 res.set_content(
                     "{\"ok\":false,\"error\":" + jstr("draft model not found: " + draft_path) + "}",
+                    "application/json");
+                return;
+            }
+        }
+        // Vision projector override: same path rules as the model. Empty keeps
+        // the engine default (auto-discover mmproj-*.gguf next to the model).
+        std::string mmproj_path;
+        if (!mmproj.empty()) {
+            if (fs::path(mmproj).is_absolute()) {
+                mmproj_path = mmproj;
+            } else if (fs::is_regular_file(mmproj, ec)) {
+                mmproj_path = mmproj;
+            } else {
+                mmproj_path = (fs::path(app.models_dir_get()) / mmproj).string();
+            }
+            if (!fs::is_regular_file(mmproj_path, ec)) {
+                res.status = 404;
+                res.set_content(
+                    "{\"ok\":false,\"error\":" + jstr("mmproj not found: " + mmproj_path) + "}",
                     "application/json");
                 return;
             }
@@ -1277,7 +1319,8 @@ int serve(const ServeOptions& opt_in) {
                 ov_cache = 0;
             }
             if (!app.start_load(path, applied_ctx, applied_ram, ple_path, draft_path, want_mtp,
-                                want_mtp_n, applied_layers, ov_stream, ov_auto, ov_cache, true)) {
+                                want_mtp_n, applied_layers, ov_stream, ov_auto, ov_cache, true,
+                                mmproj_path)) {
                 res.status = 409;
                 res.set_content(
                     "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",
@@ -1320,7 +1363,7 @@ int serve(const ServeOptions& opt_in) {
             want_mtp_n < 1 ? app.opt.mtp_n
                            : std::max(1, std::min(Engine::kMaxDraft, want_mtp_n));
         if (!app.start_load(path, want_ctx, want_ram, ple_path, draft_path, want_mtp,
-                            want_mtp_n)) {
+                            want_mtp_n, -1, -1, -1, -1, false, mmproj_path)) {
             res.status = 409;
             res.set_content(
                 "{\"ok\":false,\"state\":\"loading\",\"error\":\"a model is already loading\"}",

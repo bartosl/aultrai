@@ -403,7 +403,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 if (tp != std::string::npos) {
                     reasoning = content.substr(0, tp);
                     size_t tq = reasoning.find("<think>");
-                    if (tq != std::string::npos) reasoning.erase(0, tq + 7);
+                    if (tq != std::string::npos) reasoning.erase(0, tq + 8);
                     reasoning = trim_ws(reasoning);
                     content = trim_ws(content.substr(tp + 8));
                 }
@@ -549,7 +549,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                                 if (n) {
                                     std::string r = pend.substr(0, n);
                                     size_t q = r.find("<think>");
-                                    if (q != std::string::npos) r.erase(0, q + 7);
+                                    if (q != std::string::npos) r.erase(0, q + 8);
                                     if (!r.empty() &&
                                         !chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})",
                                                nullptr))
@@ -561,7 +561,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                         }
                         std::string r = pend.substr(0, p);
                         size_t q = r.find("<think>");
-                        if (q != std::string::npos) r.erase(0, q + 7);
+                        if (q != std::string::npos) r.erase(0, q + 8);
                         if (!r.empty() &&
                             !chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr))
                             return false;
@@ -596,8 +596,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                          g.text.size());
                     if (!structured_reason && !think_done && !pend.empty()) {
                         size_t q = pend.find("<think>");
-                        if (q != std::string::npos) pend.erase(0, q + 7);
-                        chunk(std::string(R"({"content":)") + jstr(pend) + R"(})", nullptr);
+                        if (q != std::string::npos) pend.erase(0, q + 8);
+                        chunk(std::string(R"({"reasoning_content":)") + jstr(pend) + R"(})", nullptr);
                     }
                     chunk(R"({})", !g.calls.empty() ? "tool_calls" : (g.hit_limit ? "length" : "stop"),
                           metrics_json(g));

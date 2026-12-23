@@ -5,11 +5,14 @@ REM Qwen4-35B-A3B (ISTA-DASLab GSQ-RCO) + Engram/PLE shard.
 REM The mmproj-*.gguf is auto-discovered NEXT TO THE MODEL, so keep the model,
 REM the engram shard and mmproj-*.gguf in the same folder (here: llm\).
 REM Only one Aultrai server can run at a time: stop the other one first.
-if not defined QWEN4_MODEL set "QWEN4_MODEL=llm\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
-if not defined QWEN4_PLE set "QWEN4_PLE=llm\Qwen4-35B-A3B-engram-IQ4_NL.gguf"
+if not defined QWEN4_MODEL set "QWEN4_MODEL=c:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+if not defined QWEN4_PLE set "QWEN4_PLE=c:\llm\qwen4\Qwen4-35B-A3B-engram-IQ4_NL.gguf"
 if not defined QWEN4_EXE set "QWEN4_EXE=%~dp0aultrai.exe"
 if not defined QWEN4_CTX set "QWEN4_CTX=64000"
 if not defined QWEN4_PORT set "QWEN4_PORT=8080"
+rem HNL path for qwen4 is opt-in in the engine (AULTRAI_QWEN4_HNL, default off);
+rem the perf experiments run with it on, so the server does too.
+if not defined AULTRAI_QWEN4_HNL set "AULTRAI_QWEN4_HNL=1"
 
 if not exist "%QWEN4_EXE%" if exist "%~dp0release\aultrai.exe" set "QWEN4_EXE=%~dp0release\aultrai.exe"
 if not exist "%QWEN4_EXE%" (

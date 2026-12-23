@@ -197,6 +197,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 // no_think prompts already contain the closed think block: the
                 // generated text is answer, not reasoning.
                 bool think_done = req_ptr->no_think;
+                bool think_open_seen = think_done; // the opening marker is stripped once
                 bool aborted = false;
                 auto emit_ev = [&](bool think, const std::string& s) {
                     std::string c = utf8_clean(s);
@@ -213,11 +214,25 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                         }
                         return;
                     }
+                    // The reasoning panel must never show the opening marker,
+                    // even when it arrives split across tokens.
+                    if (!think_open_seen) {
+                        size_t q = pend.find(" thinking");
+                        if (q != std::string::npos) {
+                            pend.erase(0, q + 8);
+                            think_open_seen = true;
+                        } else if (pend.size() <= 8 &&
+                                   std::string("</think>").compare(0, pend.size(), pend) == 0) {
+                            if (!final) return; // wait for the rest of the marker
+                            pend.clear();
+                            return;
+                        }
+                    }
                     size_t p = pend.find("</think>");
                     if (p != std::string::npos) {
                         std::string r = pend.substr(0, p);
                         size_t q = r.find("<think>");
-                        if (q != std::string::npos) r.erase(0, q + 7);
+                        if (q != std::string::npos) r.erase(0, q + 8);
                         if (!r.empty() && !emit_ev(true, r)) aborted = true;
                         std::string rest = pend.substr(p + 8);
                         pend.clear();
@@ -233,7 +248,9 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                             pend.erase(0, n);
                         }
                     } else {
-                        if (!pend.empty() && !emit_ev(false, pend)) aborted = true;
+                        // generation ended inside the think block (max_tokens):
+                        // the tail is still reasoning, never the answer.
+                        if (!pend.empty() && !emit_ev(true, pend)) aborted = true;
                         pend.clear();
                     }
                 };

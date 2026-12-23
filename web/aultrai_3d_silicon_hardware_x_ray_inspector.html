@@ -12,7 +12,7 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "./vendor/three/build/three.module.js",
+        "three": "./vendor/three/three.module.js",
         "three/addons/": "./vendor/three/examples/jsm/"
       }
     }
@@ -240,15 +240,6 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
-      <select id="hw-select" class="hw-chip text-[11px] sm:text-xs font-medium text-slate-100 rounded-lg px-2.5 py-1.5 outline-none cursor-pointer max-w-[215px] sm:max-w-none">
-        <option value="um790_pro">AMD Ryzen 9 7940HS + Radeon 780M (Minisforum UM790 Pro)</option>
-        <option value="strix_halo">AMD Ryzen AI Max+ 395 + Radeon 8060S (Strix Halo · 40 CU)</option>
-        <option value="strix_point">AMD Ryzen AI 9 HX 370 + Radeon 890M (Strix Point · 16 CU)</option>
-        <option value="ryzen_9950x3d">AMD Ryzen 9 9950X3D (AM5 Octopus IHS + 3D V-Cache)</option>
-        <option value="rx_9070xt">AMD Radeon RX 9070 XT (Navi 48 RDNA 4 · 64 CU)</option>
-        <option value="rx_7900xtx">AMD Radeon RX 7900 XTX (Navi 31 MCM · 96 CU)</option>
-      </select>
-
       <button id="btn-xray" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-sky-400 to-orange-400 text-slate-950 hover:brightness-110 active:scale-95 transition flex items-center gap-1.5 shadow-md">
         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
           <path d="M12 3v12m0-12 4 4m-4-4-4 4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
@@ -2685,7 +2676,6 @@
       document.getElementById('sl-dsk-v').textContent = `${Math.round(sim.dsk * 100)}%`;
     }
 
-    document.getElementById('hw-select').addEventListener('change', (e) => buildHardwareScene(e.target.value, true));
     document.getElementById('btn-xray').addEventListener('click', () => triggerXRayAnimation(0.78));
 
     document.getElementById('btn-toggle-labels').addEventListener('click', () => {
@@ -3050,8 +3040,6 @@
     {
       const boot = hwQp.get('hw');
       const key = boot && BLUEPRINTS[boot] ? boot : 'um790_pro';
-      const sel = document.getElementById('hw-select');
-      if (sel) sel.value = key;
       buildHardwareScene(key, true);
     }
     applyUIConfig();

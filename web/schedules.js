@@ -380,8 +380,10 @@
     $('#schedCancel').onclick = closeEditor;
     $('#schedSave').onclick = saveEditor;
     $('#schedKind').onchange = syncKind;
-    const gear = $('#settings');
-    if (gear) gear.addEventListener('click', refresh);
+    for (const id of ['settings', 'openSched', 'railSched']) {
+      const b = $('#' + id);
+      if (b) b.addEventListener('click', refresh);
+    }
     refresh();
   }
 

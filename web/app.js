@@ -33,6 +33,10 @@
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
+      quantCreators: 'Recommended quantization creators: ISTA-DASLab, mradermacher, unsloth',
+      specialPaths: 'Special file paths',
+      drafterPath: 'Drafter / DSpark draft', mmprojPath: 'Vision projector (mmproj)', plePath: 'N-gram / PLE shard',
+      specialHint: 'Empty = the files next to the model are used.',
       workspace: 'Workspace', mcp: 'MCP',
       modelsNote: 'Pick a GGUF file on this machine and load it into the engine.',
       modelsDir: 'Models folder', scan: 'Scan', refresh: 'Refresh',
@@ -72,6 +76,9 @@
       baseUrl: 'Base URL', modelId: 'Model', apiKey: 'API key', context: 'Context',
       ctxNote: 'Move the slider, then Apply to reload with the new KV cache.',
       apply: 'Apply',
+      loadBtn: 'Load',
+      modelHistory: 'Previously opened models', historyNone: 'None',
+      historyEmpty: 'No models opened yet',
       weightsRam: 'Weights in RAM',
       weightsRamNote: 'Rest is streamed from disk. Apply reloads the model.',
       copy: 'Copy', copied: 'Copied',
@@ -98,6 +105,10 @@
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
       modelsShort: 'Modely', modelsTitle: 'Modely',
+      quantCreators: 'Odporúčaní tvorcovia kvantizácií: ISTA-DASLab, mradermacher, unsloth',
+      specialPaths: 'Cesty k špeciálnym súborom',
+      drafterPath: 'Drafter / DSpark draft', mmprojPath: 'Vision projektor (mmproj)', plePath: 'N-gram / PLE shard',
+      specialHint: 'Prázdne = použijú sa súbory nájdené vedľa modelu.',
       workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
@@ -137,6 +148,9 @@
       baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
+      loadBtn: 'Načítať',
+      modelHistory: 'Predtým otvorené modely', historyNone: 'Žiadny',
+      historyEmpty: 'Zatiaľ žiadne otvorené modely',
       weightsRam: 'Váhy v RAM',
       weightsRamNote: 'Zvyšok sa streamuje z disku. Použiť znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
@@ -166,11 +180,7 @@
     });
     {
       const activeLang = document.querySelector('#lang [data-lang].active');
-      const flag = $('#langFlag'), code = $('#langCode');
-      if (activeLang && flag) {
-        const svg = activeLang.querySelector('svg.flag');
-        if (svg) flag.innerHTML = svg.outerHTML;
-      }
+      const code = $('#langCode');
       if (activeLang && code) code.textContent = String(activeLang.dataset.lang || '').toUpperCase();
     }
     const search = $('#chatSearch');
@@ -198,6 +208,7 @@
       dn.textContent = (dp && dp.value.trim()) ? t.draftAttached : t.draftHint;
     }
     renderApiChip();
+    updateModelsApply(); // keeps the Load/Apply label in the current language
     // Panels built after boot (workspace pane, tools dialog) re-label live.
     try { window.dispatchEvent(new CustomEvent('aultrai:lang-changed')); } catch {}
   }
@@ -249,6 +260,8 @@
   let pendingDirty = false;
   let pickedPath = '';
   let companions = { path: '', ple: '', draft: '' };
+  // Explicit overrides from the gear panel: win over the auto-discovered files.
+  let specialPaths = { draft: '', mmproj: '', ple: '' };
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
   let lastLoadPath = '';
@@ -257,6 +270,13 @@
   const storedPaths = safeParse(localStorage.getItem(LS_PATHS), {});
   let lastModelPath = typeof storedPaths.model === 'string' ? storedPaths.model : '';
   let lastDraftPath = typeof storedPaths.draft === 'string' ? storedPaths.draft : '';
+  // Previously opened models, newest first, offered in the picked-model
+  // dropdown. Purely local convenience; nothing is auto-loaded from it.
+  const LS_HISTORY = 'aultrai_model_history_v1';
+  const HISTORY_MAX = 15;
+  let modelHistory = safeParse(localStorage.getItem(LS_HISTORY), []);
+  if (!Array.isArray(modelHistory)) modelHistory = [];
+  modelHistory = modelHistory.filter(p => typeof p === 'string' && p).slice(0, HISTORY_MAX);
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -473,6 +493,47 @@
     updateTurn(turn, msg);
     return turn;
   }
+  // Streaming auto-follow: the view only follows while the reader is already
+  // at the bottom, and it eases toward the bottom instead of jumping per token.
+  // Scrolling up releases the lock; scrolling back down re-arms it.
+  let chatStick = true;
+  let chatTween = 0;
+  const chatNearBottom = (p) => (p.scrollHeight - p.scrollTop - p.clientHeight) < 80;
+  function chatFollow(force) {
+    const pane = $('#chat');
+    if (!pane) return;
+    if (force) chatStick = true;
+    if (!chatStick || chatTween) return;
+    const step = () => {
+      const p = $('#chat');
+      if (!p || !chatStick) { chatTween = 0; return; }
+      const target = p.scrollHeight - p.clientHeight;
+      const dist = target - p.scrollTop;
+      if (dist <= 1) { p.scrollTop = target; chatTween = 0; return; }
+      p.scrollTop += Math.max(1, dist * 0.2); // gentle ease-out
+      chatTween = requestAnimationFrame(step);
+    };
+    chatTween = requestAnimationFrame(step);
+  }
+  {
+    const pane = $('#chat');
+    if (pane) {
+      pane.addEventListener('wheel', (e) => {
+        chatStick = e.deltaY > 0 ? (chatNearBottom(pane) || chatStick) : false;
+      }, { passive: true });
+      pane.addEventListener('touchmove', () => {
+        if (!chatTween) chatStick = chatNearBottom(pane);
+      }, { passive: true });
+      pane.addEventListener('keydown', (e) => {
+        if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) chatStick = false;
+        else if (['PageDown', 'ArrowDown', 'End'].includes(e.key)) chatStick = chatNearBottom(pane);
+      });
+      pane.addEventListener('scroll', () => {
+        if (chatTween) return; // our own animation, not the reader
+        chatStick = chatNearBottom(pane);
+      }, { passive: true });
+    }
+  }
   function renderChat() {
     const c = current();
     if (convNotified !== active) {
@@ -486,7 +547,7 @@
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
-    pane.scrollTop = pane.scrollHeight;
+    chatFollow(true); // a fresh conversation view starts pinned to the bottom
   }
 
   function updateTurn(el, msg) {
@@ -561,8 +622,7 @@
     }
     const ml = el.querySelector('.meta-line');
     if (ml && msg.metrics) ml.textContent = metricsLine(msg.metrics);
-    const pane = $('#chat');
-    if (pane) pane.scrollTop = pane.scrollHeight;
+    chatFollow(false); // no jump when the reader scrolled up
   }
 
   async function detectStaticServer() {
@@ -682,6 +742,9 @@
     if (!on && was && inp && !busy) setTimeout(() => inp.focus(), 0);
   }
 
+  // Files the last load request handed to the engine (model + companions),
+  // stacked one per line in the loading strip.
+  let loadFiles = [];
   function updateLoadStrip(st) {
     const el = $('#loadStrip');
     if (!el) return;
@@ -699,7 +762,9 @@
       let extra = secs + ' s';
       if (typeof st.percent === 'number') extra += ' · ' + st.percent.toFixed(0) + '%';
       if (typeof st.eta_s === 'number') extra += ' · ETA ' + Math.max(0, Math.round(st.eta_s)) + ' s';
-      if (sub) sub.textContent = extra;
+      const lines = loadFiles.slice(1);
+      lines.push(extra);
+      if (sub) sub.textContent = lines.join('\n');
     } else if (st && st.state === 'error') {
       el.hidden = false;
       if (spin) spin.hidden = true;
@@ -798,6 +863,17 @@
   async function startLoad(path, wantCtx, wantWeightsRam) {
     if (!path || loading) return false;
     const comp = companions.path === path ? companions : { ple: '', draft: '' };
+    // The gear overrides belong to the picked model only.
+    const useSpecial = pickedPath === path;
+    const eff = {
+      ple: (useSpecial && specialPaths.ple) || comp.ple,
+      draft: (useSpecial && specialPaths.draft) || comp.draft,
+      mmproj: useSpecial ? specialPaths.mmproj : ''
+    };
+    loadFiles = [pickedName(path)];
+    if (eff.ple) loadFiles.push('ngram: ' + pickedName(eff.ple));
+    if (eff.draft) loadFiles.push('draft: ' + pickedName(eff.draft));
+    if (eff.mmproj) loadFiles.push('mmproj: ' + pickedName(eff.mmproj));
     lastLoadPath = path;
     lastModelPath = path;
     lastDraftPath = comp.draft;
@@ -812,8 +888,9 @@
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
-          ple: comp.ple || undefined,
-          draft: comp.draft || undefined
+          ple: eff.ple || undefined,
+          draft: eff.draft || undefined,
+          mmproj: eff.mmproj || undefined
         })
       });
       const j = await r.json().catch(() => ({}));
@@ -836,6 +913,7 @@
             toast(L().loadFailed + ' ' + (info.load.error || ''), true);
           } else {
             toast(L().modelReady);
+            pushHistory(path);
             $('#modelsModal').classList.remove('open'); // first-run chooser closes
           }
           await loadModels();
@@ -959,7 +1037,6 @@
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
     syncWeightsSlider(settings.weightsRam);
-    if (!pickedPath) pickedPath = modelPath || lastLoadPath || '';
     renderPickedModel();
     if (pickedPath && companions.path !== pickedPath) discoverCompanions(pickedPath);
   }
@@ -2296,7 +2373,6 @@
   const _maxtokEl = $('#maxtok');
   if (_maxtokEl) _maxtokEl.addEventListener('input', updateMaxtokHint);
   function openSettings() {
-    $('#api').value = settings.api;
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
@@ -2314,18 +2390,26 @@
     if ($('#searchEngine')) $('#searchEngine').value = ['ddg', 'mojeek', 'searxng', 'custom'].includes(settings.searchEngine) ? settings.searchEngine : 'ddg';
     if ($('#searxngUrl')) $('#searxngUrl').value = settings.searxngUrl || '';
     if ($('#searchCustomUrl')) $('#searchCustomUrl').value = settings.searchCustomUrl || '';
+    syncSearchEngineFields();
     if ($('#toolScreenshot')) $('#toolScreenshot').checked = settings.screenshot === true;
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
     applyTheme();
     $('#modal').classList.add('open');
   }
+  function syncSearchEngineFields() {
+    // Each engine's URL field only matters for that engine: show it on demand.
+    const v = $('#searchEngine') ? $('#searchEngine').value : 'ddg';
+    if ($('#searxngUrlRow')) $('#searxngUrlRow').hidden = v !== 'searxng';
+    if ($('#searchCustomUrlRow')) $('#searchCustomUrlRow').hidden = v !== 'custom';
+  }
+  if ($('#searchEngine')) $('#searchEngine').onchange = syncSearchEngineFields;
   $('#settings').onclick = openSettings;
   $('#closeSettings').onclick = () => $('#modal').classList.remove('open');
   $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('open'); };
   $('#saveSettings').onclick = () => {
     settings = {
-      api: ($('#api').value || DEFAULTS.api).replace(/\/+$/, ''),
+      api: settings.api,
       temp: +$('#temp').value, topk: +$('#topk').value,
       topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
@@ -2390,7 +2474,6 @@
   });
 
   /* ---------------------------------------------------------------- models UI */
-  $('#openModels').onclick = openModels;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
@@ -2414,13 +2497,65 @@
       if (btn) btn.disabled = false;
     }
   };
+  // The whole tile opens the picker; the gear (and its panel) must not.
+  const pmCard = $('#pickedModel');
+  if (pmCard) pmCard.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === pmCard) { e.preventDefault(); pmCard.click(); }
+  });
+  const SPECIAL_INPUT = { draft: 'pmDraft', mmproj: 'pmMmproj', ple: 'pmPle' };
+  function setSpecial(kind, val, fromInput) {
+    const changed = specialPaths[kind] !== val;
+    specialPaths[kind] = val;
+    const inp = $('#' + SPECIAL_INPUT[kind]);
+    if (inp && !fromInput) inp.value = val;
+    renderPickedModel();
+    if (changed) markPending(); // the Apply row must appear for a pending change
+  }
+  const pmGear = $('#pmGear');
+  if (pmGear) pmGear.onclick = (e) => {
+    e.stopPropagation();
+    const panel = $('#pmSpecial');
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    pmGear.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+  };
+  document.querySelectorAll('#pmSpecial [data-pick]').forEach(btn => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const kind = btn.dataset.pick;
+      const titles = { draft: 'Open DSpark / drafter GGUF', mmproj: 'Open vision projector (mmproj)', ple: 'Open n-gram / PLE shard' };
+      try {
+        const r = await fetch(settings.api + '/api/pick-model', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: titles[kind] || 'Open GGUF', filter: '*.gguf' })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) {
+          if (!/cancel/i.test(j.error || '')) toast(L().pickFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
+          return;
+        }
+        setSpecial(kind, j.path || '');
+      } catch (err) {
+        toast(L().pickFailed + ' ' + err.message, true);
+      }
+    };
+  });
+  Object.keys(SPECIAL_INPUT).forEach(kind => {
+    const inp = $('#' + SPECIAL_INPUT[kind]);
+    if (inp) inp.oninput = () => setSpecial(kind, inp.value.trim(), true);
+  });
   $('#toggleAdvanced').onclick = () => {
     const adv = $('#modelsAdvanced');
     adv.hidden = !adv.hidden;
     if (!adv.hidden) fetchModels(($('#modelsDir').value || '').trim());
   };
-  $('#closeModels').onclick = () => $('#modelsModal').classList.remove('open');
+  $('#closeModels').onclick = () => { $('#modelsModal').classList.remove('open'); closeHistory(); };
   $('#modelsModal').onclick = (e) => { if (e.target.id === 'modelsModal') $('#modelsModal').classList.remove('open'); };
+  const openSched = () => { const m = $('#schedModal'); if (m) m.classList.add('open'); };
+  if ($('#openSched')) $('#openSched').onclick = openSched;
+  if ($('#railSched')) $('#railSched').onclick = openSched;
+  if ($('#closeSched')) $('#closeSched').onclick = () => $('#schedModal').classList.remove('open');
+  if ($('#schedModal')) $('#schedModal').onclick = (e) => { if (e.target.id === 'schedModal') $('#schedModal').classList.remove('open'); };
   $('#scanModels').onclick = () => {
     const d = ($('#modelsDir').value || '').trim();
     settings.modelsDir = d; saveSettings();
@@ -2445,6 +2580,9 @@
     const show = pendingDirty && !!path;
     row.hidden = !show;
     btn.disabled = loading || !show;
+    // A freshly launched app has nothing loaded yet: the same button then
+    // reads "Load" instead of "Apply".
+    btn.textContent = modelPath ? L().apply : L().loadBtn;
     if (lab) lab.textContent = show ? path.split(/[\\/]/).pop() : '';
   }
   function markPending() { pendingDirty = true; updateModelsApply(); }
@@ -2487,11 +2625,89 @@
     const dir = pathDir(pickedPath);
     if (dir) parts.push(dir);
     if (companions.path === pickedPath) {
-      if (companions.ple) parts.push('ngram: ' + pickedName(companions.ple));
-      if (companions.draft) parts.push('draft: ' + pickedName(companions.draft));
+      const ple = specialPaths.ple || companions.ple;
+      const draft = specialPaths.draft || companions.draft;
+      if (ple) parts.push('ngram: ' + pickedName(ple) + (specialPaths.ple ? ' (custom)' : ''));
+      if (draft) parts.push('draft: ' + pickedName(draft) + (specialPaths.draft ? ' (custom)' : ''));
     }
-    if (meta) meta.textContent = parts.join(' · ');
+    if (specialPaths.mmproj) parts.push('mmproj: ' + pickedName(specialPaths.mmproj));
+    // one file per line: the folder, then every companion the loader will use
+    if (meta) meta.textContent = parts.join('\n');
   }
+  // ---- opened-model history: a dropdown under the picked-model card ----
+  function saveHistory() {
+    try { localStorage.setItem(LS_HISTORY, JSON.stringify(modelHistory)); } catch {}
+  }
+  function pushHistory(p) {
+    if (!p) return;
+    modelHistory = [p].concat(modelHistory.filter(x => x !== p)).slice(0, HISTORY_MAX);
+    saveHistory();
+    renderHistory();
+  }
+  function closeHistory() {
+    const m = $('#pmHistoryMenu');
+    if (m) m.hidden = true;
+    const b = $('#pmHistory');
+    if (b) b.setAttribute('aria-expanded', 'false');
+  }
+  function clearPicked() {
+    pickedPath = '';
+    selectedPath = '';
+    companions = { path: '', ple: '', draft: '' };
+    specialPaths = { draft: '', mmproj: '', ple: '' };
+    Object.values(SPECIAL_INPUT).forEach(id => { const el = $('#' + id); if (el) el.value = ''; });
+    renderPickedModel();
+    closeHistory();
+    updateModelsApply();
+  }
+  const PM_CHIP_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>';
+  function renderHistory() {
+    const menu = $('#pmHistoryMenu');
+    if (!menu) return;
+    menu.innerHTML = '';
+    const none = document.createElement('button');
+    none.type = 'button';
+    none.className = 'pm-hist-item pm-hist-none' + (pickedPath ? '' : ' active');
+    none.textContent = L().historyNone;
+    none.onclick = (e) => { e.stopPropagation(); clearPicked(); };
+    menu.appendChild(none);
+    if (!modelHistory.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-hist-empty';
+      empty.textContent = L().historyEmpty;
+      menu.appendChild(empty);
+      return;
+    }
+    for (const p of modelHistory) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pm-hist-item' + (p === pickedPath ? ' active' : '');
+      b.title = p;
+      b.innerHTML = '<span class="pm-icon" aria-hidden="true">' + PM_CHIP_SVG + '</span>' +
+        '<span class="pm-main"><span class="pm-name"></span><span class="pm-meta"></span></span>';
+      b.querySelector('.pm-name').textContent = pickedName(p);
+      b.querySelector('.pm-meta').textContent = pathDir(p);
+      b.onclick = (e) => { e.stopPropagation(); closeHistory(); selectModel(p); };
+      menu.appendChild(b);
+    }
+  }
+  const pmHistoryBtn = $('#pmHistory');
+  const pmMenu = $('#pmHistoryMenu');
+  if (pmMenu) pmMenu.onclick = (e) => e.stopPropagation(); // never open the file picker
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHistory(); });
+  if (pmHistoryBtn) pmHistoryBtn.onclick = (e) => {
+    e.stopPropagation();
+    const m = $('#pmHistoryMenu');
+    if (!m) return;
+    if (m.hidden) { renderHistory(); m.hidden = false; }
+    else m.hidden = true;
+    pmHistoryBtn.setAttribute('aria-expanded', m.hidden ? 'false' : 'true');
+  };
+  document.addEventListener('click', (e) => {
+    const m = $('#pmHistoryMenu');
+    if (!m || m.hidden) return;
+    if (!m.contains(e.target) && !e.target.closest('#pmHistory')) closeHistory();
+  });
   // Everything the model needs is expected next to it: scan the folder and
   // take the n-gram/PLE shard and the draft model automatically.
   async function discoverCompanions(p) {
@@ -2514,13 +2730,16 @@
     if (!p) return Promise.resolve();
     pickedPath = p;
     selectedPath = p;
+    // Special paths belong to one model: a new pick starts clean.
+    specialPaths = { draft: '', mmproj: '', ple: '' };
+    Object.values(SPECIAL_INPUT).forEach(id => { const el = $('#' + id); if (el) el.value = ''; });
     renderPickedModel();
     markPending();
     return discoverCompanions(p);
   }
   function restorePaths() {
-    const saved = safeParse(localStorage.getItem(LS_PATHS), {});
-    if (!pickedPath && typeof saved.model === 'string') pickedPath = saved.model;
+    // Nothing is preselected at startup: the last used model waits in the
+    // history dropdown until the user picks it and presses Load.
     renderPickedModel();
   }
 
