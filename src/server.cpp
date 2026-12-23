@@ -523,26 +523,30 @@ int serve(const ServeOptions& opt_in) {
                     return;
                 res.set_content(kInspectorHtml, "text/html; charset=utf-8");
             });
-    // Vendored web assets (Three.js for the HW X-Ray inspector): web/ first,
-    // then the copy embedded in the binary so the lone .exe works offline.
-    svr.Get(R"(/vendor/(.+))", [](const httplib::Request& req, httplib::Response& res) {
-        const std::string rel = "vendor/" + req.matches[1].str();
-        if (!safe_static_rel(rel)) {
-            res.status = 404;
-            return;
-        }
-        res.set_header("Cache-Control", "no-cache");
-        const std::string dir = web_dir();
-        if (!dir.empty() && send_web_file(dir, rel.c_str(), "application/javascript; charset=utf-8", res))
-            return;
-        for (int i = 0; i < kEmbeddedAssetsCount; ++i) {
-            if (rel == kEmbeddedAssets[i].path) {
-                res.set_content(kEmbeddedAssets[i].data, "application/javascript; charset=utf-8");
-                return;
-            }
-        }
-        res.status = 404;
-    });
+    // Assets embedded in the binary: vendored libraries (Three.js) and the
+    // splash document. web/ wins when present (development); the embedded
+    // copies keep the lone .exe self-contained and offline.
+    svr.Get(R"(/(vendor/.+|aultrai_hnl_3d_splash_screen\.html))",
+            [](const httplib::Request& req, httplib::Response& res) {
+                const std::string rel = req.matches[1].str();
+                if (!safe_static_rel(rel)) {
+                    res.status = 404;
+                    return;
+                }
+                const bool html = rel.size() >= 5 && rel.compare(rel.size() - 5, 5, ".html") == 0;
+                const char* mime = html ? "text/html; charset=utf-8"
+                                       : "application/javascript; charset=utf-8";
+                res.set_header("Cache-Control", "no-cache");
+                const std::string dir = web_dir();
+                if (!dir.empty() && send_web_file(dir, rel.c_str(), mime, res)) return;
+                for (int i = 0; i < kEmbeddedAssetsCount; ++i) {
+                    if (rel == kEmbeddedAssets[i].path) {
+                        res.set_content(kEmbeddedAssets[i].data, mime);
+                        return;
+                    }
+                }
+                res.status = 404;
+            });
     // ---- static workspace files: /ws/<path> (local only) ------------------
     // Registered before the generic web/ static handler: a file such as
     // chats/<id>/index.html must be read from the workspace, not from web/.

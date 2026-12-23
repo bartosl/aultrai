@@ -5,9 +5,22 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
 <link rel="icon" href="imgs/logo-mark.webp" type="image/webp">
-<link rel="stylesheet" href="style.css?v=41">
+<link rel="stylesheet" href="style.css?v=42">
 </head>
 <body class="no-anim">
+<div id="splash" role="presentation"><iframe src="aultrai_hnl_3d_splash_screen.html" title="AULTRAI" scrolling="no"></iframe></div>
+<script>
+  // Show the 3D splash once on open, then fade into the app after 7 s.
+  (function () {
+    var s = document.getElementById('splash');
+    if (!s) return;
+    setTimeout(function () {
+      s.classList.add('hide');
+      s.addEventListener('transitionend', function () { s.remove(); }, { once: true });
+      setTimeout(function () { if (s.parentNode) s.remove(); }, 1600);
+    }, 7000);
+  })();
+</script>
 <canvas id="bg" hidden></canvas>
 <header class="appbar">
   <button id="menu" class="icon-btn" title="Konverzácie">☰</button>

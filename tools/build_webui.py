@@ -117,13 +117,18 @@ cat_body = "\n".join('R"JSON(' + part + ')JSON"' for part in chunks(cat_json))
 # Vendored web assets (Three.js for the HW X-Ray inspector): path -> source.
 # Served from web/ when it exists, from this table in the single-exe release.
 vendor_root = WEB / "vendor"
-asset_entries = []
+asset_files = []
 if vendor_root.is_dir():
-    for f in sorted(p for p in vendor_root.rglob("*") if p.is_file()):
-        rel = f.relative_to(WEB).as_posix()
-        text = f.read_text(encoding="utf-8")
-        data = "\n".join('R"ASSET(' + part + ')ASSET"' for part in chunks(text))
-        asset_entries.append('    {"' + rel + '",\n' + data + '},')
+    asset_files += sorted(p for p in vendor_root.rglob("*") if p.is_file())
+asset_files.append(WEB / "aultrai_hnl_3d_splash_screen.html")
+asset_entries = []
+for f in asset_files:
+    if not f.is_file():
+        continue
+    rel = f.relative_to(WEB).as_posix()
+    text = f.read_text(encoding="utf-8")
+    data = "\n".join('R"ASSET(' + part + ')ASSET"' for part in chunks(text))
+    asset_entries.append('    {"' + rel + '",\n' + data + '},')
 assets = (
     "struct EmbeddedAsset { const char* path; const char* data; };\n"
     "const EmbeddedAsset kEmbeddedAssets[] = {\n" + "\n".join(asset_entries) + "\n};\n"

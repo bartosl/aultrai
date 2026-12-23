@@ -1,0 +1,2049 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AULTRAI — HNL - HARDWARE NATIVE LANGUAGE</title>
+  <!--
+    AULTRAI — Reliable Colorful 3D Hardware-to-LLM Singularity Splash Screen (7.0s, 5 Phases)
+    - Synchronous Three.js r128 load in <head> with zero navigator.onLine false-positive skips
+      and zero timers hiding #splash-screen during preview.
+    - Pure MeshPhongMaterial + bright multi-light studio rig (zero PMREM/envMap pitch-black metals).
+    - Keeps #splash-screen visible in its unified Singularity state at t >= 7.0s (click anywhere to replay).
+  -->
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #132238 0%, #0a1220 55%, #05080f 100%);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    #splash-screen {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #132238 0%, #0a1220 55%, #05080f 100%);
+    }
+
+    #brand-header {
+      pointer-events: none;
+      position: fixed;
+      top: 5vh;
+      left: 0;
+      right: 0;
+      text-align: center;
+      z-index: 10;
+      padding: 0 16px;
+    }
+
+    .brand-title {
+      font-size: clamp(2.2rem, 4.6vw, 3.8rem);
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      padding-left: 0.16em;
+      line-height: 1.08;
+      color: #f8fafc;
+      text-transform: uppercase;
+      text-shadow: 0 6px 24px rgba(0, 0, 0, 0.75);
+    }
+
+    .brand-title .cyan-letter {
+      color: #38bdf8;
+      text-shadow:
+        0 0 18px rgba(56, 189, 248, 0.65),
+        0 0 36px rgba(56, 189, 248, 0.28);
+    }
+
+    .brand-subtitle {
+      margin-top: clamp(6px, 1.1vh, 12px);
+      font-size: clamp(0.72rem, 1.2vw, 0.98rem);
+      font-weight: 600;
+      letter-spacing: 0.34em;
+      padding-left: 0.34em;
+      color: #38bdf8;
+      text-transform: uppercase;
+      text-shadow: 0 0 14px rgba(56, 189, 248, 0.35);
+    }
+
+    #webgl-container {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      cursor: pointer;
+    }
+
+    #phase-caption {
+      position: fixed;
+      left: 50%;
+      top: 83%;
+      transform: translate(-50%, 0);
+      z-index: 10;
+      pointer-events: none;
+      font-size: clamp(0.76rem, 1.28vw, 1.08rem);
+      font-weight: 700;
+      letter-spacing: 0.28em;
+      padding-left: 0.28em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      color: #f8fafc;
+      opacity: 0;
+      text-shadow:
+        0 0 16px rgba(56, 189, 248, 0.55),
+        0 2px 10px rgba(0, 0, 0, 0.95);
+      will-change: left, top, opacity, color;
+    }
+
+    #app-entry {
+      display: none;
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 42%, #132238 0%, #0a1220 55%, #05080f 100%);
+    }
+  </style>
+
+  <!-- Synchronous Three.js r128 load in <head> -->
+  <script>
+    window.__handleOfflineThreeFallback = function () {
+      try {
+        window.dispatchEvent(new CustomEvent("aultrai:enter"));
+      } catch (e) {}
+      if (typeof window.AULTRAI_APP_URL === "string" && window.AULTRAI_APP_URL.length > 0) {
+        var splash = document.getElementById("splash-screen");
+        var entry = document.getElementById("app-entry");
+        if (splash) splash.style.display = "none";
+        if (entry) entry.style.display = "block";
+        try {
+          window.location.replace(window.AULTRAI_APP_URL);
+        } catch (e) {}
+      }
+    };
+  </script>
+  <script
+    src="vendor/three-r128/three.min.js"
+    onerror="window.__handleOfflineThreeFallback && window.__handleOfflineThreeFallback()"
+  ></script>
+</head>
+<body>
+
+  <div id="splash-screen">
+    <header id="brand-header">
+      <h1 class="brand-title"><span class="cyan-letter">A</span>ULTRA<span class="cyan-letter">I</span></h1>
+      <div class="brand-subtitle">HNL - HARDWARE NATIVE LANGUAGE</div>
+    </header>
+
+    <div id="webgl-container"></div>
+    <div id="phase-caption">HARDWARE</div>
+  </div>
+
+  <div id="app-entry"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // Offline check ONLY if window.THREE failed to load
+      if (typeof window.THREE === "undefined") {
+        window.__handleOfflineThreeFallback();
+        return;
+      }
+
+      var container = document.getElementById("webgl-container");
+      var captionEl = document.getElementById("phase-caption");
+
+      var width = Math.max(window.innerWidth || 800, 1);
+      var height = Math.max(window.innerHeight || 600, 1);
+
+      var renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: "high-performance"
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(width, height);
+      container.appendChild(renderer.domElement);
+
+      var scene = new THREE.Scene();
+      var camera = new THREE.PerspectiveCamera(37, width / height, 0.1, 120);
+
+      /* ======================================================================
+         MATH & CANVAS HELPERS (Strict r128 + Cross-Browser Canvas2D Safe)
+         ====================================================================== */
+      function clamp(v, lo, hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function smoothstep(e0, e1, x) {
+        if (Math.abs(e1 - e0) < 1e-6) return x >= e1 ? 1 : 0;
+        var t = clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+      }
+
+      function smootherstep(e0, e1, x) {
+        if (Math.abs(e1 - e0) < 1e-6) return x >= e1 ? 1 : 0;
+        var t = clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * t * (t * (t * 6 - 15) + 10);
+      }
+
+      function envelope(t, a, b, c, d) {
+        return smoothstep(a, b, t) * (1.0 - smoothstep(c, d, t));
+      }
+
+      // Cross-browser roundedRect helper (never uses ctx.roundRect)
+      function roundedRect(ctx, x, y, w, h, r) {
+        var rr = Math.min(r, w * 0.5, h * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(x + rr, y);
+        ctx.lineTo(x + w - rr, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+        ctx.lineTo(x + w, y + h - rr);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+        ctx.lineTo(x + rr, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+        ctx.lineTo(x, y + rr);
+        ctx.quadraticCurveTo(x, y, x + rr, y);
+        ctx.closePath();
+      }
+
+      var seed = 133791;
+      function nextRand() {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      }
+
+      /* ======================================================================
+         BRIGHT MULTI-LIGHT STUDIO RIG (Vivid Hardware Colors, Zero Black Metals)
+         ====================================================================== */
+      scene.add(new THREE.AmbientLight(0xffffff, 0.78));
+      scene.add(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.88));
+
+      var keyLight = new THREE.DirectionalLight(0xfff7ed, 1.15);
+      keyLight.position.set(5.5, 9.5, 7.2);
+      scene.add(keyLight);
+
+      var cyanRimLight = new THREE.DirectionalLight(0x38bdf8, 0.72);
+      cyanRimLight.position.set(-7.5, 6.0, -5.5);
+      scene.add(cyanRimLight);
+
+      var warmPointLight = new THREE.PointLight(0xf59e0b, 0.65, 16);
+      warmPointLight.position.set(3.5, 4.2, 3.2);
+      scene.add(warmPointLight);
+
+      var emeraldFillLight = new THREE.PointLight(0x10b981, 0.45, 14);
+      emeraldFillLight.position.set(-2.5, 3.5, 2.5);
+      scene.add(emeraldFillLight);
+
+      var singularityGlowLight = new THREE.PointLight(0x38bdf8, 0.0, 12);
+      scene.add(singularityGlowLight);
+
+      // Responsive Camera Distance Scaling (Fits both Board x=-2.35 and LLM x=+2.50 on all screens)
+      var baseCenterZ = 8.4;
+      var baseCenterY = 5.3;
+      var baseSplitZ = 10.6;
+      var baseSplitY = 6.3;
+
+      function computeCameraRig() {
+        var w = Math.max(window.innerWidth || 800, 1);
+        var h = Math.max(window.innerHeight || 600, 1);
+        var aspect = w / h;
+        var narrowScale = aspect < 1.35 ? clamp(1.35 / Math.max(aspect, 0.45), 1.0, 2.35) : 1.0;
+
+        baseCenterZ = 8.3 * narrowScale;
+        baseCenterY = 5.2 * narrowScale;
+        baseSplitZ = 10.5 * Math.max(narrowScale, aspect < 1.55 ? 1.55 / Math.max(aspect, 0.5) : 1.0);
+        baseSplitY = 6.2 * Math.max(narrowScale, aspect < 1.55 ? 1.55 / Math.max(aspect, 0.5) : 1.0);
+      }
+      computeCameraRig();
+
+      /* ======================================================================
+         PROCEDURAL SPRITE & HARDWARE TEXTURES
+         ====================================================================== */
+      function createGlowTexture(innerRgba, outerRgba) {
+        var c = document.createElement("canvas");
+        c.width = 128;
+        c.height = 128;
+        var ctx = c.getContext("2d");
+        var g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+        g.addColorStop(0.0, "rgba(255,255,255,1)");
+        g.addColorStop(0.26, innerRgba);
+        g.addColorStop(0.62, outerRgba);
+        g.addColorStop(1.0, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 128, 128);
+        return new THREE.CanvasTexture(c);
+      }
+
+      var cyanGlowTex = createGlowTexture("rgba(56,189,248,0.95)", "rgba(56,189,248,0.24)");
+      var emeraldGlowTex = createGlowTexture("rgba(34,197,94,0.95)", "rgba(34,197,94,0.24)");
+      var copperGlowTex = createGlowTexture("rgba(251,191,36,0.95)", "rgba(234,123,54,0.26)");
+
+      // Board layout constants on horizontal XZ plane (~4.2 x 3.4 units)
+      var BOARD_W = 4.20;
+      var BOARD_D = 3.40;
+      var BOARD_H = 0.10;
+      var TOP_Y = BOARD_H * 0.5; // +0.05
+
+      var CPU_X = -0.34;
+      var CPU_Z = -0.42;
+      var RAM_XS = [0.48, 0.69, 0.90, 1.11];
+      var RAM_Z = -0.42;
+      var RAM_LEN = 1.56;
+      var RAM_H = 0.56;
+
+      var NVME_X = -0.22;
+      var NVME_Z = 0.36;
+      var NVME_W = 1.38;
+      var NVME_D = 0.34;
+
+      var GPU_X = -0.38;
+      var GPU_Z = 1.02;
+      var GPU_LEN = 3.04;
+      var GPU_H = 0.86;
+      var GPU_THICK = 0.38;
+
+      var PCH_X = 1.34;
+      var PCH_Z = 0.88;
+      var CMOS_X = 0.78;
+      var CMOS_Z = 0.36;
+
+      var VRM_LEFT_X = -1.38;
+      var VRM_LEFT_Z = -0.42;
+      var VRM_TOP_X = -0.34;
+      var VRM_TOP_Z = -1.32;
+
+      var MOUNT_COORDS = [
+        [-1.94, -1.54], [0.0, -1.54], [1.94, -1.54],
+        [-1.94,  1.54], [0.0,  1.54], [1.94,  1.54]
+      ];
+
+      // 1024x1024 Colorful Black FR-4 PCB Texture with Dense Copper & Gold Traces, Solder Pads & Silkscreen
+      function createPCBTexture() {
+        var S = 1024;
+        var c = document.createElement("canvas");
+        c.width = S;
+        c.height = S;
+        var ctx = c.getContext("2d");
+
+        function uX(x) { return ((x / BOARD_W) + 0.5) * S; }
+        function vZ(z) { return ((z / BOARD_D) + 0.5) * S; }
+
+        // Deep matte black-charcoal FR-4 solder mask (#0a0d13)
+        var bg = ctx.createRadialGradient(S * 0.48, S * 0.45, 30, S * 0.5, S * 0.5, S * 0.75);
+        bg.addColorStop(0.0, "#101520");
+        bg.addColorStop(0.6, "#0a0d13");
+        bg.addColorStop(1.0, "#07090e");
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, S, S);
+
+        // Subtle PCB ground-plane blocks & fiberglass grid
+        ctx.fillStyle = "rgba(224, 123, 57, 0.06)";
+        roundedRect(ctx, uX(-1.75), vZ(-1.42), uX(1.32) - uX(-1.75), vZ(0.55) - vZ(-1.42), 12);
+        ctx.fill();
+        roundedRect(ctx, uX(-1.75), vZ(0.62), uX(1.72) - uX(-1.75), vZ(1.42) - vZ(0.62), 12);
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.024)";
+        ctx.lineWidth = 1;
+        for (var g = 0; g < S; g += 16) {
+          ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, S); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(S, g); ctx.stroke();
+        }
+
+        // Outer gold border trace
+        ctx.strokeStyle = "#eab308";
+        ctx.lineWidth = 4;
+        roundedRect(ctx, 12, 12, S - 24, S - 24, 16);
+        ctx.stroke();
+
+        ctx.strokeStyle = "rgba(224, 123, 57, 0.65)";
+        ctx.lineWidth = 1.8;
+        roundedRect(ctx, 20, 20, S - 40, S - 40, 12);
+        ctx.stroke();
+
+        function traceLine(pts, widthPx, colorHex) {
+          ctx.strokeStyle = colorHex;
+          ctx.lineWidth = widthPx;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (var i = 1; i < pts.length; i++) {
+            ctx.lineTo(pts[i][0], pts[i][1]);
+          }
+          ctx.stroke();
+        }
+
+        function solderPad(px, py, rad, isGold) {
+          ctx.fillStyle = isGold ? "#facc15" : "#e2e8f0";
+          ctx.beginPath();
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#080b10";
+          ctx.beginPath();
+          ctx.arc(px, py, rad * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        var traceColors = ["#e07b39", "#eab308", "#f59e0b", "#d97706"];
+
+        // 1. CPU -> DDR5 Serpentine Trace Buses
+        for (var d = 0; d < 32; d++) {
+          var zRow = -0.94 + (d / 31) * 1.04;
+          var xs = CPU_X + 0.34;
+          var xe = RAM_XS[d % 4];
+          var pts = [[uX(xs), vZ(zRow)]];
+          for (var wg = 0; wg < 4; wg++) {
+            var wx0 = xs + 0.05 + wg * 0.075;
+            var amp = (wg % 2 === 0 ? 1 : -1) * 0.018;
+            pts.push([uX(wx0), vZ(zRow)]);
+            pts.push([uX(wx0 + 0.016), vZ(zRow + amp)]);
+            pts.push([uX(wx0 + 0.044), vZ(zRow + amp)]);
+            pts.push([uX(wx0 + 0.060), vZ(zRow)]);
+          }
+          pts.push([uX(xe), vZ(zRow)]);
+          traceLine(pts, 2.0, traceColors[d % 4]);
+          solderPad(uX(xs), vZ(zRow), 2.3, true);
+          solderPad(uX(xe + 0.02), vZ(zRow), 2.2, d % 2 === 0);
+        }
+
+        // 2. CPU -> PCIe x16 & M.2 NVMe 45-degree Copper/Gold Lanes
+        for (var p = 0; p < 30; p++) {
+          var lx = CPU_X - 0.42 + (p / 29) * 0.86;
+          var sx2 = lx - 0.12 + (p % 5) * 0.025;
+          var kz1 = -0.02 + (p % 4) * 0.03;
+          var kz2 = 0.15 + (p % 4) * 0.03;
+          traceLine([
+            [uX(lx), vZ(CPU_Z + 0.34)],
+            [uX(lx), vZ(kz1)],
+            [uX(sx2), vZ(kz2)],
+            [uX(sx2), vZ(GPU_Z)]
+          ], 1.9, traceColors[(p + 1) % 4]);
+          solderPad(uX(sx2), vZ(kz2), 2.1, p % 2 === 0);
+          solderPad(uX(sx2), vZ(GPU_Z - 0.09), 2.3, true);
+        }
+
+        // 3. CPU -> Chipset (PCH) Diagonal Fanout
+        for (var ch = 0; ch < 18; ch++) {
+          var off = (ch - 8.5) * 0.026;
+          traceLine([
+            [uX(CPU_X + 0.25), vZ(CPU_Z + 0.30 + off * 0.5)],
+            [uX(0.42 + off), vZ(0.18 + off * 0.6)],
+            [uX(0.92 + off), vZ(0.68 + off * 0.6)],
+            [uX(PCH_X), vZ(PCH_Z + off * 0.5)]
+          ], 1.9, ch % 2 === 0 ? "#eab308" : "#e07b39");
+        }
+
+        // 4. VRM Power Copper Fingers + ATX Right Traces + Bottom Header Traces
+        for (var v = 0; v < 14; v++) {
+          var vz = CPU_Z - 0.48 + (v / 13) * 0.96;
+          traceLine([[uX(VRM_LEFT_X), vZ(vz)], [uX(-0.98), vZ(vz)], [uX(CPU_X - 0.38), vZ(vz * 0.85)]], 2.5, "#e07b39");
+          var vx = CPU_X - 0.48 + (v / 13) * 0.96;
+          traceLine([[uX(vx), vZ(VRM_TOP_Z)], [uX(vx), vZ(-0.95)], [uX(vx * 0.88), vZ(CPU_Z - 0.38)]], 2.5, "#eab308");
+        }
+
+        for (var rt = 0; rt < 16; rt++) {
+          var rz = -1.10 + (rt / 15) * 1.55;
+          traceLine([
+            [uX(RAM_XS[3] + 0.05), vZ(rz * 0.72 - 0.16)],
+            [uX(1.48), vZ(rz * 0.86 - 0.08)],
+            [uX(1.92), vZ(rz)]
+          ], 1.8, traceColors[rt % 4]);
+          solderPad(uX(1.48), vZ(rz * 0.86 - 0.08), 2.3, rt % 2 === 0);
+        }
+
+        for (var bt = 0; bt < 28; bt++) {
+          var bx = -1.66 + (bt / 27) * 3.24;
+          var jogX = bx + (bt % 2 === 0 ? 0.08 : -0.08);
+          traceLine([
+            [uX(bx), vZ(1.48)],
+            [uX(bx), vZ(1.30)],
+            [uX(jogX), vZ(1.16)],
+            [uX(jogX), vZ(GPU_Z + 0.08)]
+          ], 1.7, bt % 2 === 0 ? "#eab308" : "#e07b39");
+          solderPad(uX(bx), vZ(1.48), 2.5, true);
+          solderPad(uX(bx), vZ(1.40), 2.4, false);
+        }
+
+        // 5. Hundreds of Gold & Silver Via Grids & Through-Hole Solder Pads
+        var viaClusters = [
+          [-1.00, 0.30, 6, 5],
+          [1.46, 0.24, 5, 6],
+          [-1.58, 1.24, 7, 4],
+          [0.44, 1.30, 8, 4],
+          [1.45, -1.24, 6, 4],
+          [-1.72, -1.22, 5, 4]
+        ];
+        for (var vc = 0; vc < viaClusters.length; vc++) {
+          var cl = viaClusters[vc];
+          for (var r = 0; r < cl[3]; r++) {
+            for (var col = 0; col < cl[2]; col++) {
+              solderPad(
+                uX(cl[0] + (col - cl[2] * 0.5) * 0.055),
+                vZ(cl[1] + (r - cl[3] * 0.5) * 0.055),
+                2.3,
+                (r + col + vc) % 2 === 0
+              );
+            }
+          }
+        }
+
+        // Dual-row DIMM & PCIe solder joints
+        for (var ds = 0; ds < 26; ds++) {
+          var dz = RAM_Z - RAM_LEN * 0.48 + (ds / 25) * (RAM_LEN * 0.96);
+          for (var rk = 0; rk < 4; rk++) {
+            solderPad(uX(RAM_XS[rk] - 0.05), vZ(dz), 1.9, ds % 2 === 0);
+            solderPad(uX(RAM_XS[rk] + 0.05), vZ(dz), 1.9, ds % 2 === 1);
+          }
+        }
+
+        // 6. Six Gold-Ringed Mounting Holes
+        for (var mh = 0; mh < MOUNT_COORDS.length; mh++) {
+          var mx = uX(MOUNT_COORDS[mh][0]);
+          var mz = vZ(MOUNT_COORDS[mh][1]);
+          ctx.strokeStyle = "rgba(248,250,252,0.5)";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(mx, mz, 24, 0, Math.PI * 2); ctx.stroke();
+
+          ctx.strokeStyle = "#facc15";
+          ctx.lineWidth = 7;
+          ctx.beginPath(); ctx.arc(mx, mz, 14, 0, Math.PI * 2); ctx.stroke();
+
+          for (var gv = 0; gv < 8; gv++) {
+            var ga = (gv / 8) * Math.PI * 2;
+            solderPad(mx + Math.cos(ga) * 20, mz + Math.sin(ga) * 20, 2.2, false);
+          }
+          ctx.fillStyle = "#04060a";
+          ctx.beginPath(); ctx.arc(mx, mz, 9, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // 7. Crisp White Silkscreen Component Boxes & Labels
+        ctx.strokeStyle = "rgba(248, 250, 252, 0.62)";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(uX(CPU_X - 0.50), vZ(CPU_Z - 0.50), uX(0.50) - uX(-0.50), vZ(0.50) - vZ(-0.50));
+        ctx.strokeRect(uX(NVME_X - 0.72), vZ(NVME_Z - 0.20), uX(0.72) - uX(-0.72), vZ(0.20) - vZ(-0.20));
+        ctx.strokeRect(uX(PCH_X - 0.44), vZ(PCH_Z - 0.42), uX(0.44) - uX(-0.44), vZ(0.42) - vZ(-0.42));
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "700 13px 'Segoe UI', Inter, monospace";
+        ctx.fillText("CPU_AM5", uX(CPU_X - 0.45), vZ(CPU_Z + 0.60));
+        ctx.fillText("DDR5_A1..B2", uX(0.44), vZ(RAM_Z - 0.88));
+        ctx.fillText("M2_NVME", uX(NVME_X - 0.70), vZ(NVME_Z - 0.25));
+        ctx.fillText("PCIEX16", uX(-1.62), vZ(GPU_Z - 0.16));
+
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "800 16px 'Segoe UI', Inter, sans-serif";
+        ctx.fillText("AULTRAI HNL-X1", uX(0.36), vZ(0.08));
+
+        var tex = new THREE.CanvasTexture(c);
+        tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy() || 1, 8);
+        return tex;
+      }
+
+      function createChipMarkingTexture(topText, botText) {
+        var c = document.createElement("canvas");
+        c.width = 128;
+        c.height = 128;
+        var ctx = c.getContext("2d");
+        ctx.fillStyle = "#151922";
+        ctx.fillRect(0, 0, 128, 128);
+        ctx.strokeStyle = "#2d3648";
+        ctx.lineWidth = 4;
+        ctx.strokeRect(4, 4, 120, 120);
+        ctx.fillStyle = "#94a3b8";
+        ctx.beginPath(); ctx.arc(18, 18, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "700 22px monospace";
+        ctx.fillText(topText, 14, 66);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "600 17px monospace";
+        ctx.fillText(botText, 14, 94);
+        return new THREE.CanvasTexture(c);
+      }
+
+      function createCapacitorTopTexture(crescentColor) {
+        var c = document.createElement("canvas");
+        c.width = 128;
+        c.height = 128;
+        var ctx = c.getContext("2d");
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillRect(0, 0, 128, 128);
+        ctx.fillStyle = crescentColor;
+        ctx.beginPath();
+        ctx.arc(64, 64, 54, -Math.PI * 0.42, Math.PI * 0.42, false);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = "#1e293b";
+        ctx.font = "700 22px monospace";
+        ctx.fillText("5K", 22, 70);
+        return new THREE.CanvasTexture(c);
+      }
+
+      /* ======================================================================
+         BUILD COLORFUL HORIZONTAL 3D MOTHERBOARD (`XZ` PLANE)
+         ====================================================================== */
+      var boardGroup = new THREE.Group();
+      boardGroup.position.set(0, -0.22, 0);
+      scene.add(boardGroup);
+
+      var pcbTex = createPCBTexture();
+      var dramChipTex = createChipMarkingTexture("DDR5", "HNL8G");
+      var nandChipTex = createChipMarkingTexture("NVMe", "FLASH");
+      var capRedTex = createCapacitorTopTexture("#ef4444");
+      var capBlueTex = createCapacitorTopTexture("#2563eb");
+
+      // Vivid MeshPhongMaterials (crisp specular highlights without needing an envMap!)
+      var pcbTopMat = new THREE.MeshPhongMaterial({
+        map: pcbTex,
+        color: 0xffffff,
+        specular: 0x334155,
+        shininess: 38
+      });
+      var pcbSideMat = new THREE.MeshPhongMaterial({
+        color: 0x162b1e,
+        specular: 0xd97706,
+        shininess: 30
+      });
+      var pcbBottomMat = new THREE.MeshPhongMaterial({
+        color: 0x080b11,
+        specular: 0x1e293b,
+        shininess: 22
+      });
+
+      var darkSlotMat = new THREE.MeshPhongMaterial({ color: 0x171d28, specular: 0x475569, shininess: 35 });
+      var blueLatchMat = new THREE.MeshPhongMaterial({ color: 0x2563eb, specular: 0x93c5fd, shininess: 55 });
+      var greyLatchMat = new THREE.MeshPhongMaterial({ color: 0x64748b, specular: 0xe2e8f0, shininess: 50 });
+      var brushedSilverMat = new THREE.MeshPhongMaterial({ color: 0xdbe4ef, specular: 0xffffff, shininess: 95 });
+      var chromeSilverMat = new THREE.MeshPhongMaterial({ color: 0xf1f5f9, specular: 0xffffff, shininess: 120 });
+      var gunmetalMat = new THREE.MeshPhongMaterial({ color: 0x2b3545, specular: 0x94a3b8, shininess: 72 });
+      var aluminumFinMat = new THREE.MeshPhongMaterial({ color: 0xcbd5e1, specular: 0xffffff, shininess: 90 });
+      var copperMat = new THREE.MeshPhongMaterial({ color: 0xea7b36, specular: 0xfde68a, shininess: 105 });
+      var goldMat = new THREE.MeshPhongMaterial({ color: 0xf5be41, specular: 0xfef08a, shininess: 110 });
+      var emeraldPcbMat = new THREE.MeshPhongMaterial({ color: 0x0e7c45, specular: 0x6ee7b7, shininess: 48 });
+      var cpuSubstrateMat = new THREE.MeshPhongMaterial({ color: 0x0f7a43, specular: 0x6ee7b7, shininess: 45 });
+      var tealNvmeMat = new THREE.MeshPhongMaterial({ color: 0x0d6e6e, specular: 0x5eead4, shininess: 50 });
+      var dramIcMat = new THREE.MeshPhongMaterial({
+        map: dramChipTex,
+        color: 0xffffff,
+        specular: 0x64748b,
+        shininess: 45,
+        emissive: 0x000000
+      });
+      var nandIcMat = new THREE.MeshPhongMaterial({
+        map: nandChipTex,
+        color: 0xffffff,
+        specular: 0x64748b,
+        shininess: 45,
+        emissive: 0x000000
+      });
+      var blackIcMat = new THREE.MeshPhongMaterial({ color: 0x151922, specular: 0x64748b, shininess: 46 });
+      var tanSmdMat = new THREE.MeshPhongMaterial({ color: 0xd49b63, specular: 0xfef3c7, shininess: 50 });
+      var ferriteMat = new THREE.MeshPhongMaterial({ color: 0x222936, specular: 0x64748b, shininess: 48 });
+
+      var headerRedMat = new THREE.MeshPhongMaterial({ color: 0xef4444, specular: 0xfca5a5, shininess: 50 });
+      var headerBlueMat = new THREE.MeshPhongMaterial({ color: 0x3b82f6, specular: 0x93c5fd, shininess: 50 });
+      var headerYellowMat = new THREE.MeshPhongMaterial({ color: 0xeab308, specular: 0xfef08a, shininess: 50 });
+      var headerGreenMat = new THREE.MeshPhongMaterial({ color: 0x22c55e, specular: 0x86efac, shininess: 50 });
+
+      // 1. Flat Horizontal PCB Base Slab
+      var pcbMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(BOARD_W, BOARD_H, BOARD_D),
+        [pcbSideMat, pcbSideMat, pcbTopMat, pcbBottomMat, pcbSideMat, pcbSideMat]
+      );
+      boardGroup.add(pcbMesh);
+
+      // 6 Gold 3D Mounting Rings
+      var ringGeo = new THREE.RingGeometry(0.038, 0.076, 24);
+      ringGeo.rotateX(-Math.PI * 0.5);
+      for (var mhi = 0; mhi < MOUNT_COORDS.length; mhi++) {
+        var rMesh = new THREE.Mesh(ringGeo, goldMat);
+        rMesh.position.set(MOUNT_COORDS[mhi][0], TOP_Y + 0.002, MOUNT_COORDS[mhi][1]);
+        boardGroup.add(rMesh);
+      }
+
+      // 3D Raised Copper & Gold Bus Strips at y = +0.062 (TOP_Y + 0.012)
+      (function buildRaisedCopperBuses() {
+        var busY = TOP_Y + 0.008;
+        var stripGeoH = new THREE.BoxGeometry(0.36, 0.007, 0.014);
+        for (var i = 0; i < 10; i++) {
+          var bz = CPU_Z - 0.36 + (i / 9) * 0.72;
+          var strip = new THREE.Mesh(stripGeoH, i % 2 === 0 ? copperMat : goldMat);
+          strip.position.set(CPU_X + 0.56, busY, bz);
+          boardGroup.add(strip);
+        }
+        var stripGeoV = new THREE.BoxGeometry(0.014, 0.007, 0.52);
+        for (var j = 0; j < 10; j++) {
+          var bx = CPU_X - 0.34 + (j / 9) * 0.68;
+          var stripV = new THREE.Mesh(stripGeoV, j % 2 === 0 ? goldMat : copperMat);
+          stripV.position.set(bx, busY, 0.34);
+          boardGroup.add(stripV);
+        }
+      })();
+
+      // 3 Glowing SMD Diagnostic LEDs near front-right corner
+      var diagLeds = [
+        { color: 0x22c55e, tex: emeraldGlowTex, z: 1.18 },
+        { color: 0xf59e0b, tex: copperGlowTex,  z: 1.28 },
+        { color: 0x38bdf8, tex: cyanGlowTex,    z: 1.38 }
+      ];
+      for (var dl = 0; dl < diagLeds.length; dl++) {
+        var dLed = new THREE.Mesh(
+          new THREE.BoxGeometry(0.04, 0.022, 0.028),
+          new THREE.MeshBasicMaterial({ color: diagLeds[dl].color })
+        );
+        dLed.position.set(1.94, TOP_Y + 0.012, diagLeds[dl].z);
+        boardGroup.add(dLed);
+
+        var dSpr = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: diagLeds[dl].tex,
+          color: diagLeds[dl].color,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.75
+        }));
+        dSpr.scale.set(0.16, 0.16, 1);
+        dSpr.position.set(1.94, TOP_Y + 0.03, diagLeds[dl].z);
+        boardGroup.add(dSpr);
+      }
+
+      /* ----------------------------------------------------------------------
+         2. CPU SOCKET, EMERALD SUBSTRATE (#0f7a43), STEPPED IHS & 12-CU DIE
+         ---------------------------------------------------------------------- */
+      var socketHousing = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.04, 0.94), darkSlotMat);
+      socketHousing.position.set(CPU_X, TOP_Y + 0.02, CPU_Z);
+      boardGroup.add(socketHousing);
+
+      var leverArm = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.96, 10), chromeSilverMat);
+      leverArm.rotateX(Math.PI * 0.5);
+      leverArm.position.set(CPU_X + 0.50, TOP_Y + 0.04, CPU_Z);
+      var leverLatch = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.16, 10), chromeSilverMat);
+      leverLatch.rotateZ(Math.PI * 0.5);
+      leverLatch.position.set(CPU_X + 0.43, TOP_Y + 0.05, CPU_Z + 0.48);
+      boardGroup.add(leverArm, leverLatch);
+
+      // Emerald-Green CPU Substrate + Gold Pin-1 Corner + Tan SMD Caps
+      var cpuSubMesh = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.044, 0.82), cpuSubstrateMat);
+      cpuSubMesh.position.set(CPU_X, TOP_Y + 0.058, CPU_Z);
+      boardGroup.add(cpuSubMesh);
+
+      var pin1Corner = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.008, 0.09), goldMat);
+      pin1Corner.position.set(CPU_X - 0.34, TOP_Y + 0.084, CPU_Z - 0.34);
+      boardGroup.add(pin1Corner);
+
+      var cpuCapGeo = new THREE.BoxGeometry(0.028, 0.022, 0.02);
+      for (var cc = -2; cc <= 2; cc++) {
+        var cOff = cc * 0.11;
+        var capN = new THREE.Mesh(cpuCapGeo, tanSmdMat); capN.position.set(CPU_X + cOff, TOP_Y + 0.09, CPU_Z - 0.34);
+        var capS = new THREE.Mesh(cpuCapGeo, tanSmdMat); capS.position.set(CPU_X + cOff, TOP_Y + 0.09, CPU_Z + 0.34);
+        var capW = new THREE.Mesh(cpuCapGeo, tanSmdMat); capW.position.set(CPU_X - 0.34, TOP_Y + 0.09, CPU_Z + cOff);
+        var capE = new THREE.Mesh(cpuCapGeo, tanSmdMat); capE.position.set(CPU_X + 0.34, TOP_Y + 0.09, CPU_Z + cOff);
+        boardGroup.add(capN, capS, capW, capE);
+      }
+
+      // Stepped Brushed Silver-Nickel IHS Frame around Open 12-CU Silicon Window
+      var ihsY = TOP_Y + 0.102;
+      var ihsTopBar = new THREE.Mesh(new THREE.BoxGeometry(0.60, 0.044, 0.11), brushedSilverMat);
+      ihsTopBar.position.set(CPU_X, ihsY, CPU_Z - 0.22);
+      var ihsBotBar = new THREE.Mesh(new THREE.BoxGeometry(0.60, 0.044, 0.11), brushedSilverMat);
+      ihsBotBar.position.set(CPU_X, ihsY, CPU_Z + 0.22);
+      var ihsLeftBar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.044, 0.33), brushedSilverMat);
+      ihsLeftBar.position.set(CPU_X - 0.255, ihsY, CPU_Z);
+      var ihsRightBar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.044, 0.33), brushedSilverMat);
+      ihsRightBar.position.set(CPU_X + 0.255, ihsY, CPU_Z);
+      boardGroup.add(ihsTopBar, ihsBotBar, ihsLeftBar, ihsRightBar);
+
+      // 12-CU Silicon Die Base + 3x4 Individual Iridescent Compute Tiles
+      var DIE_W = 0.41;
+      var DIE_D = 0.31;
+      var dieBaseMat = new THREE.MeshPhongMaterial({
+        color: 0x1e1b4b,
+        specular: 0x93c5fd,
+        shininess: 115,
+        emissive: 0x090d1e
+      });
+      var dieBase = new THREE.Mesh(new THREE.BoxGeometry(DIE_W, 0.048, DIE_D), dieBaseMat);
+      dieBase.position.set(CPU_X, TOP_Y + 0.105, CPU_Z);
+      boardGroup.add(dieBase);
+
+      var cuTiles = [];
+      var tileW = (DIE_W - 0.05) / 4;
+      var tileD = (DIE_D - 0.04) / 3;
+      var tileGeo = new THREE.BoxGeometry(tileW * 0.86, 0.012, tileD * 0.84);
+
+      for (var tr = 0; tr < 3; tr++) {
+        for (var tc = 0; tc < 4; tc++) {
+          var tIdx = tr * 4 + tc;
+          var isEmeraldTile = (tr + tc) % 2 === 1;
+          var tileMat = new THREE.MeshPhongMaterial({
+            color: isEmeraldTile ? 0x1e3a5f : 0x26245c,
+            specular: 0x7dd3fc,
+            shininess: 120,
+            emissive: 0x0b1329
+          });
+          var tileMesh = new THREE.Mesh(tileGeo, tileMat);
+          tileMesh.position.set(
+            CPU_X + (tc - 1.5) * tileW,
+            TOP_Y + 0.132,
+            CPU_Z + (tr - 1.0) * tileD
+          );
+          boardGroup.add(tileMesh);
+          cuTiles.push({
+            mat: tileMat,
+            idx: tIdx,
+            targetEmissive: new THREE.Color(isEmeraldTile ? 0x22c55e : 0x38bdf8),
+            restEmissive: new THREE.Color(0x0b1329)
+          });
+        }
+      }
+
+      /* ----------------------------------------------------------------------
+         3. 4x COLORFUL EXPOSED DDR5 RAM MODULES (Emerald PCB + Gold Fingers + 8 Black DRAM ICs/face)
+         ---------------------------------------------------------------------- */
+      var ramLightbarMats = [];
+      var slotGeo = new THREE.BoxGeometry(0.085, 0.068, RAM_LEN + 0.10);
+      var latchGeo = new THREE.BoxGeometry(0.095, 0.135, 0.055);
+      var goldStripGeo = new THREE.BoxGeometry(0.036, 0.042, RAM_LEN - 0.04);
+      var ramPcbGeo = new THREE.BoxGeometry(0.030, RAM_H, RAM_LEN);
+      var dramChipGeo = new THREE.BoxGeometry(0.016, 0.145, 0.130);
+      var pmicChipGeo = new THREE.BoxGeometry(0.018, 0.090, 0.085);
+      var tinyCapGeo = new THREE.BoxGeometry(0.014, 0.020, 0.026);
+      var lightbarGeo = new THREE.BoxGeometry(0.044, 0.044, RAM_LEN - 0.02);
+      var dramOffsetsZ = [-0.63, -0.46, -0.29, -0.13, 0.13, 0.29, 0.46, 0.63];
+
+      for (var ri = 0; ri < 4; ri++) {
+        var rx = RAM_XS[ri];
+        var latchMat = ri % 2 === 0 ? blueLatchMat : greyLatchMat;
+
+        var slotMesh = new THREE.Mesh(slotGeo, darkSlotMat);
+        slotMesh.position.set(rx, TOP_Y + 0.034, RAM_Z);
+
+        var latchN = new THREE.Mesh(latchGeo, latchMat);
+        latchN.position.set(rx, TOP_Y + 0.068, RAM_Z - RAM_LEN * 0.5 - 0.045);
+        var latchS = new THREE.Mesh(latchGeo, latchMat);
+        latchS.position.set(rx, TOP_Y + 0.068, RAM_Z + RAM_LEN * 0.5 + 0.045);
+
+        // Bright Gold Contact-Finger Strip along bottom slot edge
+        var goldEdge = new THREE.Mesh(goldStripGeo, goldMat);
+        goldEdge.position.set(rx, TOP_Y + 0.078, RAM_Z);
+
+        // Rich Emerald-Green RAM Stick PCB (#0e7c45)
+        var stickMidY = TOP_Y + 0.086 + RAM_H * 0.5;
+        var stickPcb = new THREE.Mesh(ramPcbGeo, emeraldPcbMat);
+        stickPcb.position.set(rx, stickMidY, RAM_Z);
+        boardGroup.add(slotMesh, latchN, latchS, goldEdge, stickPcb);
+
+        // Both Front (+X) and Back (-X) Faces: Central Silver PMIC + 8 Black DRAM IC Chips + Tan Capacitors
+        for (var face = -1; face <= 1; face += 2) {
+          var fx = rx + face * 0.021;
+          var pmic = new THREE.Mesh(pmicChipGeo, brushedSilverMat);
+          pmic.position.set(fx, stickMidY + 0.02, RAM_Z);
+          boardGroup.add(pmic);
+
+          for (var dc = 0; dc < 8; dc++) {
+            var dz2 = RAM_Z + dramOffsetsZ[dc];
+            var dChip = new THREE.Mesh(dramChipGeo, dramIcMat);
+            dChip.position.set(fx, stickMidY + 0.03, dz2);
+            var smdC = new THREE.Mesh(tinyCapGeo, tanSmdMat);
+            smdC.position.set(fx, stickMidY - 0.12, dz2);
+            boardGroup.add(dChip, smdC);
+          }
+        }
+
+        // Top Translucent Lightbar Strip (Dormant initially, glows cyan/emerald in Singularity)
+        var lbMat = new THREE.MeshPhongMaterial({
+          color: 0x162638,
+          specular: 0x7dd3fc,
+          shininess: 85,
+          emissive: 0x000000,
+          transparent: true,
+          opacity: 0.90
+        });
+        ramLightbarMats.push({
+          mat: lbMat,
+          glowColor: new THREE.Color(ri % 2 === 0 ? 0x38bdf8 : 0x22c55e)
+        });
+        var lbMesh = new THREE.Mesh(lightbarGeo, lbMat);
+        lbMesh.position.set(rx, TOP_Y + 0.086 + RAM_H + 0.022, RAM_Z);
+        boardGroup.add(lbMesh);
+      }
+
+      /* ----------------------------------------------------------------------
+         4. VRM HEATSINKS, GLEAMING COPPER HEATPIPE, CAPACITORS, PIN HEADERS & M.2 NVMe SSD
+         ---------------------------------------------------------------------- */
+      // Left & Top Multi-Fin VRM Heatsinks
+      var vrmLeftBase = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.12, 1.38), gunmetalMat);
+      vrmLeftBase.position.set(VRM_LEFT_X, TOP_Y + 0.06, VRM_LEFT_Z);
+      boardGroup.add(vrmLeftBase);
+
+      var vrmLeftFinGeo = new THREE.BoxGeometry(0.36, 0.25, 0.028);
+      for (var lf = 0; lf < 16; lf++) {
+        var lFin = new THREE.Mesh(vrmLeftFinGeo, lf % 2 === 0 ? aluminumFinMat : gunmetalMat);
+        lFin.position.set(VRM_LEFT_X, TOP_Y + 0.23, VRM_LEFT_Z - 0.63 + (lf / 15) * 1.26);
+        boardGroup.add(lFin);
+      }
+
+      var vrmTopBase = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.12, 0.36), gunmetalMat);
+      vrmTopBase.position.set(VRM_TOP_X, TOP_Y + 0.06, VRM_TOP_Z);
+      boardGroup.add(vrmTopBase);
+
+      var vrmTopFinGeo = new THREE.BoxGeometry(0.028, 0.24, 0.34);
+      for (var tf = 0; tf < 16; tf++) {
+        var tFin = new THREE.Mesh(vrmTopFinGeo, tf % 2 === 0 ? aluminumFinMat : gunmetalMat);
+        tFin.position.set(VRM_TOP_X - 0.62 + (tf / 15) * 1.24, TOP_Y + 0.22, VRM_TOP_Z);
+        boardGroup.add(tFin);
+      }
+
+      // Bright Orange-Copper Heatpipe (#ea7b36) Joining Both VRM Heatsinks
+      var pipeLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.38, 16), copperMat);
+      pipeLeft.rotateX(Math.PI * 0.5);
+      pipeLeft.position.set(VRM_LEFT_X + 0.08, TOP_Y + 0.21, -0.44);
+      var pipeTop = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.32, 16), copperMat);
+      pipeTop.rotateZ(Math.PI * 0.5);
+      pipeTop.position.set(-0.46, TOP_Y + 0.21, VRM_TOP_Z + 0.06);
+      var pipeBend = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.036, 12, 20, Math.PI * 0.5), copperMat);
+      pipeBend.rotation.x = Math.PI * 0.5;
+      pipeBend.rotation.z = Math.PI;
+      pipeBend.position.set(VRM_LEFT_X + 0.26, TOP_Y + 0.21, VRM_TOP_Z + 0.24);
+      boardGroup.add(pipeLeft, pipeTop, pipeBend);
+
+      // Ferrite Chokes & 10 Shiny Silver Cylindrical Solid Capacitors (Red/Blue Polarity Tops)
+      var chokeGeo = new THREE.BoxGeometry(0.125, 0.115, 0.125);
+      for (var ck = 0; ck < 5; ck++) {
+        var cL = new THREE.Mesh(chokeGeo, ferriteMat);
+        cL.position.set(-1.04, TOP_Y + 0.058, CPU_Z - 0.44 + ck * 0.22);
+        var cT = new THREE.Mesh(chokeGeo, ferriteMat);
+        cT.position.set(CPU_X - 0.44 + ck * 0.22, TOP_Y + 0.058, -1.00);
+        boardGroup.add(cL, cT);
+      }
+
+      var capRedMat = new THREE.MeshPhongMaterial({ map: capRedTex, specular: 0xffffff, shininess: 95 });
+      var capBlueMat = new THREE.MeshPhongMaterial({ map: capBlueTex, specular: 0xffffff, shininess: 95 });
+      var capCylGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.128, 18);
+      for (var cp = 0; cp < 5; cp++) {
+        var cap1 = new THREE.Mesh(capCylGeo, [chromeSilverMat, cp % 2 === 0 ? capRedMat : capBlueMat, chromeSilverMat]);
+        cap1.position.set(-0.88, TOP_Y + 0.064, CPU_Z - 0.44 + cp * 0.22);
+        var cap2 = new THREE.Mesh(capCylGeo, [chromeSilverMat, cp % 2 === 1 ? capRedMat : capBlueMat, chromeSilverMat]);
+        cap2.position.set(CPU_X - 0.44 + cp * 0.22, TOP_Y + 0.064, -0.85);
+        boardGroup.add(cap1, cap2);
+      }
+
+      // Teal/Green M.2 2280 NVMe SSD with Gold Edge Fingers, Silver Controller & 4 Black NAND Chips
+      var m2Slot = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, NVME_D + 0.04), darkSlotMat);
+      m2Slot.position.set(NVME_X + NVME_W * 0.5 + 0.035, TOP_Y + 0.038, NVME_Z);
+      var m2Gold = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.026, NVME_D - 0.05), goldMat);
+      m2Gold.position.set(NVME_X + NVME_W * 0.5 - 0.005, TOP_Y + 0.054, NVME_Z);
+      var m2Screw = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.065, 14), chromeSilverMat);
+      m2Screw.position.set(NVME_X - NVME_W * 0.5, TOP_Y + 0.035, NVME_Z);
+      var nvmeBoard = new THREE.Mesh(new THREE.BoxGeometry(NVME_W, 0.024, NVME_D), tealNvmeMat);
+      nvmeBoard.position.set(NVME_X, TOP_Y + 0.052, NVME_Z);
+      var nvmeCtrl = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.022, 0.19), brushedSilverMat);
+      nvmeCtrl.position.set(NVME_X + 0.46, TOP_Y + 0.073, NVME_Z);
+      boardGroup.add(m2Slot, m2Gold, m2Screw, nvmeBoard, nvmeCtrl);
+
+      var nandOffsetsX = [0.16, -0.07, -0.30, -0.52];
+      var nandGeo = new THREE.BoxGeometry(0.185, 0.022, 0.24);
+      for (var ni = 0; ni < 4; ni++) {
+        var nandChip = new THREE.Mesh(nandGeo, nandIcMat);
+        nandChip.position.set(NVME_X + nandOffsetsX[ni], TOP_Y + 0.073, NVME_Z);
+        boardGroup.add(nandChip);
+      }
+
+      // 24-Pin ATX Power Block, 8-Pin EPS CPU Power Header, CR2032 Coin Battery & Chipset Heatsink
+      var atxHousing = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.21, 0.86), darkSlotMat);
+      atxHousing.position.set(1.92, TOP_Y + 0.105, -0.36);
+      boardGroup.add(atxHousing);
+      var goldPinGeo = new THREE.BoxGeometry(0.020, 0.07, 0.020);
+      for (var ap = 0; ap < 12; ap++) {
+        for (var ar = 0; ar < 2; ar++) {
+          var aPin = new THREE.Mesh(goldPinGeo, goldMat);
+          aPin.position.set(1.885 + ar * 0.068, TOP_Y + 0.19, -0.72 + ap * 0.065);
+          boardGroup.add(aPin);
+        }
+      }
+
+      var epsHousing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.19, 0.17), darkSlotMat);
+      epsHousing.position.set(-1.66, TOP_Y + 0.095, -1.48);
+      boardGroup.add(epsHousing);
+      for (var ep = 0; ep < 4; ep++) {
+        var ePin1 = new THREE.Mesh(goldPinGeo, goldMat); ePin1.position.set(-1.76 + ep * 0.068, TOP_Y + 0.17, -1.51);
+        var ePin2 = new THREE.Mesh(goldPinGeo, goldMat); ePin2.position.set(-1.76 + ep * 0.068, TOP_Y + 0.17, -1.45);
+        boardGroup.add(ePin1, ePin2);
+      }
+
+      var cmosSocket = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.044, 24), darkSlotMat);
+      cmosSocket.position.set(CMOS_X, TOP_Y + 0.022, CMOS_Z);
+      var cmosCell = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.046, 24), chromeSilverMat);
+      cmosCell.position.set(CMOS_X, TOP_Y + 0.044, CMOS_Z);
+      boardGroup.add(cmosSocket, cmosCell);
+
+      var pchHeatsink = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.10, 0.72), gunmetalMat);
+      pchHeatsink.position.set(PCH_X, TOP_Y + 0.05, PCH_Z);
+      var pchCopperBar = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.018, 0.13), copperMat);
+      pchCopperBar.position.set(PCH_X, TOP_Y + 0.108, PCH_Z);
+      var pchSilverTrim = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.016, 0.07), brushedSilverMat);
+      pchSilverTrim.position.set(PCH_X, TOP_Y + 0.107, PCH_Z - 0.22);
+      boardGroup.add(pchHeatsink, pchCopperBar, pchSilverTrim);
+
+      // Colorful Pin Headers (Red, Blue, Yellow, Green bases with shiny Gold Pins) + Onboard ICs
+      function addColorHeader(hx, hz, count, baseMat, rotY) {
+        var g = new THREE.Group();
+        g.position.set(hx, TOP_Y, hz);
+        if (rotY) g.rotation.y = rotY;
+        var bw = count * 0.044 + 0.024;
+        var base = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.044, 0.096), baseMat);
+        base.position.y = 0.022;
+        g.add(base);
+        var hPinGeo = new THREE.BoxGeometry(0.012, 0.082, 0.012);
+        for (var i = 0; i < count; i++) {
+          var px = -((count - 1) * 0.5) * 0.044 + i * 0.044;
+          var p1 = new THREE.Mesh(hPinGeo, goldMat); p1.position.set(px, 0.058, -0.02);
+          var p2 = new THREE.Mesh(hPinGeo, goldMat); p2.position.set(px, 0.058,  0.02);
+          g.add(p1, p2);
+        }
+        boardGroup.add(g);
+      }
+
+      addColorHeader(-1.44, 1.52, 5, headerYellowMat, 0);
+      addColorHeader(-0.88, 1.52, 4, headerRedMat, 0);
+      addColorHeader(-0.30, 1.52, 5, headerBlueMat, 0);
+      addColorHeader(0.30,  1.52, 5, headerBlueMat, 0);
+      addColorHeader(0.92,  1.52, 6, headerGreenMat, 0);
+      addColorHeader(1.52,  1.52, 4, headerRedMat, 0);
+      addColorHeader(0.84, -1.52, 4, headerYellowMat, 0);
+      addColorHeader(1.36, -1.52, 4, headerGreenMat, 0);
+      addColorHeader(1.94,  0.28, 5, headerBlueMat, Math.PI * 0.5);
+
+      // Small Onboard Controller ICs with Silver Legs
+      var icSpots = [[0.58, 0.16], [-1.46, 0.44], [-1.80, 1.18], [1.54, 0.36]];
+      for (var is = 0; is < icSpots.length; is++) {
+        var icBox = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 0.18), blackIcMat);
+        icBox.position.set(icSpots[is][0], TOP_Y + 0.016, icSpots[is][1]);
+        var icLegs = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.012, 0.14), chromeSilverMat);
+        icLegs.position.set(icSpots[is][0], TOP_Y + 0.008, icSpots[is][1]);
+        boardGroup.add(icBox, icLegs);
+      }
+
+      /* ----------------------------------------------------------------------
+         5. PLUGGED-IN DUAL-FAN GRAPHICS CARD (GPU) IN STEEL-REINFORCED PCIe x16 SLOT
+         ---------------------------------------------------------------------- */
+      var pcieSteelSlot = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.085, 0.13), brushedSilverMat);
+      pcieSteelSlot.position.set(-0.22, TOP_Y + 0.042, GPU_Z);
+      var pcieLatch = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.082, 0.16), blueLatchMat);
+      pcieLatch.position.set(0.75, TOP_Y + 0.046, GPU_Z);
+      boardGroup.add(pcieSteelSlot, pcieLatch);
+
+      var gpuGroup = new THREE.Group();
+      gpuGroup.position.set(GPU_X, TOP_Y + 0.08, GPU_Z);
+      boardGroup.add(gpuGroup);
+
+      var gpuMidY = GPU_H * 0.5;
+
+      // GPU PCB & Gold PCIe Connector Edge
+      var gpuGoldContacts = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.04, 0.03), goldMat);
+      gpuGoldContacts.position.set(0.16, -0.01, -0.11);
+      var gpuPcb = new THREE.Mesh(new THREE.BoxGeometry(GPU_LEN - 0.04, GPU_H - 0.05, 0.032), emeraldPcbMat);
+      gpuPcb.position.set(0, gpuMidY, -0.12);
+      gpuGroup.add(gpuGoldContacts, gpuPcb);
+
+      // Rear Backplate with Silver X-Clamp & Exposed Tan/Gold Capacitor Array
+      var winX = -0.56;
+      var bpL = new THREE.Mesh(new THREE.BoxGeometry(0.68, GPU_H - 0.04, 0.024), gunmetalMat);
+      bpL.position.set(-1.16, gpuMidY, -0.152);
+      var bpR = new THREE.Mesh(new THREE.BoxGeometry(1.82, GPU_H - 0.04, 0.024), gunmetalMat);
+      bpR.position.set(0.60, gpuMidY, -0.152);
+      var bpT = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.024), gunmetalMat);
+      bpT.position.set(winX, GPU_H - 0.10, -0.152);
+      var bpB = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.024), gunmetalMat);
+      bpB.position.set(winX, 0.10, -0.152);
+      gpuGroup.add(bpL, bpR, bpT, bpB);
+
+      var xClampGeo = new THREE.BoxGeometry(0.42, 0.038, 0.018);
+      var xcA = new THREE.Mesh(xClampGeo, chromeSilverMat); xcA.position.set(winX, gpuMidY, -0.16); xcA.rotation.z = Math.PI * 0.25;
+      var xcB = new THREE.Mesh(xClampGeo, chromeSilverMat); xcB.position.set(winX, gpuMidY, -0.16); xcB.rotation.z = -Math.PI * 0.25;
+      gpuGroup.add(xcA, xcB);
+
+      var mlccGeo = new THREE.BoxGeometry(0.034, 0.034, 0.018);
+      for (var mr = -2; mr <= 2; mr++) {
+        for (var mc = -2; mc <= 2; mc++) {
+          var mlcc = new THREE.Mesh(mlccGeo, (mr + mc) % 2 === 0 ? tanSmdMat : goldMat);
+          mlcc.position.set(winX + mc * 0.052, gpuMidY + mr * 0.052, -0.148);
+          gpuGroup.add(mlcc);
+        }
+      }
+
+      // Visible Silver Heatsink Fin Array (28 fins) + 3 Bright Orange-Copper Heatpipes along Top Spine
+      var gpuFinGeo = new THREE.BoxGeometry(0.020, GPU_H - 0.12, GPU_THICK - 0.10);
+      for (var gf = 0; gf < 28; gf++) {
+        var gFin = new THREE.Mesh(gpuFinGeo, aluminumFinMat);
+        gFin.position.set(-1.38 + (gf / 27) * 2.76, gpuMidY, 0.015);
+        gpuGroup.add(gFin);
+      }
+
+      var gpuPipeGeo = new THREE.CylinderGeometry(0.024, 0.024, 2.18, 14);
+      gpuPipeGeo.rotateZ(Math.PI * 0.5);
+      for (var hp = 0; hp < 3; hp++) {
+        var gPipe = new THREE.Mesh(gpuPipeGeo, copperMat);
+        gPipe.position.set(-0.10, GPU_H + 0.015, -0.05 + hp * 0.055);
+        gpuGroup.add(gPipe);
+      }
+
+      // Contoured Gunmetal & Silver Shroud + Steel I/O Bracket
+      var shTop = new THREE.Mesh(new THREE.BoxGeometry(GPU_LEN, 0.115, 0.22), gunmetalMat);
+      shTop.position.set(0, GPU_H - 0.058, 0.08);
+      var shBot = new THREE.Mesh(new THREE.BoxGeometry(GPU_LEN, 0.105, 0.22), gunmetalMat);
+      shBot.position.set(0, 0.053, 0.08);
+      var shL = new THREE.Mesh(new THREE.BoxGeometry(0.28, GPU_H - 0.20, 0.22), brushedSilverMat);
+      shL.position.set(-GPU_LEN * 0.5 + 0.14, gpuMidY, 0.08);
+      var shM = new THREE.Mesh(new THREE.BoxGeometry(0.28, GPU_H - 0.20, 0.22), brushedSilverMat);
+      shM.position.set(0, gpuMidY, 0.08);
+      var shR = new THREE.Mesh(new THREE.BoxGeometry(0.28, GPU_H - 0.20, 0.22), brushedSilverMat);
+      shR.position.set(GPU_LEN * 0.5 - 0.14, gpuMidY, 0.08);
+
+      var ioBracket = new THREE.Mesh(new THREE.BoxGeometry(0.036, GPU_H + 0.15, GPU_THICK + 0.05), chromeSilverMat);
+      ioBracket.position.set(-GPU_LEN * 0.5 - 0.035, gpuMidY + 0.02, 0.015);
+      var ioTopTab = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.026, GPU_THICK + 0.05), chromeSilverMat);
+      ioTopTab.position.set(-GPU_LEN * 0.5 - 0.085, GPU_H + 0.09, 0.015);
+      gpuGroup.add(shTop, shBot, shL, shM, shR, ioBracket, ioTopTab);
+
+      // Two Spinning 9-Blade Fans + Dormant Accent Rings (Glow Cyan/Emerald in Phase 5)
+      var FAN_XS = [-0.74, 0.74];
+      var FAN_Z = 0.195;
+      var FAN_R = 0.34;
+      var gpuFanRotors = [];
+      var gpuFanRingMats = [];
+
+      for (var fn = 0; fn < 2; fn++) {
+        var fx2 = FAN_XS[fn];
+        var ringFrame = new THREE.Mesh(new THREE.TorusGeometry(FAN_R, 0.022, 12, 36), gunmetalMat);
+        ringFrame.position.set(fx2, gpuMidY, FAN_Z);
+        gpuGroup.add(ringFrame);
+
+        var ringGlowMat = new THREE.MeshBasicMaterial({
+          color: fn === 0 ? 0x38bdf8 : 0x22c55e,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.0
+        });
+        gpuFanRingMats.push(ringGlowMat);
+        var ringGlowMesh = new THREE.Mesh(new THREE.TorusGeometry(FAN_R, 0.015, 10, 40), ringGlowMat);
+        ringGlowMesh.position.set(fx2, gpuMidY, FAN_Z + 0.014);
+        gpuGroup.add(ringGlowMesh);
+
+        var rotor = new THREE.Group();
+        rotor.position.set(fx2, gpuMidY, FAN_Z - 0.015);
+
+        var hub = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.04, 18), brushedSilverMat);
+        hub.rotateX(Math.PI * 0.5);
+        var hubCap = new THREE.Mesh(new THREE.RingGeometry(0.025, 0.055, 18), copperMat);
+        hubCap.position.z = 0.022;
+        rotor.add(hub, hubCap);
+
+        var bladeGeo = new THREE.BoxGeometry(0.22, 0.072, 0.014);
+        for (var bl = 0; bl < 9; bl++) {
+          var pivot = new THREE.Group();
+          pivot.rotation.z = (bl / 9) * Math.PI * 2;
+          var blade = new THREE.Mesh(bladeGeo, gunmetalMat);
+          blade.position.x = 0.185;
+          blade.rotation.x = 0.42;
+          pivot.add(blade);
+          rotor.add(pivot);
+        }
+        gpuGroup.add(rotor);
+        gpuFanRotors.push(rotor);
+      }
+
+      // GPU Top Edge Neural Strip (lights up in Singularity)
+      var gpuEdgeGlowMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0
+      });
+      var gpuEdgeGlow = new THREE.Mesh(new THREE.BoxGeometry(GPU_LEN * 0.86, 0.022, 0.022), gpuEdgeGlowMat);
+      gpuEdgeGlow.position.set(0, GPU_H - 0.02, 0.195);
+      gpuGroup.add(gpuEdgeGlow);
+
+      /* ======================================================================
+         PHASE 2: 5 ORBITING LUMINOUS SCANNING COMETS WITH SMOOTH GLOWING TRAILS
+         ====================================================================== */
+      var NUM_COMETS = 5;
+      var TRAIL_SEGMENTS = 28;
+      var scanningComets = [];
+
+      for (var sc = 0; sc < NUM_COMETS; sc++) {
+        var isEm = sc % 2 === 1;
+        var cCol = isEm ? 0x22c55e : 0x38bdf8;
+        var cTex = isEm ? emeraldGlowTex : cyanGlowTex;
+
+        var headSphereMat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.0
+        });
+        var headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 12), headSphereMat);
+        scene.add(headSphere);
+
+        var haloSprMat = new THREE.SpriteMaterial({
+          map: cTex,
+          color: cCol,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.0
+        });
+        var haloSpr = new THREE.Sprite(haloSprMat);
+        haloSpr.scale.set(0.62, 0.62, 1);
+        scene.add(haloSpr);
+
+        var ribVerts = new Float32Array(TRAIL_SEGMENTS * 2 * 3);
+        var ribCols = new Float32Array(TRAIL_SEGMENTS * 2 * 3);
+        var ribIndices = [];
+        var baseColor = new THREE.Color(cCol);
+
+        for (var ts = 0; ts < TRAIL_SEGMENTS; ts++) {
+          var falloff = Math.pow(1.0 - ts / (TRAIL_SEGMENTS - 1), 1.75);
+          var cr = lerp(baseColor.r, 1.0, falloff * 0.45) * falloff;
+          var cg = lerp(baseColor.g, 1.0, falloff * 0.45) * falloff;
+          var cb = lerp(baseColor.b, 1.0, falloff * 0.45) * falloff;
+          for (var s2 = 0; s2 < 2; s2++) {
+            var k = (ts * 2 + s2) * 3;
+            ribCols[k] = cr; ribCols[k + 1] = cg; ribCols[k + 2] = cb;
+          }
+          if (ts < TRAIL_SEGMENTS - 1) {
+            var a = ts * 2, b = ts * 2 + 1, c2 = (ts + 1) * 2, d2 = (ts + 1) * 2 + 1;
+            ribIndices.push(a, b, c2, b, d2, c2);
+          }
+        }
+
+        var ribGeo = new THREE.BufferGeometry();
+        ribGeo.setAttribute("position", new THREE.BufferAttribute(ribVerts, 3));
+        ribGeo.setAttribute("color", new THREE.BufferAttribute(ribCols, 3));
+        ribGeo.setIndex(ribIndices);
+
+        var ribMat = new THREE.MeshBasicMaterial({
+          vertexColors: true,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          opacity: 0.0
+        });
+        var ribMesh = new THREE.Mesh(ribGeo, ribMat);
+        ribMesh.frustumCulled = false;
+        scene.add(ribMesh);
+
+        scanningComets.push({
+          head: headSphere,
+          headMat: headSphereMat,
+          halo: haloSpr,
+          haloMat: haloSprMat,
+          ribGeo: ribGeo,
+          ribMat: ribMat,
+          rx: 2.65 + (sc % 3) * 0.24,
+          rz: 2.22 + ((sc + 1) % 3) * 0.22,
+          speed: (sc % 2 === 0 ? 1 : -1) * (4.15 + sc * 0.32),
+          phase: (sc / NUM_COMETS) * Math.PI * 2,
+          tiltX: (sc - 2) * 0.17,
+          tiltZ: ((sc % 3) - 1) * 0.16
+        });
+      }
+
+      /* ======================================================================
+         PHASE 4: 36 TELEMETRY MICRO-COMETS (Hardware Components -> Right LLM)
+         ====================================================================== */
+      var hwSourcePoints = [
+        new THREE.Vector3(CPU_X, TOP_Y + 0.14, CPU_Z),
+        new THREE.Vector3(RAM_XS[0], TOP_Y + 0.42, RAM_Z - 0.46),
+        new THREE.Vector3(RAM_XS[1], TOP_Y + 0.42, RAM_Z + 0.29),
+        new THREE.Vector3(RAM_XS[2], TOP_Y + 0.42, RAM_Z - 0.13),
+        new THREE.Vector3(RAM_XS[3], TOP_Y + 0.42, RAM_Z + 0.46),
+        new THREE.Vector3(NVME_X - 0.07, TOP_Y + 0.09, NVME_Z),
+        new THREE.Vector3(NVME_X - 0.30, TOP_Y + 0.09, NVME_Z),
+        new THREE.Vector3(VRM_LEFT_X, TOP_Y + 0.28, VRM_LEFT_Z),
+        new THREE.Vector3(GPU_X - 0.74, TOP_Y + 0.76, GPU_Z + 0.10),
+        new THREE.Vector3(GPU_X + 0.74, TOP_Y + 0.76, GPU_Z + 0.10)
+      ];
+
+      var NUM_MICRO_COMETS = 36;
+      var MICRO_SEGMENTS = 10;
+      var microComets = [];
+
+      for (var mi = 0; mi < NUM_MICRO_COMETS; mi++) {
+        var kind = mi % 3; // 0: cyan, 1: emerald, 2: copper-gold
+        var mColHex = kind === 0 ? 0x38bdf8 : (kind === 1 ? 0x22c55e : 0xf59e0b);
+        var mSprTex = kind === 0 ? cyanGlowTex : (kind === 1 ? emeraldGlowTex : copperGlowTex);
+
+        var mSprMat = new THREE.SpriteMaterial({
+          map: mSprTex,
+          color: 0xffffff,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.0
+        });
+        var mSpr = new THREE.Sprite(mSprMat);
+        mSpr.scale.set(0.24, 0.24, 1);
+        scene.add(mSpr);
+
+        var mPosArr = new Float32Array(MICRO_SEGMENTS * 3);
+        var mColArr = new Float32Array(MICRO_SEGMENTS * 3);
+        var mcBase = new THREE.Color(mColHex);
+        for (var ms = 0; ms < MICRO_SEGMENTS; ms++) {
+          var mf = Math.pow(1.0 - ms / (MICRO_SEGMENTS - 1), 1.6);
+          mColArr[ms * 3]     = lerp(mcBase.r, 1.0, mf * 0.35) * mf;
+          mColArr[ms * 3 + 1] = lerp(mcBase.g, 1.0, mf * 0.35) * mf;
+          mColArr[ms * 3 + 2] = lerp(mcBase.b, 1.0, mf * 0.35) * mf;
+        }
+
+        var mLineGeo = new THREE.BufferGeometry();
+        mLineGeo.setAttribute("position", new THREE.BufferAttribute(mPosArr, 3));
+        mLineGeo.setAttribute("color", new THREE.BufferAttribute(mColArr, 3));
+
+        var mLineMat = new THREE.LineBasicMaterial({
+          vertexColors: true,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.0
+        });
+        var mLine = new THREE.Line(mLineGeo, mLineMat);
+        mLine.frustumCulled = false;
+        scene.add(mLine);
+
+        var phi = Math.acos(clamp(1.0 - 2.0 * ((mi + 0.5) / NUM_MICRO_COMETS), -1, 1));
+        var theta = mi * 2.39996;
+
+        microComets.push({
+          sprite: mSpr,
+          spriteMat: mSprMat,
+          lineMat: mLineMat,
+          geo: mLineGeo,
+          srcIdx: mi % hwSourcePoints.length,
+          destOff: new THREE.Vector3(
+            Math.sin(phi) * Math.cos(theta) * 0.74,
+            Math.cos(phi) * 0.74,
+            Math.sin(phi) * Math.sin(theta) * 0.74
+          ),
+          delay: (mi / NUM_MICRO_COMETS) * 0.45,
+          speed: 1.55 + (mi % 4) * 0.16,
+          c1: new THREE.Vector3(0.55, 0.90 + (mi % 4) * 0.25, (mi % 2 === 0 ? 1 : -1) * 0.45),
+          c2: new THREE.Vector3(-0.60, 0.72 + ((mi + 2) % 4) * 0.22, (mi % 2 === 1 ? 1 : -1) * 0.40)
+        });
+      }
+
+      /* ======================================================================
+         PHASES 3, 4 & 5: 64-NODE 3D LLM NEURAL NETWORK -> SoA CRYSTAL -> 1:1 BOARD UNION
+         ====================================================================== */
+      var LLM_RIGHT_POS = new THREE.Vector3(2.50, 0.52, 0.0);
+      var NUM_LLM_NODES = 64;
+      var llmNodes = [];
+
+      var nodeGeo = new THREE.SphereGeometry(0.042, 10, 10);
+
+      for (var n = 0; n < NUM_LLM_NODES; n++) {
+        // Organic concentric layered neural shells for Phase 3
+        var shell = n % 4;
+        var layerY = -0.78 + (Math.floor(n / 8) / 7) * 1.56;
+        var ringAng = ((n % 8) / 8) * Math.PI * 2 + shell * 0.45;
+        var ringRad = 0.34 + shell * 0.18;
+
+        var rawLocal = new THREE.Vector3(
+          Math.cos(ringAng) * ringRad + (nextRand() - 0.5) * 0.08,
+          layerY + (nextRand() - 0.5) * 0.08,
+          Math.sin(ringAng) * ringRad + (nextRand() - 0.5) * 0.08
+        );
+
+        // Structured hardware-native SoA columns/planes for Phase 4 & 1:1 board target for Phase 5
+        var soaLocal = new THREE.Vector3();
+        var boardTarget = new THREE.Vector3();
+        var isEmerald = n % 2 === 1;
+
+        if (n < 12) {
+          // 12-CU Silicon Die Tiles (1:1 onto the 3x4 CU grid)
+          var tr2 = Math.floor(n / 4);
+          var tc2 = n % 4;
+          boardTarget.set(
+            CPU_X + (tc2 - 1.5) * tileW,
+            TOP_Y + 0.16,
+            CPU_Z + (tr2 - 1.0) * tileD
+          );
+          soaLocal.set((tc2 - 1.5) * 0.22, (tr2 - 1.0) * 0.22, -0.35);
+          isEmerald = (tr2 + tc2) % 2 === 1;
+        } else if (n < 36) {
+          // 4x DDR5 RAM Modules (6 nodes along each of the 4 RAM sticks)
+          var ramIdx = n - 12;
+          var stickIdx = Math.floor(ramIdx / 6);
+          var slotAlong = ramIdx % 6;
+          boardTarget.set(
+            RAM_XS[stickIdx],
+            TOP_Y + 0.086 + RAM_H + 0.06,
+            RAM_Z - 0.62 + (slotAlong / 5) * 1.24
+          );
+          soaLocal.set(-0.48 + stickIdx * 0.32, -0.55 + (slotAlong / 5) * 1.10, 0.05);
+          isEmerald = stickIdx % 2 === 1;
+        } else if (n < 44) {
+          // M.2 NVMe SSD & Chipset Spine (8 nodes)
+          var mIdx = n - 36;
+          if (mIdx < 5) {
+            boardTarget.set(
+              NVME_X - 0.52 + (mIdx / 4) * 1.00,
+              TOP_Y + 0.11,
+              NVME_Z
+            );
+          } else {
+            boardTarget.set(
+              PCH_X + ((mIdx - 6) * 0.20),
+              TOP_Y + 0.14,
+              PCH_Z
+            );
+          }
+          soaLocal.set(-0.56 + (mIdx / 7) * 1.12, 0.0, 0.42);
+          isEmerald = true;
+        } else {
+          // GPU Dual-Fan Halos & Copper Heatpipe Spine (20 nodes)
+          var gIdx = n - 44;
+          if (gIdx < 16) {
+            var whichFan = gIdx < 8 ? 0 : 1;
+            var fAng = ((gIdx % 8) / 8) * Math.PI * 2;
+            boardTarget.set(
+              GPU_X + FAN_XS[whichFan] + Math.cos(fAng) * FAN_R,
+              TOP_Y + 0.08 + gpuMidY + Math.sin(fAng) * FAN_R,
+              GPU_Z + FAN_Z + 0.02
+            );
+            soaLocal.set(
+              (whichFan === 0 ? -0.34 : 0.34) + Math.cos(fAng) * 0.22,
+              -0.38 + Math.sin(fAng) * 0.22,
+              -0.08
+            );
+            isEmerald = whichFan === 1;
+          } else {
+            var spIdx = gIdx - 16;
+            boardTarget.set(
+              GPU_X - 0.95 + (spIdx / 3) * 1.90,
+              TOP_Y + 0.08 + GPU_H + 0.04,
+              GPU_Z + 0.04
+            );
+            soaLocal.set(-0.45 + (spIdx / 3) * 0.90, 0.52, -0.15);
+            isEmerald = spIdx % 2 === 0;
+          }
+        }
+
+        var nColorHex = isEmerald ? 0x22c55e : 0x38bdf8;
+        var nMeshMat = new THREE.MeshBasicMaterial({
+          color: nColorHex,
+          transparent: true,
+          opacity: 0.0
+        });
+        var nMesh = new THREE.Mesh(nodeGeo, nMeshMat);
+        scene.add(nMesh);
+
+        var nHaloMat = new THREE.SpriteMaterial({
+          map: isEmerald ? emeraldGlowTex : cyanGlowTex,
+          color: nColorHex,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.0
+        });
+        var nHalo = new THREE.Sprite(nHaloMat);
+        nHalo.scale.set(0.24, 0.24, 1);
+        scene.add(nHalo);
+
+        var distCpu = Math.hypot(boardTarget.x - CPU_X, boardTarget.z - CPU_Z);
+
+        llmNodes.push({
+          mesh: nMesh,
+          meshMat: nMeshMat,
+          halo: nHalo,
+          haloMat: nHaloMat,
+          rawLocal: rawLocal,
+          soaLocal: soaLocal,
+          boardTarget: boardTarget,
+          spreadDelay: clamp(distCpu / 2.6, 0, 1),
+          isEmerald: isEmerald,
+          phase: nextRand() * Math.PI * 2,
+          worldPos: new THREE.Vector3()
+        });
+      }
+
+      // Synaptic Connection Lines between LLM Nodes
+      var synapsePairs = [];
+      for (var sa = 0; sa < NUM_LLM_NODES; sa++) {
+        var linked = 0;
+        for (var sb = sa + 1; sb < NUM_LLM_NODES; sb++) {
+          if (llmNodes[sa].boardTarget.distanceTo(llmNodes[sb].boardTarget) < 0.52 && linked < 3) {
+            synapsePairs.push(sa, sb);
+            linked++;
+          }
+        }
+        // Connect CPU die nodes to RAM, NVMe & GPU clusters so the fitted lattice spans 1:1
+        if (sa < 12) {
+          synapsePairs.push(sa, 12 + (sa * 2) % 24);
+          if (sa % 3 === 0) synapsePairs.push(sa, 36 + (sa % 8));
+          if (sa % 2 === 0) synapsePairs.push(sa, 44 + (sa % 16));
+        }
+      }
+
+      var numSynapses = synapsePairs.length / 2;
+      var synPosArr = new Float32Array(numSynapses * 6);
+      var synColArr = new Float32Array(numSynapses * 6);
+      var cCyan = new THREE.Color(0x38bdf8);
+      var cEmer = new THREE.Color(0x22c55e);
+
+      for (var sp = 0; sp < numSynapses; sp++) {
+        var nA = llmNodes[synapsePairs[sp * 2]];
+        var nB = llmNodes[synapsePairs[sp * 2 + 1]];
+        var colA = nA.isEmerald ? cEmer : cCyan;
+        var colB = nB.isEmerald ? cEmer : cCyan;
+        var idx6 = sp * 6;
+        synColArr[idx6]     = colA.r; synColArr[idx6 + 1] = colA.g; synColArr[idx6 + 2] = colA.b;
+        synColArr[idx6 + 3] = colB.r; synColArr[idx6 + 4] = colB.g; synColArr[idx6 + 5] = colB.b;
+      }
+
+      var synGeo = new THREE.BufferGeometry();
+      synGeo.setAttribute("position", new THREE.BufferAttribute(synPosArr, 3));
+      synGeo.setAttribute("color", new THREE.BufferAttribute(synColArr, 3));
+
+      var synMat = new THREE.LineBasicMaterial({
+        vertexColors: true,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0
+      });
+      var synLines = new THREE.LineSegments(synGeo, synMat);
+      synLines.frustumCulled = false;
+      scene.add(synLines);
+
+      // Phase 4 Faceted Crystalline Wireframe Lattice Shell
+      var crystalShellGroup = new THREE.Group();
+      crystalShellGroup.position.copy(LLM_RIGHT_POS);
+      crystalShellGroup.visible = false;
+      scene.add(crystalShellGroup);
+
+      var outerLatticeMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0
+      });
+      crystalShellGroup.add(
+        new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(1.04, 1)), outerLatticeMat)
+      );
+
+      var innerLatticeMat = new THREE.LineBasicMaterial({
+        color: 0x22c55e,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0
+      });
+      crystalShellGroup.add(
+        new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.OctahedronGeometry(0.78, 1)), innerLatticeMat)
+      );
+
+      /* ======================================================================
+         PHASE 5: SINGULARITY NEURAL CIRCUIT VEINS & TRAVELING DATA PULSES ON BOARD
+         ====================================================================== */
+      var neuralVeinCyanMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0
+      });
+      var neuralVeinEmeraldMat = new THREE.LineBasicMaterial({
+        color: 0x22c55e,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.0
+      });
+
+      var neuralPaths = [];
+      // CPU -> 4 DDR5 RAM Sticks
+      for (var vr = 0; vr < 4; vr++) {
+        var vz2 = CPU_Z - 0.24 + vr * 0.16;
+        neuralPaths.push([
+          new THREE.Vector3(CPU_X + 0.20, TOP_Y + 0.022, vz2),
+          new THREE.Vector3(CPU_X + 0.44, TOP_Y + 0.022, vz2 + (vr % 2 === 0 ? 0.05 : -0.05)),
+          new THREE.Vector3(RAM_XS[vr],   TOP_Y + 0.022, vz2),
+          new THREE.Vector3(RAM_XS[vr],   TOP_Y + 0.086 + RAM_H + 0.03, vz2)
+        ]);
+      }
+      // CPU -> M.2 NVMe -> PCIe x16 -> GPU Fans
+      for (var vg = 0; vg < 4; vg++) {
+        var vx2 = CPU_X - 0.20 + vg * 0.13;
+        var fanTargetX = GPU_X + FAN_XS[vg < 2 ? 0 : 1];
+        neuralPaths.push([
+          new THREE.Vector3(vx2, TOP_Y + 0.022, CPU_Z + 0.16),
+          new THREE.Vector3(NVME_X + nandOffsetsX[vg], TOP_Y + 0.095, NVME_Z),
+          new THREE.Vector3(vx2, TOP_Y + 0.022, GPU_Z),
+          new THREE.Vector3(fanTargetX, TOP_Y + 0.08 + gpuMidY, GPU_Z + FAN_Z + 0.02)
+        ]);
+      }
+      // CPU -> NVMe Controller -> Chipset
+      neuralPaths.push([
+        new THREE.Vector3(CPU_X + 0.18, TOP_Y + 0.022, CPU_Z + 0.18),
+        new THREE.Vector3(NVME_X + 0.46, TOP_Y + 0.095, NVME_Z),
+        new THREE.Vector3(PCH_X, TOP_Y + 0.13, PCH_Z)
+      ]);
+
+      for (var np = 0; np < neuralPaths.length; np++) {
+        var vGeo = new THREE.BufferGeometry().setFromPoints(neuralPaths[np]);
+        boardGroup.add(new THREE.Line(vGeo, np % 2 === 0 ? neuralVeinCyanMat : neuralVeinEmeraldMat));
+      }
+
+      // Traveling Neural Data Sparks locked to Motherboard traces
+      var NUM_VEIN_PULSES = 24;
+      var veinPulses = [];
+      for (var vp = 0; vp < NUM_VEIN_PULSES; vp++) {
+        var vpMat = new THREE.SpriteMaterial({
+          map: vp % 2 === 0 ? cyanGlowTex : emeraldGlowTex,
+          color: 0xffffff,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.0
+        });
+        var vpSpr = new THREE.Sprite(vpMat);
+        vpSpr.scale.set(0.17, 0.17, 1);
+        boardGroup.add(vpSpr);
+        veinPulses.push({
+          sprite: vpSpr,
+          mat: vpMat,
+          pathIdx: vp % neuralPaths.length,
+          offset: vp / NUM_VEIN_PULSES,
+          speed: 0.95 + (vp % 3) * 0.22
+        });
+      }
+
+      function samplePolyline(pts, u, out) {
+        var segs = pts.length - 1;
+        var scaled = clamp(u, 0, 0.9999) * segs;
+        var idx = Math.min(Math.floor(scaled), segs - 1);
+        out.lerpVectors(pts[idx], pts[idx + 1], scaled - idx);
+        return out;
+      }
+
+      function sampleBezier(p0, p1, p2, p3, u, out) {
+        var inv = 1.0 - u;
+        var b0 = inv * inv * inv;
+        var b1 = 3.0 * inv * inv * u;
+        var b2 = 3.0 * inv * u * u;
+        var b3 = u * u * u;
+        out.set(
+          b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+          b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y,
+          b0 * p0.z + b1 * p1.z + b2 * p2.z + b3 * p3.z
+        );
+        return out;
+      }
+
+      /* ======================================================================
+         7.0-SECOND, 5-PHASE CHOREOGRAPHY & DYNAMIC CAPTION POSITIONING
+         ====================================================================== */
+      var TOTAL_DURATION = 7.0;
+      var animStartTime = performance.now();
+      var splashCompleteFired = false;
+
+      var projTmp = new THREE.Vector3();
+      var cpuWorldPos = new THREE.Vector3();
+      var hubWorldPos = new THREE.Vector3();
+      var bezP0 = new THREE.Vector3();
+      var bezP1 = new THREE.Vector3();
+      var bezP2 = new THREE.Vector3();
+      var bezP3 = new THREE.Vector3();
+      var sampleTmp = new THREE.Vector3();
+      var cloudWorldTmp = new THREE.Vector3();
+      var boardWorldTmp = new THREE.Vector3();
+      var lastCaptionLabel = "";
+
+      function placeCaptionBelow3D(label, colorHex, glowRgba, wx, wy, wz, offsetPxY, opacity) {
+        if (!captionEl) return;
+        if (opacity <= 0.004) {
+          captionEl.style.opacity = "0";
+          return;
+        }
+        if (lastCaptionLabel !== label) {
+          lastCaptionLabel = label;
+          captionEl.textContent = label;
+          captionEl.style.color = colorHex;
+          captionEl.style.textShadow = "0 0 18px " + glowRgba + ", 0 2px 10px rgba(0,0,0,0.95)";
+        }
+        projTmp.set(wx, wy, wz).project(camera);
+        var w = Math.max(window.innerWidth || 800, 1);
+        var h = Math.max(window.innerHeight || 600, 1);
+        var sx = clamp((projTmp.x * 0.5 + 0.5) * w, w * 0.14, w * 0.86);
+        var sy = clamp((-projTmp.y * 0.5 + 0.5) * h + offsetPxY, h * 0.70, h * 0.91);
+        captionEl.style.left = sx.toFixed(1) + "px";
+        captionEl.style.top = sy.toFixed(1) + "px";
+        captionEl.style.opacity = opacity.toFixed(3);
+      }
+
+      // Click anywhere on the canvas after 7.0s to replay the choreography from t = 0
+      container.addEventListener("click", function () {
+        var elapsed = (performance.now() - animStartTime) * 0.001;
+        if (elapsed >= TOTAL_DURATION) {
+          animStartTime = performance.now();
+        }
+      });
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+
+        var t = Math.max((now - animStartTime) * 0.001, 0);
+
+        /* --------------------------------------------------------------------
+           5 PHASES ACROSS 7.0 SECONDS:
+           1. 0.00s - 1.15s: HARDWARE (Board centered x = 0)
+           2. 1.15s - 2.50s: ANALYZING (5 orbiting scanning comets around board)
+           3. 2.50s - 3.70s: LLM (Board slides left x = -2.35, LLM right x = +2.50)
+           4. 3.70s - 5.25s: OPTIMIZATION (36 micro-comets Board -> LLM, SoA crystal)
+           5. 5.25s - 7.00s: HARDWARE NATIVE LANGUAGE SINGULARITY (1:1 fusion at x = 0)
+           -------------------------------------------------------------------- */
+        var splitFactor = smootherstep(2.50, 2.95, t) * (1.0 - smootherstep(5.25, 5.85, t));
+
+        var boardX = lerp(0.0, -2.35, splitFactor);
+        var camY = lerp(baseCenterY, baseSplitY, splitFactor);
+        var camZ = lerp(baseCenterZ, baseSplitZ, splitFactor);
+        var lookX = lerp(0.0, 0.08, splitFactor);
+
+        camera.position.set(lookX * 0.25, camY, camZ);
+        camera.lookAt(lookX, -0.05, 0.05);
+
+        // Flat Horizontal Motherboard in XZ Plane — Rotates ONLY around vertical Y axis!
+        boardGroup.position.set(boardX, -0.22, 0.0);
+        boardGroup.rotation.set(0, -0.35 + t * 0.38, 0);
+        boardGroup.updateMatrixWorld();
+
+        // Spin Dual GPU Fans smoothly
+        var fanSpeed = 0.20 + smootherstep(5.65, 6.40, t) * 0.14;
+        gpuFanRotors[0].rotation.z -= fanSpeed;
+        gpuFanRotors[1].rotation.z -= fanSpeed;
+
+        /* --------------------------------------------------------------------
+           PHASE 2 (1.15s - 2.50s): 5 ORBITING SCANNING COMETS
+           -------------------------------------------------------------------- */
+        var scanEnv = envelope(t, 1.16, 1.36, 2.28, 2.49);
+        for (var ci = 0; ci < scanningComets.length; ci++) {
+          var cm = scanningComets[ci];
+          if (scanEnv <= 0.002) {
+            cm.headMat.opacity = 0;
+            cm.haloMat.opacity = 0;
+            cm.ribMat.opacity = 0;
+            continue;
+          }
+
+          var headAngle = cm.phase + (t - 1.15) * cm.speed;
+          var posAttr = cm.ribGeo.attributes.position.array;
+
+          for (var ts = 0; ts < TRAIL_SEGMENTS; ts++) {
+            var aStep = headAngle - ts * 0.042 * (cm.speed > 0 ? 1 : -1);
+            var lx = Math.cos(aStep) * cm.rx;
+            var lz = Math.sin(aStep) * cm.rz;
+            var ly = lx * cm.tiltZ + lz * cm.tiltX + Math.sin(aStep * 2.0) * 0.18;
+
+            var wx = boardGroup.position.x + lx;
+            var wy = boardGroup.position.y + 0.44 + ly;
+            var wz = boardGroup.position.z + lz;
+
+            if (ts === 0) {
+              cm.head.position.set(wx, wy, wz);
+              cm.halo.position.set(wx, wy, wz);
+            }
+
+            var halfW = 0.052 * (1.0 - ts / (TRAIL_SEGMENTS - 1));
+            var i0 = (ts * 2) * 3;
+            var i1 = (ts * 2 + 1) * 3;
+            posAttr[i0]     = wx; posAttr[i0 + 1] = wy + halfW; posAttr[i0 + 2] = wz;
+            posAttr[i1]     = wx; posAttr[i1 + 1] = wy - halfW; posAttr[i1 + 2] = wz;
+          }
+
+          cm.ribGeo.attributes.position.needsUpdate = true;
+          cm.headMat.opacity = scanEnv * 0.96;
+          cm.haloMat.opacity = scanEnv * 0.80;
+          cm.ribMat.opacity = scanEnv * 0.86;
+        }
+
+        /* --------------------------------------------------------------------
+           PHASE 4 (3.70s - 5.25s): 36 MICRO-COMETS STREAMING BOARD -> LLM
+           -------------------------------------------------------------------- */
+        var optEnv = envelope(t, 3.71, 3.92, 5.00, 5.23);
+        for (var m = 0; m < microComets.length; m++) {
+          var mc = microComets[m];
+          if (optEnv <= 0.002) {
+            mc.spriteMat.opacity = 0;
+            mc.lineMat.opacity = 0;
+            continue;
+          }
+
+          var progRaw = (t - 3.71) * mc.speed - mc.delay;
+          if (progRaw < 0) {
+            mc.spriteMat.opacity = 0;
+            mc.lineMat.opacity = 0;
+            continue;
+          }
+
+          var u = progRaw % 1.0;
+          var sparkAlpha = Math.sin(u * Math.PI) * optEnv;
+
+          bezP0.copy(hwSourcePoints[mc.srcIdx]).applyMatrix4(boardGroup.matrixWorld);
+          bezP3.copy(LLM_RIGHT_POS).add(mc.destOff);
+          bezP1.copy(bezP0).add(mc.c1);
+          bezP2.copy(bezP3).add(mc.c2);
+
+          sampleBezier(bezP0, bezP1, bezP2, bezP3, u, sampleTmp);
+          mc.sprite.position.copy(sampleTmp);
+          mc.spriteMat.opacity = sparkAlpha * 0.95;
+          mc.lineMat.opacity = sparkAlpha * 0.82;
+
+          var tailArr = mc.geo.attributes.position.array;
+          for (var ms2 = 0; ms2 < MICRO_SEGMENTS; ms2++) {
+            var uBack = clamp(u - ms2 * 0.028, 0, 1);
+            sampleBezier(bezP0, bezP1, bezP2, bezP3, uBack, sampleTmp);
+            tailArr[ms2 * 3]     = sampleTmp.x;
+            tailArr[ms2 * 3 + 1] = sampleTmp.y;
+            tailArr[ms2 * 3 + 2] = sampleTmp.z;
+          }
+          mc.geo.attributes.position.needsUpdate = true;
+        }
+
+        /* --------------------------------------------------------------------
+           PHASES 3, 4 & 5: LLM MODEL -> SoA CRYSTAL SHELL -> 1:1 BOARD FUSION
+           -------------------------------------------------------------------- */
+        cpuWorldPos.set(CPU_X, TOP_Y + 0.16, CPU_Z).applyMatrix4(boardGroup.matrixWorld);
+
+        var flightT = smootherstep(5.26, 5.88, t);
+        hubWorldPos.lerpVectors(LLM_RIGHT_POS, cpuWorldPos, flightT);
+        hubWorldPos.y += Math.sin(flightT * Math.PI) * 1.15;
+
+        // Crystalline Wireframe Shell wraps in Phase 4, dissolves cleanly into die in Phase 5
+        var shellIn = smootherstep(3.82, 5.02, t);
+        var shellOut = smootherstep(5.64, 6.08, t);
+        var shellVis = shellIn * (1.0 - shellOut);
+
+        if (shellVis > 0.003) {
+          crystalShellGroup.visible = true;
+          crystalShellGroup.position.copy(hubWorldPos);
+          crystalShellGroup.rotation.y = t * 0.85;
+          crystalShellGroup.rotation.x = Math.sin(t * 0.7) * 0.15;
+          crystalShellGroup.scale.setScalar(lerp(1.22, 1.0, shellIn) * lerp(1.0, 0.25, shellOut));
+          outerLatticeMat.opacity = shellVis * 0.85;
+          innerLatticeMat.opacity = shellVis * 0.72;
+        } else {
+          crystalShellGroup.visible = false;
+        }
+
+        var llmFadeIn = smoothstep(2.54, 2.92, t);
+        var soaAlign = smootherstep(3.80, 5.04, t);
+        var spreadProgress = clamp((t - 5.68) / 0.76, 0, 1);
+
+        if (llmFadeIn > 0.002) {
+          var spinAngle = t * 0.55;
+          var cosA = Math.cos(spinAngle);
+          var sinA = Math.sin(spinAngle);
+          var spawnScale = lerp(0.72, 1.0, llmFadeIn);
+
+          for (var ni2 = 0; ni2 < NUM_LLM_NODES; ni2++) {
+            var nd = llmNodes[ni2];
+            var wobble = (1.0 - soaAlign) * 0.045;
+            var ox = (nd.rawLocal.x + Math.sin(t * 2.2 + nd.phase) * wobble) * spawnScale;
+            var oy = (nd.rawLocal.y + Math.cos(t * 1.9 + nd.phase) * wobble) * spawnScale;
+            var oz = (nd.rawLocal.z + Math.sin(t * 2.4 - nd.phase) * wobble) * spawnScale;
+
+            var mx2 = lerp(ox, nd.soaLocal.x, soaAlign);
+            var my2 = lerp(oy, nd.soaLocal.y, soaAlign);
+            var mz2 = lerp(oz, nd.soaLocal.z, soaAlign);
+
+            var rx2 = mx2 * cosA - mz2 * sinA;
+            var rz2 = mx2 * sinA + mz2 * cosA;
+            var tighten = 1.0 - flightT * 0.58;
+
+            cloudWorldTmp.set(
+              hubWorldPos.x + rx2 * tighten,
+              hubWorldPos.y + my2 * tighten,
+              hubWorldPos.z + rz2 * tighten
+            );
+
+            // Exact 1:1 hardware target locked to rotating motherboard
+            boardWorldTmp.copy(nd.boardTarget).applyMatrix4(boardGroup.matrixWorld);
+
+            var delayStart = nd.spreadDelay * 0.42;
+            var lockT = smootherstep(delayStart, delayStart + 0.58, spreadProgress);
+            nd.worldPos.lerpVectors(cloudWorldTmp, boardWorldTmp, lockT);
+
+            nd.mesh.position.copy(nd.worldPos);
+            nd.halo.position.copy(nd.worldPos);
+
+            var nodeScale = lerp(1.0, 0.62, lockT);
+            nd.mesh.scale.setScalar(nodeScale);
+            var pulseGlow = 1.0 + lockT * 0.22 * Math.sin(t * 4.2 + nd.phase);
+            nd.halo.scale.setScalar(lerp(0.24, 0.16, lockT) * pulseGlow);
+
+            nd.meshMat.opacity = llmFadeIn * lerp(0.95, 0.85, lockT);
+            nd.haloMat.opacity = llmFadeIn * lerp(0.78, 0.65, lockT);
+          }
+
+          for (var s = 0; s < numSynapses; s++) {
+            var pA = llmNodes[synapsePairs[s * 2]].worldPos;
+            var pB = llmNodes[synapsePairs[s * 2 + 1]].worldPos;
+            var idx = s * 6;
+            synPosArr[idx]     = pA.x; synPosArr[idx + 1] = pA.y; synPosArr[idx + 2] = pA.z;
+            synPosArr[idx + 3] = pB.x; synPosArr[idx + 4] = pB.y; synPosArr[idx + 5] = pB.z;
+          }
+          synGeo.attributes.position.needsUpdate = true;
+          synMat.opacity = llmFadeIn * lerp(0.42, 0.52, smootherstep(5.75, 6.45, t));
+        } else {
+          for (var nh = 0; nh < NUM_LLM_NODES; nh++) {
+            llmNodes[nh].meshMat.opacity = 0;
+            llmNodes[nh].haloMat.opacity = 0;
+          }
+          synMat.opacity = 0;
+        }
+
+        /* --------------------------------------------------------------------
+           PHASE 5 (5.25s - 7.00s+): 12-CU IGNITION, DDR5 LIGHTBARS, GPU RINGS & VEINS
+           -------------------------------------------------------------------- */
+        var singStrength = smootherstep(5.72, 6.48, t);
+        var gentlePulse = 0.5 + 0.5 * Math.sin(t * 3.6);
+
+        // Cascade ignition across all 12 CU silicon tiles
+        for (var ct = 0; ct < cuTiles.length; ct++) {
+          var tile = cuTiles[ct];
+          var tileOn = smootherstep(5.70 + tile.idx * 0.035, 5.95 + tile.idx * 0.035, t);
+          var tileWave = 0.68 + 0.32 * Math.sin(t * 4.5 + tile.idx * 0.5);
+          tile.mat.emissive.copy(tile.restEmissive).lerp(tile.targetEmissive, tileOn * tileWave);
+        }
+
+        // DDR5 RAM Top Lightbars + Subtle DRAM/NAND Emissive Pulse
+        for (var rl = 0; rl < 4; rl++) {
+          var rWave = 0.65 + 0.35 * Math.sin(t * 4.2 - rl * 0.6);
+          ramLightbarMats[rl].mat.emissive.copy(ramLightbarMats[rl].glowColor).multiplyScalar(singStrength * rWave);
+        }
+        dramIcMat.emissive.setRGB(0.04 * singStrength, 0.16 * singStrength, 0.24 * singStrength);
+        nandIcMat.emissive.setRGB(0.03 * singStrength, 0.20 * singStrength, 0.12 * singStrength);
+
+        // GPU Fan Accent Rings & Edge Strip
+        gpuFanRingMats[0].opacity = singStrength * (0.72 + gentlePulse * 0.22);
+        gpuFanRingMats[1].opacity = singStrength * (0.72 + gentlePulse * 0.22);
+        gpuEdgeGlowMat.opacity = singStrength * (0.68 + gentlePulse * 0.24);
+
+        // Neural Circuit Veins & Traveling Data Sparks along PCB Buses
+        neuralVeinCyanMat.opacity = singStrength * (0.65 + gentlePulse * 0.20);
+        neuralVeinEmeraldMat.opacity = singStrength * (0.60 + gentlePulse * 0.20);
+
+        singularityGlowLight.position.set(boardGroup.position.x, 1.35, 0.10);
+        singularityGlowLight.intensity = singStrength * (1.05 + gentlePulse * 0.35);
+
+        for (var vp2 = 0; vp2 < veinPulses.length; vp2++) {
+          var pkt = veinPulses[vp2];
+          if (singStrength <= 0.005) {
+            pkt.mat.opacity = 0;
+            continue;
+          }
+          var uPath = ((t - 5.72) * pkt.speed + pkt.offset) % 1.0;
+          if (uPath < 0) uPath += 1.0;
+          samplePolyline(neuralPaths[pkt.pathIdx], uPath, sampleTmp);
+          pkt.sprite.position.copy(sampleTmp);
+          pkt.mat.opacity = singStrength * Math.sin(uPath * Math.PI) * 0.92;
+        }
+
+        /* --------------------------------------------------------------------
+           DYNAMIC NON-OVERLAPPING PHASE CAPTIONS
+           -------------------------------------------------------------------- */
+        if (t < 1.15) {
+          placeCaptionBelow3D(
+            "HARDWARE",
+            "#f8fafc",
+            "rgba(56,189,248,0.48)",
+            boardGroup.position.x, -0.35, 1.85, 24,
+            envelope(t, 0.06, 0.24, 0.92, 1.13)
+          );
+        } else if (t < 2.50) {
+          placeCaptionBelow3D(
+            "ANALYZING",
+            "#7dd3fc",
+            "rgba(56,189,248,0.68)",
+            boardGroup.position.x, -0.35, 1.85, 24,
+            envelope(t, 1.18, 1.38, 2.26, 2.48)
+          );
+        } else if (t < 3.70) {
+          placeCaptionBelow3D(
+            "LLM",
+            "#bae6fd",
+            "rgba(56,189,248,0.64)",
+            LLM_RIGHT_POS.x, LLM_RIGHT_POS.y - 1.10, 0.35, 22,
+            envelope(t, 2.54, 2.74, 3.46, 3.68)
+          );
+        } else if (t < 5.25) {
+          placeCaptionBelow3D(
+            "OPTIMIZATION",
+            "#86efac",
+            "rgba(34,197,94,0.66)",
+            LLM_RIGHT_POS.x, LLM_RIGHT_POS.y - 1.10, 0.35, 22,
+            envelope(t, 3.73, 3.93, 5.00, 5.23)
+          );
+        } else {
+          placeCaptionBelow3D(
+            "HARDWARE NATIVE LANGUAGE SINGULARITY",
+            "#f8fafc",
+            "rgba(56,189,248,0.78)",
+            boardGroup.position.x, -0.35, 1.85, 26,
+            smoothstep(5.82, 6.26, t)
+          );
+        }
+
+        // Fire completion event once at 7.0s WITHOUT hiding #splash-screen in standalone preview
+        if (!splashCompleteFired && t >= TOTAL_DURATION) {
+          splashCompleteFired = true;
+          try {
+            window.dispatchEvent(new CustomEvent("aultrai:splash-complete"));
+          } catch (e) {}
+          if (typeof window.AULTRAI_APP_URL === "string" && window.AULTRAI_APP_URL.length > 0) {
+            try {
+              window.location.replace(window.AULTRAI_APP_URL);
+            } catch (e) {}
+          }
+        }
+
+        renderer.render(scene, camera);
+      }
+
+      window.addEventListener("resize", function () {
+        var rw = Math.max(window.innerWidth || 800, 1);
+        var rh = Math.max(window.innerHeight || 600, 1);
+        camera.aspect = rw / rh;
+        camera.updateProjectionMatrix();
+        renderer.setSize(rw, rh);
+        computeCameraRig();
+      });
+
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>
