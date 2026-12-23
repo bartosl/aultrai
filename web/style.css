@@ -130,6 +130,38 @@ body.no-anim::before{display:none}
 .langswitch button.active{background:#eef4f9;color:#123c60}
 .langswitch .flag{width:15px;height:10.5px;display:block;border-radius:1.5px;box-shadow:0 0 0 1px rgba(0,0,0,.1)}
 .themeswitch svg{width:15px;height:15px;display:block}
+
+/* ---------------- language dropdown ---------------- */
+.langselect{position:relative}
+.lang-toggle{display:flex;align-items:center;gap:6px}
+.lang-toggle .lang-flag{display:block;width:15px;height:10.5px}
+.lang-toggle .lang-flag svg{display:block;width:15px;height:10.5px;border-radius:1.5px;box-shadow:0 0 0 1px rgba(0,0,0,.1)}
+.lang-caret{font-size:9px;opacity:.7}
+.lang-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:168px;padding:6px;border-radius:13px;background:#fff;box-shadow:0 18px 44px rgba(6,18,30,.28);display:none}
+.langselect.open .lang-menu{display:block}
+.lang-menu button{display:flex;align-items:center;gap:9px;width:100%;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--ink);font:600 12.5px/1 ui-sans-serif,system-ui;cursor:pointer}
+.lang-menu button:hover{background:rgba(47,129,247,.10)}
+.lang-menu button.active{background:rgba(47,129,247,.16)}
+.lang-menu .flag{width:16px;height:11.2px}
+body.dark .lang-menu{background:#11161d;border:1px solid #1b222b;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+
+/* ---------------- picked model card ---------------- */
+.picked-model{display:flex;align-items:center;gap:12px;width:100%;margin:10px 0 2px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,rgba(47,129,247,.06),rgba(47,129,247,.02));color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.picked-model:hover{border-color:rgba(47,129,247,.55);box-shadow:0 8px 22px rgba(47,129,247,.12)}
+.pm-change{margin-left:auto;color:var(--muted);font-size:15px;line-height:1}
+.picked-model[hidden]{display:none}
+.pm-icon{flex:0 0 42px;width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;box-shadow:0 8px 18px rgba(8,145,178,.28)}
+.pm-main{display:block;min-width:0;flex:1}
+.pm-name{display:block;font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------------- copy-only connection values ---------------- */
+.copy-item{display:flex;flex-direction:column;gap:3px;min-width:0;padding:8px 0;border-bottom:1px solid var(--line)}
+.copy-item:nth-last-child(-n+2){border-bottom:0}
+.ci-key{font-size:10.5px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+.copy-row{display:flex;align-items:center;gap:8px;min-width:0}
+.copy-val{display:block;min-width:0;flex:1;padding:0;border:0;background:none;font:12.5px/1.5 var(--mono);color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
+body.dark .copy-val{color:#c8d6e3}
 .appbar .metrics{color:rgba(255,255,255,.7)}
 .appbar .icon-btn{background:rgba(255,255,255,.1);color:#fff}
 .appbar .icon-btn:hover{background:rgba(255,255,255,.2)}
@@ -461,11 +493,14 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .lb-bar{height:5px;margin-top:6px;border-radius:999px;background:var(--line);overflow:hidden}
 .lb-bar i{display:block;width:36%;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2));animation:loadslide 1.15s ease-in-out infinite}
 .conn{margin-top:16px;padding-top:4px;border-top:1px solid var(--line)}
-.conn-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
-.copy-row{display:flex;gap:8px}
-.copy-row input{flex:1;min-width:0}
-.copy-row .copy{border:1px solid var(--line-2);border-radius:11px;padding:0 12px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer;white-space:nowrap}
-.copy-row .copy:hover{border-color:var(--accent);color:var(--accent)}
+.conn > summary{cursor:pointer;list-style:none;margin:0;padding-top:10px}
+.conn > summary::-webkit-details-marker{display:none}
+.conn-caret{margin-left:auto;font-size:10px;transition:transform .18s}
+.conn[open] .conn-caret{transform:rotate(180deg)}
+.conn-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin-top:10px}
+.copy-row{display:flex;align-items:center;gap:8px;min-width:0}
+.copy-row .copy{flex:0 0 auto;border:0;border-radius:8px;padding:4px 9px;background:transparent;color:var(--muted);font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap}
+.copy-row .copy:hover{background:rgba(47,129,247,.10);color:var(--accent)}
 .snippet{margin-top:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);overflow:hidden}
 .snippet summary{cursor:pointer;padding:9px 12px;font-size:12.5px;font-weight:600;color:var(--ink-2);user-select:none}
 .snippet pre{margin:0;padding:0 12px 12px;overflow:auto;font:11.5px/1.55 var(--mono);color:var(--ink-2);white-space:pre-wrap}
@@ -665,6 +700,7 @@ body.no-anim .appfoot .fc-powered::after{animation:none}
 input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .ctx-row { align-items: center; }
 /* One Apply footer for the Models dialog: sticky at the bottom of the sheet. */
+.models-apply[hidden]{display:none}
 .models-apply{
   position:sticky;bottom:-22px;z-index:3;display:flex;align-items:center;justify-content:flex-end;gap:12px;
   margin:16px -22px -22px;padding:12px 22px;background:var(--panel);

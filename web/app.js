@@ -3,8 +3,6 @@
   'use strict';
 
   const $ = (s) => document.querySelector(s);
-  const plePathInput = $('#plePathInput');
-  const pickPle = $('#pickPle');
   const LS_CHATS = 'aultrai_web_chats_v1';
   const LS_SET = 'aultrai_web_settings_v1';
 
@@ -51,13 +49,15 @@
       pickFailed: 'Could not open the file dialog:',
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
-      firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
+      firstRunNote: 'All files for one model must be in a separate folder - the model, its n-gram shard and draft are found automatically.',
       qwenNote: 'Architecture qwen4exp is supported. The ISTA-DASLab repo ships split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB); pick the model file and pass the n-gram/PLE shard (--ple). No auto-download; MTP speculative decoding is on by default and context is limited by memory - run --info first.',
       openLink: 'Open',
-      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
+      amdOnly: 'Vulkan compute runs on AMD (RADV).',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
-      tools: 'Tools', toolsToggleTip: 'Send tool definitions with the request (off = shorter prompt, faster on big models)',
+      tools: 'Tools', toolsNote: 'The model can call them while answering.',
+      rawOpt: 'raw (no chat template)', toolFetchNote: '– fetches a URL (server)', toolTimeNote: '– current time',
+      toolsToggleTip: 'Send tool definitions with the request (off = shorter prompt, faster on big models)',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       ctxNearLimit: 'Context is approaching the limit - what next?', ctxGrow: 'Increase context', ctxCompact: 'Compact context',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
@@ -114,12 +114,14 @@
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
-      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
+      firstRunNote: 'Všetky súbory k jednému modelu musia byť v samostatnom priečinku - model, n-gram shard aj draft sa nájdu automaticky.',
       qwenNote: 'Architektúra qwen4exp je podporovaná. Repo ISTA-DASLab ponúka delené GGUF súbory (IQ2_S ~12,5 GB, IQ3_XXS ~14,5 GB); vyber model a k nemu n-gram/PLE shard (--ple). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
-      amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
+      amdOnly: 'Vulkan compute beží na AMD (RADV).',
       manageModels: 'Spravovať modely',
-      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
+      tools: 'Nástroje', toolsNote: 'Model ich môže volať počas odpovede.',
+      rawOpt: 'raw (bez chat šablóny)', toolFetchNote: '– načíta URL (server)', toolTimeNote: '– aktuálny čas',
+      toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
@@ -162,6 +164,15 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    {
+      const activeLang = document.querySelector('#lang [data-lang].active');
+      const flag = $('#langFlag'), code = $('#langCode');
+      if (activeLang && flag) {
+        const svg = activeLang.querySelector('svg.flag');
+        if (svg) flag.innerHTML = svg.outerHTML;
+      }
+      if (activeLang && code) code.textContent = String(activeLang.dataset.lang || '').toUpperCase();
+    }
     const search = $('#chatSearch');
     if (search) {
       search.placeholder = t.search;
@@ -196,11 +207,15 @@
   // v7 defaulted to direct answers; v12 turns reasoning back ON by default
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
-  // v8: 16k default context; v9: weights-in-RAM slider.
-  const SET_VER = 13;
+  // v8: 16k default context; v9: weights-in-RAM slider; v14: weights in RAM
+  // defaults to 100% again.
+  const SET_VER = 14;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
-  if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true, ver: SET_VER };
+  const prevVer = storedSet.ver || 0;
+  if (prevVer < 13)
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true };
+  if (prevVer < 14) storedSet = { ...storedSet, weightsRam: 100 };
+  storedSet.ver = SET_VER;
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -232,6 +247,8 @@
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
   let pendingDirty = false;
+  let pickedPath = '';
+  let companions = { path: '', ple: '', draft: '' };
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
   let lastLoadPath = '';
@@ -240,8 +257,6 @@
   const storedPaths = safeParse(localStorage.getItem(LS_PATHS), {});
   let lastModelPath = typeof storedPaths.model === 'string' ? storedPaths.model : '';
   let lastDraftPath = typeof storedPaths.draft === 'string' ? storedPaths.draft : '';
-  let browseDir = typeof storedPaths.browse === 'string' ? storedPaths.browse : '';
-  let browseTarget = 'model';
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -316,9 +331,8 @@
   function savePaths() {
     try {
       localStorage.setItem(LS_PATHS, JSON.stringify({
-        model: ($('#addFilePath') && $('#addFilePath').value || lastModelPath || '').trim(),
-        draft: ($('#draftPath') && $('#draftPath').value || lastDraftPath || '').trim(),
-        browse: browseDir || ''
+        model: pickedPath || lastModelPath || '',
+        draft: companions.draft || lastDraftPath || ''
       }));
     } catch {}
   }
@@ -599,7 +613,7 @@
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
     updateMaxtokHint();
-    syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
+    syncWeightsSlider(settings.weightsRam);
     {
       const ld = j.load;
       const note = $('#mtpNote');
@@ -711,8 +725,6 @@
     if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
-    if (pickPle) pickPle.disabled = on;
-    if (plePathInput) plePathInput.disabled = on;
     applyChatGate(on);
     if (on) {
       updateLoadStrip({ state: 'loading', target: target || modelId || '', elapsed_ms: 0 });
@@ -743,10 +755,7 @@
   function updateLoadBanner(st) {
     if (!st) return;
     loadInfo = st;
-    if (typeof st.weights_ram === 'number') {
-      weightsRamLimit = st.weights_ram;
-      syncWeightsSlider(st.weights_ram);
-    }
+    if (typeof st.weights_ram === 'number') weightsRamLimit = st.weights_ram;
     if (st.state === 'error') {
       loading = false;
       if ($('#loadBanner')) $('#loadBanner').hidden = true;
@@ -783,18 +792,15 @@
     if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
-    if (pickPle) pickPle.disabled = true;
-    if (plePathInput) plePathInput.disabled = true;
     updateLoadStrip(st);
   }
 
   async function startLoad(path, wantCtx, wantWeightsRam) {
     if (!path || loading) return false;
-    const draftEl = $('#draftPath');
-    const draft = draftEl ? draftEl.value.trim() : (lastDraftPath || '');
+    const comp = companions.path === path ? companions : { ple: '', draft: '' };
     lastLoadPath = path;
     lastModelPath = path;
-    lastDraftPath = draft;
+    lastDraftPath = comp.draft;
     savePaths();
     setLoading(true, path.split(/[\\/]/).pop());
     try {
@@ -806,15 +812,12 @@
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
-          ple: (plePathInput && plePathInput.value || '').trim() || undefined,
-          draft: draft || undefined
+          ple: comp.ple || undefined,
+          draft: comp.draft || undefined
         })
       });
       const j = await r.json().catch(() => ({}));
-      if (typeof j.weights_ram === 'number') {
-        weightsRamLimit = j.weights_ram;
-        syncWeightsSlider(j.weights_ram);
-      }
+      if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
       if (!r.ok || !j.ok) {
         setLoading(false);
         toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
@@ -858,10 +861,7 @@
       if (j.current) modelId = j.current;
       if (j.current_path) modelPath = j.current_path;
       if (j.ctx) ctxLimit = j.ctx;
-      if (typeof j.weights_ram === 'number') {
-        weightsRamLimit = j.weights_ram;
-        syncWeightsSlider(j.weights_ram);
-      }
+      if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
       const cur = models.find(m => m.name === modelId);
       if (!selectedPath || !models.some(m => m.path === selectedPath))
         selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
@@ -905,7 +905,7 @@
         box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
         const m = models.find(x => x.path === selectedPath);
         if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
-        markPending();
+        selectModel(selectedPath);
       };
     });
   }
@@ -930,11 +930,12 @@
     const j = info || {};
     const root = (settings.api || j.root_url || '').replace(/\/+$/, '').replace(/\/v1$/, '');
     const base = root ? root + '/v1' : (j.base_url || '');
-    const model = j.model || modelId || '';
+    let model = j.model || modelId || '';
+    if (/[\\/]/.test(model)) model = model.split(/[\\/]/).pop();
     const ctx = j.ctx || ctxLimit || 0;
-    if ($('#connBase')) $('#connBase').value = base;
-    if ($('#connModel')) $('#connModel').value = model;
-    if ($('#connCtx')) $('#connCtx').value = ctx ? String(ctx) : '-';
+    if ($('#connBase')) $('#connBase').textContent = base;
+    if ($('#connModel')) $('#connModel').textContent = model || '-';
+    if ($('#connCtx')) $('#connCtx').textContent = ctx ? String(ctx) : '-';
     if ($('#snipContinue')) $('#snipContinue').textContent =
       'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
       '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
@@ -957,7 +958,10 @@
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
-    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
+    syncWeightsSlider(settings.weightsRam);
+    if (!pickedPath) pickedPath = modelPath || lastLoadPath || '';
+    renderPickedModel();
+    if (pickedPath && companions.path !== pickedPath) discoverCompanions(pickedPath);
   }
 
 
@@ -2355,6 +2359,10 @@
   };
   document.querySelectorAll('#lang [data-lang]').forEach(b => {
     b.onclick = () => {
+      const langBox = $('#lang');
+      if (langBox) langBox.classList.remove('open');
+      const langToggleBtn = $('#langToggle');
+      if (langToggleBtn) langToggleBtn.setAttribute('aria-expanded', 'false');
       if (settings.lang === b.dataset.lang) return;
       settings.lang = b.dataset.lang;
       saveSettings(); applyI18n(); renderList(); renderChat();
@@ -2362,15 +2370,33 @@
       updateLoadBanner(loadInfo);
     };
   });
+  const langToggle = $('#langToggle');
+  if (langToggle) {
+    langToggle.onclick = (e) => {
+      e.stopPropagation();
+      const box = $('#lang');
+      if (!box) return;
+      const open = box.classList.toggle('open');
+      langToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+  }
+  document.addEventListener('click', (e) => {
+    const box = $('#lang');
+    if (box && !box.contains(e.target)) {
+      box.classList.remove('open');
+      const t = $('#langToggle');
+      if (t) t.setAttribute('aria-expanded', 'false');
+    }
+  });
 
   /* ---------------------------------------------------------------- models UI */
   $('#openModels').onclick = openModels;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
-  $('#pickModel').onclick = async () => {
+  $('#pickedModel').onclick = async () => {
     if (loading) return;
-    const btn = $('#pickModel');
+    const btn = $('#pickedModel');
     if (btn) btn.disabled = true;
     try {
       const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
@@ -2380,35 +2406,7 @@
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
         return;
       }
-      if (j.path) {
-        const af = $('#addFilePath');
-        if (af) af.value = j.path;
-        const panel = $('#addFilePanel');
-        if (panel) panel.hidden = false;
-        selectedPath = j.path;
-        savePaths();
-        markPending();
-      }
-    } catch (e) {
-      toast(location.protocol === 'file:' ? L().needServedUi
-                                           : L().pickFailed + ' ' + e.message, true);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  };
-  pickPle.onclick = async () => {
-    if (loading) return;
-    const btn = pickPle;
-    if (btn) btn.disabled = true;
-    try {
-      const r = await fetch(settings.api + '/api/pick-ple', { method: 'POST' });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.ok) {
-        const msg = j.error || ('HTTP ' + r.status);
-        if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
-        return;
-      }
-      if (j.path && plePathInput) { plePathInput.value = j.path; markPending(); }
+      if (j.path) await selectModel(j.path);
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
@@ -2436,9 +2434,7 @@
   // One Apply for every choice in this dialog: selecting a model, a shard, a
   // draft, context/weights or a folder entry never loads by itself.
   function pendingModelPath() {
-    const af = $('#addFilePath');
-    const typed = af ? af.value.trim() : '';
-    if (typed && /\.(gguf|gguf_file)$/i.test(typed)) return typed;
+    if (pickedPath) return pickedPath;
     if (selectedPath) return selectedPath;
     return modelPath || lastLoadPath || '';
   }
@@ -2461,12 +2457,13 @@
       const wantCtx = ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx);
       const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
       modelsApply.disabled = true;
+      if (companions.path !== path) await discoverCompanions(path);
       const ok = await startLoad(path, wantCtx, wantWeights);
       if (ok) { ctxLimit = wantCtx; pendingDirty = false; }
       updateModelsApply();
     };
   }
-  /* ---------------------------------------------------------- add file / browse */
+  /* ---------------------------------------------------------- model picking */
   function pathDir(p) {
     const s = String(p || '').trim();
     if (!s) return '';
@@ -2475,109 +2472,73 @@
     const m = /^(.*)[\\/][^\\/]*$/.exec(s);
     return m ? m[1] : '';
   }
-  function setBrowseFile(f) {
-    const el = browseTarget === 'draft' ? $('#draftPath') : $('#addFilePath');
-    if (el) { el.value = f; el.focus(); }
-    if (browseTarget === 'draft') {
-      const dn = $('#draftNote');
-      if (dn) dn.textContent = L().draftAttached;
-    }
-    const panel = $('#browsePanel');
-    if (panel) panel.hidden = true;
-    savePaths();
-    markPending();
-  }
-  function renderBrowse(j) {
-    const box = $('#browseList');
-    const bp = $('#browsePath');
-    if (bp) bp.textContent = j.path || '';
-    if (!box) return;
-    box.innerHTML = '';
-    const dirs = j.dirs || [], files = j.files || [];
-    if (!dirs.length && !files.length) {
-      box.innerHTML = '<div class="muted-note">' + esc(L().browseEmpty) + '</div>';
+  function pickedName(p) { return String(p || '').split(/[\\/]/).pop(); }
+  function renderPickedModel() {
+    const card = $('#pickedModel');
+    if (!card) return;
+    const name = $('#pickedModelName'), meta = $('#pickedModelMeta');
+    if (!pickedPath) {
+      if (name) name.textContent = L().openModelFile;
+      if (meta) meta.textContent = '';
       return;
     }
-    for (const d of dirs) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'model-card browse-entry';
-      b.innerHTML = '<div class="mc-main"><div class="mc-name">📁 ' +
-        esc(d.split(/[\\/]/).filter(Boolean).pop() || d) + '</div></div>';
-      b.onclick = () => browseTo(d);
-      box.appendChild(b);
+    if (name) name.textContent = pickedName(pickedPath);
+    const parts = [];
+    const dir = pathDir(pickedPath);
+    if (dir) parts.push(dir);
+    if (companions.path === pickedPath) {
+      if (companions.ple) parts.push('ngram: ' + pickedName(companions.ple));
+      if (companions.draft) parts.push('draft: ' + pickedName(companions.draft));
     }
-    for (const f of files) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'model-card browse-entry';
-      b.innerHTML = '<div class="mc-main"><div class="mc-name">' +
-        esc(f.split(/[\\/]/).filter(Boolean).pop() || f) + '</div></div>';
-      b.onclick = () => setBrowseFile(f);
-      box.appendChild(b);
-    }
+    if (meta) meta.textContent = parts.join(' · ');
   }
-  async function browseTo(dir) {
+  // Everything the model needs is expected next to it: scan the folder and
+  // take the n-gram/PLE shard and the draft model automatically.
+  async function discoverCompanions(p) {
+    companions = { path: p, ple: '', draft: '' };
+    const dir = pathDir(p);
+    if (!dir) { renderPickedModel(); return; }
     try {
-      const r = await fetch(settings.api + '/api/browse?path=' + encodeURIComponent(dir || ''), { cache: 'no-store' });
+      const r = await fetch(settings.api + '/api/browse?path=' + encodeURIComponent(dir), { cache: 'no-store' });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(L().browseError + ' ' + (j.error || ('HTTP ' + r.status)), true); return; }
-      browseDir = j.path || dir || '';
-      savePaths();
-      renderBrowse(j);
-    } catch (e) {
-      toast(L().browseError + ' ' + e.message, true);
-    }
+      const files = (j.files || []).filter(f => f !== p);
+      const base = (f) => f.split(/[\\/]/).pop();
+      const ple = files.find(f => /\.(gguf|gguf_file)$/i.test(f) &&
+        /(engram|ngram|(^|[^a-z])ple([^a-z]|$))/i.test(base(f))) || '';
+      const draft = files.find(f => /\.gguf$/i.test(f) && /(draft|dspark)/i.test(base(f))) || '';
+      if (pickedPath === p) companions = { path: p, ple, draft };
+    } catch {}
+    renderPickedModel();
   }
-  function openBrowse(target) {
-    browseTarget = target;
-    const el = target === 'draft' ? $('#draftPath') : $('#addFilePath');
-    const start = (el && el.value.trim()) || browseDir || settings.modelsDir || modelsDir || '';
-    const panel = $('#browsePanel');
-    if (panel) panel.hidden = false;
-    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
+  function selectModel(p) {
+    if (!p) return Promise.resolve();
+    pickedPath = p;
+    selectedPath = p;
+    renderPickedModel();
+    markPending();
+    return discoverCompanions(p);
   }
   function restorePaths() {
-    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
-    if (af && lastModelPath) af.value = lastModelPath;
-    if (mp && lastModelPath) mp.value = lastModelPath;
-    if (dp && lastDraftPath) dp.value = lastDraftPath;
-    if (af && lastModelPath) { const p = $('#addFilePanel'); if (p) p.hidden = false; }
-    const dn = $('#draftNote');
-    if (dn) dn.textContent = lastDraftPath ? L().draftAttached : L().draftHint;
+    const saved = safeParse(localStorage.getItem(LS_PATHS), {});
+    if (!pickedPath && typeof saved.model === 'string') pickedPath = saved.model;
+    renderPickedModel();
   }
-  $('#addFileToggle').onclick = () => {
-    const p = $('#addFilePanel');
-    if (!p) return;
-    p.hidden = !p.hidden;
-    if (!p.hidden) $('#addFilePath').focus();
-    savePaths();
-  };
-  $('#addFilePath').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); markPending(); }
-  });
-  $('#addFileBrowse').onclick = () => openBrowse('model');
-  $('#draftBrowse').onclick = () => openBrowse('draft');
-  $('#browseClose').onclick = () => { const p = $('#browsePanel'); if (p) p.hidden = true; };
-  $('#browseUp').onclick = () => {
-    const up = pathDir(browseDir);
-    if (up && up !== browseDir) browseTo(up);
-  };
-  $('#draftPath').addEventListener('input', () => {
-    const dn = $('#draftNote');
-    if (dn) dn.textContent = $('#draftPath').value.trim() ? L().draftAttached : L().draftHint;
-    markPending();
-  });
 
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('.copy');
     if (!b) return;
     const input = document.getElementById(b.dataset.copy || '');
     if (!input) return;
-    const text = input.value;
+    const text = ('value' in input) ? input.value : input.textContent;
     try { await navigator.clipboard.writeText(text); }
     catch {
-      input.select();
+      if (input.select) input.select();
+      else {
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        const sel = window.getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+      }
       try { document.execCommand('copy'); } catch {}
     }
     const old = b.textContent;

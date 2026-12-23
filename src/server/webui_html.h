@@ -145,6 +145,38 @@ R"HTML(.appbar .fc-badge:hover{background:rgba(255,255,255,.16);border-color:rgb
 .langswitch button.active{background:#eef4f9;color:#123c60}
 .langswitch .flag{width:15px;height:10.5px;display:block;border-radius:1.5px;box-shadow:0 0 0 1px rgba(0,0,0,.1)}
 .themeswitch svg{width:15px;height:15px;display:block}
+
+/* ---------------- language dropdown ---------------- */
+.langselect{position:relative}
+.lang-toggle{display:flex;align-items:center;gap:6px}
+.lang-toggle .lang-flag{display:block;width:15px;height:10.5px}
+.lang-toggle .lang-flag svg{display:block;width:15px;height:10.5px;border-radius:1.5px;box-shadow:0 0 0 1px rgba(0,0,0,.1)}
+.lang-caret{font-size:9px;opacity:.7}
+.lang-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:168px;padding:6px;border-radius:13px;background:#fff;box-shadow:0 18px 44px rgba(6,18,30,.28);display:none}
+.langselect.open .lang-menu{display:block}
+.lang-menu button{display:flex;align-items:center;gap:9px;width:100%;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--ink);font:600 12.5px/1 ui-sans-serif,system-ui;cursor:pointer}
+.lang-menu button:hover{background:rgba(47,129,247,.10)}
+.lang-menu button.active{background:rgba(47,129,247,.16)}
+.lang-menu .flag{width:16px;height:11.2px}
+body.dark .lang-menu{background:#11161d;border:1px solid #1b222b;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+
+/* ---------------- picked model card ---------------- */
+.picked-model{display:flex;align-items:center;gap:12px;width:100%;margin:10px 0 2px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,rgba(47,129,247,.06),rgba(47,129,247,.02));color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.picked-model:hover{border-color:rgba(47,129,247,.55);box-shadow:0 8px 22px rgba(47,129,247,.12)}
+.pm-change{margin-left:auto;color:var(--muted);font-size:15px;line-height:1}
+.picked-model[hidden]{display:none}
+.pm-icon{flex:0 0 42px;width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;box-shadow:0 8px 18px rgba(8,145,178,.28)}
+.pm-main{display:block;min-width:0;flex:1}
+.pm-name{display:block;font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------------- copy-only connection values ---------------- */
+.copy-item{display:flex;flex-direction:column;gap:3px;min-width:0;padding:8px 0;border-bottom:1px solid var(--line)}
+.copy-item:nth-last-child(-n+2){border-bottom:0}
+.ci-key{font-size:10.5px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+.copy-row{display:flex;align-items:center;gap:8px;min-width:0}
+.copy-val{display:block;min-width:0;flex:1;padding:0;border:0;background:none;font:12.5px/1.5 var(--mono);color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
+body.dark .copy-val{color:#c8d6e3}
 .appbar .metrics{color:rgba(255,255,255,.7)}
 .appbar .icon-btn{background:rgba(255,255,255,.1);color:#fff}
 .appbar .icon-btn:hover{background:rgba(255,255,255,.2)}
@@ -263,7 +295,8 @@ R"HTML(.appbar .fc-badge:hover{background:rgba(255,255,255,.16);border-color:rgb
 @media (max-width:900px){#menu{display:inline-block}}
 
 /* ---------------- main ---------------- */
-.main{flex:1;min-width:0;display:flex;flex-direction:column;background:rgba(255,255,255,.76);backdrop-filter:blur(16px) saturate(1.05);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
+)HTML"
+R"HTML(.main{flex:1;min-width:0;display:flex;flex-direction:column;background:rgba(255,255,255,.76);backdrop-filter:blur(16px) saturate(1.05);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
 .top{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.72);backdrop-filter:blur(10px)}
 .crumb{display:flex;gap:8px;align-items:center;min-width:0}
 .chip{font-size:12px;padding:5px 10px;border-radius:999px;background:#eaf2ff;color:#4b46b8;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
@@ -293,8 +326,7 @@ R"HTML(.appbar .fc-badge:hover{background:rgba(255,255,255,.16);border-color:rgb
 .bubble .body h1,.bubble .body h2,.bubble .body h3{margin:.6em 0 .3em;font-size:1.05em}
 .bubble .body code{font-family:var(--mono);font-size:.9em;background:#f1f2fa;border:1px solid var(--line);border-radius:6px;padding:1px 5px}
 .turn.user .bubble .body code{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.25)}
-)HTML"
-R"HTML(.bubble .body pre{background:#f7f9fc;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;margin:.6em 0;white-space:pre;font:12.5px/1.55 var(--mono)}
+.bubble .body pre{background:#f7f9fc;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;margin:.6em 0;white-space:pre;font:12.5px/1.55 var(--mono)}
 .turn.user .bubble .body pre{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.22);color:#fff}
 
 /* ---------------- fenced code blocks ---------------- */
@@ -395,7 +427,8 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
 .attach-preview .meta b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .attach-preview .meta span{font-size:11px;color:var(--muted)}
-.attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
+)HTML"
+R"HTML(.attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
 
 /* ---------------- modal ---------------- */
 .modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
@@ -430,8 +463,7 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .sheet.wide{width:min(860px,96vw);max-height:92vh;overflow:auto}
 .models-dir-row{display:flex;gap:10px;align-items:flex-start}
 .models-dir-row .grow{flex:1}
-)HTML"
-R"HTML(.models-dir-row .ghost{align-self:center;border:0;border-radius:11px;padding:10px 14px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
+.models-dir-row .ghost{align-self:center;border:0;border-radius:11px;padding:10px 14px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer}
 .models-dir-row .ghost:hover{background:var(--line)}
 .model-list{display:flex;flex-direction:column;gap:8px;max-height:38vh;overflow:auto;padding:6px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2)}
 .model-card{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:10px 12px;cursor:pointer;color:var(--ink);font:inherit}
@@ -478,11 +510,14 @@ R"HTML(.models-dir-row .ghost{align-self:center;border:0;border-radius:11px;padd
 .lb-bar{height:5px;margin-top:6px;border-radius:999px;background:var(--line);overflow:hidden}
 .lb-bar i{display:block;width:36%;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2));animation:loadslide 1.15s ease-in-out infinite}
 .conn{margin-top:16px;padding-top:4px;border-top:1px solid var(--line)}
-.conn-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
-.copy-row{display:flex;gap:8px}
-.copy-row input{flex:1;min-width:0}
-.copy-row .copy{border:1px solid var(--line-2);border-radius:11px;padding:0 12px;background:var(--panel-2);color:var(--ink-2);font-weight:600;cursor:pointer;white-space:nowrap}
-.copy-row .copy:hover{border-color:var(--accent);color:var(--accent)}
+.conn > summary{cursor:pointer;list-style:none;margin:0;padding-top:10px}
+.conn > summary::-webkit-details-marker{display:none}
+.conn-caret{margin-left:auto;font-size:10px;transition:transform .18s}
+.conn[open] .conn-caret{transform:rotate(180deg)}
+.conn-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin-top:10px}
+.copy-row{display:flex;align-items:center;gap:8px;min-width:0}
+.copy-row .copy{flex:0 0 auto;border:0;border-radius:8px;padding:4px 9px;background:transparent;color:var(--muted);font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap}
+.copy-row .copy:hover{background:rgba(47,129,247,.10);color:var(--accent)}
 .snippet{margin-top:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);overflow:hidden}
 .snippet summary{cursor:pointer;padding:9px 12px;font-size:12.5px;font-weight:600;color:var(--ink-2);user-select:none}
 .snippet pre{margin:0;padding:0 12px 12px;overflow:auto;font:11.5px/1.55 var(--mono);color:var(--ink-2);white-space:pre-wrap}
@@ -548,7 +583,8 @@ body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
 body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
-body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
+)HTML"
+R"HTML(body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
 body.dark .think{background:#0d131a;border-color:#1b222b}
 body.dark .think pre{color:#9aa7b5}
 body.dark .sheet{background:#0f151c}
@@ -599,8 +635,7 @@ body.dark .empty-brand{background:rgba(47,129,247,.12);border-color:#21262d}
 *::-webkit-scrollbar-corner{background:transparent}
 body:not(.dark){scrollbar-color:#c3ccd8 transparent}
 body:not(.dark) *::-webkit-scrollbar-thumb{background:#ccd4df;border:2px solid transparent;background-clip:padding-box}
-)HTML"
-R"HTML(body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-clip:padding-box}
+body:not(.dark) *::-webkit-scrollbar-thumb:hover{background:#b7c2d0;background-clip:padding-box}
 .trace pre::-webkit-scrollbar{width:8px;height:8px}
 .trace pre::-webkit-scrollbar-thumb{background:#2f3d4d;border:2px solid transparent;background-clip:padding-box}
 
@@ -683,6 +718,7 @@ body.no-anim .appfoot .fc-powered::after{animation:none}
 input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .ctx-row { align-items: center; }
 /* One Apply footer for the Models dialog: sticky at the bottom of the sheet. */
+.models-apply[hidden]{display:none}
 .models-apply{
   position:sticky;bottom:-22px;z-index:3;display:flex;align-items:center;justify-content:flex-end;gap:12px;
   margin:16px -22px -22px;padding:12px 22px;background:var(--panel);
@@ -735,7 +771,8 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-splitter[hidden]{display:none}
 .ws-splitter::before{content:"";position:absolute;top:8px;bottom:8px;left:2px;right:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
 .ws-splitter:hover::before,.ws-splitter.drag::before{background:var(--accent);opacity:1}
-.ws-pane{flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
+)HTML"
+R"HTML(.ws-pane{flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
 .ws-pane[hidden]{display:none}
 .ws-head{display:flex;align-items:center;gap:8px;padding:10px 12px 5px}
 .ws-head-main{min-width:0;flex:1;display:flex;flex-direction:column}
@@ -767,8 +804,7 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-size{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .ws-empty,.ws-error{padding:14px 10px;color:var(--muted);font-size:12px}
 .ws-error{color:var(--danger)}
-)HTML"
-R"HTML(.ws-wait{padding:14px 10px;color:var(--muted);font-size:12px;animation:wsPulse 1.8s ease-in-out infinite}
+.ws-wait{padding:14px 10px;color:var(--muted);font-size:12px;animation:wsPulse 1.8s ease-in-out infinite}
 @keyframes wsPulse{0%,100%{opacity:.5}50%{opacity:1}}
 .ws-sub{color:var(--muted);font-size:11px;margin-top:4px}
 .ws-preview{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
@@ -853,7 +889,13 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
   </div>
   <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
   <button id="hwBtn" class="chip ghost" aria-pressed="false" title="HW X-Ray">HW</button>
-  <div class="langswitch" id="lang" role="group" aria-label="Language">
+  <div class="langswitch langselect" id="lang" role="group" aria-label="Language">
+    <button type="button" class="lang-toggle" id="langToggle" aria-haspopup="listbox" aria-expanded="false" title="Language">
+      <span class="lang-flag" id="langFlag"></span>
+      <span id="langCode">EN</span>
+      <span class="lang-caret" aria-hidden="true">▾</span>
+    </button>
+    <div class="lang-menu" id="langMenu" role="listbox">
     <button type="button" data-lang="en" title="English">
       <svg class="flag" viewBox="0 0 20 14" aria-hidden="true">
         <rect width="20" height="14" fill="#fff"/>
@@ -871,7 +913,7 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
           <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
         </g>
       </svg>
-      <span>EN</span>
+      <span>English</span>
     </button>
     <button type="button" data-lang="sk" title="Slovenčina">
       <svg class="flag" viewBox="0 0 20 14" aria-hidden="true">
@@ -881,8 +923,9 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
         <path d="M5.6 3.5h4.5v4.3c0 1.6-1.2 2.9-2.25 3.5-1.05-.6-2.25-1.9-2.25-3.5z" fill="#ee1c25" stroke="#fff" stroke-width=".55"/>
         <path d="M7.85 4.3v4.5M6.6 5.9h2.5M6.6 7.6h2.5" stroke="#fff" stroke-width=".5" stroke-linecap="round"/>
       </svg>
-      <span>SK</span>
+      <span>Slovenčina</span>
     </button>
+    </div>
   </div>
   <div class="langswitch themeswitch" id="theme" role="group" aria-label="Theme">
     <button type="button" data-theme="light" data-i18n-title="themeLight" data-i18n-aria="themeLight" title="Light theme" aria-label="Light theme">
@@ -905,7 +948,8 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
     <div class="side-body">
       <button id="newchat" class="new">
         <span class="plus">+</span> Nová konverzácia
-      </button>
+)HTML"
+R"HTML(      </button>
 
       <div class="search-wrap">
         <input id="chatSearch" class="search" type="search" autocomplete="off" spellcheck="false">
@@ -916,8 +960,7 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
       <button id="apiChip" class="side-api" title="OpenAI-compatible base URL – click to copy">
         <span class="api-tag">API</span>
         <span class="api-url">…</span>
-)HTML"
-R"HTML(        <span class="api-copy">⧉</span>
+        <span class="api-copy">⧉</span>
       </button>
 
       <div class="side-foot">
@@ -1043,14 +1086,14 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
 
     <label class="switch"><input type="checkbox" id="samplingAuto"><span data-i18n="samplingAuto">Use model sampling defaults</span></label>
     <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>
-    <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
+    <label class="switch"><input type="checkbox" id="raw"><span data-i18n="rawOpt">raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
 
     <div class="tools-head">
       <b data-i18n="tools">Tools</b>
       <span data-i18n="toolsNote">Model ich môže volať počas odpovede.</span>
     </div>
-    <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
+    <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em data-i18n="toolFetchNote">– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
     <label class="field"><span data-i18n="searchEngine">Search engine</span>
       <select id="searchEngine">
@@ -1066,7 +1109,7 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     <label class="field"><span data-i18n="searchCustomUrl">Custom search URL template ({query})</span>
       <input id="searchCustomUrl" type="text" placeholder="https://example.com/search?q={query}">
     </label>
-    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
+    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em data-i18n="toolTimeNote">– aktuálny čas</em></span></label>
     <label class="switch"><input type="checkbox" id="toolScreenshot"><span data-i18n="screenshot">screenshot</span></label>
     <p class="muted-note" data-i18n="screenshotNote">Captures your screen. The model receives only the file path, not the image.</p>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
@@ -1110,10 +1153,10 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       <label class="switch"><input type="checkbox" id="schedEnabled" checked><span data-i18n="schedEnabled">Enabled</span></label>
       <div class="sched-actions">
         <button class="ghost" id="schedCancel" data-i18n="cancel">Cancel</button>
-        <button id="schedSave" data-i18n="schedSave">Save task</button>
-      </div>
 )HTML"
-R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
+R"HTML(        <button id="schedSave" data-i18n="schedSave">Save task</button>
+      </div>
+      <div class="muted-note" id="schedEditorHint"></div>
     </div>
 
     <div class="sheet-actions">
@@ -1129,53 +1172,25 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
       <div>
         <h2 data-i18n="modelsTitle">Models</h2>
         <p data-i18n="modelsNote">Pick a GGUF file on this machine and load it into the engine.</p>
-        <p class="muted-note" data-i18n="firstRunNote">First run: open one GGUF file. No folder setup is required.</p>
+        <p class="muted-note" data-i18n="firstRunNote">All files for one model must be in a separate folder - the model, its n-gram shard and draft are found automatically.</p>
       </div>
       <button class="icon-btn" id="closeModels">x</button>
     </div>
 
-    <div class="models-dir-row">
-      <button class="pick-btn" id="pickModel" data-i18n="openModelFile">Open model file…</button>
-      <button class="ghost" id="addFileToggle" data-i18n="addFile">Add file</button>
-    </div>
+    <button type="button" class="picked-model" id="pickedModel">
+      <span class="pm-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>
+          <path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/>
+        </svg>
+      </span>
+      <span class="pm-main">
+        <span class="pm-name" id="pickedModelName">Open model file…</span>
+        <span class="pm-meta" id="pickedModelMeta"></span>
+      </span>
+      <span class="pm-change" aria-hidden="true">⌄</span>
+    </button>
     <div class="muted-note" id="pickHint"></div>
-
-    <div id="addFilePanel" hidden>
-      <div class="models-dir-row">
-        <label class="field grow">
-          <span data-i18n="addFilePath">Model file path</span>
-          <input id="addFilePath" type="text" spellcheck="false" placeholder="C:\models\model.gguf">
-        </label>
-        <button class="ghost" id="addFileBrowse" data-i18n="browse">Browse</button>
-      </div>
-    </div>
-
-    <div class="models-dir-row">
-      <label class="field grow">
-        <span data-i18n="plePath">N-gram/PLE shard (optional, --ple)</span>
-        <input id="plePathInput" type="text" spellcheck="false" placeholder="C:\models\Qwen4-35B-A3B-engram-IQ4_NL.gguf_file">
-      </label>
-      <button class="ghost" id="pickPle" data-i18n="openPleFile">Open</button>
-    </div>
-    <div class="muted-note" data-i18n="pleHint">For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.</div>
-
-    <div class="models-dir-row">
-      <label class="field grow">
-        <span data-i18n="draftPath">Draft model (optional)</span>
-        <input id="draftPath" type="text" spellcheck="false" placeholder="C:\models\dspark-draft.gguf">
-      </label>
-      <button class="ghost" id="draftBrowse" data-i18n="browse">Browse</button>
-    </div>
-    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
-
-    <div id="browsePanel" hidden>
-      <div class="models-dir-row browse-head">
-        <button class="ghost" id="browseUp" data-i18n="browseUp">Up</button>
-        <span class="muted-note grow" id="browsePath"></span>
-        <button class="ghost" id="browseClose" data-i18n="browseClose">Close</button>
-      </div>
-      <div class="model-list browse-list" id="browseList"></div>
-    </div>
 
     <div class="models-dir-row ctx-row">
       <label class="field grow">
@@ -1225,29 +1240,31 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
 
     <div class="model-suggest">
       <div class="mc-main">
-        <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
-        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. The ISTA-DASLab repo ships split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB); pick the model file and pass the n-gram/PLE shard (--ple). No auto-download; MTP speculative decoding is on by default and context is limited by memory - run --info first.</div>
+        <div class="mc-name">Qwen4-35B-A3B · GGUF (qwen4exp)</div>
       </div>
-      <a class="chip ghost" href="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
+      <a class="chip ghost" href="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" target="_blank" rel="noopener">ISTA-DASLab ↗</a>
     </div>
-    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>
+    <div class="muted-note" data-i18n="amdOnly">Vulkan compute runs on AMD (RADV).</div>
 
-    <div class="conn">
-      <div class="tools-head">
+    <details class="conn">
+      <summary class="tools-head">
         <b data-i18n="connectTitle">Use it from your editor</b>
         <span data-i18n="connectNote">OpenAI-compatible API. No API key required.</span>
-      </div>
+        <span class="conn-caret" aria-hidden="true">▾</span>
+      </summary>
       <div class="conn-grid">
-        <label class="field"><span data-i18n="baseUrl">Base URL</span>
-          <div class="copy-row"><input id="connBase" readonly><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
-        </label>
-        <label class="field"><span data-i18n="modelId">Model</span>
-          <div class="copy-row"><input id="connModel" readonly><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
-        </label>
-        <label class="field"><span data-i18n="apiKey">API key</span>
-          <div class="copy-row"><input id="connKey" readonly value="not-needed"><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
-        </label>
-        <label class="field"><span data-i18n="context">Context</span><input id="connCtx" readonly></label>
+        <div class="copy-item"><span class="ci-key" data-i18n="baseUrl">Base URL</span>
+          <div class="copy-row"><code class="copy-val" id="connBase"></code><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
+        </div>
+        <div class="copy-item"><span class="ci-key" data-i18n="modelId">Model</span>
+          <div class="copy-row"><code class="copy-val" id="connModel"></code><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
+        </div>
+        <div class="copy-item"><span class="ci-key" data-i18n="apiKey">API key</span>
+          <div class="copy-row"><code class="copy-val" id="connKey">not-needed</code><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
+        </div>
+        <div class="copy-item"><span class="ci-key" data-i18n="context">Context</span>
+          <div class="copy-row"><code class="copy-val" id="connCtx"></code><button class="ghost copy" data-copy="connCtx" data-i18n="copy">Copy</button></div>
+        </div>
       </div>
       <details class="snippet" open>
         <summary data-i18n="snippetContinue">Continue (VS Code / JetBrains)</summary>
@@ -1261,7 +1278,7 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
         <summary data-i18n="snippetCurl">cURL / OpenAI SDK</summary>
         <pre><code id="snipCurl"></code></pre>
       </details>
-    </div>
+    </details>
 
     <div class="build-stamp" id="buildStamp">build -</div>
   </div>
@@ -1317,11 +1334,11 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
   const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
   const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
   const SWIFT_KW = 'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try';
-)HTML"
-R"HTML(  const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
+  const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
   const RUBY_KW = 'alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require require_relative attr_accessor attr_reader attr_writer puts';
   const LUA_KW = 'and break do else elseif end false for function goto if in local nil not or repeat return then true until while';
-  const SQL_KW = 'select from where insert into update delete create table drop alter add column index values set join inner left right outer full on as and or not null is in like between group by order having limit offset distinct union all case when then else end begin commit rollback transaction primary key foreign references unique default constraint cascade database schema view trigger procedure function returns declare if exists with recursive over partition window asc desc';
+)HTML"
+R"HTML(  const SQL_KW = 'select from where insert into update delete create table drop alter add column index values set join inner left right outer full on as and or not null is in like between group by order having limit offset distinct union all case when then else end begin commit rollback transaction primary key foreign references unique default constraint cascade database schema view trigger procedure function returns declare if exists with recursive over partition window asc desc';
   const BASH_KW = 'if then else elif fi for while until do done case esac function in select time coproc return local export readonly declare typeset unset shift source alias break continue exit true false';
   const GENERIC_KW = 'abstract and as async await bool break byte case catch char class const continue crate data def default defer delete do double dyn else elif end enum event except explicit export extends extern false final finally float fn for foreach from func function go goto if impl implements import in init inner instanceof int interface is lambda let local long loop match mod module move mut namespace native new next nil no none not null object of on open operator or override package params pass private protected pub public raise readonly record ref register return self select short signed sizeof static struct super switch synchronized template then this throw throws trait true try type typeof union unsafe until use using val var virtual void volatile where while with yield';
   const PY_KW = 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case';
@@ -1492,8 +1509,7 @@ R"HTML(  const PHP_KW = 'abstract and array as break callable case catch class c
       ['^[ \\t]*[A-Za-z0-9_.-]+(?=\\s*[=:])', 'tok-key'],
       ['\\b(?:true|false|yes|no|on|off)\\b', 'tok-key']
     ],
-)HTML"
-R"HTML(    rust: [
+    rust: [
       ['#!?\\[[^\\]\\n]*\\]', 'tok-meta']
     ],
     php: [
@@ -1520,7 +1536,8 @@ R"HTML(    rust: [
     if (cfg.luaBlock) r.push(['--\\[\\[[\\s\\S]*?(?:\\]\\]|$)', 'tok-com']);
     if (cfg.line) {
       const lines = Array.isArray(cfg.line) ? cfg.line : [cfg.line];
-      r.push(['(?:' + lines.map(escRe).join('|') + ')[^\\n]*', 'tok-com']);
+)HTML"
+R"HTML(      r.push(['(?:' + lines.map(escRe).join('|') + ')[^\\n]*', 'tok-com']);
     }
     if (cfg.at) r.push(['^[ \\t]*@[A-Za-z_][\\w.]*', 'tok-meta']);
     if (cfg.triple) {
@@ -1795,8 +1812,7 @@ R"HTML(    rust: [
       const target = e.target && e.target.closest ? e.target.closest('.code-copy,.code-dl,.code-preview') : null;
       if (!target) return;
       const block = target.closest('.code-block');
-)HTML"
-R"HTML(      const codeEl = block && block.querySelector('code');
+      const codeEl = block && block.querySelector('code');
       if (!codeEl) return;
       const code = codeEl.textContent;
       if (target.classList.contains('code-preview')) {
@@ -1821,7 +1837,8 @@ R"HTML(      const codeEl = block && block.querySelector('code');
   }
 
   function bindPreviewUI() {
-    const btn = document.getElementById('previewClose');
+)HTML"
+R"HTML(    const btn = document.getElementById('previewClose');
     if (btn) btn.addEventListener('click', previewClose);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') previewClose(); });
 
@@ -2092,8 +2109,7 @@ R"HTML(      const codeEl = block && block.querySelector('code');
   }
 
   // Workspace verification -------------------------------------------------
-)HTML"
-R"HTML(  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cc|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml|svg|sql|lua|rb|php|vue)/gi;
+  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cc|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml|svg|sql|lua|rb|php|vue)/gi;
   function requestedFiles(text) {
     const out = [];
     const seen = new Set();
@@ -2115,7 +2131,8 @@ R"HTML(  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|
     const requested = Array.isArray(o.requested) ? o.requested : [];
     const entries = Array.isArray(o.entries) ? o.entries : [];
     const files = entries
-      .filter(e => e && !e.dir && typeof e.path === 'string')
+)HTML"
+R"HTML(      .filter(e => e && !e.dir && typeof e.path === 'string')
       .map(e => e.path)
       .filter(p => !(convDir && p.startsWith(convDir + '/.agent/')));
     if (o.wroteThisTurn) return { ok: true, written: true, found: requested.slice(), missing: [] };
@@ -2145,8 +2162,6 @@ R"HTML(  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|
   'use strict';
 
   const $ = (s) => document.querySelector(s);
-  const plePathInput = $('#plePathInput');
-  const pickPle = $('#pickPle');
   const LS_CHATS = 'aultrai_web_chats_v1';
   const LS_SET = 'aultrai_web_settings_v1';
 
@@ -2193,13 +2208,15 @@ R"HTML(  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|
       pickFailed: 'Could not open the file dialog:',
       needServedUi: 'Open the engine-served UI (http://127.0.0.1:8080/), not file://',
       pathRequired: 'Enter an absolute model path first.',
-      firstRunNote: 'First run: open one GGUF file. No folder setup is required.',
+      firstRunNote: 'All files for one model must be in a separate folder - the model, its n-gram shard and draft are found automatically.',
       qwenNote: 'Architecture qwen4exp is supported. The ISTA-DASLab repo ships split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB); pick the model file and pass the n-gram/PLE shard (--ple). No auto-download; MTP speculative decoding is on by default and context is limited by memory - run --info first.',
       openLink: 'Open',
-      amdOnly: 'Vulkan compute is AMD (RADV) only; NVIDIA is not supported.',
+      amdOnly: 'Vulkan compute runs on AMD (RADV).',
       manageModels: 'Manage models',
       toolTempNote: 'Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.',
-      tools: 'Tools', toolsToggleTip: 'Send tool definitions with the request (off = shorter prompt, faster on big models)',
+      tools: 'Tools', toolsNote: 'The model can call them while answering.',
+      rawOpt: 'raw (no chat template)', toolFetchNote: '– fetches a URL (server)', toolTimeNote: '– current time',
+      toolsToggleTip: 'Send tool definitions with the request (off = shorter prompt, faster on big models)',
       maxtokGtCtx: 'Requested max tokens exceeds the server context — the server clamps it to the available room.',
       ctxNearLimit: 'Context is approaching the limit - what next?', ctxGrow: 'Increase context', ctxCompact: 'Compact context',
       searchEngine: 'Search engine', searxngUrl: 'SearXNG base URL', searchCustomUrl: 'Custom search URL template ({query})',
@@ -2256,26 +2273,28 @@ R"HTML(  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|
       pickFailed: 'Nepodarilo sa otvoriť dialóg súboru:',
       needServedUi: 'Otvor UI z enginu (http://127.0.0.1:8080/), nie file://',
       pathRequired: 'Najprv zadaj absolútnu cestu k modelu.',
-      firstRunNote: 'Prvé spustenie: otvor jeden GGUF súbor. Nastavenie priečinka nie je potrebné.',
+      firstRunNote: 'Všetky súbory k jednému modelu musia byť v samostatnom priečinku - model, n-gram shard aj draft sa nájdu automaticky.',
       qwenNote: 'Architektúra qwen4exp je podporovaná. Repo ISTA-DASLab ponúka delené GGUF súbory (IQ2_S ~12,5 GB, IQ3_XXS ~14,5 GB); vyber model a k nemu n-gram/PLE shard (--ple). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
-      amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
+      amdOnly: 'Vulkan compute beží na AMD (RADV).',
       manageModels: 'Spravovať modely',
-      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
+      tools: 'Nástroje', toolsNote: 'Model ich môže volať počas odpovede.',
+      rawOpt: 'raw (bez chat šablóny)', toolFetchNote: '– načíta URL (server)', toolTimeNote: '– aktuálny čas',
+      toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
       screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
-)HTML"
-R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
       active: 'aktívny', unsupported: 'nepodporovaný',
       connectTitle: 'Použitie z editora',
       connectNote: 'OpenAI-kompatibilné API. API kľúč nie je potrebný. Z iného zariadenia použi LAN IP tohto PC namiesto 127.0.0.1.',
-      baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
+)HTML"
+R"HTML(      baseUrl: 'Základná URL', modelId: 'Model', apiKey: 'API kľúč', context: 'Kontext',
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
       weightsRam: 'Váhy v RAM',
@@ -2305,6 +2324,15 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    {
+      const activeLang = document.querySelector('#lang [data-lang].active');
+      const flag = $('#langFlag'), code = $('#langCode');
+      if (activeLang && flag) {
+        const svg = activeLang.querySelector('svg.flag');
+        if (svg) flag.innerHTML = svg.outerHTML;
+      }
+      if (activeLang && code) code.textContent = String(activeLang.dataset.lang || '').toUpperCase();
+    }
     const search = $('#chatSearch');
     if (search) {
       search.placeholder = t.search;
@@ -2339,11 +2367,15 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
   // v7 defaulted to direct answers; v12 turns reasoning back ON by default
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
-  // v8: 16k default context; v9: weights-in-RAM slider.
-  const SET_VER = 13;
+  // v8: 16k default context; v9: weights-in-RAM slider; v14: weights in RAM
+  // defaults to 100% again.
+  const SET_VER = 14;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
-  if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true, ver: SET_VER };
+  const prevVer = storedSet.ver || 0;
+  if (prevVer < 13)
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true };
+  if (prevVer < 14) storedSet = { ...storedSet, weightsRam: 100 };
+  storedSet.ver = SET_VER;
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -2375,6 +2407,8 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
   let pendingDirty = false;
+  let pickedPath = '';
+  let companions = { path: '', ple: '', draft: '' };
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
   let lastLoadPath = '';
@@ -2383,8 +2417,6 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
   const storedPaths = safeParse(localStorage.getItem(LS_PATHS), {});
   let lastModelPath = typeof storedPaths.model === 'string' ? storedPaths.model : '';
   let lastDraftPath = typeof storedPaths.draft === 'string' ? storedPaths.draft : '';
-  let browseDir = typeof storedPaths.browse === 'string' ? storedPaths.browse : '';
-  let browseTarget = 'model';
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -2459,9 +2491,8 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
   function savePaths() {
     try {
       localStorage.setItem(LS_PATHS, JSON.stringify({
-        model: ($('#addFilePath') && $('#addFilePath').value || lastModelPath || '').trim(),
-        draft: ($('#draftPath') && $('#draftPath').value || lastDraftPath || '').trim(),
-        browse: browseDir || ''
+        model: pickedPath || lastModelPath || '',
+        draft: companions.draft || lastDraftPath || ''
       }));
     } catch {}
   }
@@ -2528,12 +2559,12 @@ R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný',
       const row = document.createElement('div');
       row.className = 'item' + (c.id === active ? ' active' : '') + (c.pinned ? ' pinned' : '');
 
-)HTML"
-R"HTML(      // Pin on the LEFT (deliberately away from the delete button).
+      // Pin on the LEFT (deliberately away from the delete button).
       const pin = document.createElement('button');
       pin.type = 'button';
       pin.className = 'pin' + (c.pinned ? ' on' : '');
-      pin.title = c.pinned ? L().unpin : L().pin;
+)HTML"
+R"HTML(      pin.title = c.pinned ? L().unpin : L().pin;
       pin.setAttribute('aria-label', pin.title);
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
       pin.onclick = (e) => {
@@ -2750,7 +2781,7 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
     syncCtxSlider(j.ctx || settings.ctx);
     updateMaxtokHint();
-    syncWeightsSlider(typeof j.weights_ram === 'number' ? j.weights_ram : settings.weightsRam);
+    syncWeightsSlider(settings.weightsRam);
     {
       const ld = j.load;
       const note = $('#mtpNote');
@@ -2862,8 +2893,6 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
     if ($('#scanModels')) $('#scanModels').disabled = on;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = on;
     if ($('#pickModel')) $('#pickModel').disabled = on;
-    if (pickPle) pickPle.disabled = on;
-    if (plePathInput) plePathInput.disabled = on;
     applyChatGate(on);
     if (on) {
       updateLoadStrip({ state: 'loading', target: target || modelId || '', elapsed_ms: 0 });
@@ -2894,10 +2923,7 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
   function updateLoadBanner(st) {
     if (!st) return;
     loadInfo = st;
-    if (typeof st.weights_ram === 'number') {
-      weightsRamLimit = st.weights_ram;
-      syncWeightsSlider(st.weights_ram);
-    }
+    if (typeof st.weights_ram === 'number') weightsRamLimit = st.weights_ram;
     if (st.state === 'error') {
       loading = false;
       if ($('#loadBanner')) $('#loadBanner').hidden = true;
@@ -2934,18 +2960,15 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
     if ($('#scanModels')) $('#scanModels').disabled = true;
     if ($('#loadPathModel')) $('#loadPathModel').disabled = true;
     if ($('#pickModel')) $('#pickModel').disabled = true;
-    if (pickPle) pickPle.disabled = true;
-    if (plePathInput) plePathInput.disabled = true;
     updateLoadStrip(st);
   }
 
   async function startLoad(path, wantCtx, wantWeightsRam) {
     if (!path || loading) return false;
-    const draftEl = $('#draftPath');
-    const draft = draftEl ? draftEl.value.trim() : (lastDraftPath || '');
+    const comp = companions.path === path ? companions : { ple: '', draft: '' };
     lastLoadPath = path;
     lastModelPath = path;
-    lastDraftPath = draft;
+    lastDraftPath = comp.draft;
     savePaths();
     setLoading(true, path.split(/[\\/]/).pop());
     try {
@@ -2957,15 +2980,12 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
           weights_ram: wantWeightsRam ?? settings.weightsRam ?? 100,
           mtp: settings.mtp !== false,
           mtp_n: Math.min(2, Math.max(1, settings.mtpN || 1)),
-          ple: (plePathInput && plePathInput.value || '').trim() || undefined,
-          draft: draft || undefined
+          ple: comp.ple || undefined,
+          draft: comp.draft || undefined
         })
       });
       const j = await r.json().catch(() => ({}));
-      if (typeof j.weights_ram === 'number') {
-        weightsRamLimit = j.weights_ram;
-        syncWeightsSlider(j.weights_ram);
-      }
+      if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
       if (!r.ok || !j.ok) {
         setLoading(false);
         toast(L().loadFailed + ' ' + (j.error || ('HTTP ' + r.status)), true);
@@ -3009,13 +3029,9 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
       if (j.current) modelId = j.current;
       if (j.current_path) modelPath = j.current_path;
       if (j.ctx) ctxLimit = j.ctx;
-      if (typeof j.weights_ram === 'number') {
-        weightsRamLimit = j.weights_ram;
-        syncWeightsSlider(j.weights_ram);
-      }
+      if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
       const cur = models.find(m => m.name === modelId);
-)HTML"
-R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
+      if (!selectedPath || !models.some(m => m.path === selectedPath))
         selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
       renderModels();
       syncConn();
@@ -3032,7 +3048,8 @@ R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
     if (!box) return;
     const t = L();
     if (err) { box.innerHTML = '<div class="muted-note">' + esc(t.serverDown) + '</div>'; return; }
-    if (!models.length) { box.innerHTML = '<div class="muted-note">' + esc(t.noModels) + '</div>'; return; }
+)HTML"
+R"HTML(    if (!models.length) { box.innerHTML = '<div class="muted-note">' + esc(t.noModels) + '</div>'; return; }
     const sorted = models.slice().sort((a, b) =>
       (Number(b.loaded) - Number(a.loaded)) ||
       (Number(b.supported) - Number(a.supported)) ||
@@ -3057,7 +3074,7 @@ R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
         box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
         const m = models.find(x => x.path === selectedPath);
         if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
-        markPending();
+        selectModel(selectedPath);
       };
     });
   }
@@ -3082,11 +3099,12 @@ R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
     const j = info || {};
     const root = (settings.api || j.root_url || '').replace(/\/+$/, '').replace(/\/v1$/, '');
     const base = root ? root + '/v1' : (j.base_url || '');
-    const model = j.model || modelId || '';
+    let model = j.model || modelId || '';
+    if (/[\\/]/.test(model)) model = model.split(/[\\/]/).pop();
     const ctx = j.ctx || ctxLimit || 0;
-    if ($('#connBase')) $('#connBase').value = base;
-    if ($('#connModel')) $('#connModel').value = model;
-    if ($('#connCtx')) $('#connCtx').value = ctx ? String(ctx) : '-';
+    if ($('#connBase')) $('#connBase').textContent = base;
+    if ($('#connModel')) $('#connModel').textContent = model || '-';
+    if ($('#connCtx')) $('#connCtx').textContent = ctx ? String(ctx) : '-';
     if ($('#snipContinue')) $('#snipContinue').textContent =
       'name: Aultrai local\nversion: 1.0.0\nschema: v1\nmodels:\n' +
       '  - name: ' + model + '\n    provider: openai\n    model: ' + model + '\n' +
@@ -3109,7 +3127,10 @@ R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
-    syncWeightsSlider(weightsRamLimit || settings.weightsRam);
+    syncWeightsSlider(settings.weightsRam);
+    if (!pickedPath) pickedPath = modelPath || lastLoadPath || '';
+    renderPickedModel();
+    if (pickedPath && companions.path !== pickedPath) discoverCompanions(pickedPath);
   }
 
 
@@ -3273,14 +3294,14 @@ R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
         url: kind === 'image' ? URL.createObjectURL(f) : null,
         file: f, text: null, _ready: null
       };
-)HTML"
-R"HTML(      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
+      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
         a._ready = readAttachText(f)
           .then(t => { a.text = t; renderAttach(); })
           .catch(() => { a.text = null; renderAttach(); });
       }
       attached.push(a);
-    }
+)HTML"
+R"HTML(    }
     renderAttach();
   }
   $('#attach').onclick = () => $('#file').click();
@@ -3547,8 +3568,7 @@ R"HTML(      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
     if (last) return fenceHint(last);
     const after = src.slice(end, Math.min(src.length, end + 120));
     m = after.match(re);
-)HTML"
-R"HTML(    return m ? fenceHint(m[1]) : '';
+    return m ? fenceHint(m[1]) : '';
   }
   function extractCodeFiles(text) {
     const src = String(text || '');
@@ -3557,7 +3577,8 @@ R"HTML(    return m ? fenceHint(m[1]) : '';
     const re = /```([^\n`]*)\r?\n([\s\S]*?)```/g;
     let m;
     while ((m = re.exec(src))) {
-      const info = (m[1] || '').trim();
+)HTML"
+R"HTML(      const info = (m[1] || '').trim();
       const code = m[2] || '';
       const lang = ((info.match(/^[A-Za-z0-9_+#.-]+/) || [''])[0] || '').toLowerCase();
       let p = hintFromInfo(info) || hintFromFirstLine(code) ||
@@ -3750,11 +3771,11 @@ R"HTML(    return m ? fenceHint(m[1]) : '';
       // Server-side ws_abs() validates every path; this maps the call into the
       // conversation sandbox chats/<id>/ and surfaces server errors to the model.
       const call = async (method, url, body) => {
-)HTML"
-R"HTML(        // The /api guard requires a JSON content type on body-bearing writes;
+        // The /api guard requires a JSON content type on body-bearing writes;
         // the ws route itself stores the raw body, it does not parse JSON.
         const opts = { method, signal: withTimeout(), cache: 'no-store' };
-        if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json' }; }
+)HTML"
+R"HTML(        if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json' }; }
         const r = await fetch(settings.api + url, opts);
         if (!r.ok) {
           let msg = 'HTTP ' + r.status;
@@ -3971,14 +3992,14 @@ R"HTML(        // The /api guard requires a JSON content type on body-bearing wr
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
-)HTML"
-R"HTML(        signal: ctrl ? ctrl.signal : undefined
+        signal: ctrl ? ctrl.signal : undefined
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const reader = res.body.getReader(), dec = new TextDecoder();
       let buf = '', tcs = [], fin = null;
       for (;;) {
-        const { value, done } = await reader.read();
+)HTML"
+R"HTML(        const { value, done } = await reader.read();
         if (done) break;
         buf += dec.decode(value, { stream: true });
         let i;
@@ -4160,12 +4181,12 @@ R"HTML(        signal: ctrl ? ctrl.signal : undefined
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
             msgs.push({ role: 'user', content: sk
               ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
-)HTML"
-R"HTML(              : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
+              : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
             assistant.content = '';
             assistant.reasoning = '';
             updateTurn(el, assistant);
-            $('#hint').textContent = sk ? 'skusam zapisat subory nastrojom…' : 'retrying with ws_write…';
+)HTML"
+R"HTML(            $('#hint').textContent = sk ? 'skusam zapisat subory nastrojom…' : 'retrying with ws_write…';
             continue;
           }
           if (proseRetried) {
@@ -4416,8 +4437,7 @@ R"HTML(              : 'Your previous reply only described or pasted file conten
     hwAutoStart();
     if (el) el.classList.add('streaming');
     (async () => {
-)HTML"
-R"HTML(      await resumeStop();
+      await resumeStop();
       ctrl = new AbortController();
       try {
         if (settings.raw) await streamOnce(c, assistant, el);
@@ -4427,7 +4447,8 @@ R"HTML(      await resumeStop();
       } finally {
         if (!assistant.error && !assistant.content && !assistant.reasoning)
           assistant.error = L().emptyResponse;
-        busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
+)HTML"
+R"HTML(        busy = false; $('#send').disabled = loading; $('#stop').disabled = true; ctrl = null;
         hwAutoEnd();
         if (el) el.classList.remove('streaming');
         updateTurn(el, assistant);
@@ -4513,6 +4534,10 @@ R"HTML(      await resumeStop();
   };
   document.querySelectorAll('#lang [data-lang]').forEach(b => {
     b.onclick = () => {
+      const langBox = $('#lang');
+      if (langBox) langBox.classList.remove('open');
+      const langToggleBtn = $('#langToggle');
+      if (langToggleBtn) langToggleBtn.setAttribute('aria-expanded', 'false');
       if (settings.lang === b.dataset.lang) return;
       settings.lang = b.dataset.lang;
       saveSettings(); applyI18n(); renderList(); renderChat();
@@ -4520,15 +4545,33 @@ R"HTML(      await resumeStop();
       updateLoadBanner(loadInfo);
     };
   });
+  const langToggle = $('#langToggle');
+  if (langToggle) {
+    langToggle.onclick = (e) => {
+      e.stopPropagation();
+      const box = $('#lang');
+      if (!box) return;
+      const open = box.classList.toggle('open');
+      langToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+  }
+  document.addEventListener('click', (e) => {
+    const box = $('#lang');
+    if (box && !box.contains(e.target)) {
+      box.classList.remove('open');
+      const t = $('#langToggle');
+      if (t) t.setAttribute('aria-expanded', 'false');
+    }
+  });
 
   /* ---------------------------------------------------------------- models UI */
   $('#openModels').onclick = openModels;
   $('#modelsBtn').onclick = openModels;
   $('#modelName').onclick = openModels;
   $('#sideModel').onclick = openModels;
-  $('#pickModel').onclick = async () => {
+  $('#pickedModel').onclick = async () => {
     if (loading) return;
-    const btn = $('#pickModel');
+    const btn = $('#pickedModel');
     if (btn) btn.disabled = true;
     try {
       const r = await fetch(settings.api + '/api/pick-model', { method: 'POST' });
@@ -4538,35 +4581,7 @@ R"HTML(      await resumeStop();
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
         return;
       }
-      if (j.path) {
-        const af = $('#addFilePath');
-        if (af) af.value = j.path;
-        const panel = $('#addFilePanel');
-        if (panel) panel.hidden = false;
-        selectedPath = j.path;
-        savePaths();
-        markPending();
-      }
-    } catch (e) {
-      toast(location.protocol === 'file:' ? L().needServedUi
-                                           : L().pickFailed + ' ' + e.message, true);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  };
-  pickPle.onclick = async () => {
-    if (loading) return;
-    const btn = pickPle;
-    if (btn) btn.disabled = true;
-    try {
-      const r = await fetch(settings.api + '/api/pick-ple', { method: 'POST' });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.ok) {
-        const msg = j.error || ('HTTP ' + r.status);
-        if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
-        return;
-      }
-      if (j.path && plePathInput) { plePathInput.value = j.path; markPending(); }
+      if (j.path) await selectModel(j.path);
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
@@ -4594,9 +4609,7 @@ R"HTML(      await resumeStop();
   // One Apply for every choice in this dialog: selecting a model, a shard, a
   // draft, context/weights or a folder entry never loads by itself.
   function pendingModelPath() {
-    const af = $('#addFilePath');
-    const typed = af ? af.value.trim() : '';
-    if (typed && /\.(gguf|gguf_file)$/i.test(typed)) return typed;
+    if (pickedPath) return pickedPath;
     if (selectedPath) return selectedPath;
     return modelPath || lastLoadPath || '';
   }
@@ -4619,12 +4632,13 @@ R"HTML(      await resumeStop();
       const wantCtx = ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx);
       const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
       modelsApply.disabled = true;
+      if (companions.path !== path) await discoverCompanions(path);
       const ok = await startLoad(path, wantCtx, wantWeights);
       if (ok) { ctxLimit = wantCtx; pendingDirty = false; }
       updateModelsApply();
     };
   }
-  /* ---------------------------------------------------------- add file / browse */
+  /* ---------------------------------------------------------- model picking */
   function pathDir(p) {
     const s = String(p || '').trim();
     if (!s) return '';
@@ -4633,110 +4647,73 @@ R"HTML(      await resumeStop();
     const m = /^(.*)[\\/][^\\/]*$/.exec(s);
     return m ? m[1] : '';
   }
-  function setBrowseFile(f) {
-    const el = browseTarget === 'draft' ? $('#draftPath') : $('#addFilePath');
-    if (el) { el.value = f; el.focus(); }
-    if (browseTarget === 'draft') {
-      const dn = $('#draftNote');
-      if (dn) dn.textContent = L().draftAttached;
-    }
-    const panel = $('#browsePanel');
-    if (panel) panel.hidden = true;
-    savePaths();
-    markPending();
-  }
-  function renderBrowse(j) {
-    const box = $('#browseList');
-    const bp = $('#browsePath');
-    if (bp) bp.textContent = j.path || '';
-    if (!box) return;
-    box.innerHTML = '';
-    const dirs = j.dirs || [], files = j.files || [];
-    if (!dirs.length && !files.length) {
-      box.innerHTML = '<div class="muted-note">' + esc(L().browseEmpty) + '</div>';
+  function pickedName(p) { return String(p || '').split(/[\\/]/).pop(); }
+  function renderPickedModel() {
+    const card = $('#pickedModel');
+    if (!card) return;
+    const name = $('#pickedModelName'), meta = $('#pickedModelMeta');
+    if (!pickedPath) {
+      if (name) name.textContent = L().openModelFile;
+      if (meta) meta.textContent = '';
       return;
     }
-    for (const d of dirs) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'model-card browse-entry';
-      b.innerHTML = '<div class="mc-main"><div class="mc-name">📁 ' +
-        esc(d.split(/[\\/]/).filter(Boolean).pop() || d) + '</div></div>';
-      b.onclick = () => browseTo(d);
-      box.appendChild(b);
+    if (name) name.textContent = pickedName(pickedPath);
+    const parts = [];
+    const dir = pathDir(pickedPath);
+    if (dir) parts.push(dir);
+    if (companions.path === pickedPath) {
+      if (companions.ple) parts.push('ngram: ' + pickedName(companions.ple));
+      if (companions.draft) parts.push('draft: ' + pickedName(companions.draft));
     }
-    for (const f of files) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'model-card browse-entry';
-      b.innerHTML = '<div class="mc-main"><div class="mc-name">' +
-        esc(f.split(/[\\/]/).filter(Boolean).pop() || f) + '</div></div>';
-      b.onclick = () => setBrowseFile(f);
-      box.appendChild(b);
-    }
+    if (meta) meta.textContent = parts.join(' · ');
   }
-  async function browseTo(dir) {
+  // Everything the model needs is expected next to it: scan the folder and
+  // take the n-gram/PLE shard and the draft model automatically.
+  async function discoverCompanions(p) {
+    companions = { path: p, ple: '', draft: '' };
+    const dir = pathDir(p);
+    if (!dir) { renderPickedModel(); return; }
     try {
-      const r = await fetch(settings.api + '/api/browse?path=' + encodeURIComponent(dir || ''), { cache: 'no-store' });
+      const r = await fetch(settings.api + '/api/browse?path=' + encodeURIComponent(dir), { cache: 'no-store' });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(L().browseError + ' ' + (j.error || ('HTTP ' + r.status)), true); return; }
-      browseDir = j.path || dir || '';
-      savePaths();
-      renderBrowse(j);
-    } catch (e) {
-      toast(L().browseError + ' ' + e.message, true);
-    }
+      const files = (j.files || []).filter(f => f !== p);
+      const base = (f) => f.split(/[\\/]/).pop();
+      const ple = files.find(f => /\.(gguf|gguf_file)$/i.test(f) &&
+        /(engram|ngram|(^|[^a-z])ple([^a-z]|$))/i.test(base(f))) || '';
+      const draft = files.find(f => /\.gguf$/i.test(f) && /(draft|dspark)/i.test(base(f))) || '';
+      if (pickedPath === p) companions = { path: p, ple, draft };
+    } catch {}
+    renderPickedModel();
   }
-  function openBrowse(target) {
-    browseTarget = target;
-    const el = target === 'draft' ? $('#draftPath') : $('#addFilePath');
-    const start = (el && el.value.trim()) || browseDir || settings.modelsDir || modelsDir || '';
-    const panel = $('#browsePanel');
-    if (panel) panel.hidden = false;
-    browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
+  function selectModel(p) {
+    if (!p) return Promise.resolve();
+    pickedPath = p;
+    selectedPath = p;
+    renderPickedModel();
+    markPending();
+    return discoverCompanions(p);
   }
   function restorePaths() {
-)HTML"
-R"HTML(    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
-    if (af && lastModelPath) af.value = lastModelPath;
-    if (mp && lastModelPath) mp.value = lastModelPath;
-    if (dp && lastDraftPath) dp.value = lastDraftPath;
-    if (af && lastModelPath) { const p = $('#addFilePanel'); if (p) p.hidden = false; }
-    const dn = $('#draftNote');
-    if (dn) dn.textContent = lastDraftPath ? L().draftAttached : L().draftHint;
+    const saved = safeParse(localStorage.getItem(LS_PATHS), {});
+    if (!pickedPath && typeof saved.model === 'string') pickedPath = saved.model;
+    renderPickedModel();
   }
-  $('#addFileToggle').onclick = () => {
-    const p = $('#addFilePanel');
-    if (!p) return;
-    p.hidden = !p.hidden;
-    if (!p.hidden) $('#addFilePath').focus();
-    savePaths();
-  };
-  $('#addFilePath').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); markPending(); }
-  });
-  $('#addFileBrowse').onclick = () => openBrowse('model');
-  $('#draftBrowse').onclick = () => openBrowse('draft');
-  $('#browseClose').onclick = () => { const p = $('#browsePanel'); if (p) p.hidden = true; };
-  $('#browseUp').onclick = () => {
-    const up = pathDir(browseDir);
-    if (up && up !== browseDir) browseTo(up);
-  };
-  $('#draftPath').addEventListener('input', () => {
-    const dn = $('#draftNote');
-    if (dn) dn.textContent = $('#draftPath').value.trim() ? L().draftAttached : L().draftHint;
-    markPending();
-  });
 
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('.copy');
     if (!b) return;
     const input = document.getElementById(b.dataset.copy || '');
     if (!input) return;
-    const text = input.value;
+    const text = ('value' in input) ? input.value : input.textContent;
     try { await navigator.clipboard.writeText(text); }
     catch {
-      input.select();
+      if (input.select) input.select();
+      else {
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        const sel = window.getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+      }
       try { document.execCommand('copy'); } catch {}
     }
     const old = b.textContent;
@@ -4748,7 +4725,8 @@ R"HTML(    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPat
   if (apiChipEl) apiChipEl.onclick = async () => {
     const url = apiChipEl.dataset.url || '';
     if (!url) return;
-    try { await navigator.clipboard.writeText(url); }
+)HTML"
+R"HTML(    try { await navigator.clipboard.writeText(url); }
     catch {
       const ta = document.createElement('textarea');
       ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -4998,8 +4976,7 @@ R"HTML(    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPat
   root.AulSched = api;
   if (typeof document === 'undefined') return; // node test: helpers only
 
-)HTML"
-R"HTML(  const $ = (s) => document.querySelector(s);
+  const $ = (s) => document.querySelector(s);
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -5057,7 +5034,8 @@ R"HTML(  const $ = (s) => document.querySelector(s);
     } else if (server.loading) {
       st.textContent = 'Model is loading… tasks wait for it.';
     } else if (!server.model_loaded) {
-      st.textContent = 'No model loaded - due tasks are marked "missed". Load a model in Models.';
+)HTML"
+R"HTML(      st.textContent = 'No model loaded - due tasks are marked "missed". Load a model in Models.';
       st.classList.add('bad-note');
     } else {
       st.textContent = 'Server running · model: ' + (server.model || 'loaded') + ' · tasks run even when this window is closed.';
@@ -5333,8 +5311,7 @@ R"HTML(  const $ = (s) => document.querySelector(s);
   const APPLIED = 'aultrai_profile_applied';
   const TEXT_EXT = /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|xml|svg|ya?ml|toml|ini|cfg|conf|c|cc|cpp|cxx|h|hpp|cs|rs|go|py|sh|bash|bat|ps1|log|csv|sql|vue|lua|rb|php|swift|kt)$/i;
   const $ = (s, r) => (r || document).querySelector(s);
-)HTML"
-R"HTML(  const esc = (window.AulRender && window.AulRender.esc) || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const esc = (window.AulRender && window.AulRender.esc) || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const enc = encodeURIComponent;
   let profile = null, profileBad = false, lastPushed = null, chain = Promise.resolve();
   let wsPath = '', wsRoot = '', wsUsage = 0, wsTrash = false;
@@ -5370,7 +5347,8 @@ R"HTML(  const esc = (window.AulRender && window.AulRender.esc) || ((s) => Strin
   }
   async function getJSON(path, opts) {
     const r = await req(path, Object.assign({ cache: 'no-store' }, opts || {}));
-    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
+)HTML"
+R"HTML(    if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
     return r.json();
   }
   function toast(msg, bad) {
@@ -5499,8 +5477,7 @@ R"HTML(  const esc = (window.AulRender && window.AulRender.esc) || ((s) => Strin
 
   /* ------------------------------------------------------------- shell UI */
   function toolButton(id, labelKey, en, sk, svg, onClick) {
-)HTML"
-R"HTML(    const b = document.createElement('button');
+    const b = document.createElement('button');
     b.id = id; b.type = 'button'; b.className = 'icon-btn appbar-tool';
     b.setAttribute('aria-pressed', 'false');
     const label = readSettings().lang === 'sk' ? sk : en;
@@ -5531,7 +5508,8 @@ R"HTML(    const b = document.createElement('button');
     const mcpBtn = toolButton('mcpBtn', 'mcp', 'MCP', 'MCP', MCP_SVG, () => {
       const m = $('#extModal');
       const tab = document.querySelector('#extModal .ext-tab.active');
-      if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
+)HTML"
+R"HTML(      if (m && m.classList.contains('open') && tab && tab.dataset.tab === 'mcp') closePanel();
       else openPanel('mcp');
     });
     // Far right of the app bar, after the language switch (owner request):
@@ -5697,8 +5675,7 @@ R"HTML(    const b = document.createElement('button');
     if (c) { c.innerHTML = '<button type="button">← Files</button>'; c.querySelector('button').onclick = () => { wsTrash = false; wsLoad(wsPath); }; }
     const t = $('#wsTable');
     try {
-)HTML"
-R"HTML(      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
+      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
       if (!parts.length) { t.innerHTML = '<div class="ext-empty">Trash is empty.</div>'; return; }
       t.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Type</th><th></th></tr></thead><tbody>' +
         parts.map((e) => '<tr><td>' + (e.dir ? '📁 ' : '📄 ') + esc(e.path) + '</td><td class="ext-size">' + (e.dir ? 'folder' : 'file') + '</td>' +
@@ -5728,7 +5705,8 @@ R"HTML(      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
       m = document.createElement('div'); m.id = 'extFileModal'; m.className = 'ext-modal ext-on-top';
       document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target === m) closeFile(); });
     }
-    m.innerHTML = '<div class="ext-sheet ext-file"><div class="ext-head"><div><h2>' + esc(path) + '</h2><p>' +
+)HTML"
+R"HTML(    m.innerHTML = '<div class="ext-sheet ext-file"><div class="ext-head"><div><h2>' + esc(path) + '</h2><p>' +
       fmtBytes(text.length) + ' · saved to the workspace</p></div><button type="button" class="ext-x" id="extFileX" aria-label="Close">×</button></div>' +
       '<textarea id="extFileText" spellcheck="false"></textarea>' +
       '<div class="ext-actions"><button class="ext-btn" id="extFileClose">Close</button><button class="ext-btn ext-primary" id="extFileSave">Save</button></div></div>';
@@ -5880,8 +5858,7 @@ R"HTML(      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
       if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       toast('MCP server saved'); const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; loadMcp();
     } catch (e) { formNote(mcpError(e), true); }
-)HTML"
-R"HTML(  }
+  }
   async function deleteServer(id) {
     if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
@@ -5914,7 +5891,8 @@ R"HTML(  }
       }).join('') : '<div class="ext-empty">No tools discovered. Enable a server and test it first.</div>';
       const opts = mcpTools.map((t, i) => '<option value="' + i + '">' + esc(t.server) + ' · ' + esc(t.name) + '</option>').join('');
       box.innerHTML = '<div class="ext-section-head"><b>Discovered tools</b><span>' + mcpTools.length + '</span></div>' + list +
-        '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
+)HTML"
+R"HTML(        '<div class="ext-call-form"><label class="ext-field"><span>Tool</span><select id="mcpToolSel">' + opts + '</select></label>' +
         '<label class="ext-field"><span>Arguments (JSON object)</span><textarea id="mcpCallArgs" rows="3" spellcheck="false">{}</textarea></label>' +
         '<button class="ext-btn ext-primary" id="mcpCallBtn"' + (mcpTools.length ? '' : ' disabled') + '>Call</button><pre class="ext-pre" id="mcpCallOut" hidden></pre></div>';
       $('#mcpCallBtn').onclick = callTool;
@@ -6106,8 +6084,7 @@ R"HTML(  }
     $('#wsZip').onclick = () => {
       if (!convId) return;
       const a = document.createElement('a');
-)HTML"
-R"HTML(      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download = 'workspace.zip';
+      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download = 'workspace.zip';
       a.rel = 'noopener'; a.style.display = 'none';
       document.body.appendChild(a); a.click(); a.remove();
     };
@@ -6149,7 +6126,8 @@ R"HTML(      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download 
     document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
     document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
     const f = $('#wsFilter');
-    if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
+)HTML"
+R"HTML(    if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
   }
 
   function applyWidth() {
@@ -6362,8 +6340,7 @@ R"HTML(      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download 
     const r = await req('/api/ws/file?path=' + enc(full), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
     });
-)HTML"
-R"HTML(    if (!r.ok) throw new Error(await errText(r));
+    if (!r.ok) throw new Error(await errText(r));
   }
   async function newFile() {
     if (!convId) return;
@@ -6406,7 +6383,8 @@ R"HTML(    if (!r.ok) throw new Error(await errText(r));
       const j = await r.json();
       const items = Array.isArray(j.entries) ? j.entries : [];
       box.innerHTML = '<button type="button" class="ws-btn ws-back" id="wsBack">← ' + esc(t('back')) + '</button>' +
-        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
+)HTML"
+R"HTML(        (items.length ? items.map((e) => '<div class="ws-row"><span class="ws-glyph">' + (e.dir ? '▭' : '·') + '</span>' +
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };

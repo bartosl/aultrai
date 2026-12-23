@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
 <link rel="icon" href="imgs/logo-mark.webp" type="image/webp">
-<link rel="stylesheet" href="style.css?v=43">
+<link rel="stylesheet" href="style.css?v=45">
 </head>
 <body class="no-anim">
 <div id="splash" role="presentation"><iframe src="aultrai_hnl_3d_splash_screen.html" title="AULTRAI" scrolling="no"></iframe></div>
@@ -34,7 +34,13 @@
   </div>
   <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
   <button id="hwBtn" class="chip ghost" aria-pressed="false" title="HW X-Ray">HW</button>
-  <div class="langswitch" id="lang" role="group" aria-label="Language">
+  <div class="langswitch langselect" id="lang" role="group" aria-label="Language">
+    <button type="button" class="lang-toggle" id="langToggle" aria-haspopup="listbox" aria-expanded="false" title="Language">
+      <span class="lang-flag" id="langFlag"></span>
+      <span id="langCode">EN</span>
+      <span class="lang-caret" aria-hidden="true">▾</span>
+    </button>
+    <div class="lang-menu" id="langMenu" role="listbox">
     <button type="button" data-lang="en" title="English">
       <svg class="flag" viewBox="0 0 20 14" aria-hidden="true">
         <rect width="20" height="14" fill="#fff"/>
@@ -52,7 +58,7 @@
           <circle cx="2.8" cy="6.4" r=".38"/><circle cx="5.2" cy="6.4" r=".38"/>
         </g>
       </svg>
-      <span>EN</span>
+      <span>English</span>
     </button>
     <button type="button" data-lang="sk" title="Slovenčina">
       <svg class="flag" viewBox="0 0 20 14" aria-hidden="true">
@@ -62,8 +68,9 @@
         <path d="M5.6 3.5h4.5v4.3c0 1.6-1.2 2.9-2.25 3.5-1.05-.6-2.25-1.9-2.25-3.5z" fill="#ee1c25" stroke="#fff" stroke-width=".55"/>
         <path d="M7.85 4.3v4.5M6.6 5.9h2.5M6.6 7.6h2.5" stroke="#fff" stroke-width=".5" stroke-linecap="round"/>
       </svg>
-      <span>SK</span>
+      <span>Slovenčina</span>
     </button>
+    </div>
   </div>
   <div class="langswitch themeswitch" id="theme" role="group" aria-label="Theme">
     <button type="button" data-theme="light" data-i18n-title="themeLight" data-i18n-aria="themeLight" title="Light theme" aria-label="Light theme">
@@ -220,14 +227,14 @@
 
     <label class="switch"><input type="checkbox" id="samplingAuto"><span data-i18n="samplingAuto">Use model sampling defaults</span></label>
     <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>
-    <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
+    <label class="switch"><input type="checkbox" id="raw"><span data-i18n="rawOpt">raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
 
     <div class="tools-head">
       <b data-i18n="tools">Tools</b>
       <span data-i18n="toolsNote">Model ich môže volať počas odpovede.</span>
     </div>
-    <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em>– načíta URL (server)</em></span></label>
+    <label class="switch"><input type="checkbox" id="toolFetch"><span>fetch_url <em data-i18n="toolFetchNote">– načíta URL (server)</em></span></label>
     <label class="switch"><input type="checkbox" id="toolSearch"><span>web_search <em>– DuckDuckGo</em></span></label>
     <label class="field"><span data-i18n="searchEngine">Search engine</span>
       <select id="searchEngine">
@@ -243,7 +250,7 @@
     <label class="field"><span data-i18n="searchCustomUrl">Custom search URL template ({query})</span>
       <input id="searchCustomUrl" type="text" placeholder="https://example.com/search?q={query}">
     </label>
-    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em>– aktuálny čas</em></span></label>
+    <label class="switch"><input type="checkbox" id="toolTime"><span>get_time <em data-i18n="toolTimeNote">– aktuálny čas</em></span></label>
     <label class="switch"><input type="checkbox" id="toolScreenshot"><span data-i18n="screenshot">screenshot</span></label>
     <p class="muted-note" data-i18n="screenshotNote">Captures your screen. The model receives only the file path, not the image.</p>
     <p class="muted-note" data-i18n="toolTempNote">Tool calls use temperature up to 0.3 for reliability; chat answers keep your setting.</p>
@@ -305,53 +312,25 @@
       <div>
         <h2 data-i18n="modelsTitle">Models</h2>
         <p data-i18n="modelsNote">Pick a GGUF file on this machine and load it into the engine.</p>
-        <p class="muted-note" data-i18n="firstRunNote">First run: open one GGUF file. No folder setup is required.</p>
+        <p class="muted-note" data-i18n="firstRunNote">All files for one model must be in a separate folder - the model, its n-gram shard and draft are found automatically.</p>
       </div>
       <button class="icon-btn" id="closeModels">x</button>
     </div>
 
-    <div class="models-dir-row">
-      <button class="pick-btn" id="pickModel" data-i18n="openModelFile">Open model file…</button>
-      <button class="ghost" id="addFileToggle" data-i18n="addFile">Add file</button>
-    </div>
+    <button type="button" class="picked-model" id="pickedModel">
+      <span class="pm-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>
+          <path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/>
+        </svg>
+      </span>
+      <span class="pm-main">
+        <span class="pm-name" id="pickedModelName">Open model file…</span>
+        <span class="pm-meta" id="pickedModelMeta"></span>
+      </span>
+      <span class="pm-change" aria-hidden="true">⌄</span>
+    </button>
     <div class="muted-note" id="pickHint"></div>
-
-    <div id="addFilePanel" hidden>
-      <div class="models-dir-row">
-        <label class="field grow">
-          <span data-i18n="addFilePath">Model file path</span>
-          <input id="addFilePath" type="text" spellcheck="false" placeholder="C:\models\model.gguf">
-        </label>
-        <button class="ghost" id="addFileBrowse" data-i18n="browse">Browse</button>
-      </div>
-    </div>
-
-    <div class="models-dir-row">
-      <label class="field grow">
-        <span data-i18n="plePath">N-gram/PLE shard (optional, --ple)</span>
-        <input id="plePathInput" type="text" spellcheck="false" placeholder="C:\models\Qwen4-35B-A3B-engram-IQ4_NL.gguf_file">
-      </label>
-      <button class="ghost" id="pickPle" data-i18n="openPleFile">Open</button>
-    </div>
-    <div class="muted-note" data-i18n="pleHint">For split Qwen4 GGUFs, also pick the n-gram shard. Without it the model will not load.</div>
-
-    <div class="models-dir-row">
-      <label class="field grow">
-        <span data-i18n="draftPath">Draft model (optional)</span>
-        <input id="draftPath" type="text" spellcheck="false" placeholder="C:\models\dspark-draft.gguf">
-      </label>
-      <button class="ghost" id="draftBrowse" data-i18n="browse">Browse</button>
-    </div>
-    <div class="muted-note" id="draftNote">DSpark draft GGUF for speculative decoding.</div>
-
-    <div id="browsePanel" hidden>
-      <div class="models-dir-row browse-head">
-        <button class="ghost" id="browseUp" data-i18n="browseUp">Up</button>
-        <span class="muted-note grow" id="browsePath"></span>
-        <button class="ghost" id="browseClose" data-i18n="browseClose">Close</button>
-      </div>
-      <div class="model-list browse-list" id="browseList"></div>
-    </div>
 
     <div class="models-dir-row ctx-row">
       <label class="field grow">
@@ -401,29 +380,31 @@
 
     <div class="model-suggest">
       <div class="mc-main">
-        <div class="mc-name">Qwen4-35B-A3B — GGUF (qwen4exp)</div>
-        <div class="mc-meta" data-i18n="qwenNote">Architecture qwen4exp is supported. The ISTA-DASLab repo ships split GGUFs (IQ2_S ~12.5 GB, IQ3_XXS ~14.5 GB); pick the model file and pass the n-gram/PLE shard (--ple). No auto-download; MTP speculative decoding is on by default and context is limited by memory - run --info first.</div>
+        <div class="mc-name">Qwen4-35B-A3B · GGUF (qwen4exp)</div>
       </div>
-      <a class="chip ghost" href="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" target="_blank" rel="noopener" data-i18n="openLink">Open</a>
+      <a class="chip ghost" href="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" target="_blank" rel="noopener">ISTA-DASLab ↗</a>
     </div>
-    <div class="muted-note" data-i18n="amdOnly">Vulkan compute is AMD (RADV) only; NVIDIA is not supported.</div>
+    <div class="muted-note" data-i18n="amdOnly">Vulkan compute runs on AMD (RADV).</div>
 
-    <div class="conn">
-      <div class="tools-head">
+    <details class="conn">
+      <summary class="tools-head">
         <b data-i18n="connectTitle">Use it from your editor</b>
         <span data-i18n="connectNote">OpenAI-compatible API. No API key required.</span>
-      </div>
+        <span class="conn-caret" aria-hidden="true">▾</span>
+      </summary>
       <div class="conn-grid">
-        <label class="field"><span data-i18n="baseUrl">Base URL</span>
-          <div class="copy-row"><input id="connBase" readonly><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
-        </label>
-        <label class="field"><span data-i18n="modelId">Model</span>
-          <div class="copy-row"><input id="connModel" readonly><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
-        </label>
-        <label class="field"><span data-i18n="apiKey">API key</span>
-          <div class="copy-row"><input id="connKey" readonly value="not-needed"><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
-        </label>
-        <label class="field"><span data-i18n="context">Context</span><input id="connCtx" readonly></label>
+        <div class="copy-item"><span class="ci-key" data-i18n="baseUrl">Base URL</span>
+          <div class="copy-row"><code class="copy-val" id="connBase"></code><button class="ghost copy" data-copy="connBase" data-i18n="copy">Copy</button></div>
+        </div>
+        <div class="copy-item"><span class="ci-key" data-i18n="modelId">Model</span>
+          <div class="copy-row"><code class="copy-val" id="connModel"></code><button class="ghost copy" data-copy="connModel" data-i18n="copy">Copy</button></div>
+        </div>
+        <div class="copy-item"><span class="ci-key" data-i18n="apiKey">API key</span>
+          <div class="copy-row"><code class="copy-val" id="connKey">not-needed</code><button class="ghost copy" data-copy="connKey" data-i18n="copy">Copy</button></div>
+        </div>
+        <div class="copy-item"><span class="ci-key" data-i18n="context">Context</span>
+          <div class="copy-row"><code class="copy-val" id="connCtx"></code><button class="ghost copy" data-copy="connCtx" data-i18n="copy">Copy</button></div>
+        </div>
       </div>
       <details class="snippet" open>
         <summary data-i18n="snippetContinue">Continue (VS Code / JetBrains)</summary>
@@ -437,7 +418,7 @@
         <summary data-i18n="snippetCurl">cURL / OpenAI SDK</summary>
         <pre><code id="snipCurl"></code></pre>
       </details>
-    </div>
+    </details>
 
     <div class="build-stamp" id="buildStamp">build -</div>
   </div>
@@ -1080,7 +1061,7 @@
 </script>
 <script src="ws_sandbox.js?v=1"></script>
 <script src="agent_loop.js?v=1"></script>
-<script src="app.js?v=45"></script>
+<script src="app.js?v=48"></script>
 <script src="schedules.js?v=1"></script>
 <script src="ext.js?v=2"></script>
 <script src="ws_panel.js?v=2"></script>
