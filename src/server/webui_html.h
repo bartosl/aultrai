@@ -317,7 +317,7 @@ R"HTML(.main{flex:1;min-width:0;display:flex;flex-direction:column;background:rg
 .turn.user{flex-direction:row-reverse}
 .avatar{width:32px;height:32px;flex:0 0 32px;border-radius:11px;display:grid;place-items:center;font-size:13px;font-weight:800;color:#fff;background:linear-gradient(135deg,#60a5fa,#1f6feb);box-shadow:var(--shadow-sm)}
 .turn.user .avatar{background:linear-gradient(135deg,#1f6feb,#0891b2)}
-.turn.assistant .avatar{background:linear-gradient(135deg,#0891b2,#1d4ed8)}
+.turn.assistant .avatar{background:linear-gradient(135deg,#0891b2,#1d4ed8);width:auto;min-width:32px;max-width:92px;flex:0 0 auto;padding:0 8px;font-size:9.5px;letter-spacing:.06em;white-space:nowrap}
 .bubble{max-width:min(680px,86%);min-width:0}
 .turn.user .bubble{background:var(--bubble);color:#fff;border-radius:12px 12px 4px 12px;padding:11px 14px;box-shadow:0 4px 14px rgba(23,84,125,.16)}
 .turn.assistant .bubble{background:var(--panel);border:1px solid var(--line);border-radius:12px 12px 12px 4px;padding:13px 16px;box-shadow:var(--shadow-sm)}
@@ -425,10 +425,10 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
 .attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
-.attach-preview .meta b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.attach-preview .meta span{font-size:11px;color:var(--muted)}
 )HTML"
-R"HTML(.attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
+R"HTML(.attach-preview .meta b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attach-preview .meta span{font-size:11px;color:var(--muted)}
+.attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
 
 /* ---------------- modal ---------------- */
 .modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
@@ -581,10 +581,10 @@ body.dark .tool:hover,body.dark .icon-btn:hover{background:#1f2731}
 body.dark .icon-btn{background:#161b22;color:#c2ccd6}
 body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
-body.dark .attach-preview .x{background:#161b22;color:#8b949e}
-body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
 )HTML"
-R"HTML(body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
+R"HTML(body.dark .attach-preview .x{background:#161b22;color:#8b949e}
+body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
+body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
 body.dark .think{background:#0d131a;border-color:#1b222b}
 body.dark .think pre{color:#9aa7b5}
 body.dark .sheet{background:#0f151c}
@@ -2181,7 +2181,7 @@ R"HTML(      .filter(e => e && !e.dir && typeof e.path === 'string')
   const I18N = {
     en: {
       new: 'New conversation', ph: 'Type a message…   Enter = send, Shift+Enter = new line',
-      send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning',
+      send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning', you: 'You',
       samplingAuto: 'Use model sampling defaults',
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
@@ -2246,7 +2246,7 @@ R"HTML(      .filter(e => e && !e.dir && typeof e.path === 'string')
     sk: {
       samplingAuto: 'Pouzit predvolene vzorkovanie modelu',
       new: 'Nová konverzácia', ph: 'Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok',
-      send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
+      send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie', you: 'Ty',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
@@ -2617,7 +2617,7 @@ R"HTML(      pin.title = c.pinned ? L().unpin : L().pin;
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
     turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
-    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
+    turn.querySelector('.avatar').textContent = msg.role === 'user' ? L().you : 'AULTRAI';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';

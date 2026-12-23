@@ -22,7 +22,7 @@
   const I18N = {
     en: {
       new: 'New conversation', ph: 'Type a message…   Enter = send, Shift+Enter = new line',
-      send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning',
+      send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning', you: 'You',
       samplingAuto: 'Use model sampling defaults',
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
@@ -87,7 +87,7 @@
     sk: {
       samplingAuto: 'Pouzit predvolene vzorkovanie modelu',
       new: 'Nová konverzácia', ph: 'Napíš správu…   Enter = odoslať, Shift+Enter = nový riadok',
-      send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie',
+      send: 'Poslať', stop: 'Stop', attach: 'Príloha', thinking: 'Rozmýšľanie', you: 'Ty',
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
@@ -456,7 +456,7 @@
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
     turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
-    turn.querySelector('.avatar').textContent = msg.role === 'user' ? 'Ty' : 'A';
+    turn.querySelector('.avatar').textContent = msg.role === 'user' ? L().you : 'AULTRAI';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';

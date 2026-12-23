@@ -59,11 +59,12 @@ void run_reason_budget_tests(int& g_pass, int& g_fail) {
         check(!rb.forced(), "reason: starts outside never latches");
     }
 
-    // ---- budget formula: max(256, min(1024, max_tokens / 4)) ---------------
-    check(reason_budget_tokens(64) == 256, "reason budget: small max_tokens floors at 256");
-    check(reason_budget_tokens(1024) == 256, "reason budget: max_tokens/4 below floor");
-    check(reason_budget_tokens(2048) == 512, "reason budget: max_tokens/4 in range");
-    check(reason_budget_tokens(16384) == 1024, "reason budget: caps at 1024");
+    // ---- budget formula: max(512, min(8192, max_tokens / 2)) --------------
+    check(reason_budget_tokens(64) == 512, "reason budget: small max_tokens floors at 512");
+    check(reason_budget_tokens(1024) == 512, "reason budget: max_tokens/2 below floor");
+    check(reason_budget_tokens(2048) == 1024, "reason budget: max_tokens/2 in range");
+    check(reason_budget_tokens(16384) == 8192, "reason budget: caps at 8192");
+    check(reason_budget_tokens(50000) == 8192, "reason budget: large max_tokens capped");
 
     // ---- prompt think-state detection --------------------------------------
     // Tags are built from pieces: a literal tag in the source may be treated as

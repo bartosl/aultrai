@@ -301,7 +301,7 @@ body.dark .copy-val{color:#c8d6e3}
 .turn.user{flex-direction:row-reverse}
 .avatar{width:32px;height:32px;flex:0 0 32px;border-radius:11px;display:grid;place-items:center;font-size:13px;font-weight:800;color:#fff;background:linear-gradient(135deg,#60a5fa,#1f6feb);box-shadow:var(--shadow-sm)}
 .turn.user .avatar{background:linear-gradient(135deg,#1f6feb,#0891b2)}
-.turn.assistant .avatar{background:linear-gradient(135deg,#0891b2,#1d4ed8)}
+.turn.assistant .avatar{background:linear-gradient(135deg,#0891b2,#1d4ed8);width:auto;min-width:32px;max-width:92px;flex:0 0 auto;padding:0 8px;font-size:9.5px;letter-spacing:.06em;white-space:nowrap}
 .bubble{max-width:min(680px,86%);min-width:0}
 .turn.user .bubble{background:var(--bubble);color:#fff;border-radius:12px 12px 4px 12px;padding:11px 14px;box-shadow:0 4px 14px rgba(23,84,125,.16)}
 .turn.assistant .bubble{background:var(--panel);border:1px solid var(--line);border-radius:12px 12px 12px 4px;padding:13px 16px;box-shadow:var(--shadow-sm)}

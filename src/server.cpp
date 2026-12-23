@@ -68,16 +68,19 @@ std::atomic<uint64_t> g_gen_stop{0};
 
 namespace fs = std::filesystem;
 
-// Standalone web/ directory next to the executable (or the CWD). The release
-// ships it, so editing web/ does not require rebuilding the engine; the bundled
-// kIndexHtml remains the fallback for a lone .exe.
+// Standalone web/ directory for development. Only a source checkout (it has
+// tools/build_webui.py) may override the bundled UI: a stale web/ folder left
+// next to a release exe must never hide the UI that was built into the binary.
 static std::string web_dir() {
     std::error_code ec;
-    if (fs::exists("web/index.html", ec)) return "web";
+    if (fs::exists("web/index.html", ec) && fs::exists("tools/build_webui.py", ec))
+        return "web";
     std::string exe = plat::exe_dir();
     if (!exe.empty()) {
-        fs::path p = fs::path(exe) / "web";
-        if (fs::exists(p / "index.html", ec)) return p.string();
+        fs::path root = fs::path(exe);
+        if (fs::exists(root / "web" / "index.html", ec) &&
+            fs::exists(root / "tools" / "build_webui.py", ec))
+            return (root / "web").string();
     }
     return "";
 }
@@ -402,6 +405,28 @@ int serve(const ServeOptions& opt_in) {
                                std::to_string(opt_in.port > 0 ? opt_in.port : 8080) + "/";
             logi("[serve] Aultrai is already starting; opening %s", target.c_str());
         } else {
+            // Never hand the user an older UI: verify the running build first.
+            std::string base = target;
+            if (base.empty() || base.back() != '/') base += '/';
+            const std::string info = plat::http_get(base + "api/info", 64 * 1024);
+            const std::string key = "\"build_no\":";
+            const size_t k = info.find(key);
+            long long running = -1;
+            if (k != std::string::npos) {
+                running = 0;
+                for (size_t i = k + key.size(); i < info.size() && info[i] >= '0' && info[i] <= '9'; ++i)
+                    running = running * 10 + (info[i] - '0');
+            }
+            if (running != (long long)AULTRAI_BUILD_NO) {
+                if (running < 0)
+                    logi("[serve] a server is already running at %s but its build could not be verified",
+                         target.c_str());
+                else
+                    logi("[serve] a different Aultrai build is already running at %s (build %lld, this is build %d)",
+                         target.c_str(), running, (int)AULTRAI_BUILD_NO);
+                logi("[serve] close that server, then start this one again");
+                return 1;
+            }
             logi("[serve] already running at %s - opening it", target.c_str());
         }
         if (opt_in.open_browser) open_in_browser(target);
@@ -505,7 +530,7 @@ int serve(const ServeOptions& opt_in) {
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
         // Prefer the web/ folder shipped next to the exe (edits apply without a
         // rebuild); fall back to the copy bundled into the binary.
-        res.set_header("Cache-Control", "no-cache");
+        res.set_header("Cache-Control", "no-store");
         const std::string dir = web_dir();
         if (!dir.empty() && send_web_file(dir, "index.html", "text/html; charset=utf-8", res))
             return;
@@ -516,7 +541,7 @@ int serve(const ServeOptions& opt_in) {
     // also be available embedded (otherwise the iframe renders empty/black).
     svr.Get("/aultrai_3d_silicon_hardware_x_ray_inspector.html",
             [](const httplib::Request&, httplib::Response& res) {
-                res.set_header("Cache-Control", "no-cache");
+                res.set_header("Cache-Control", "no-store");
                 const std::string dir = web_dir();
                 if (!dir.empty() && send_web_file(dir, "aultrai_3d_silicon_hardware_x_ray_inspector.html",
                                                  "text/html; charset=utf-8", res))
@@ -536,7 +561,7 @@ int serve(const ServeOptions& opt_in) {
                 const bool html = rel.size() >= 5 && rel.compare(rel.size() - 5, 5, ".html") == 0;
                 const char* mime = html ? "text/html; charset=utf-8"
                                        : "application/javascript; charset=utf-8";
-                res.set_header("Cache-Control", "no-cache");
+                res.set_header("Cache-Control", "no-store");
                 const std::string dir = web_dir();
                 if (!dir.empty() && send_web_file(dir, rel.c_str(), mime, res)) return;
                 for (int i = 0; i < kEmbeddedAssetsCount; ++i) {

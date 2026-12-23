@@ -14,9 +14,11 @@ namespace aul {
 inline const char* think_close_tag() { return "\x3C/think\x3E"; }
 
 // Default reasoning budget for a request that may spend `max_tokens`:
-// max(256, min(1024, max_tokens / 4)).
+// max(512, min(8192, max_tokens / 2)). The old cap of 1024 forced the close
+// tag mid-thought on reasoning-heavy models (Qwen4), so the rest of the
+// reasoning leaked into the answer channel.
 inline int reason_budget_tokens(int max_tokens) {
-    return std::max(256, std::min(1024, max_tokens / 4));
+    return std::max(512, std::min(8192, max_tokens / 2));
 }
 
 // True when the prompt text ends inside an open think block (a thinking model's
