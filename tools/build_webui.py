@@ -25,6 +25,15 @@ hl = (WEB / "highlight.js").read_text(encoding="utf-8")
 svg = (WEB / "logo.svg").read_bytes()
 
 logo = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
+lockup = "data:image/webp;base64," + base64.b64encode(
+    (WEB / "imgs" / "logo-lockup.webp").read_bytes()
+).decode("ascii")
+mark = "data:image/webp;base64," + base64.b64encode(
+    (WEB / "imgs" / "logo-mark.webp").read_bytes()
+).decode("ascii")
+bg = "data:image/webp;base64," + base64.b64encode(
+    (WEB / "imgs" / "bg-ambient.webp").read_bytes()
+).decode("ascii")
 fc_logo = "data:image/png;base64," + base64.b64encode(
     (WEB / "forcecode.png").read_bytes()
 ).decode("ascii")
@@ -74,6 +83,9 @@ html = re.sub(
 # Inline local assets: the engine serves one self-contained index.html at "/",
 # so relative references like logo.svg would 404 in the bundled UI.
 html = html.replace("logo.svg", logo)
+html = html.replace("imgs/logo-lockup.webp", lockup)
+html = html.replace("imgs/logo-mark.webp", mark)
+html = html.replace("imgs/bg-ambient.webp", bg)
 html = html.replace("forcecode.png", fc_logo)
 
 # Embed catalog JSON as a raw string constant (chunked for MSVC 64 KiB limit)

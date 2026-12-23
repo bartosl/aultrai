@@ -30,7 +30,7 @@
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
       attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet', generating: 'generating…',
-      newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
+      newTitle: 'New conversation', serverDown: 'waiting for server', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
       themeLight: 'Light theme', themeDark: 'Dark theme', themeAuto: 'Standard (system theme)',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
@@ -93,7 +93,7 @@
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
-      newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
+      newTitle: 'Nová konverzácia', serverDown: 'čakám na server', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       themeLight: 'Svetlá téma', themeDark: 'Tmavá téma', themeAuto: 'Štandard (podľa systému)',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
@@ -467,7 +467,7 @@
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><div class="logo-lg"><img src="imgs/logo-lockup.webp" alt="AULTRAI - Hardware Native Language"></div><div class="big">' + L().emptyTitle + '</div><div class="sub">' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));

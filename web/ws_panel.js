@@ -19,7 +19,7 @@
       workspace: 'Workspace', newFile: '+ File', newFolder: '+ Folder', upload: 'Upload',
       zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
-      offline: 'Cannot reach the server', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
+      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
       inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
@@ -28,7 +28,7 @@
       workspace: 'Pracovný priestor', newFile: '+ Súbor', newFolder: '+ Zložka', upload: 'Nahrať',
       zip: 'ZIP', trash: 'Kôš', refresh: 'Obnoviť', filter: 'Filtrovať súbory',
       selectFile: 'Vyber súbor', emptyFolder: 'Táto zložka je prázdna', noMatch: 'Žiadne zodpovedajúce súbory',
-      offline: 'Server nie je dostupný', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
+      offline: 'Čakám na server…', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
       inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
       restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
@@ -283,7 +283,7 @@
     const box = $('#wsTree'); if (!box) return;
     if (trash) return;
     if (!convId) { box.innerHTML = '<div class="ws-empty">' + esc(t('noConv')) + '</div>'; return; }
-    if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
+    if (!online) { box.innerHTML = '<div class="ws-wait">' + esc(t('offline')) + '</div>'; return; }
     const q = filter.trim().toLowerCase();
     const top = buildTree();
     const out = [];
@@ -316,9 +316,9 @@
     });
   }
 
-  function renderError(msg) {
-    const box = $('#wsTree'); if (box) box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>';
-    const pv = $('#wsPreview'); if (pv) pv.innerHTML = '<div class="ws-error">' + esc(t('offline')) + (msg ? '<div class="ws-sub">' + esc(msg) + '</div>' : '') + '</div>';
+  function renderError() {
+    const box = $('#wsTree'); if (box) box.innerHTML = '<div class="ws-wait">' + esc(t('offline')) + '</div>';
+    const pv = $('#wsPreview'); if (pv) pv.innerHTML = '<div class="ws-wait">' + esc(t('offline')) + '</div>';
   }
 
   /* ---------------------------------------------------------------- tabs */
@@ -353,7 +353,7 @@
     const seq = ++pvSeq;
     const rel = state && state.active;
     if (!rel) { box.innerHTML = '<div class="ws-empty">' + esc(t('selectFile')) + '</div>'; return; }
-    if (!online) { box.innerHTML = '<div class="ws-error">' + esc(t('offline')) + '</div>'; return; }
+    if (!online) { box.innerHTML = '<div class="ws-wait">' + esc(t('offline')) + '</div>'; return; }
     const kind = AulWs.kind(rel);
     const name = esc(rel.split('/').pop());
     if (kind === 'html') {

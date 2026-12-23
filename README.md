@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="banner.svg" alt="Aultrai Engine" width="860">
+  <img src="banner.webp" alt="AULTRAI - Hardware Native Language" width="860">
 </p>
 
 <p align="center">
