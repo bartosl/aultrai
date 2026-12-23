@@ -31,7 +31,7 @@
   }
   async function req(path, opts) {
     let r;
-    try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Cannot reach the server'); }
+    try { r = await fetch(apiRoot() + path, opts || {}); } catch (e) { throw new Error('Waiting for server…'); }
     if (r.status === 404 || r.status === 405) { const e = new Error('server build does not support this yet'); e.unsupported = true; throw e; }
     return r;
   }

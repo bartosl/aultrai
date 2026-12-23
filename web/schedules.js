@@ -109,7 +109,7 @@
       renderList();
     } catch (e) {
       list.innerHTML = '';
-      list.appendChild(el('div', 'muted-note bad-note', 'Cannot reach the server: ' + e.message));
+      list.appendChild(el('div', 'muted-note', 'Waiting for server…'));
       const st = $('#schedStatus');
       if (st) st.textContent = 'Start the aultrai server to manage scheduled tasks.';
     }

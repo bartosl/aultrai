@@ -106,12 +106,18 @@ def chunks(text: str, size: int = 12000):
     return out
 
 
+# The HW X-Ray inspector is a separate document loaded in an iframe. It is
+# embedded as well so the single-exe release works without a web/ folder.
+inspector = (WEB / "aultrai_3d_silicon_hardware_x_ray_inspector.html").read_text(encoding="utf-8")
+
 body = "\n".join('R"HTML(' + part + ')HTML"' for part in chunks(html))
+insp_body = "\n".join('R"HTML(' + part + ')HTML"' for part in chunks(inspector))
 cat_body = "\n".join('R"JSON(' + part + ')JSON"' for part in chunks(cat_json))
 out = (
     "#pragma once\n"
     "namespace aul {\n\n"
     "const char* kIndexHtml =\n" + body + ";\n\n"
+    "const char* kInspectorHtml =\n" + insp_body + ";\n\n"
     "const char* kMcpCatalogJson =\n" + cat_body + ";\n\n"
     "} // namespace aul\n"
 )

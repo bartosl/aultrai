@@ -511,6 +511,18 @@ int serve(const ServeOptions& opt_in) {
             return;
         res.set_content(kIndexHtml, "text/html; charset=utf-8");
     });
+    // HW X-Ray inspector: a second document loaded in an iframe. Prefer web/
+    // when it exists; the single-exe release has no web/ folder, so it must
+    // also be available embedded (otherwise the iframe renders empty/black).
+    svr.Get("/aultrai_3d_silicon_hardware_x_ray_inspector.html",
+            [](const httplib::Request&, httplib::Response& res) {
+                res.set_header("Cache-Control", "no-cache");
+                const std::string dir = web_dir();
+                if (!dir.empty() && send_web_file(dir, "aultrai_3d_silicon_hardware_x_ray_inspector.html",
+                                                 "text/html; charset=utf-8", res))
+                    return;
+                res.set_content(kInspectorHtml, "text/html; charset=utf-8");
+            });
     // ---- static workspace files: /ws/<path> (local only) ------------------
     // Registered before the generic web/ static handler: a file such as
     // chats/<id>/index.html must be read from the workspace, not from web/.
