@@ -682,6 +682,16 @@ body.no-anim .appfoot .fc-powered::after{animation:none}
 /* context slider (Models modal) */
 input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .ctx-row { align-items: center; }
+/* One Apply footer for the Models dialog: sticky at the bottom of the sheet. */
+.models-apply{
+  position:sticky;bottom:-22px;z-index:3;display:flex;align-items:center;justify-content:flex-end;gap:12px;
+  margin:16px -22px -22px;padding:12px 22px;background:var(--panel);
+  border-top:1px solid var(--line);box-shadow:0 -10px 24px rgba(9,14,20,.06);
+}
+.models-apply .muted-note{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.models-apply button{border:0;border-radius:11px;padding:10px 22px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
+.models-apply button:disabled{opacity:.55;cursor:default}
+body.dark .models-apply{background:#0f151c}
 .ctx-note { max-width: 240px; }
 
 /* corner brand on the empty screen: out of the centered content, subtle */
@@ -757,7 +767,8 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-size{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .ws-empty,.ws-error{padding:14px 10px;color:var(--muted);font-size:12px}
 .ws-error{color:var(--danger)}
-.ws-wait{padding:14px 10px;color:var(--muted);font-size:12px;animation:wsPulse 1.8s ease-in-out infinite}
+)HTML"
+R"HTML(.ws-wait{padding:14px 10px;color:var(--muted);font-size:12px;animation:wsPulse 1.8s ease-in-out infinite}
 @keyframes wsPulse{0%,100%{opacity:.5}50%{opacity:1}}
 .ws-sub{color:var(--muted);font-size:11px;margin-top:4px}
 .ws-preview{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
@@ -765,8 +776,7 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-pv-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px var(--mono);color:var(--muted)}
 .ws-trunc{font-size:10px;color:var(--muted);flex:0 0 auto}
 .ws-frame{flex:1;width:100%;border:0;background:#fff;min-height:0}
-)HTML"
-R"HTML(.ws-img-wrap{flex:1;min-height:0;display:grid;place-items:center;overflow:auto;background:var(--panel-2);padding:8px}
+.ws-img-wrap{flex:1;min-height:0;display:grid;place-items:center;overflow:auto;background:var(--panel-2);padding:8px}
 .ws-img-wrap img{max-width:100%;max-height:100%}
 .ws-code{flex:1;min-height:0;margin:0;padding:8px 0;overflow:auto;white-space:pre;background:var(--code-bg);color:var(--code-ink);font:11.5px/1.55 var(--mono);tab-size:2}
 .ws-ln{display:inline-block;width:2.9em;margin-right:9px;padding-right:6px;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none}
@@ -1136,17 +1146,8 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
           <span data-i18n="addFilePath">Model file path</span>
           <input id="addFilePath" type="text" spellcheck="false" placeholder="C:\models\model.gguf">
         </label>
-        <button class="ghost" id="addFileLoad" data-i18n="loadPath">Load</button>
         <button class="ghost" id="addFileBrowse" data-i18n="browse">Browse</button>
       </div>
-    </div>
-
-    <div class="models-dir-row">
-      <label class="field grow">
-        <span data-i18n="modelPath">Absolute path (fallback)</span>
-        <input id="modelPathInput" type="text" spellcheck="false" placeholder="/models/model.gguf or C:\models\model.gguf">
-      </label>
-      <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
 
     <div class="models-dir-row">
@@ -1181,7 +1182,6 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">64k</b></span>
         <input id="ctxSlider" type="range" min="4096" max="262144" step="4096" value="65536">
       </label>
-      <button class="ghost ctx-apply" id="ctxApply" data-i18n="apply" hidden>Apply</button>
       <span class="muted-note ctx-note" data-i18n="ctxNote">Move the slider, then Apply to reload with the new KV cache.</span>
     </div>
 
@@ -1191,21 +1191,6 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
         <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
       </label>
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
-    </div>
-
-    <div class="models-dir-row ctx-row">
-      <label class="switch">
-        <input type="checkbox" id="mtpToggle" checked>
-        <span data-i18n="mtpOpt">MTP speculative decoding</span>
-      </label>
-      <label class="field">
-        <span data-i18n="mtpDepth">Draft depth</span>
-        <select id="mtpDepth">
-          <option value="1" selected>1</option>
-          <option value="2">2</option>
-        </select>
-      </label>
-      <span class="muted-note ctx-note" id="mtpNote" data-i18n="mtpNote">On by default for models with a nextn/MTP block; the engine turns it off automatically for files without one. Changing reloads the model.</span>
     </div>
 
     <div class="loader" id="loader" hidden>
@@ -1230,8 +1215,12 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
       <div class="muted-note" id="modelHint"></div>
       <div class="sheet-actions">
         <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
-        <button id="loadModel" data-i18n="load">Load model</button>
       </div>
+    </div>
+
+    <div class="models-apply" id="modelsApplyRow" hidden>
+      <span class="muted-note" id="modelsPending"></span>
+      <button id="modelsApply" data-i18n="apply">Apply</button>
     </div>
 
     <div class="model-suggest">
@@ -1326,10 +1315,10 @@ R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
   const CS_KW = 'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await yield record init get set value nameof when';
   const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
   const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
-)HTML"
-R"HTML(  const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
+  const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
   const SWIFT_KW = 'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try';
-  const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
+)HTML"
+R"HTML(  const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
   const RUBY_KW = 'alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require require_relative attr_accessor attr_reader attr_writer puts';
   const LUA_KW = 'and break do else elseif end false for function goto if in local nil not or repeat return then true until while';
   const SQL_KW = 'select from where insert into update delete create table drop alter add column index values set join inner left right outer full on as and or not null is in like between group by order having limit offset distinct union all case when then else end begin commit rollback transaction primary key foreign references unique default constraint cascade database schema view trigger procedure function returns declare if exists with recursive over partition window asc desc';
@@ -1485,8 +1474,7 @@ R"HTML(  const KOTLIN_KW = 'as break class continue do else false for fun if in 
     toml: [
       ['^[ \\t]*\\[\\[?[^\\]\\n]+\\]\\]?', 'tok-key'],
       ['^[ \\t]*[A-Za-z0-9_.-]+(?=\\s*=)', 'tok-key'],
-)HTML"
-R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
+      ['\\b(?:true|false)\\b', 'tok-key'],
       ['\\d{4}-\\d{2}-\\d{2}(?:[T ][\\d:.+-]+)?', 'tok-num']
     ],
     dockerfile: [
@@ -1504,7 +1492,8 @@ R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
       ['^[ \\t]*[A-Za-z0-9_.-]+(?=\\s*[=:])', 'tok-key'],
       ['\\b(?:true|false|yes|no|on|off)\\b', 'tok-key']
     ],
-    rust: [
+)HTML"
+R"HTML(    rust: [
       ['#!?\\[[^\\]\\n]*\\]', 'tok-meta']
     ],
     php: [
@@ -1784,8 +1773,7 @@ R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
     const pane = document.getElementById('previewPane');
     const frame = document.getElementById('previewFrame');
     if (!pane || !frame) return;
-)HTML"
-R"HTML(    // sandbox without allow-same-origin: the page cannot touch this origin,
+    // sandbox without allow-same-origin: the page cannot touch this origin,
     // its storage or the API; allow-scripts is enough for CDN libraries.
     pane.__code = code;
     frame.srcdoc = code;
@@ -1807,7 +1795,8 @@ R"HTML(    // sandbox without allow-same-origin: the page cannot touch this orig
       const target = e.target && e.target.closest ? e.target.closest('.code-copy,.code-dl,.code-preview') : null;
       if (!target) return;
       const block = target.closest('.code-block');
-      const codeEl = block && block.querySelector('code');
+)HTML"
+R"HTML(      const codeEl = block && block.querySelector('code');
       if (!codeEl) return;
       const code = codeEl.textContent;
       if (target.classList.contains('code-preview')) {
@@ -2088,8 +2077,7 @@ R"HTML(    // sandbox without allow-same-origin: the page cannot touch this orig
     return replaced;
   }
 
-)HTML"
-R"HTML(  // Scratchpad -------------------------------------------------------------
+  // Scratchpad -------------------------------------------------------------
   function planHeader(request) {
     return '# Agent plan\n\nRequest:\n' + String(request || '').slice(0, 2000) + '\n\nRounds:\n';
   }
@@ -2104,7 +2092,8 @@ R"HTML(  // Scratchpad ---------------------------------------------------------
   }
 
   // Workspace verification -------------------------------------------------
-  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cc|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml|svg|sql|lua|rb|php|vue)/gi;
+)HTML"
+R"HTML(  const FILE_RE = /[\w./\\-]+\.(?:html?|css|js|mjs|ts|tsx|jsx|py|json|md|txt|c|cc|cpp|h|hpp|cs|rs|go|sh|bat|ps1|xml|yaml|yml|svg|sql|lua|rb|php|vue)/gi;
   function requestedFiles(text) {
     const out = [];
     const seen = new Set();
@@ -2226,7 +2215,7 @@ R"HTML(  // Scratchpad ---------------------------------------------------------
       ctxNote: 'Move the slider, then Apply to reload with the new KV cache.',
       apply: 'Apply',
       weightsRam: 'Weights in RAM',
-      weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
+      weightsRamNote: 'Rest is streamed from disk. Apply reloads the model.',
       copy: 'Copy', copied: 'Copied',
       apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -2272,14 +2261,14 @@ R"HTML(  // Scratchpad ---------------------------------------------------------
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
       manageModels: 'Spravovať modely',
-)HTML"
-R"HTML(      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
+      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
       searchEngine: 'Vyhľadávač', searxngUrl: 'Základná URL SearXNG', searchCustomUrl: 'Vlastná šablóna URL vyhľadávania ({query})',
       screenshot: 'snímka obrazovky', screenshotNote: 'Zachytí vašu obrazovku. Model dostane iba cestu k súboru, nie obrázok.',
-      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
+)HTML"
+R"HTML(      loadingModel: 'Načítavam model', modelReady: 'Model načítaný', loadFailed: 'Načítanie zlyhalo:',
       modelBusy: 'Model sa načítava — chat sa odomkne, keď bude pripravený.',
       retry: 'Skúsiť znova', emptyResponse: 'Model vrátil prázdnu odpoveď. Skús to znova.',
       noModels: 'V tomto priečinku nie sú žiadne .gguf súbory. Nastav priečinok s modelmi vyššie.',
@@ -2290,7 +2279,7 @@ R"HTML(      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície n�
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
       weightsRam: 'Váhy v RAM',
-      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
+      weightsRamNote: 'Zvyšok sa streamuje z disku. Použiť znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -2385,6 +2374,7 @@ R"HTML(      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície n�
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
+  let pendingDirty = false;
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
   let lastLoadPath = '';
@@ -2517,8 +2507,7 @@ R"HTML(      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície n�
     const box = $('#chats');
     box.innerHTML = '';
     const q = chatQuery.trim().toLowerCase();
-)HTML"
-R"HTML(    const sorted = [...chats].sort((a, b) => {
+    const sorted = [...chats].sort((a, b) => {
       const pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0;
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
@@ -2539,7 +2528,8 @@ R"HTML(    const sorted = [...chats].sort((a, b) => {
       const row = document.createElement('div');
       row.className = 'item' + (c.id === active ? ' active' : '') + (c.pinned ? ' pinned' : '');
 
-      // Pin on the LEFT (deliberately away from the delete button).
+)HTML"
+R"HTML(      // Pin on the LEFT (deliberately away from the delete button).
       const pin = document.createElement('button');
       pin.type = 'button';
       pin.className = 'pin' + (c.pinned ? ' on' : '');
@@ -2889,6 +2879,7 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
       if ($('#loaderPhase')) $('#loaderPhase').textContent = t.phaseRead;
       if ($('#sideModel')) $('#sideModel').textContent = t.loadingModel + ' ' + label;
     }
+    updateModelsApply();
   }
 
   function phaseFor(ms) {
@@ -3023,9 +3014,9 @@ R"HTML(    // of silently pointing at the wrong one (served UI uses location.ori
         syncWeightsSlider(j.weights_ram);
       }
       const cur = models.find(m => m.name === modelId);
-      if (!selectedPath || !models.some(m => m.path === selectedPath))
 )HTML"
-R"HTML(        selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
+R"HTML(      if (!selectedPath || !models.some(m => m.path === selectedPath))
+        selectedPath = (cur && cur.path) || (models[0] && models[0].path) || '';
       renderModels();
       syncConn();
       return j;
@@ -3065,16 +3056,10 @@ R"HTML(        selectedPath = (cur && cur.path) || (models[0] && models[0].path)
         selectedPath = el.dataset.path || '';
         box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
         const m = models.find(x => x.path === selectedPath);
-        if ($('#loadModel')) $('#loadModel').disabled = loading || !m || !m.supported;
         if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
-      };
-      el.ondblclick = () => {
-        const m = models.find(x => x.path === el.dataset.path);
-        if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
+        markPending();
       };
     });
-    const cur = models.find(m => m.path === selectedPath);
-    if ($('#loadModel')) $('#loadModel').disabled = loading || !cur || !cur.supported;
   }
 
   function apiBase() {
@@ -3281,15 +3266,15 @@ R"HTML(        selectedPath = (cur && cur.path) || (models[0] && models[0].path)
   function addFiles(files) {
     for (const f of files) {
       if (!f) continue;
-)HTML"
-R"HTML(      const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
+      const name = f.name || ('clipboard-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png');
       const kind = classifyAttach(name, f.type || '');
       const a = {
         name, type: f.type || '', kind, size: f.size || 0,
         url: kind === 'image' ? URL.createObjectURL(f) : null,
         file: f, text: null, _ready: null
       };
-      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
+)HTML"
+R"HTML(      if (kind === 'text' && (f.size || 0) <= 16 * 1024 * 1024) {
         a._ready = readAttachText(f)
           .then(t => { a.text = t; renderAttach(); })
           .catch(() => { a.text = null; renderAttach(); });
@@ -3417,57 +3402,27 @@ R"HTML(      const name = f.name || ('clipboard-' + new Date().toISOString().rep
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
 
-  // Context slider (Models modal): picking a value reloads the model with that
-  // KV size; the choice is persisted so restarts keep it.
+  // Context slider (Models modal): changing it only marks a pending change;
+  // the model reloads with the new KV size when Apply is pressed.
   const ctxSlider = $('#ctxSlider');
-  const ctxApply = $('#ctxApply');
   const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
-  let ctxPending = false;
-  function updateCtxApply() {
-    if (!ctxApply || !ctxSlider) return;
-    const loaded = !!(modelId || modelPath);
-    const changed = loaded && +ctxSlider.value !== (ctxLimit || 0);
-    ctxPending = changed;
-    ctxApply.hidden = !changed;
-    ctxApply.disabled = loading || !changed;
-  }
   function syncCtxSlider(v) {
     if (!ctxSlider) return;
-    if (!ctxPending && document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
+    if (document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
     const lab = $('#ctxSliderVal');
     if (lab) lab.textContent = ctxK(+ctxSlider.value);
-    updateCtxApply();
+    updateModelsApply();
   }
   if (ctxSlider) {
     ctxSlider.addEventListener('input', () => {
       const lab = $('#ctxSliderVal');
       if (lab) lab.textContent = ctxK(+ctxSlider.value);
-      updateCtxApply();
+      updateModelsApply();
     });
     ctxSlider.addEventListener('change', () => {
       settings.ctx = +ctxSlider.value;
       saveSettings();
-      // No reload here: with a model loaded, Apply appears; without one, the
-      // saved value is used by the next load.
-      updateCtxApply();
-    });
-  }
-  if (ctxApply) {
-    ctxApply.addEventListener('click', async () => {
-      if (loading || !ctxSlider) return;
-      const v = +ctxSlider.value;
-      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-      if (!path) return;
-      settings.ctx = v; saveSettings();
-      ctxApply.disabled = true;
-      const ok = await startLoad(path, v);
-      if (ok) {
-        ctxLimit = v;
-        ctxPending = false;
-        updateCtxApply();
-      } else {
-        updateCtxApply();
-      }
+      markPending();
     });
   }
 
@@ -3487,43 +3442,12 @@ R"HTML(      const name = f.name || ('clipboard-' + new Date().toISOString().rep
       const lab = $('#weightsSliderVal');
       if (lab) lab.textContent = (+weightsSlider.value) + '%';
     });
-    weightsSlider.addEventListener('change', async () => {
-      const v = +weightsSlider.value;
-      settings.weightsRam = v; saveSettings();
-      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-      if (path && !loading) await startLoad(path, ctxLimit || settings.ctx, v);
+    weightsSlider.addEventListener('change', () => {
+      settings.weightsRam = +weightsSlider.value;
+      saveSettings();
+      markPending();
     });
   }
-
-  // MTP speculative decoding (Models modal): on by default; the engine turns it
-  // off automatically for files without a nextn/MTP block. Toggling reloads.
-  const mtpToggle = $('#mtpToggle');
-  const mtpDepth = $('#mtpDepth');
-  function syncMtpControls() {
-    if (mtpToggle) mtpToggle.checked = settings.mtp !== false;
-    if (mtpDepth) {
-      mtpDepth.value = String(settings.mtpN === 2 ? 2 : 1);
-      mtpDepth.disabled = settings.mtp === false;
-    }
-  }
-  function reloadForMtp() {
-    const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-    if (path && !loading) return startLoad(path, ctxLimit || settings.ctx);
-    return Promise.resolve(false);
-  }
-  if (mtpToggle) {
-    mtpToggle.addEventListener('change', async () => {
-      settings.mtp = mtpToggle.checked; saveSettings(); syncMtpControls();
-      await reloadForMtp();
-    });
-  }
-  if (mtpDepth) {
-    mtpDepth.addEventListener('change', async () => {
-      settings.mtpN = +mtpDepth.value === 2 ? 2 : 1; saveSettings(); syncMtpControls();
-      if (settings.mtp !== false) await reloadForMtp();
-    });
-  }
-  syncMtpControls();
 
   /* ---------------------------------------------------------------- send */
   function history(c, skip) {
@@ -3573,8 +3497,7 @@ R"HTML(      const name = f.name || ('clipboard-' + new Date().toISOString().rep
   }
   // A file-creation request (creation verb + file/app artifact). Used to
   // retry once when the model answers such a request in prose instead of
-)HTML"
-R"HTML(  // calling ws_write; plain questions must not trigger the retry. Diacritics
+  // calling ws_write; plain questions must not trigger the retry. Diacritics
   // are folded first because "\b" is ASCII-only and would miss Slovak endings
   // such as "napíš".
   function asciiFold(s) {
@@ -3624,7 +3547,8 @@ R"HTML(  // calling ws_write; plain questions must not trigger the retry. Diacri
     if (last) return fenceHint(last);
     const after = src.slice(end, Math.min(src.length, end + 120));
     m = after.match(re);
-    return m ? fenceHint(m[1]) : '';
+)HTML"
+R"HTML(    return m ? fenceHint(m[1]) : '';
   }
   function extractCodeFiles(text) {
     const src = String(text || '');
@@ -3782,8 +3706,7 @@ R"HTML(  // calling ws_write; plain questions must not trigger the retry. Diacri
       let stream = null;
       try {
         try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); }
-)HTML"
-R"HTML(        catch (e) { return 'screenshot error: permission denied or capture cancelled (' + ((e && e.name) || 'Error') + ')'; }
+        catch (e) { return 'screenshot error: permission denied or capture cancelled (' + ((e && e.name) || 'Error') + ')'; }
         const track = stream.getVideoTracks()[0];
         if (!track) return 'screenshot error: captured stream has no video track';
         const video = document.createElement('video');
@@ -3827,7 +3750,8 @@ R"HTML(        catch (e) { return 'screenshot error: permission denied or captur
       // Server-side ws_abs() validates every path; this maps the call into the
       // conversation sandbox chats/<id>/ and surfaces server errors to the model.
       const call = async (method, url, body) => {
-        // The /api guard requires a JSON content type on body-bearing writes;
+)HTML"
+R"HTML(        // The /api guard requires a JSON content type on body-bearing writes;
         // the ws route itself stores the raw body, it does not parse JSON.
         const opts = { method, signal: withTimeout(), cache: 'no-store' };
         if (body !== undefined) { opts.body = body; opts.headers = { 'Content-Type': 'application/json' }; }
@@ -3991,8 +3915,7 @@ R"HTML(        catch (e) { return 'screenshot error: permission denied or captur
     }
     function planSync() {
       if (!planText) return;
-)HTML"
-R"HTML(      const tail = A.planTail(planText, A.PLAN_TAIL);
+      const tail = A.planTail(planText, A.PLAN_TAIL);
       if (!tail) return;
       const content = 'Agent scratchpad (' + wsResolve(c, '.agent/PLAN.md') + ', last lines):\n' + tail;
       if (planMsg) planMsg.content = content;
@@ -4048,7 +3971,8 @@ R"HTML(      const tail = A.planTail(planText, A.PLAN_TAIL);
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
-        signal: ctrl ? ctrl.signal : undefined
+)HTML"
+R"HTML(        signal: ctrl ? ctrl.signal : undefined
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const reader = res.body.getReader(), dec = new TextDecoder();
@@ -4208,8 +4132,7 @@ R"HTML(      const tail = A.planTail(planText, A.PLAN_TAIL);
             retried = true;
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
             msgs.push({ role: 'user', content: sk
-)HTML"
-R"HTML(              ? 'Predchadzajuca odpoved narazila na token limit pred zavolanim nastroja. Nevysvetluj a nevkladaj kod. Zavolaj potrebny nastroj hned s kompletnymi argumentmi. Ak uz mas vysledok, odpovedz jednym kratkym riadkom.'
+              ? 'Predchadzajuca odpoved narazila na token limit pred zavolanim nastroja. Nevysvetluj a nevkladaj kod. Zavolaj potrebny nastroj hned s kompletnymi argumentmi. Ak uz mas vysledok, odpovedz jednym kratkym riadkom.'
               : 'Your previous reply hit the token limit before calling a tool. Do not explain or paste code. Call the required tool immediately with complete arguments. If you already have the result, answer in one short line.' });
             assistant.content = '';
             assistant.reasoning = '';
@@ -4237,7 +4160,8 @@ R"HTML(              ? 'Predchadzajuca odpoved narazila na token limit pred zavo
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
             msgs.push({ role: 'user', content: sk
               ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
-              : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
+)HTML"
+R"HTML(              : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
             assistant.content = '';
             assistant.reasoning = '';
             updateTurn(el, assistant);
@@ -4424,8 +4348,7 @@ R"HTML(              ? 'Predchadzajuca odpoved narazila na token limit pred zavo
     }
     const plan = planAttachments(items, !!vision);
     const suffix = plan.blocks.join('\n\n');
-)HTML"
-R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
+    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const atts = [];
     for (let i = 0; i < attached.length; i++) {
       const a = attached[i];
@@ -4493,7 +4416,8 @@ R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     hwAutoStart();
     if (el) el.classList.add('streaming');
     (async () => {
-      await resumeStop();
+)HTML"
+R"HTML(      await resumeStop();
       ctrl = new AbortController();
       try {
         if (settings.raw) await streamOnce(c, assistant, el);
@@ -4615,10 +4539,13 @@ R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
         return;
       }
       if (j.path) {
-        $('#modelPathInput').value = j.path;
         const af = $('#addFilePath');
         if (af) af.value = j.path;
-        startLoad(j.path, ctxLimit);
+        const panel = $('#addFilePanel');
+        if (panel) panel.hidden = false;
+        selectedPath = j.path;
+        savePaths();
+        markPending();
       }
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
@@ -4639,7 +4566,7 @@ R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
         return;
       }
-      if (j.path && plePathInput) plePathInput.value = j.path;
+      if (j.path && plePathInput) { plePathInput.value = j.path; markPending(); }
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
@@ -4663,19 +4590,40 @@ R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     if (e.key === 'Enter') { e.preventDefault(); $('#scanModels').click(); }
   });
   $('#refreshModels').onclick = () => fetchModels(($('#modelsDir').value || '').trim());
-  $('#loadModel').onclick = () => {
-    const m = models.find(x => x.path === selectedPath);
-    if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
-  };
-  $('#loadPathModel').onclick = () => {
-    const p = ($('#modelPathInput').value || '').trim();
-    if (!p) { toast(L().pathRequired, true); return; }
-    if (!loading) startLoad(p, ctxLimit);
-  };
-  $('#modelPathInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
-  });
 
+  // One Apply for every choice in this dialog: selecting a model, a shard, a
+  // draft, context/weights or a folder entry never loads by itself.
+  function pendingModelPath() {
+    const af = $('#addFilePath');
+    const typed = af ? af.value.trim() : '';
+    if (typed && /\.(gguf|gguf_file)$/i.test(typed)) return typed;
+    if (selectedPath) return selectedPath;
+    return modelPath || lastLoadPath || '';
+  }
+  function updateModelsApply() {
+    const row = $('#modelsApplyRow'), btn = $('#modelsApply'), lab = $('#modelsPending');
+    if (!row || !btn) return;
+    const path = pendingModelPath();
+    const show = pendingDirty && !!path;
+    row.hidden = !show;
+    btn.disabled = loading || !show;
+    if (lab) lab.textContent = show ? path.split(/[\\/]/).pop() : '';
+  }
+  function markPending() { pendingDirty = true; updateModelsApply(); }
+  const modelsApply = $('#modelsApply');
+  if (modelsApply) {
+    modelsApply.onclick = async () => {
+      if (loading) return;
+      const path = pendingModelPath();
+      if (!path) { toast(L().pathRequired, true); return; }
+      const wantCtx = ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx);
+      const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
+      modelsApply.disabled = true;
+      const ok = await startLoad(path, wantCtx, wantWeights);
+      if (ok) { ctxLimit = wantCtx; pendingDirty = false; }
+      updateModelsApply();
+    };
+  }
   /* ---------------------------------------------------------- add file / browse */
   function pathDir(p) {
     const s = String(p || '').trim();
@@ -4695,6 +4643,7 @@ R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     const panel = $('#browsePanel');
     if (panel) panel.hidden = true;
     savePaths();
+    markPending();
   }
   function renderBrowse(j) {
     const box = $('#browseList');
@@ -4710,8 +4659,7 @@ R"HTML(    const text = suffix ? (raw ? raw + '\n\n' : '') + suffix : raw;
     for (const d of dirs) {
       const b = document.createElement('button');
       b.type = 'button';
-)HTML"
-R"HTML(      b.className = 'model-card browse-entry';
+      b.className = 'model-card browse-entry';
       b.innerHTML = '<div class="mc-main"><div class="mc-name">📁 ' +
         esc(d.split(/[\\/]/).filter(Boolean).pop() || d) + '</div></div>';
       b.onclick = () => browseTo(d);
@@ -4748,7 +4696,8 @@ R"HTML(      b.className = 'model-card browse-entry';
     browseTo(/\.gguf$/i.test(start) ? pathDir(start) : start);
   }
   function restorePaths() {
-    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
+)HTML"
+R"HTML(    const af = $('#addFilePath'), dp = $('#draftPath'), mp = $('#modelPathInput');
     if (af && lastModelPath) af.value = lastModelPath;
     if (mp && lastModelPath) mp.value = lastModelPath;
     if (dp && lastDraftPath) dp.value = lastDraftPath;
@@ -4763,13 +4712,8 @@ R"HTML(      b.className = 'model-card browse-entry';
     if (!p.hidden) $('#addFilePath').focus();
     savePaths();
   };
-  $('#addFileLoad').onclick = () => {
-    const p = ($('#addFilePath').value || '').trim();
-    if (!p) { toast(L().pathRequired, true); return; }
-    if (!loading) startLoad(p, ctxLimit);
-  };
   $('#addFilePath').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); $('#addFileLoad').click(); }
+    if (e.key === 'Enter') { e.preventDefault(); markPending(); }
   });
   $('#addFileBrowse').onclick = () => openBrowse('model');
   $('#draftBrowse').onclick = () => openBrowse('draft');
@@ -4781,6 +4725,7 @@ R"HTML(      b.className = 'model-card browse-entry';
   $('#draftPath').addEventListener('input', () => {
     const dn = $('#draftNote');
     if (dn) dn.textContent = $('#draftPath').value.trim() ? L().draftAttached : L().draftHint;
+    markPending();
   });
 
   document.addEventListener('click', async (e) => {
@@ -5013,8 +4958,7 @@ R"HTML(      b.className = 'model-card browse-entry';
     return daysLabel(c.days) + ' at ' + (c.at || '??:??');
   }
 
-)HTML"
-R"HTML(  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
   // Form values -> the cron object the server stores.
   function buildCron(form) {
@@ -5054,7 +4998,8 @@ R"HTML(  function pad2(n) { return (n < 10 ? '0' : '') + n; }
   root.AulSched = api;
   if (typeof document === 'undefined') return; // node test: helpers only
 
-  const $ = (s) => document.querySelector(s);
+)HTML"
+R"HTML(  const $ = (s) => document.querySelector(s);
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -5348,8 +5293,7 @@ R"HTML(  function pad2(n) { return (n < 10 ? '0' : '') + n; }
     }
     hint.classList.remove('bad-note');
     try {
-)HTML"
-R"HTML(      if (editing) await call('/api/schedules/' + encodeURIComponent(editing), { method: 'PUT', body: t });
+      if (editing) await call('/api/schedules/' + encodeURIComponent(editing), { method: 'PUT', body: t });
       else await call('/api/schedules', { method: 'POST', body: t });
       toast(editing ? 'Task saved' : 'Task created');
       closeEditor();
@@ -5389,7 +5333,8 @@ R"HTML(      if (editing) await call('/api/schedules/' + encodeURIComponent(edit
   const APPLIED = 'aultrai_profile_applied';
   const TEXT_EXT = /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|xml|svg|ya?ml|toml|ini|cfg|conf|c|cc|cpp|cxx|h|hpp|cs|rs|go|py|sh|bash|bat|ps1|log|csv|sql|vue|lua|rb|php|swift|kt)$/i;
   const $ = (s, r) => (r || document).querySelector(s);
-  const esc = (window.AulRender && window.AulRender.esc) || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+)HTML"
+R"HTML(  const esc = (window.AulRender && window.AulRender.esc) || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const enc = encodeURIComponent;
   let profile = null, profileBad = false, lastPushed = null, chain = Promise.resolve();
   let wsPath = '', wsRoot = '', wsUsage = 0, wsTrash = false;
@@ -5542,8 +5487,7 @@ R"HTML(      if (editing) await call('/api/schedules/' + encodeURIComponent(edit
 .ext-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums} .ext-sub{font-size:10.5px;color:var(--muted)} .ext-badge{display:inline-block;font-size:10px;padding:2px 6px;border-radius:10px;background:var(--danger);color:#fff;margin-left:4px} .ext-mono{font-family:var(--mono);font-size:11.5px;word-break:break-all} .ext-err{color:var(--danger);font-size:11px;margin-top:2px}
 .ext-empty,.ext-note{padding:12px;color:var(--muted);font-size:12.5px} .ext-note.bad{color:var(--danger)} .ext-note[hidden]{display:none}
 .ext-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--panel-2)} .ext-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-)HTML"
-R"HTML(.ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)} .ext-field input,.ext-field textarea,.ext-field select{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--panel);color:var(--ink);font:12.5px var(--mono)} .ext-field textarea{resize:vertical;min-height:38px}
+.ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)} .ext-field input,.ext-field textarea,.ext-field select{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--panel);color:var(--ink);font:12.5px var(--mono)} .ext-field textarea{resize:vertical;min-height:38px}
 .ext-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);padding:7px 0} .ext-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 .ext-section{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:12px} .ext-section-head{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:8px}
 .ext-tool{font-size:12px;padding:5px 0;border-bottom:1px solid var(--line)} .ext-tool:last-child{border-bottom:0} .ext-tool details{margin-top:2px} .ext-tool summary{cursor:pointer;color:var(--muted);font-size:11px}
@@ -5555,7 +5499,8 @@ R"HTML(.ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;colo
 
   /* ------------------------------------------------------------- shell UI */
   function toolButton(id, labelKey, en, sk, svg, onClick) {
-    const b = document.createElement('button');
+)HTML"
+R"HTML(    const b = document.createElement('button');
     b.id = id; b.type = 'button'; b.className = 'icon-btn appbar-tool';
     b.setAttribute('aria-pressed', 'false');
     const label = readSettings().lang === 'sk' ? sk : en;
@@ -5719,8 +5664,7 @@ R"HTML(.ext-field{display:flex;flex-direction:column;gap:4px;font-size:11px;colo
     try {
       const r = await req('/api/ws/mkdir?path=' + enc(wsJoin(wsPath, name.trim())), { method: 'POST' });
       if (!r.ok) throw new Error(await errText(r));
-)HTML"
-R"HTML(      toast('Folder created'); wsLoad(wsPath);
+      toast('Folder created'); wsLoad(wsPath);
     } catch (e) { toast(e.message, true); }
   }
   async function wsDelete(path) {
@@ -5753,7 +5697,8 @@ R"HTML(      toast('Folder created'); wsLoad(wsPath);
     if (c) { c.innerHTML = '<button type="button">← Files</button>'; c.querySelector('button').onclick = () => { wsTrash = false; wsLoad(wsPath); }; }
     const t = $('#wsTable');
     try {
-      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
+)HTML"
+R"HTML(      const j = await getJSON('/api/ws/trash'), parts = j.entries || [];
       if (!parts.length) { t.innerHTML = '<div class="ext-empty">Trash is empty.</div>'; return; }
       t.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Type</th><th></th></tr></thead><tbody>' +
         parts.map((e) => '<tr><td>' + (e.dir ? '📁 ' : '📄 ') + esc(e.path) + '</td><td class="ext-size">' + (e.dir ? 'folder' : 'file') + '</td>' +
@@ -5915,8 +5860,7 @@ R"HTML(      toast('Folder created'); wsLoad(wsPath);
     return null;
   }
   async function saveServer() {
-)HTML"
-R"HTML(    const id = ($('#mcpId').value || '').trim(), name = ($('#mcpName').value || '').trim() || id, command = ($('#mcpCommand').value || '').trim();
+    const id = ($('#mcpId').value || '').trim(), name = ($('#mcpName').value || '').trim() || id, command = ($('#mcpCommand').value || '').trim();
     if (!id || !command) { formNote('id and command are required', true); return; }
     let args, env;
     try { args = JSON.parse($('#mcpArgs').value || '[]'); if (!Array.isArray(args)) throw new Error('must be a JSON array'); }
@@ -5936,7 +5880,8 @@ R"HTML(    const id = ($('#mcpId').value || '').trim(), name = ($('#mcpName').va
       if (!r.ok) { const e = new Error(await errText(r)); e.status = r.status; throw e; }
       toast('MCP server saved'); const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; loadMcp();
     } catch (e) { formNote(mcpError(e), true); }
-  }
+)HTML"
+R"HTML(  }
   async function deleteServer(id) {
     if (!confirm('Delete MCP server "' + id + '"?')) return;
     try {
@@ -6137,8 +6082,7 @@ R"HTML(    const id = ($('#mcpId').value || '').trim(), name = ($('#mcpName').va
       '<span class="ws-folder" id="wsFolder"></span></div>' +
       '<div class="ws-head-actions">' +
       '<button type="button" class="ws-btn" id="wsRefresh" data-ws-title="refresh">↻</button>' +
-)HTML"
-R"HTML(      '</div></div>' +
+      '</div></div>' +
       '<div class="ws-actions">' +
       '<button type="button" class="ws-btn" id="wsNewFile" data-ws-label="newFile">+ File</button>' +
       '<button type="button" class="ws-btn" id="wsNewFolder" data-ws-label="newFolder">+ Folder</button>' +
@@ -6162,7 +6106,8 @@ R"HTML(      '</div></div>' +
     $('#wsZip').onclick = () => {
       if (!convId) return;
       const a = document.createElement('a');
-      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download = 'workspace.zip';
+)HTML"
+R"HTML(      a.href = apiRoot() + '/api/ws/zip?path=' + enc(root()); a.download = 'workspace.zip';
       a.rel = 'noopener'; a.style.display = 'none';
       document.body.appendChild(a); a.click(); a.remove();
     };
@@ -6386,8 +6331,7 @@ R"HTML(      '</div></div>' +
     }
     if (kind === 'image') {
       box.innerHTML = '<div class="ws-pv-bar"><span class="ws-pv-name">' + name + '</span>' +
-)HTML"
-R"HTML(        '<a class="ws-btn" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a></div>' +
+        '<a class="ws-btn" target="_blank" rel="noopener" href="' + esc(wsUrl(rel)) + '">' + esc(t('openTab')) + '</a></div>' +
         '<div class="ws-img-wrap"><img alt="' + name + '" src="' + esc(wsUrl(rel)) + '"></div>';
       return;
     }
@@ -6418,7 +6362,8 @@ R"HTML(        '<a class="ws-btn" target="_blank" rel="noopener" href="' + esc(w
     const r = await req('/api/ws/file?path=' + enc(full), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: body
     });
-    if (!r.ok) throw new Error(await errText(r));
+)HTML"
+R"HTML(    if (!r.ok) throw new Error(await errText(r));
   }
   async function newFile() {
     if (!convId) return;

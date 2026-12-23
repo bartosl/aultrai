@@ -73,7 +73,7 @@
       ctxNote: 'Move the slider, then Apply to reload with the new KV cache.',
       apply: 'Apply',
       weightsRam: 'Weights in RAM',
-      weightsRamNote: 'Rest is streamed from disk. Changing reloads the model.',
+      weightsRamNote: 'Rest is streamed from disk. Apply reloads the model.',
       copy: 'Copy', copied: 'Copied',
       apiChipTitle: 'OpenAI-compatible base URL – click to copy',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -136,7 +136,7 @@
       ctxNote: 'Posuň slider a potom Použiť na reload s novou KV cache.',
       apply: 'Použiť',
       weightsRam: 'Váhy v RAM',
-      weightsRamNote: 'Zvyšok sa streamuje z disku. Zmena znovu načíta model.',
+      weightsRamNote: 'Zvyšok sa streamuje z disku. Použiť znovu načíta model.',
       copy: 'Kopírovať', copied: 'Skopírované',
       apiChipTitle: 'OpenAI-kompatibilná základná URL – kliknutím skopíruješ',
       snippetContinue: 'Continue (VS Code / JetBrains)',
@@ -231,6 +231,7 @@
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
+  let pendingDirty = false;
   let loadInfo = null, loading = false;
   let firstRunChecked = false;
   let lastLoadPath = '';
@@ -727,6 +728,7 @@
       if ($('#loaderPhase')) $('#loaderPhase').textContent = t.phaseRead;
       if ($('#sideModel')) $('#sideModel').textContent = t.loadingModel + ' ' + label;
     }
+    updateModelsApply();
   }
 
   function phaseFor(ms) {
@@ -902,16 +904,10 @@
         selectedPath = el.dataset.path || '';
         box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
         const m = models.find(x => x.path === selectedPath);
-        if ($('#loadModel')) $('#loadModel').disabled = loading || !m || !m.supported;
         if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
-      };
-      el.ondblclick = () => {
-        const m = models.find(x => x.path === el.dataset.path);
-        if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
+        markPending();
       };
     });
-    const cur = models.find(m => m.path === selectedPath);
-    if ($('#loadModel')) $('#loadModel').disabled = loading || !cur || !cur.supported;
   }
 
   function apiBase() {
@@ -1253,57 +1249,27 @@
   $('#ctxGrow').onclick = growCtx;
   $('#ctxCompact').onclick = compactChat;
 
-  // Context slider (Models modal): picking a value reloads the model with that
-  // KV size; the choice is persisted so restarts keep it.
+  // Context slider (Models modal): changing it only marks a pending change;
+  // the model reloads with the new KV size when Apply is pressed.
   const ctxSlider = $('#ctxSlider');
-  const ctxApply = $('#ctxApply');
   const ctxK = (v) => v >= 1048576 ? '1M' : (v / 1024) + 'k';
-  let ctxPending = false;
-  function updateCtxApply() {
-    if (!ctxApply || !ctxSlider) return;
-    const loaded = !!(modelId || modelPath);
-    const changed = loaded && +ctxSlider.value !== (ctxLimit || 0);
-    ctxPending = changed;
-    ctxApply.hidden = !changed;
-    ctxApply.disabled = loading || !changed;
-  }
   function syncCtxSlider(v) {
     if (!ctxSlider) return;
-    if (!ctxPending && document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
+    if (document.activeElement !== ctxSlider && v) ctxSlider.value = String(v);
     const lab = $('#ctxSliderVal');
     if (lab) lab.textContent = ctxK(+ctxSlider.value);
-    updateCtxApply();
+    updateModelsApply();
   }
   if (ctxSlider) {
     ctxSlider.addEventListener('input', () => {
       const lab = $('#ctxSliderVal');
       if (lab) lab.textContent = ctxK(+ctxSlider.value);
-      updateCtxApply();
+      updateModelsApply();
     });
     ctxSlider.addEventListener('change', () => {
       settings.ctx = +ctxSlider.value;
       saveSettings();
-      // No reload here: with a model loaded, Apply appears; without one, the
-      // saved value is used by the next load.
-      updateCtxApply();
-    });
-  }
-  if (ctxApply) {
-    ctxApply.addEventListener('click', async () => {
-      if (loading || !ctxSlider) return;
-      const v = +ctxSlider.value;
-      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-      if (!path) return;
-      settings.ctx = v; saveSettings();
-      ctxApply.disabled = true;
-      const ok = await startLoad(path, v);
-      if (ok) {
-        ctxLimit = v;
-        ctxPending = false;
-        updateCtxApply();
-      } else {
-        updateCtxApply();
-      }
+      markPending();
     });
   }
 
@@ -1323,43 +1289,12 @@
       const lab = $('#weightsSliderVal');
       if (lab) lab.textContent = (+weightsSlider.value) + '%';
     });
-    weightsSlider.addEventListener('change', async () => {
-      const v = +weightsSlider.value;
-      settings.weightsRam = v; saveSettings();
-      const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-      if (path && !loading) await startLoad(path, ctxLimit || settings.ctx, v);
+    weightsSlider.addEventListener('change', () => {
+      settings.weightsRam = +weightsSlider.value;
+      saveSettings();
+      markPending();
     });
   }
-
-  // MTP speculative decoding (Models modal): on by default; the engine turns it
-  // off automatically for files without a nextn/MTP block. Toggling reloads.
-  const mtpToggle = $('#mtpToggle');
-  const mtpDepth = $('#mtpDepth');
-  function syncMtpControls() {
-    if (mtpToggle) mtpToggle.checked = settings.mtp !== false;
-    if (mtpDepth) {
-      mtpDepth.value = String(settings.mtpN === 2 ? 2 : 1);
-      mtpDepth.disabled = settings.mtp === false;
-    }
-  }
-  function reloadForMtp() {
-    const path = modelPath || lastLoadPath || ((models.find(m => m.name === modelId) || {}).path || '');
-    if (path && !loading) return startLoad(path, ctxLimit || settings.ctx);
-    return Promise.resolve(false);
-  }
-  if (mtpToggle) {
-    mtpToggle.addEventListener('change', async () => {
-      settings.mtp = mtpToggle.checked; saveSettings(); syncMtpControls();
-      await reloadForMtp();
-    });
-  }
-  if (mtpDepth) {
-    mtpDepth.addEventListener('change', async () => {
-      settings.mtpN = +mtpDepth.value === 2 ? 2 : 1; saveSettings(); syncMtpControls();
-      if (settings.mtp !== false) await reloadForMtp();
-    });
-  }
-  syncMtpControls();
 
   /* ---------------------------------------------------------------- send */
   function history(c, skip) {
@@ -2446,10 +2381,13 @@
         return;
       }
       if (j.path) {
-        $('#modelPathInput').value = j.path;
         const af = $('#addFilePath');
         if (af) af.value = j.path;
-        startLoad(j.path, ctxLimit);
+        const panel = $('#addFilePanel');
+        if (panel) panel.hidden = false;
+        selectedPath = j.path;
+        savePaths();
+        markPending();
       }
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
@@ -2470,7 +2408,7 @@
         if (!/cancel/i.test(msg)) toast(L().pickFailed + ' ' + msg, true);
         return;
       }
-      if (j.path && plePathInput) plePathInput.value = j.path;
+      if (j.path && plePathInput) { plePathInput.value = j.path; markPending(); }
     } catch (e) {
       toast(location.protocol === 'file:' ? L().needServedUi
                                            : L().pickFailed + ' ' + e.message, true);
@@ -2494,19 +2432,40 @@
     if (e.key === 'Enter') { e.preventDefault(); $('#scanModels').click(); }
   });
   $('#refreshModels').onclick = () => fetchModels(($('#modelsDir').value || '').trim());
-  $('#loadModel').onclick = () => {
-    const m = models.find(x => x.path === selectedPath);
-    if (m && m.supported && !loading) startLoad(m.path, ctxLimit);
-  };
-  $('#loadPathModel').onclick = () => {
-    const p = ($('#modelPathInput').value || '').trim();
-    if (!p) { toast(L().pathRequired, true); return; }
-    if (!loading) startLoad(p, ctxLimit);
-  };
-  $('#modelPathInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); $('#loadPathModel').click(); }
-  });
 
+  // One Apply for every choice in this dialog: selecting a model, a shard, a
+  // draft, context/weights or a folder entry never loads by itself.
+  function pendingModelPath() {
+    const af = $('#addFilePath');
+    const typed = af ? af.value.trim() : '';
+    if (typed && /\.(gguf|gguf_file)$/i.test(typed)) return typed;
+    if (selectedPath) return selectedPath;
+    return modelPath || lastLoadPath || '';
+  }
+  function updateModelsApply() {
+    const row = $('#modelsApplyRow'), btn = $('#modelsApply'), lab = $('#modelsPending');
+    if (!row || !btn) return;
+    const path = pendingModelPath();
+    const show = pendingDirty && !!path;
+    row.hidden = !show;
+    btn.disabled = loading || !show;
+    if (lab) lab.textContent = show ? path.split(/[\\/]/).pop() : '';
+  }
+  function markPending() { pendingDirty = true; updateModelsApply(); }
+  const modelsApply = $('#modelsApply');
+  if (modelsApply) {
+    modelsApply.onclick = async () => {
+      if (loading) return;
+      const path = pendingModelPath();
+      if (!path) { toast(L().pathRequired, true); return; }
+      const wantCtx = ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx);
+      const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
+      modelsApply.disabled = true;
+      const ok = await startLoad(path, wantCtx, wantWeights);
+      if (ok) { ctxLimit = wantCtx; pendingDirty = false; }
+      updateModelsApply();
+    };
+  }
   /* ---------------------------------------------------------- add file / browse */
   function pathDir(p) {
     const s = String(p || '').trim();
@@ -2526,6 +2485,7 @@
     const panel = $('#browsePanel');
     if (panel) panel.hidden = true;
     savePaths();
+    markPending();
   }
   function renderBrowse(j) {
     const box = $('#browseList');
@@ -2593,13 +2553,8 @@
     if (!p.hidden) $('#addFilePath').focus();
     savePaths();
   };
-  $('#addFileLoad').onclick = () => {
-    const p = ($('#addFilePath').value || '').trim();
-    if (!p) { toast(L().pathRequired, true); return; }
-    if (!loading) startLoad(p, ctxLimit);
-  };
   $('#addFilePath').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); $('#addFileLoad').click(); }
+    if (e.key === 'Enter') { e.preventDefault(); markPending(); }
   });
   $('#addFileBrowse').onclick = () => openBrowse('model');
   $('#draftBrowse').onclick = () => openBrowse('draft');
@@ -2611,6 +2566,7 @@
   $('#draftPath').addEventListener('input', () => {
     const dn = $('#draftNote');
     if (dn) dn.textContent = $('#draftPath').value.trim() ? L().draftAttached : L().draftHint;
+    markPending();
   });
 
   document.addEventListener('click', async (e) => {

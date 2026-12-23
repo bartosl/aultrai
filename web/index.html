@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
 <link rel="icon" href="imgs/logo-mark.webp" type="image/webp">
-<link rel="stylesheet" href="style.css?v=42">
+<link rel="stylesheet" href="style.css?v=43">
 </head>
 <body class="no-anim">
 <div id="splash" role="presentation"><iframe src="aultrai_hnl_3d_splash_screen.html" title="AULTRAI" scrolling="no"></iframe></div>
@@ -322,17 +322,8 @@
           <span data-i18n="addFilePath">Model file path</span>
           <input id="addFilePath" type="text" spellcheck="false" placeholder="C:\models\model.gguf">
         </label>
-        <button class="ghost" id="addFileLoad" data-i18n="loadPath">Load</button>
         <button class="ghost" id="addFileBrowse" data-i18n="browse">Browse</button>
       </div>
-    </div>
-
-    <div class="models-dir-row">
-      <label class="field grow">
-        <span data-i18n="modelPath">Absolute path (fallback)</span>
-        <input id="modelPathInput" type="text" spellcheck="false" placeholder="/models/model.gguf or C:\models\model.gguf">
-      </label>
-      <button class="ghost" id="loadPathModel" data-i18n="loadPath">Load</button>
     </div>
 
     <div class="models-dir-row">
@@ -367,7 +358,6 @@
         <span><span data-i18n="context">Context</span> · <b id="ctxSliderVal">64k</b></span>
         <input id="ctxSlider" type="range" min="4096" max="262144" step="4096" value="65536">
       </label>
-      <button class="ghost ctx-apply" id="ctxApply" data-i18n="apply" hidden>Apply</button>
       <span class="muted-note ctx-note" data-i18n="ctxNote">Move the slider, then Apply to reload with the new KV cache.</span>
     </div>
 
@@ -377,21 +367,6 @@
         <input id="weightsSlider" type="range" min="10" max="100" step="10" value="100">
       </label>
       <span class="muted-note ctx-note" data-i18n="weightsRamNote">Rest is streamed from disk. Changing reloads the model.</span>
-    </div>
-
-    <div class="models-dir-row ctx-row">
-      <label class="switch">
-        <input type="checkbox" id="mtpToggle" checked>
-        <span data-i18n="mtpOpt">MTP speculative decoding</span>
-      </label>
-      <label class="field">
-        <span data-i18n="mtpDepth">Draft depth</span>
-        <select id="mtpDepth">
-          <option value="1" selected>1</option>
-          <option value="2">2</option>
-        </select>
-      </label>
-      <span class="muted-note ctx-note" id="mtpNote" data-i18n="mtpNote">On by default for models with a nextn/MTP block; the engine turns it off automatically for files without one. Changing reloads the model.</span>
     </div>
 
     <div class="loader" id="loader" hidden>
@@ -416,8 +391,12 @@
       <div class="muted-note" id="modelHint"></div>
       <div class="sheet-actions">
         <button class="ghost" id="refreshModels" data-i18n="refresh">Refresh</button>
-        <button id="loadModel" data-i18n="load">Load model</button>
       </div>
+    </div>
+
+    <div class="models-apply" id="modelsApplyRow" hidden>
+      <span class="muted-note" id="modelsPending"></span>
+      <button id="modelsApply" data-i18n="apply">Apply</button>
     </div>
 
     <div class="model-suggest">
@@ -1101,7 +1080,7 @@
 </script>
 <script src="ws_sandbox.js?v=1"></script>
 <script src="agent_loop.js?v=1"></script>
-<script src="app.js?v=44"></script>
+<script src="app.js?v=45"></script>
 <script src="schedules.js?v=1"></script>
 <script src="ext.js?v=2"></script>
 <script src="ws_panel.js?v=2"></script>

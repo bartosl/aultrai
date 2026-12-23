@@ -664,6 +664,16 @@ body.no-anim .appfoot .fc-powered::after{animation:none}
 /* context slider (Models modal) */
 input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .ctx-row { align-items: center; }
+/* One Apply footer for the Models dialog: sticky at the bottom of the sheet. */
+.models-apply{
+  position:sticky;bottom:-22px;z-index:3;display:flex;align-items:center;justify-content:flex-end;gap:12px;
+  margin:16px -22px -22px;padding:12px 22px;background:var(--panel);
+  border-top:1px solid var(--line);box-shadow:0 -10px 24px rgba(9,14,20,.06);
+}
+.models-apply .muted-note{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.models-apply button{border:0;border-radius:11px;padding:10px 22px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
+.models-apply button:disabled{opacity:.55;cursor:default}
+body.dark .models-apply{background:#0f151c}
 .ctx-note { max-width: 240px; }
 
 /* corner brand on the empty screen: out of the centered content, subtle */
