@@ -212,14 +212,17 @@
     // language switch into the right-hand cluster (before the flex spacer)
     // so the whole group sits at the edge; its buttons keep their handlers.
     const lang = document.getElementById('lang');
+    const theme = document.getElementById('theme');
     const spacer = bar ? bar.querySelector('.spacer') : null;
     if (lang && spacer && lang.parentNode === bar) {
       bar.insertBefore(lang, spacer);
+      if (theme && theme.parentNode === bar) bar.insertBefore(theme, spacer);
       bar.insertBefore(wsBtn, spacer);
       bar.insertBefore(mcpBtn, spacer);
     } else if (lang && lang.parentNode) {
       lang.parentNode.insertBefore(wsBtn, lang.nextSibling);
       lang.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+      if (theme && theme.parentNode) theme.parentNode.insertBefore(theme, lang.nextSibling);
     } else if (models && models.parentNode) {
       models.parentNode.insertBefore(wsBtn, models.nextSibling);
       models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);

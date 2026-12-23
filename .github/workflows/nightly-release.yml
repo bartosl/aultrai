@@ -96,7 +96,7 @@ jobs:
         with:
           tag_name: nightly
           name: Nightly build
-          make_latest: true
+          make_latest: false
           body: |
             Rolling nightly build. The same files are on the `release` branch.
 

@@ -13,6 +13,37 @@
 
 # Aultrai Engine
 
+<p align="center">
+  <a href="https://github.com/bartosl/aultrai/releases/download/v2.1.1/aultrai.exe">
+    <img alt="Download Aultrai Engine 2.1.1 for Windows x64" src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD_AULTRAI_2.1.1-Windows_x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white" height="44">
+  </a>
+  <a href="https://github.com/bartosl/aultrai/releases">
+    <img alt="All releases" src="https://img.shields.io/badge/RELEASES-ALL_BUILDS-0078D4?style=for-the-badge&logo=github&logoColor=white" height="44">
+  </a>
+</p>
+
+<p align="center"><b>One file, double-click, and the UI opens.</b><br>
+Download <code>aultrai.exe</code> - chat, model settings, server status and an OpenAI-compatible API.<br>
+No install step, no Python, no runtime folder, no DLLs beyond the Vulkan driver you already have.</p>
+
+## Download
+
+| File | What it is |
+|---|---|
+| **[&#11015; `aultrai.exe` - stable 2.1.1 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.1.1/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
+| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.1/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
+| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.1/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.1/VERSION.txt) | checksum and build identity |
+
+**Latest stable release:** [v2.1.1 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.1.1)  
+**Nightly build:** [`release` branch](https://github.com/bartosl/aultrai/tree/release) / [nightly release](https://github.com/bartosl/aultrai/releases/tag/nightly) (rebuilt once a night at 03:00 UTC)
+
+```bat
+aultrai.exe --serve --model C:\models\your-model.gguf
+:: UI: http://127.0.0.1:8080/    API: http://127.0.0.1:8080/v1
+```
+
+`aultrai.exe --version` prints version, build number and build time.
+
 **One native executable that runs LLMs on your own GPU and is tuned to the
 hardware's memory-bandwidth ceiling.** No Python, no framework, no inference
 library underneath: the graph, the kernels, the quantization formats and the
@@ -50,28 +81,6 @@ SSD through a 3.5 GiB GPU cache and a 38 GiB host LRU - see
   <img src="docs/xray-view.png" alt="HW X-Ray view" width="820"><br>
   <sub>HW X-Ray: the silicon inspector in close-up - package layers, dies and the memory bus.</sub>
 </p>
-
-## Download
-
-| File | What it is |
-|---|---|
-| **[`aultrai.exe`](https://github.com/bartosl/aultrai/raw/release/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
-| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
-| `SHA256SUMS.txt`, `VERSION.txt` | checksum and build identity |
-
-The binary is rebuilt **once a night** (03:00 UTC) and force-pushed to the
-[`release` branch](https://github.com/bartosl/aultrai/tree/release); the same
-files are attached to the rolling [Releases](https://github.com/bartosl/aultrai/releases)
-entry. `aultrai.exe --version` prints version, build number and build time.
-
-```bat
-aultrai.exe --serve --model C:\models\your-model.gguf
-:: UI: http://127.0.0.1:8080/    API: http://127.0.0.1:8080/v1
-```
-
-**One file, double-click, and the UI opens** - chat, model settings, server
-status and an OpenAI-compatible API. No install step, no runtime folder, no
-DLLs beyond the Vulkan driver you already have.
 
 ### Launchers
 
@@ -358,7 +367,7 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Project status
 
-**Version 2.1.0.** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.1.1.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Muse Glimmer 30B (IQ2_XXS + DFlash Q4_0) reaches
 **18.04 t/s** decode on exact raw 2048 + DFlash auto (55.4 ms/tok, accept 89.3 %)

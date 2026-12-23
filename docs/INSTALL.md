@@ -4,8 +4,8 @@
 
 | File | Purpose |
 |---|---|
-| [`aultrai.exe`](https://github.com/bartosl/aultrai/raw/release/aultrai.exe) | the engine; shaders and the web UI are embedded |
-| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/raw/release/vulkan-1-fallback.dll) | only for a machine with no Vulkan loader; rename to `vulkan-1.dll` |
+| [`aultrai.exe`](https://github.com/bartosl/aultrai/releases/download/v2.1.1/aultrai.exe) | the engine; shaders and the web UI are embedded |
+| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.1/vulkan-1-fallback.dll) | only for a machine with no Vulkan loader; rename to `vulkan-1.dll` |
 | `SHA256SUMS.txt` | checksums |
 | `VERSION.txt` | version, build number, build time |
 
@@ -21,13 +21,14 @@ aultrai.exe --version
 `--version` prints the version, build number and build time; compare it with
 `VERSION.txt` to confirm the binary is the one you downloaded.
 
-## Current release (2.1.0)
+## Current release (2.1.1)
 
-The current stable build is **2.1.0** - use the Windows executable above or
+The current stable build is **2.1.1** - use the Windows executable above or
 build Linux with `./build_linux.sh`. The earlier 2.0.0-alpha preview on branch
 [`v2`](https://github.com/bartosl/aultrai/tree/v2) is superseded: Workspace, MCP,
 the server-profile UI, Muse Glimmer 30B + DFlash, the gated-attention decode
-fix and the 2.1.0 launchers are in the stable release.
+fix, the 2.1.1 theme switcher in the top bar and embedded UI icons are in the
+stable release.
 
 ## First run
 

@@ -15,7 +15,7 @@
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 50000, ctx: 65536,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
+    nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'auto',
     modelsDir: '',
     searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
     tools: { fetch: true, search: true, time: true, files: true, on: true }
@@ -31,6 +31,7 @@
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
       attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet', generating: 'generating…',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
+      themeLight: 'Light theme', themeDark: 'Dark theme', themeAuto: 'Standard (system theme)',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
@@ -93,6 +94,7 @@
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
+      themeLight: 'Svetlá téma', themeDark: 'Tmavá téma', themeAuto: 'Štandard (podľa systému)',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
       modelsShort: 'Modely', modelsTitle: 'Modely',
@@ -198,7 +200,7 @@
   const SET_VER = 13;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -244,6 +246,35 @@
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+  // Theme: light / dark / auto (standard = follow the OS preference). The
+  // switcher lives in the top bar and applies immediately on click.
+  const themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function resolvedTheme() {
+    const t = settings.theme || 'light';
+    if (t === 'auto') return (themeMq && themeMq.matches) ? 'dark' : 'light';
+    return t === 'dark' ? 'dark' : 'light';
+  }
+  function applyTheme() {
+    document.body.classList.toggle('dark', resolvedTheme() === 'dark');
+    const cur = settings.theme || 'light';
+    document.querySelectorAll('#theme [data-theme]').forEach(b => {
+      const on = b.dataset.theme === cur;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  document.querySelectorAll('#theme [data-theme]').forEach(b => {
+    b.onclick = () => {
+      settings.theme = b.dataset.theme;
+      saveSettings();
+      applyTheme();
+    };
+  });
+  if (themeMq) {
+    const onThemeMq = () => { if (settings.theme === 'auto') applyTheme(); };
+    if (themeMq.addEventListener) themeMq.addEventListener('change', onThemeMq);
+    else if (themeMq.addListener) themeMq.addListener(onThemeMq);
+  }
   // The Tools dialog (ext.js) owns the "Files (workspace)" toggle. It writes
   // the same settings key and fires this event; keep the live copy in sync
   // without clobbering other settings the user has not saved yet.
@@ -2347,8 +2378,7 @@
     if ($('#toolScreenshot')) $('#toolScreenshot').checked = settings.screenshot === true;
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
-    $('#dark').checked = settings.theme !== 'light';
-    document.body.classList.toggle('dark', settings.theme !== 'light');
+    applyTheme();
     $('#modal').classList.add('open');
   }
   $('#settings').onclick = openSettings;
@@ -2363,7 +2393,7 @@
       raw: $('#raw').checked,
       lang: settings.lang,
       anim: $('#anim').checked,
-      theme: $('#dark').checked ? 'dark' : 'light',
+      theme: settings.theme || 'light',
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
@@ -2374,7 +2404,7 @@
       tools: { on: settings.tools ? settings.tools.on !== false : true, fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
-    document.body.classList.toggle('dark', settings.theme !== 'light');
+    applyTheme();
     const rkey = modelPath || modelId;
     if (rkey) {
       reasonPrefs[rkey] = !settings.nothink;
@@ -2386,7 +2416,7 @@
   };
   $('#samplingAuto').onchange = syncSamplingInputs;
   $('#resetSettings').onclick = () => {
-    settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); openSettings(); loadModels();
+    settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); applyTheme(); openSettings(); loadModels();
   };
   document.querySelectorAll('#lang [data-lang]').forEach(b => {
     b.onclick = () => {
@@ -2774,7 +2804,7 @@
   applyI18n();
   restorePaths();
   document.body.classList.toggle('no-anim', settings.anim === false);
-  document.body.classList.toggle('dark', settings.theme !== 'light');
+  applyTheme();
   if (location.protocol === 'file:') detectStaticServer().then(loadModels);
   else loadModels();
   pollMetrics(); setInterval(pollMetrics, 2500);

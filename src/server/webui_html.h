@@ -8,7 +8,7 @@ R"HTML(<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aultra AI · lokálny agent</title>
-<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg==" type="image/svg+xml">
 <style>
 /* aultrai web — light theme. Tune the variables below. */
 :root{
@@ -132,6 +132,7 @@ body.no-anim::before{display:none}
 .langswitch button:hover{background:rgba(255,255,255,.1);color:#fff}
 .langswitch button.active{background:#eef4f9;color:#123c60}
 .langswitch .flag{width:15px;height:10.5px;display:block;border-radius:1.5px;box-shadow:0 0 0 1px rgba(0,0,0,.1)}
+.themeswitch svg{width:15px;height:15px;display:block}
 .appbar .metrics{color:rgba(255,255,255,.7)}
 .appbar .icon-btn{background:rgba(255,255,255,.1);color:#fff}
 .appbar .icon-btn:hover{background:rgba(255,255,255,.2)}
@@ -220,7 +221,8 @@ body.no-anim::before{display:none}
 .item.active{background:#e8f0fb;color:var(--ink);font-weight:600}
 .item.pinned{background:rgba(31,111,235,.055)}
 .item.pinned.active{background:#e8f0fb}
-.item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+)HTML"
+R"HTML(.item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .pin{
   flex:0 0 18px;width:18px;height:18px;padding:0;border:0;background:none;
   color:var(--muted);opacity:.35;cursor:pointer;display:grid;place-items:center;
@@ -241,8 +243,7 @@ body.no-anim::before{display:none}
 .item .del.armed{opacity:1;color:#fff;background:var(--danger)}
 .list-empty{padding:16px 10px;text-align:center;font-size:12.5px;color:var(--muted)}
 .side-foot{display:flex;align-items:center;gap:8px;padding:12px 6px 2px;border-top:1px solid var(--line);margin-top:8px}
-)HTML"
-R"HTML(.status-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(23,178,106,.14)}
+.status-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(23,178,106,.14)}
 .status-dot.bad{background:var(--danger);box-shadow:0 0 0 3px rgba(239,91,107,.14)}
 .side-model{flex:1;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .icon-btn{border:0;background:#eef2f7;color:var(--ink-2);width:30px;height:30px;border-radius:10px;cursor:pointer;font-size:15px}
@@ -361,7 +362,8 @@ body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 textarea{width:100%;border:0;outline:0;resize:none;background:transparent;color:var(--ink);font:15px/1.55 inherit;padding:8px 8px 4px;max-height:220px;min-height:28px}
 .box-row{display:flex;align-items:center;gap:8px;padding:4px 4px 0}
 .tool{border:0;background:#f2f3fb;color:var(--ink-2);border-radius:10px;padding:7px 10px;font-size:12.5px;cursor:pointer}
-.tool:hover{background:#e9eaf8}
+)HTML"
+R"HTML(.tool:hover{background:#e9eaf8}
 .tools-toggle{display:inline-flex;align-items:center;gap:6px}
 .tools-toggle .dot{width:8px;height:8px;border-radius:50%;background:#b7bdd1;display:inline-block}
 .tools-toggle.on .dot{background:#3a8f5a}
@@ -376,8 +378,7 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .send .arrow{margin-left:4px}
 .hint{max-width:860px;margin:8px auto 0;font-size:11.5px;color:var(--muted);text-align:center;min-height:16px}
 .attach-preview{display:none;max-width:860px;margin:0 auto 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px 10px;gap:10px;align-items:center;box-shadow:var(--shadow-sm)}
-)HTML"
-R"HTML(.attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
+.attach-preview img{max-height:54px;border-radius:9px;border:1px solid var(--line)}
 .attach-preview .meta{display:flex;flex-direction:column;min-width:0;flex:1}
 .attach-preview .meta b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .attach-preview .meta span{font-size:11px;color:var(--muted)}
@@ -513,7 +514,8 @@ body.dark::after{opacity:.18}
 body.dark .side,body.dark .main{background:rgba(17,22,29,.86);border-color:#1b222b}
 body.dark .top{background:rgba(13,17,23,.9);border-color:#1b222b}
 body.dark .composer{background:linear-gradient(180deg,transparent,rgba(13,17,23,.92) 32%)}
-body.dark .box{background:#11161d;border-color:#21262d}
+)HTML"
+R"HTML(body.dark .box{background:#11161d;border-color:#21262d}
 body.dark .box:focus-within{border-color:#2f81f7;box-shadow:0 12px 30px rgba(47,129,247,.18)}
 body.dark .turn.assistant .bubble{background:#11161d;border-color:#21262d}
 body.dark .item:hover{background:#151c25}
@@ -533,8 +535,7 @@ body.dark .stop{background:#2a1215;color:#ff7b72}
 body.dark .attach-preview{background:#11161d;border-color:#21262d}
 body.dark .attach-preview .x{background:#161b22;color:#8b949e}
 body.dark .bubble .body pre{background:#0b0f14;border-color:#21262d;color:#d6dee8}
-)HTML"
-R"HTML(body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
+body.dark .bubble .body code{background:#161b22;border-color:#21262d;color:#e6edf3}
 body.dark .think{background:#0d131a;border-color:#1b222b}
 body.dark .think pre{color:#9aa7b5}
 body.dark .sheet{background:#0f151c}
@@ -707,7 +708,8 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 
 /* ---------------- right workspace pane ---------------- */
 .ws-splitter{flex:0 0 6px;cursor:col-resize;position:relative;align-self:stretch;touch-action:none}
-.ws-splitter[hidden]{display:none}
+)HTML"
+R"HTML(.ws-splitter[hidden]{display:none}
 .ws-splitter::before{content:"";position:absolute;top:8px;bottom:8px;left:2px;right:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
 .ws-splitter:hover::before,.ws-splitter.drag::before{background:var(--accent);opacity:1}
 .ws-pane{flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
@@ -719,8 +721,7 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-head-actions{display:flex;gap:4px}
 .ws-actions{display:flex;gap:4px;padding:0 10px 8px;flex-wrap:wrap}
 .ws-btn{border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--ink-2);font-weight:600;font-size:11px;padding:4px 8px;cursor:pointer;text-decoration:none;white-space:nowrap}
-)HTML"
-R"HTML(.ws-btn:hover{border-color:var(--accent);color:var(--accent)}
+.ws-btn:hover{border-color:var(--accent);color:var(--accent)}
 .ws-small{font-size:10px;padding:3px 7px;margin-left:auto}
 .ws-back{margin:6px 8px;display:inline-block}
 .ws-tabs{display:flex;align-items:flex-end;gap:2px;padding:0 8px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin;flex:0 0 auto}
@@ -798,7 +799,7 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
 <header class="appbar">
   <button id="menu" class="icon-btn" title="Konverzácie">☰</button>
   <div class="brand" aria-label="Aultra AI">
-    <img src="logo.svg" alt="" class="logo">
+    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg==" alt="" class="logo">
     <span class="wordmark"><span class="wm-a">A</span><span class="wm-ultra">ultra</span><span class="wm-ai">AI</span></span>
   </div>
   <span class="appbar-sep"></span>
@@ -837,6 +838,18 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
         <path d="M7.85 4.3v4.5M6.6 5.9h2.5M6.6 7.6h2.5" stroke="#fff" stroke-width=".5" stroke-linecap="round"/>
       </svg>
       <span>SK</span>
+    </button>
+  </div>
+  <div class="langswitch themeswitch" id="theme" role="group" aria-label="Theme">
+    <button type="button" data-theme="light" data-i18n-title="themeLight" data-i18n-aria="themeLight" title="Light theme" aria-label="Light theme">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+    </button>
+)HTML"
+R"HTML(    <button type="button" data-theme="dark" data-i18n-title="themeDark" data-i18n-aria="themeDark" title="Dark theme" aria-label="Dark theme">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7z"/></svg>
+    </button>
+    <button type="button" data-theme="auto" data-i18n-title="themeAuto" data-i18n-aria="themeAuto" title="Standard (system theme)" aria-label="Standard (system theme)">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" stroke="none"/></svg>
     </button>
   </div>
   <div class="spacer"></div>
@@ -909,8 +922,7 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
     </div>
     <iframe id="hwFrame" title="HW X-Ray" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
   </div>
-)HTML"
-R"HTML(  <div class="hw-splitter" id="hwSplitter" hidden></div>
+  <div class="hw-splitter" id="hwSplitter" hidden></div>
 
   <main class="chat" id="chat"></main>
 
@@ -989,7 +1001,6 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
     <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>
     <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
-    <label class="switch"><input type="checkbox" id="dark"><span data-i18n="dark">Dark theme</span></label>
 
     <div class="tools-head">
       <b data-i18n="tools">Tools</b>
@@ -1055,10 +1066,10 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
       <label class="switch"><input type="checkbox" id="schedEnabled" checked><span data-i18n="schedEnabled">Enabled</span></label>
       <div class="sched-actions">
         <button class="ghost" id="schedCancel" data-i18n="cancel">Cancel</button>
-)HTML"
-R"HTML(        <button id="schedSave" data-i18n="schedSave">Save task</button>
+        <button id="schedSave" data-i18n="schedSave">Save task</button>
       </div>
-      <div class="muted-note" id="schedEditorHint"></div>
+)HTML"
+R"HTML(      <div class="muted-note" id="schedEditorHint"></div>
     </div>
 
     <div class="sheet-actions">
@@ -1280,9 +1291,9 @@ R"HTML(        <button id="schedSave" data-i18n="schedSave">Save task</button>
   const JAVA_KW = 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while var record sealed permits yield true false null';
   const CS_KW = 'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await yield record init get set value nameof when';
   const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
+  const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
 )HTML"
-R"HTML(  const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
-  const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
+R"HTML(  const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
   const SWIFT_KW = 'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try';
   const PHP_KW = 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null';
   const RUBY_KW = 'alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require require_relative attr_accessor attr_reader attr_writer puts';
@@ -1435,13 +1446,13 @@ R"HTML(  const GO_KW = 'break case chan const continue default defer else fallth
       ['^[ \\t]*(?:-[ \\t]+)?[A-Za-z0-9_./-]+(?=\\s*:)', 'tok-key'],
       ['^[ \\t]*-[ \\t]+', 'tok-meta'],
       ['&[A-Za-z0-9_-]+|\\*[A-Za-z0-9_-]+', 'tok-var'],
-)HTML"
-R"HTML(      ['\\b(?:true|false|null|yes|no|on|off)\\b', 'tok-key']
+      ['\\b(?:true|false|null|yes|no|on|off)\\b', 'tok-key']
     ],
     toml: [
       ['^[ \\t]*\\[\\[?[^\\]\\n]+\\]\\]?', 'tok-key'],
       ['^[ \\t]*[A-Za-z0-9_.-]+(?=\\s*=)', 'tok-key'],
-      ['\\b(?:true|false)\\b', 'tok-key'],
+)HTML"
+R"HTML(      ['\\b(?:true|false)\\b', 'tok-key'],
       ['\\d{4}-\\d{2}-\\d{2}(?:[T ][\\d:.+-]+)?', 'tok-num']
     ],
     dockerfile: [
@@ -1735,12 +1746,12 @@ R"HTML(      ['\\b(?:true|false|null|yes|no|on|off)\\b', 'tok-key']
     }
   }
 
-)HTML"
-R"HTML(  function previewOpen(code) {
+  function previewOpen(code) {
     const pane = document.getElementById('previewPane');
     const frame = document.getElementById('previewFrame');
     if (!pane || !frame) return;
-    // sandbox without allow-same-origin: the page cannot touch this origin,
+)HTML"
+R"HTML(    // sandbox without allow-same-origin: the page cannot touch this origin,
     // its storage or the API; allow-scripts is enough for CDN libraries.
     pane.__code = code;
     frame.srcdoc = code;
@@ -2037,14 +2048,14 @@ R"HTML(  function previewOpen(code) {
     for (const i of toolIdx) {
       if (protectedIdx.has(i)) continue;
       const m = list[i];
-)HTML"
-R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed === m.content) continue;
+      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed === m.content) continue;
       if (m.condensed.length < String(m.content || '').length) { m.content = m.condensed; replaced++; }
     }
     return replaced;
   }
 
-  // Scratchpad -------------------------------------------------------------
+)HTML"
+R"HTML(  // Scratchpad -------------------------------------------------------------
   function planHeader(request) {
     return '# Agent plan\n\nRequest:\n' + String(request || '').slice(0, 2000) + '\n\nRounds:\n';
   }
@@ -2123,7 +2134,7 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
     temp: 0.7, topk: 40, topp: 0.9, maxtok: 50000, ctx: 65536,
     weightsRam: 100,
     mtp: true, mtpN: 1,
-    nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'light',
+    nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'auto',
     modelsDir: '',
     searchEngine: 'ddg', searxngUrl: '', searchCustomUrl: '', screenshot: false,
     tools: { fetch: true, search: true, time: true, files: true, on: true }
@@ -2139,6 +2150,7 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
       attachNote: 'Text files are sent as text (up to 128 KB each, 256 KB total). Images are sent only with a vision model; otherwise they are not sent. Other files: name and size only.', noReq: 'no requests yet', generating: 'generating…',
       newTitle: 'New conversation', serverDown: 'server offline', loadError: 'Could not load the model:', anim: 'Animated background', dark: 'Dark theme',
+      themeLight: 'Light theme', themeDark: 'Dark theme', themeAuto: 'Standard (system theme)',
       search: 'Search conversations…', pin: 'Pin to top', unpin: 'Unpin', del: 'Delete conversation',
       delConfirm: 'Click again to delete', noResults: 'No matching conversations',
       modelsShort: 'Models', modelsTitle: 'Models',
@@ -2201,6 +2213,7 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
       newTitle: 'Nová konverzácia', serverDown: 'server nedostupný', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
+      themeLight: 'Svetlá téma', themeDark: 'Tmavá téma', themeAuto: 'Štandard (podľa systému)',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
       delConfirm: 'Klikni znova pre zmazanie', noResults: 'Žiadne zodpovedajúce konverzácie',
       modelsShort: 'Modely', modelsTitle: 'Modely',
@@ -2224,9 +2237,9 @@ R"HTML(      if (typeof m.condensed !== 'string' || !m.condensed || m.condensed 
       qwenNote: 'Architektúra qwen4exp je podporovaná. Repo ISTA-DASLab ponúka delené GGUF súbory (IQ2_S ~12,5 GB, IQ3_XXS ~14,5 GB); vyber model a k nemu n-gram/PLE shard (--ple). Bez automatického sťahovania; MTP špekulatívne dekódovanie je pri tomto modeli predvolene zapnuté a kontext je limitovaný pamäťou — najprv spusti --info.',
       openLink: 'Otvoriť',
       amdOnly: 'Vulkan compute je len pre AMD (RADV); NVIDIA nie je podporovaná.',
+      manageModels: 'Spravovať modely',
 )HTML"
-R"HTML(      manageModels: 'Spravovať modely',
-      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
+R"HTML(      tools: 'Nástroje', toolsToggleTip: 'Posielať modelu definície nástrojov (vypnuté = kratší prompt, rýchlejšie na veľkých modeloch)',
       toolTempNote: 'Volania nástrojov používajú teplotu najviac 0,3 kvôli spoľahlivosti; odpovede v chate si zachovajú tvoje nastavenie.',
       maxtokGtCtx: 'Požadované max tokeny presahujú kontext servera — server ich obmedzí na dostupné miesto.',
       ctxNearLimit: 'Kontext sa blíži k limitu — čo ďalej?', ctxGrow: 'Zvýšiť kontext', ctxCompact: 'Kompaktovať kontext',
@@ -2307,7 +2320,7 @@ R"HTML(      manageModels: 'Spravovať modely',
   const SET_VER = 13;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   if ((storedSet.ver || 0) < SET_VER)
-    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'light', anim: true, ver: SET_VER };
+    storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true, ver: SET_VER };
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
   // ON (new in 2.0-alpha) while an explicit stored `false` still wins.
@@ -2353,6 +2366,35 @@ R"HTML(      manageModels: 'Spravovať modely',
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
+  // Theme: light / dark / auto (standard = follow the OS preference). The
+  // switcher lives in the top bar and applies immediately on click.
+  const themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function resolvedTheme() {
+    const t = settings.theme || 'light';
+    if (t === 'auto') return (themeMq && themeMq.matches) ? 'dark' : 'light';
+    return t === 'dark' ? 'dark' : 'light';
+  }
+  function applyTheme() {
+    document.body.classList.toggle('dark', resolvedTheme() === 'dark');
+    const cur = settings.theme || 'light';
+    document.querySelectorAll('#theme [data-theme]').forEach(b => {
+      const on = b.dataset.theme === cur;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  document.querySelectorAll('#theme [data-theme]').forEach(b => {
+    b.onclick = () => {
+      settings.theme = b.dataset.theme;
+      saveSettings();
+      applyTheme();
+    };
+  });
+  if (themeMq) {
+    const onThemeMq = () => { if (settings.theme === 'auto') applyTheme(); };
+    if (themeMq.addEventListener) themeMq.addEventListener('change', onThemeMq);
+    else if (themeMq.addListener) themeMq.addListener(onThemeMq);
+  }
   // The Tools dialog (ext.js) owns the "Files (workspace)" toggle. It writes
   // the same settings key and fires this event; keep the live copy in sync
   // without clobbering other settings the user has not saved yet.
@@ -2441,7 +2483,8 @@ R"HTML(      manageModels: 'Spravovať modely',
     const box = $('#chats');
     box.innerHTML = '';
     const q = chatQuery.trim().toLowerCase();
-    const sorted = [...chats].sort((a, b) => {
+)HTML"
+R"HTML(    const sorted = [...chats].sort((a, b) => {
       const pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0;
       if (pa !== pb) return pb - pa;          // pinned always on top
       return (b.updated || 0) - (a.updated || 0);
@@ -2469,8 +2512,7 @@ R"HTML(      manageModels: 'Spravovať modely',
       pin.title = c.pinned ? L().unpin : L().pin;
       pin.setAttribute('aria-label', pin.title);
       pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3.5 3.5V15H6.5v-2.5L10 9 9 3z"/><path d="M12 15v6"/></svg>';
-)HTML"
-R"HTML(      pin.onclick = (e) => {
+      pin.onclick = (e) => {
         e.stopPropagation();
         c.pinned = !c.pinned;
         saveChats();
@@ -2546,7 +2588,7 @@ R"HTML(      pin.onclick = (e) => {
     const pane = $('#chat');
     pane.innerHTML = '';
     if (!c || !c.msgs.length) {
-      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="logo.svg"><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
+      pane.innerHTML = '<div class="empty"><div><img class="logo-lg" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZzEiIHgxPSIxNiIgeTE9IjExMiIgeDI9IjExMiIgeTI9IjE2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMxZDRlZDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiMwODkxYjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDg5MWIyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjQwIiB5MT0iOTYiIHgyPSI5MiIgeTI9IjM2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iLjk4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIuODIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjgiIHk9IjgiIHdpZHRoPSIxMTIiIGhlaWdodD0iMTEyIiByeD0iMzAiIGZpbGw9InVybCgjZzEpIi8+CiAgPHBhdGggZD0iTTY0IDMwIEw5MiA5NCBINzkgTDY0IDU3IEw0OSA5NCBIMzYgWiIgZmlsbD0idXJsKCNnMikiLz4KICA8cGF0aCBkPSJNNTQgNzggSDc0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMjgiIHI9IjciIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iLjkiLz4KPC9zdmc+Cg=="><div class="big">' + L().emptyTitle + '</div><div>' + L().emptySub + '</div></div></div>';
       return;
     }
     for (const m of c.msgs) pane.appendChild(turnEl(m));
@@ -2690,7 +2732,8 @@ R"HTML(      pin.onclick = (e) => {
     }
     if (j.models_dir) modelsDir = j.models_dir;
     {
-      const dn = $('#draftNote');
+)HTML"
+R"HTML(      const dn = $('#draftNote');
       if (dn) {
         const d = j.load && j.load.draft;
         dn.textContent = d ? (d.split(/[\\/]/).pop() + ' – ' + L().draftAttached) : L().draftHint;
@@ -2749,8 +2792,7 @@ R"HTML(      pin.onclick = (e) => {
   function updateLoadStrip(st) {
     const el = $('#loadStrip');
     if (!el) return;
-)HTML"
-R"HTML(    const spin = el.querySelector('.ls-spinner');
+    const spin = el.querySelector('.ls-spinner');
     const text = $('#loadStripText');
     const sub = $('#loadStripSub');
     const retry = $('#loadStripRetry');
@@ -2983,7 +3025,8 @@ R"HTML(    const spin = el.querySelector('.ls-spinner');
         box.querySelectorAll('.model-card').forEach(x => x.classList.toggle('selected', x === el));
         const m = models.find(x => x.path === selectedPath);
         if ($('#loadModel')) $('#loadModel').disabled = loading || !m || !m.supported;
-        if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
+)HTML"
+R"HTML(        if (hint) hint.textContent = m && !m.supported ? (m.reason || '') : '';
       };
       el.ondblclick = () => {
         const m = models.find(x => x.path === el.dataset.path);
@@ -3037,8 +3080,7 @@ R"HTML(    const spin = el.querySelector('.ls-spinner');
     $('#modal').classList.remove('open');
     $('#modelsModal').classList.add('open');
     const hint = $('#pickHint');
-)HTML"
-R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
+    if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
     syncCtxSlider(ctxLimit || settings.ctx);
@@ -3246,7 +3288,8 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
   document.addEventListener('paste', (e) => {
     if (!e.clipboardData) return;
     const files = [...e.clipboardData.items].filter(it => it.kind === 'file')
-      .map(it => it.getAsFile()).filter(Boolean);
+)HTML"
+R"HTML(      .map(it => it.getAsFile()).filter(Boolean);
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
 
@@ -3309,8 +3352,7 @@ R"HTML(    if (hint) hint.textContent = location.protocol === 'file:' ? L().need
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-)HTML"
-R"HTML(          model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
+          model: 'x', max_tokens: 400, temperature: 0.2, stream: false, no_think: true,
           messages: [
             { role: 'system', content: 'Zhrn obsah rozhovoru v slovencine. Zachovaj fakty, mena, cisla, rozhodnutia a otvorene ulohy. Max 12 odrazok.' },
             { role: 'user', content: txt }
@@ -3527,7 +3569,8 @@ R"HTML(          model: 'x', max_tokens: 400, temperature: 0.2, stream: false, n
     const first = String(code || '').replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
     let m = first.match(/^(?:\/\/|#|--|;)\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
     if (m) return fenceHint(m[1]);
-    m = first.match(/^\/\*\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
+)HTML"
+R"HTML(    m = first.match(/^\/\*\s*(?:file(?:name)?|path)\s*[:=]\s*([^\s*]+)/i);
     if (m) return fenceHint(m[1]);
     m = first.match(/^<!--\s*([\w./\\-]+\.[A-Za-z0-9]+)\s*-->/);
     return m ? fenceHint(m[1]) : '';
@@ -3572,8 +3615,7 @@ R"HTML(          model: 'x', max_tokens: 400, temperature: 0.2, stream: false, n
     const web = wantsWebTools(lastUser);
     return [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
-)HTML"
-R"HTML(      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
+      web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
       t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
       t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
@@ -3732,7 +3774,8 @@ R"HTML(      web && t.search && { type: 'function', function: { name: 'web_searc
           return 'screenshot error: upload failed (' + msg + ')';
         }
         notifyWsChanged(full);
-        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
+)HTML"
+R"HTML(        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
       } catch (e) {
         if (e && e.name === 'AbortError') throw e;
         return 'screenshot error: ' + ((e && e.message) || String(e));
@@ -3767,8 +3810,7 @@ R"HTML(      web && t.search && { type: 'function', function: { name: 'web_searc
           return rel + (e.dir ? '/ [dir]' : '  ' + toolBytes(e.size));
         }).join('\n');
       }
-)HTML"
-R"HTML(      if (name === 'ws_read') {
+      if (name === 'ws_read') {
         const full = wsResolve(c, args.path || '');
         const r = await call('GET', '/api/ws/file?path=' + encodeURIComponent(full));
         const text = await r.text();
@@ -3952,7 +3994,8 @@ R"HTML(      if (name === 'ws_read') {
       if (planOn && planText) planSync();
       const reqBody = {
         model: 'x', messages: msgs,
-        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
+)HTML"
+R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
@@ -3990,8 +4033,7 @@ R"HTML(      if (name === 'ws_read') {
             const agg = accumulateTurnMetrics(assistant.metricsAgg, met);
             assistant.metricsAgg = agg;
             assistant.metrics = { ...met, prompt_tokens: agg.prompt_tokens, gen_tokens: agg.gen_tokens };
-)HTML"
-R"HTML(            ntok = agg.gen_tokens;
+            ntok = agg.gen_tokens;
             el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
             updateCtx(met);
             pollMetrics(); // refresh the app-bar stats as soon as a round lands
@@ -4150,7 +4192,8 @@ R"HTML(            ntok = agg.gen_tokens;
         // that writes nothing is the honest nothing-was-written note added.
         if (toolRound && hasWs && !usedTool && wantsFiles(lastUser) && !(assistant.wsWrites > 0)) {
           if (!proseRetried && !retried && fin !== 'length') {
-            proseRetried = true;
+)HTML"
+R"HTML(            proseRetried = true;
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
             msgs.push({ role: 'user', content: sk
               ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
@@ -4177,8 +4220,7 @@ R"HTML(            ntok = agg.gen_tokens;
           salvageTried = true;
           const salvaged = await salvageFiles(c, assistant);
           if (salvaged) updateTurn(el, assistant);
-)HTML"
-R"HTML(          else if (assistant.wsSalvageError) {
+          else if (assistant.wsSalvageError) {
             assistant.content = (assistant.content ? assistant.content + '\n\n' : '') + (sk
               ? 'Zapis vlozeneho kodu zlyhal (' + assistant.wsSalvageError + ') a nic sa neuložilo.'
               : 'Writing the pasted code failed (' + assistant.wsSalvageError + '); nothing was saved.');
@@ -4398,7 +4440,8 @@ R"HTML(          else if (assistant.wsSalvageError) {
     if (busy || loading) return;
     const c = current();
     if (!c || !c.msgs.length) return;
-    const assistant = c.msgs[c.msgs.length - 1];
+)HTML"
+R"HTML(    const assistant = c.msgs[c.msgs.length - 1];
     if (!assistant || assistant.role !== 'assistant') return;
     assistant.content = '';
     assistant.reasoning = '';
@@ -4450,8 +4493,7 @@ R"HTML(          else if (assistant.wsSalvageError) {
     $('#maxtok').value = settings.maxtok;
     updateMaxtokHint();
     // The switch is labelled "Reasoning": checked = thinking ON.
-)HTML"
-R"HTML(    $('#nothink').checked = !settings.nothink;
+    $('#nothink').checked = !settings.nothink;
     $('#samplingAuto').checked = settings.samplingAuto !== false;
     syncSamplingInputs();
     $('#raw').checked = !!settings.raw;
@@ -4465,8 +4507,7 @@ R"HTML(    $('#nothink').checked = !settings.nothink;
     if ($('#toolScreenshot')) $('#toolScreenshot').checked = settings.screenshot === true;
     $('#anim').checked = settings.anim !== false;
     document.body.classList.toggle('no-anim', settings.anim === false);
-    $('#dark').checked = settings.theme !== 'light';
-    document.body.classList.toggle('dark', settings.theme !== 'light');
+    applyTheme();
     $('#modal').classList.add('open');
   }
   $('#settings').onclick = openSettings;
@@ -4481,7 +4522,7 @@ R"HTML(    $('#nothink').checked = !settings.nothink;
       raw: $('#raw').checked,
       lang: settings.lang,
       anim: $('#anim').checked,
-      theme: $('#dark').checked ? 'dark' : 'light',
+      theme: settings.theme || 'light',
       ctx: settings.ctx,
       weightsRam: settings.weightsRam,
       modelsDir: settings.modelsDir || '',
@@ -4492,7 +4533,7 @@ R"HTML(    $('#nothink').checked = !settings.nothink;
       tools: { on: settings.tools ? settings.tools.on !== false : true, fetch: $('#toolFetch').checked, search: $('#toolSearch').checked, time: $('#toolTime').checked, files: settings.tools ? settings.tools.files !== false : true }
     };
     document.body.classList.toggle('no-anim', settings.anim === false);
-    document.body.classList.toggle('dark', settings.theme !== 'light');
+    applyTheme();
     const rkey = modelPath || modelId;
     if (rkey) {
       reasonPrefs[rkey] = !settings.nothink;
@@ -4504,7 +4545,7 @@ R"HTML(    $('#nothink').checked = !settings.nothink;
   };
   $('#samplingAuto').onchange = syncSamplingInputs;
   $('#resetSettings').onclick = () => {
-    settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); openSettings(); loadModels();
+    settings = { ...DEFAULTS, lang: settings.lang }; saveSettings(); applyTheme(); openSettings(); loadModels();
   };
   document.querySelectorAll('#lang [data-lang]').forEach(b => {
     b.onclick = () => {
@@ -4681,7 +4722,8 @@ R"HTML(    $('#nothink').checked = !settings.nothink;
     if (!p.hidden) $('#addFilePath').focus();
     savePaths();
   };
-  $('#addFileLoad').onclick = () => {
+)HTML"
+R"HTML(  $('#addFileLoad').onclick = () => {
     const p = ($('#addFilePath').value || '').trim();
     if (!p) { toast(L().pathRequired, true); return; }
     if (!loading) startLoad(p, ctxLimit);
@@ -4732,8 +4774,7 @@ R"HTML(    $('#nothink').checked = !settings.nothink;
     toast(L().copied + ': ' + url);
   };
 
-)HTML"
-R"HTML(  /* ---------------------------------------------------------------- misc */
+  /* ---------------------------------------------------------------- misc */
   function autoGrow() {
     const t = $('#input');
     t.style.height = 'auto';
@@ -4893,7 +4934,7 @@ R"HTML(  /* ---------------------------------------------------------------- mis
   applyI18n();
   restorePaths();
   document.body.classList.toggle('no-anim', settings.anim === false);
-  document.body.classList.toggle('dark', settings.theme !== 'light');
+  applyTheme();
   if (location.protocol === 'file:') detectStaticServer().then(loadModels);
   else loadModels();
   pollMetrics(); setInterval(pollMetrics, 2500);
@@ -4983,7 +5024,8 @@ R"HTML(  /* ---------------------------------------------------------------- mis
     root.AulApp && root.AulApp.apiRoot ? root.AulApp.apiRoot()
       : (location.protocol === 'http:' || location.protocol === 'https:' ? location.origin : '');
   const toast = (m, bad) => {
-    if (root.AulApp && root.AulApp.toast) return root.AulApp.toast(m, bad);
+)HTML"
+R"HTML(    if (root.AulApp && root.AulApp.toast) return root.AulApp.toast(m, bad);
   };
 
   let tasks = [];
@@ -5038,8 +5080,7 @@ R"HTML(  /* ---------------------------------------------------------------- mis
   }
 
   function statusChip(t) {
-)HTML"
-R"HTML(    const s = String(t.last_status || '');
+    const s = String(t.last_status || '');
     if (!s) return el('span', 'sched-badge idle', 'never ran');
     const cls = s === 'ok' ? 'ok' : (s === 'running' ? 'running' : 'bad');
     const when = t.last_run ? ' · ' + t.last_run : '';
@@ -5313,7 +5354,8 @@ R"HTML(    const s = String(t.last_status || '');
   let wsPath = '', wsRoot = '', wsUsage = 0, wsTrash = false;
   let mcpTools = [], editingId = null;
 
-  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
+)HTML"
+R"HTML(  function enqueue(fn) { const p = chain.then(fn, () => fn()); chain = p.catch(() => {}); return p; }
   function unsupported(e) { return !!(e && e.unsupported); }
   function mcpError(e) {
     if (e && e.status === 403) return 'MCP is disabled for this bind; restart with --allow-mcp or use localhost';
@@ -5350,8 +5392,7 @@ R"HTML(    const s = String(t.last_status || '');
     const el = $('#toast');
     if (!el) return;
     el.textContent = msg; el.classList.toggle('bad', !!bad); el.classList.add('show');
-)HTML"
-R"HTML(    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2800);
   }
 
   /* ------------------------------------------------------------- profile */
@@ -5483,7 +5524,8 @@ R"HTML(    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remo
     b.onclick = onClick;
     return b;
   }
-  const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+)HTML"
+R"HTML(  const FOLDER_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M3.5 7.5h5.8l1.7 2h9.5v9.1a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6z"/></svg>';
   const MCP_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<rect x="4" y="4" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/>' +
@@ -5509,18 +5551,20 @@ R"HTML(    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remo
     });
     // Far right of the app bar, after the language switch (owner request):
     // ... language, folder (workspace), MCP -- not next to Models. Move the
-)HTML"
-R"HTML(    // language switch into the right-hand cluster (before the flex spacer)
+    // language switch into the right-hand cluster (before the flex spacer)
     // so the whole group sits at the edge; its buttons keep their handlers.
     const lang = document.getElementById('lang');
+    const theme = document.getElementById('theme');
     const spacer = bar ? bar.querySelector('.spacer') : null;
     if (lang && spacer && lang.parentNode === bar) {
       bar.insertBefore(lang, spacer);
+      if (theme && theme.parentNode === bar) bar.insertBefore(theme, spacer);
       bar.insertBefore(wsBtn, spacer);
       bar.insertBefore(mcpBtn, spacer);
     } else if (lang && lang.parentNode) {
       lang.parentNode.insertBefore(wsBtn, lang.nextSibling);
       lang.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
+      if (theme && theme.parentNode) theme.parentNode.insertBefore(theme, lang.nextSibling);
     } else if (models && models.parentNode) {
       models.parentNode.insertBefore(wsBtn, models.nextSibling);
       models.parentNode.insertBefore(mcpBtn, wsBtn.nextSibling);
@@ -5672,7 +5716,8 @@ R"HTML(    // language switch into the right-hand cluster (before the flex space
       if (!parts.length) { t.innerHTML = '<div class="ext-empty">Trash is empty.</div>'; return; }
       t.innerHTML = '<table class="ext-table"><thead><tr><th>Name</th><th>Type</th><th></th></tr></thead><tbody>' +
         parts.map((e) => '<tr><td>' + (e.dir ? '📁 ' : '📄 ') + esc(e.path) + '</td><td class="ext-size">' + (e.dir ? 'folder' : 'file') + '</td>' +
-          '<td class="ext-ops"><button class="ext-link" data-restore="' + esc(e.path) + '">Restore</button></td></tr>').join('') + '</tbody></table>';
+)HTML"
+R"HTML(          '<td class="ext-ops"><button class="ext-link" data-restore="' + esc(e.path) + '">Restore</button></td></tr>').join('') + '</tbody></table>';
       t.querySelectorAll('[data-restore]').forEach((b) => { b.onclick = () => restore(b.dataset.restore); });
     } catch (e) { t.innerHTML = ''; wsNote(unsupported(e) ? 'server build does not support this yet' : e.message, true); }
   }
@@ -5703,8 +5748,7 @@ R"HTML(    // language switch into the right-hand cluster (before the flex space
       '<textarea id="extFileText" spellcheck="false"></textarea>' +
       '<div class="ext-actions"><button class="ext-btn" id="extFileClose">Close</button><button class="ext-btn ext-primary" id="extFileSave">Save</button></div></div>';
     m.classList.add('open');
-)HTML"
-R"HTML(    const ta = $('#extFileText'); ta.value = text;
+    const ta = $('#extFileText'); ta.value = text;
     $('#extFileX').onclick = closeFile; $('#extFileClose').onclick = closeFile;
     $('#extFileSave').onclick = async () => {
       try {
@@ -5860,7 +5904,8 @@ R"HTML(    const ta = $('#extFileText'); ta.value = text;
       toast('MCP server deleted');
       if (editingId === id) { const f = $('#mcpForm'); if (f) f.innerHTML = ''; editingId = null; }
       loadMcp();
-    } catch (e) { mcpNote(mcpError(e), true); }
+)HTML"
+R"HTML(    } catch (e) { mcpNote(mcpError(e), true); }
   }
   async function testServer(id) {
     mcpNote('Testing ' + id + '…', false, true);
@@ -5889,8 +5934,7 @@ R"HTML(    const ta = $('#extFileText'); ta.value = text;
         '<button class="ext-btn ext-primary" id="mcpCallBtn"' + (mcpTools.length ? '' : ' disabled') + '>Call</button><pre class="ext-pre" id="mcpCallOut" hidden></pre></div>';
       $('#mcpCallBtn').onclick = callTool;
     } catch (e) {
-)HTML"
-R"HTML(      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
+      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' bad') + '">' + esc(mcpError(e)) + '</div>';
     }
   }
   async function callTool() {
@@ -6086,7 +6130,8 @@ R"HTML(      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' b
       else { trash = true; loadTrash(); }
     };
     $('#wsFilter').oninput = (e) => { filter = e.target.value || ''; renderTree(); };
-    $('#wsTabs').onclick = (e) => {
+)HTML"
+R"HTML(    $('#wsTabs').onclick = (e) => {
       const tab = e.target.closest('[data-tab]');
       const add = e.target.closest('#wsTabAdd');
       if (add) return newFile();
@@ -6129,8 +6174,7 @@ R"HTML(      box.innerHTML = '<div class="ext-note' + (unsupported(e) ? '' : ' b
     const avail = window.innerWidth - sideW - CHAT_MIN - 70;
     if (avail < MINW) { setOpen(false); return; }
     state.width = Math.max(MINW, Math.min(MAXW, Math.min(state.width || 340, avail)));
-)HTML"
-R"HTML(    pane.style.flex = '0 0 ' + state.width + 'px';
+    pane.style.flex = '0 0 ' + state.width + 'px';
     splitter.hidden = !state.open || isOverlay();
   }
 
@@ -6343,7 +6387,8 @@ R"HTML(    pane.style.flex = '0 0 ' + state.width + 'px';
     try { full = AulWs.resolve(convId, (state.folder ? state.folder + '/' : '') + name.trim()); }
     catch (e) { return toast(e.message, true); }
     try { await writeFile(full, ''); }
-    catch (e) { return toast(e.message, true); }
+)HTML"
+R"HTML(    catch (e) { return toast(e.message, true); }
     const rel = relOf(full);
     await refresh(); notifyChanged(full); openTab(rel);
   }
@@ -6380,8 +6425,7 @@ R"HTML(    pane.style.flex = '0 0 ' + state.width + 'px';
           '<span class="ws-name">' + esc(e.path) + '</span><button type="button" class="ws-btn ws-small" data-restore="' + esc(e.path) + '">' + esc(t('restore')) + '</button></div>').join('') :
           '<div class="ws-empty">' + esc(t('trashEmpty')) + '</div>');
       $('#wsBack').onclick = () => { trash = false; refresh(); };
-)HTML"
-R"HTML(      box.querySelectorAll('[data-restore]').forEach((b) => {
+      box.querySelectorAll('[data-restore]').forEach((b) => {
         b.onclick = async () => {
           try {
             const rr = await req('/api/ws/restore?name=' + enc(b.dataset.restore), { method: 'POST' });

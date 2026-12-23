@@ -71,6 +71,11 @@ html = re.sub(
     html,
 )
 
+# Inline local assets: the engine serves one self-contained index.html at "/",
+# so relative references like logo.svg would 404 in the bundled UI.
+html = html.replace("logo.svg", logo)
+html = html.replace("forcecode.png", fc_logo)
+
 # Embed catalog JSON as a raw string constant (chunked for MSVC 64 KiB limit)
 cat_json = (WEB / "mcp-catalog.json").read_text(encoding="utf-8")
 

@@ -120,6 +120,7 @@ body.no-anim::before{display:none}
 .langswitch button:hover{background:rgba(255,255,255,.1);color:#fff}
 .langswitch button.active{background:#eef4f9;color:#123c60}
 .langswitch .flag{width:15px;height:10.5px;display:block;border-radius:1.5px;box-shadow:0 0 0 1px rgba(0,0,0,.1)}
+.themeswitch svg{width:15px;height:15px;display:block}
 .appbar .metrics{color:rgba(255,255,255,.7)}
 .appbar .icon-btn{background:rgba(255,255,255,.1);color:#fff}
 .appbar .icon-btn:hover{background:rgba(255,255,255,.2)}

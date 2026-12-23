@@ -1,0 +1,109 @@
+name: release
+
+# Stable release: pushing a version tag (v*) builds the Windows binary and
+# publishes a GitHub Release with the downloadable assets:
+#   aultrai.exe, vulkan-1-fallback.dll, SHA256SUMS.txt, VERSION.txt
+# The release is marked "latest" on the Releases page.
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag to publish (e.g. v2.1.1)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0   # git describe --tags needs the tag history
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $ver = '1.4.363.1'
+          $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan_sdk.exe?Human=true"
+          $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
+          $sdk = Join-Path $env:RUNNER_TEMP 'VULKAN_SDK'
+          Write-Host "Downloading Vulkan SDK $ver"
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          Write-Host "Installing to $sdk"
+          Start-Process -FilePath $exe -Wait -NoNewWindow -ArgumentList @(
+            '--root', $sdk,
+            '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+          )
+          if (-not (Test-Path "$sdk\Include\vulkan\vulkan.h")) { throw 'Vulkan headers missing after install' }
+          if (-not (Test-Path "$sdk\Lib\vulkan-1.lib")) { throw 'vulkan-1.lib missing after install' }
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw 'glslc.exe missing after install' }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+          & "$sdk\Bin\glslc.exe" --version
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          if (-not (Test-Path .\release\aultrai.exe)) { throw 'release\aultrai.exe missing' }
+          $out = & .\release\aultrai.exe --version 2>&1
+          $out | ForEach-Object { $_ }
+          if ($LASTEXITCODE -ne 0) { throw '--version failed' }
+          $help = & .\release\aultrai.exe --help 2>&1
+          if ($LASTEXITCODE -ne 0) { throw '--help failed' }
+          $ver = Get-Content .\release\VERSION.txt
+          $ver | ForEach-Object { $_ }
+          if (-not $ver) { throw 'VERSION.txt is empty' }
+          if (-not ($out -match [regex]::Escape(($ver | Select-Object -First 1)))) {
+            throw 'VERSION.txt does not match the binary'
+          }
+          Get-ChildItem .\release | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Aultrai Engine ${{ github.event.inputs.tag || github.ref_name }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            **Aultrai Engine ${{ github.event.inputs.tag || github.ref_name }}** - Windows x64, one self-contained executable.
+
+            ### Download
+
+            | File | What it is |
+            |---|---|
+            | **`aultrai.exe`** | the whole engine - shaders and web UI are embedded |
+            | `vulkan-1-fallback.dll` | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case |
+            | `SHA256SUMS.txt`, `VERSION.txt` | checksum and build identity |
+
+            ```bat
+            aultrai.exe --serve --model C:\models\your-model.gguf
+            :: UI: http://127.0.0.1:8080/    API: http://127.0.0.1:8080/v1
+            ```
+
+            `aultrai.exe --version` prints version, build number and build time.
+          files: |
+            release/aultrai.exe
+            release/vulkan-1-fallback.dll
+            release/SHA256SUMS.txt
+            release/VERSION.txt
+          fail_on_unmatched_files: true

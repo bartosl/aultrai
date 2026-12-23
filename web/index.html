@@ -53,6 +53,17 @@
       <span>SK</span>
     </button>
   </div>
+  <div class="langswitch themeswitch" id="theme" role="group" aria-label="Theme">
+    <button type="button" data-theme="light" data-i18n-title="themeLight" data-i18n-aria="themeLight" title="Light theme" aria-label="Light theme">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+    </button>
+    <button type="button" data-theme="dark" data-i18n-title="themeDark" data-i18n-aria="themeDark" title="Dark theme" aria-label="Dark theme">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7z"/></svg>
+    </button>
+    <button type="button" data-theme="auto" data-i18n-title="themeAuto" data-i18n-aria="themeAuto" title="Standard (system theme)" aria-label="Standard (system theme)">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" stroke="none"/></svg>
+    </button>
+  </div>
   <div class="spacer"></div>
   <div class="metrics" id="metrics">—</div>
 </header>
@@ -199,7 +210,6 @@
     <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>
     <label class="switch"><input type="checkbox" id="raw"><span>raw (bez chat šablóny)</span></label>
     <label class="switch"><input type="checkbox" id="anim" checked><span data-i18n="anim">Animované pozadie</span></label>
-    <label class="switch"><input type="checkbox" id="dark"><span data-i18n="dark">Dark theme</span></label>
 
     <div class="tools-head">
       <b data-i18n="tools">Tools</b>
