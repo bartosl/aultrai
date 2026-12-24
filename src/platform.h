@@ -65,6 +65,29 @@ uint64_t total_ram_bytes();
 uint64_t process_rss_bytes();
 uint32_t page_size();
 void     sleep_ms(int ms);
+
+// Live host telemetry for the HW X-Ray inspector (/api/sysinfo). Every field
+// except the name strings is optional: percentages/frequencies are < 0 when
+// the OS/driver exposes no counter for it, so callers can omit them instead
+// of showing made-up numbers.
+struct SysInfo {
+    std::string cpu_name;
+    int    cpu_cores = 0;
+    int    cpu_threads = 0;
+    double cpu_load_pct = -1.0;   // total CPU busy %
+    double cpu_freq_mhz = -1.0;   // current effective clock
+    double cpu_power_w = -1.0;    // package power (RAPL via PDH)
+    std::string gpu_name;
+    double gpu_load_pct = -1.0;   // adapter-wide GPU engine busy %
+    double gpu_mem_used_gb = -1.0; // dedicated + shared usage
+    double gpu_temp_c = -1.0;     // adapter edge temp (WDDM D3DKMT perf data)
+    uint64_t ram_total_bytes = 0;     // usable OS RAM
+    uint64_t ram_installed_bytes = 0; // physically installed RAM (0 unknown)
+    uint64_t ram_avail_bytes = 0;
+    double disk_busy_pct = -1.0;  // whole-system disk active %
+    bool valid = false;
+};
+bool read_sysinfo(SysInfo& out);
 bool     open_url(const std::string& url);
 
 // Native file picker on the engine machine. `filter` is a glob such as

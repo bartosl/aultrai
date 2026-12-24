@@ -1,9 +1,16 @@
 /* Per-conversation workspace sandbox for model file tools.
  *
- * Every model path is relative to chats/<conversation id>/. The mapping is
- * pure and side-effect free so it can be tested with node (tests/web).
- * The server still validates the final relative path with ws_abs(); this
- * module only decides *which* sandbox folder a tool call refers to.
+ * The server's workspace root is <exe_dir>/chats (the folder itself is named
+ * after the conversation's creation date-time). Every model path is relative
+ * to <conversation id>/workspace/ inside that root:
+ *
+ *   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/chat.json
+ *   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/workspace/<files>
+ *
+ * The mapping is pure and side-effect free so it can be tested with node
+ * (tests/web). The server still validates the final relative path with
+ * ws_abs(); this module only decides *which* sandbox folder a tool call refers
+ * to.
  */
 (function (root) {
   'use strict';
@@ -12,7 +19,7 @@
   function convDir(convId) {
     const id = String(convId == null ? '' : convId);
     if (!ID_RE.test(id)) throw new Error('invalid conversation id');
-    return 'chats/' + id;
+    return id + '/workspace';
   }
 
   // Preview routing for the workspace pane.
@@ -28,15 +35,16 @@
     return 'binary';
   }
 
-  // Resolve a model-supplied path inside the conversation folder.
+  // Resolve a model-supplied path inside the conversation workspace.
   // Models often emit absolute paths, ".." or the sandbox prefix itself, so
   // the path is sanitised instead of rejected: separators are normalised, a
   // drive letter and leading slashes are stripped, "." and ".." segments are
-  // dropped (a ".." can never escape), and repeated "chats/<id>/" or
-  // "workspace/" prefixes are collapsed. The result always stays under
-  // chats/<id>/.
+  // dropped (a ".." can never escape), and repeated "<id>/workspace/",
+  // "chats/<id>/" or "workspace/" prefixes are collapsed. The result always
+  // stays under <id>/workspace/.
   function resolve(convId, p) {
-    const base = convDir(convId);
+    const id = String(convId == null ? '' : convId);
+    const base = convDir(id);
     let s = (p == null ? '' : String(p)).trim().replace(/\\/g, '/');
     s = s.replace(/^[A-Za-z]:/, '');      // drive-absolute -> sandbox-relative
     s = s.replace(/^\/+/, '');            // leading "/" can never escape
@@ -51,6 +59,9 @@
     for (;;) {
       if (s === base) { s = ''; break; }
       if (s.startsWith(base + '/')) { s = s.slice(base.length + 1); continue; }
+      if (s === id + '/workspace') { s = ''; break; }
+      if (s.startsWith(id + '/workspace/')) { s = s.slice((id + '/workspace/').length); continue; }
+      if (s.startsWith('chats/' + id + '/')) { s = s.slice(('chats/' + id + '/').length); continue; }
       if (s.startsWith('workspace/')) { s = s.slice('workspace/'.length); continue; }
       break;
     }

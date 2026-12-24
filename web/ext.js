@@ -4,7 +4,9 @@
  */
 (() => {
   'use strict';
-  const PROFILE_KEYS = ['aultrai_web_chats_v1', 'aultrai_web_settings_v1', 'aultrai_web_paths_v1', 'aultrai_reason_v1', 'aultrai_side_collapsed_v1'];
+  // Conversations live in <exe_dir>/chats/<date-time>/ on the server now;
+  // the profile only syncs preferences.
+  const PROFILE_KEYS = ['aultrai_web_settings_v1', 'aultrai_web_paths_v1', 'aultrai_reason_v1', 'aultrai_side_collapsed_v1'];
   const APPLIED = 'aultrai_profile_applied';
   const TEXT_EXT = /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|xml|svg|ya?ml|toml|ini|cfg|conf|c|cc|cpp|cxx|h|hpp|cs|rs|go|py|sh|bash|bat|ps1|log|csv|sql|vue|lua|rb|php|swift|kt)$/i;
   const $ = (s, r) => (r || document).querySelector(s);
@@ -147,8 +149,8 @@
     s.id = 'extStyle';
     s.textContent = `
 #toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
-.ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px} .ext-modal.open{display:grid} .ext-on-top{z-index:80}
-.ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden}
+.ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px;opacity:0;transition:opacity .18s ease,display .18s allow-discrete} .ext-modal.open{display:grid;opacity:1} @starting-style{.ext-modal.open{opacity:0}} .ext-modal.open .ext-sheet{opacity:1;transform:none} @starting-style{.ext-modal.open .ext-sheet{opacity:0;transform:translateY(10px) scale(.985)}} .ext-on-top{z-index:80}
+.ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden;opacity:0;transform:translateY(10px) scale(.985);transition:opacity .18s ease,transform .2s cubic-bezier(.2,.8,.2,1)}
 .ext-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px} .ext-head h2{margin:0;font-size:19px;letter-spacing:-.02em} .ext-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
 .ext-head-right{display:flex;align-items:center;gap:10px;flex:none} .ext-x{border:0;background:transparent;color:var(--muted);font-size:24px;line-height:1;cursor:pointer;padding:0 4px}
 .ext-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px} .ext-tab{border:0;background:transparent;color:var(--muted);font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px} .ext-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
@@ -284,7 +286,7 @@
     const st = readSettings();
     const filesOn = !(st.tools && st.tools.files === false);
     b.innerHTML =
-      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
+      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) - the model can list, read and write inside the conversation workspace folder only</label>' +
       '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
       '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
       '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +

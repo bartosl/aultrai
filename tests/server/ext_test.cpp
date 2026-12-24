@@ -6,6 +6,7 @@
 // Run:   build/<preset>/tests/aultrai_ext
 #include "server/profile.h"
 #include "server/workspace.h"
+#include "server/chats.h"
 #include "server/ws_static.h"
 
 #include <cstdint>
@@ -143,6 +144,30 @@ void run_ext_tests(int& pass, int& fail) {
         check(!ws_write("quota_b.txt", "123456", nullptr), "quota: second write rejected", pass,
               fail);
         unset_env("AULTRAI_WS_QUOTA_BYTES");
+    }
+
+    // ---- conversations on disk: <root>/<date-time>/chat.json + workspace/ ----
+    {
+        const std::string id = "2026-12-24_06-15-42";
+        const std::string doc = "{\"id\":\"" + id + "\",\"title\":\"t\",\"msgs\":[]}";
+        std::string err;
+        check(chat_save(id, doc, &err), "chat_save", pass, fail);
+        check(fs::is_regular_file(ws / id / "chat.json", ec), "chat.json written in date-time folder",
+              pass, fail);
+        check(fs::is_directory(ws / id / "workspace", ec), "workspace/ created next to chat.json", pass,
+              fail);
+        std::vector<std::string> list;
+        check(chat_list(list, &err) && list.size() == 1 && list[0] == doc,
+              "chat_list returns the saved document", pass, fail);
+        check(!chat_save("../bad", doc, &err), "chat_save rejects traversal id", pass, fail);
+        check(!chat_save(id, "{\"id\":\"other\"}", &err), "chat_save rejects mismatched id", pass, fail);
+        check(!chat_save(id, "not json", &err), "chat_save rejects invalid JSON", pass, fail);
+        std::vector<WsEntry> centries;
+        check(ws_list(id + "/workspace", centries, &err), "workspace folder lists by <id>/workspace",
+              pass, fail);
+        check(chat_delete(id, &err) && !fs::exists(ws / id, ec), "chat_delete removes chat.json + workspace",
+              pass, fail);
+        check(chat_list(list, &err) && list.empty(), "chat_list empty after delete", pass, fail);
     }
 
     // ---- profile: rev counter, stale write, force -------------------------

@@ -5,7 +5,8 @@
 // prompt building, sampling defaults, tool parsing and routing as a real
 // /v1/chat/completions call, so the two paths can never drift. Tool rounds
 // (MCP tools merged when the task has `mcp` on) execute here, and every run is
-// written to chats/<conv>/.schedules/<task-id>/<yyyy-mm-dd_HHMM>.md.
+// written to <chats root>/<conv>/.schedules/<task-id>/<yyyy-mm-dd_HHMM>.md
+// (i.e. <exe_dir>/chats/<conv>/.schedules/... by default).
 #include "server/sched_run.h"
 #include "server/app.h"
 #include "server/json.h"
@@ -209,11 +210,11 @@ static std::string output_rel(const std::string& conv, const std::string& id,
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d_%02d%02d", at.year, at.month, at.day, at.hour,
              at.minute);
-    std::string rel = "chats/" + conv + "/.schedules/" + id + "/" + stamp + ".md";
+    std::string rel = conv + "/.schedules/" + id + "/" + stamp + ".md";
     std::string data;
     bool bin = false;
     for (int n = 2; n < 100 && ws_read(rel, data, bin, nullptr); n++)
-        rel = "chats/" + conv + "/.schedules/" + id + "/" + stamp + "-" + std::to_string(n) + ".md";
+        rel = conv + "/.schedules/" + id + "/" + stamp + "-" + std::to_string(n) + ".md";
     return rel;
 }
 

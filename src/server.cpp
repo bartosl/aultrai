@@ -14,6 +14,7 @@
 #include "server/webui_html.h"
 #include "server/profile.h"
 #include "server/workspace.h"
+#include "server/chats.h"
 #include "server/ws_static.h"
 #include "server/mcp.h"
 #include "server/routes_sched.h"
@@ -646,6 +647,46 @@ int serve(const ServeOptions& opt_in) {
         res.set_content(app.metrics_json(), "application/json");
     });
 
+    // Live host telemetry for the HW X-Ray inspector. Read straight from OS
+    // counters (CPU load/clock/package power, GPU engine load + memory, RAM,
+    // disk); fields the platform cannot measure are omitted, never faked.
+    svr.Get("/api/sysinfo", [](const httplib::Request&, httplib::Response& res) {
+        plat::SysInfo s;
+        res.set_header("Cache-Control", "no-store");
+        if (!plat::read_sysinfo(s) || !s.valid) {
+            res.set_content("{\"ok\":false}", "application/json");
+            return;
+        }
+        auto num = [](double v, int prec) {
+            char b[48];
+            snprintf(b, sizeof(b), "%.*f", prec, v);
+            return std::string(b);
+        };
+        std::string o = "{\"ok\":true";
+        o += ",\"cpu\":{\"name\":" + jstr(s.cpu_name) +
+             ",\"cores\":" + std::to_string(s.cpu_cores) +
+             ",\"threads\":" + std::to_string(s.cpu_threads);
+        if (s.cpu_load_pct >= 0.0) o += ",\"load_pct\":" + num(s.cpu_load_pct, 1);
+        if (s.cpu_freq_mhz > 0.0) o += ",\"freq_mhz\":" + num(s.cpu_freq_mhz, 0);
+        if (s.cpu_power_w >= 0.0) o += ",\"power_w\":" + num(s.cpu_power_w, 1);
+        o += "},\"gpu\":{\"name\":" + jstr(s.gpu_name);
+        if (s.gpu_load_pct >= 0.0) o += ",\"load_pct\":" + num(s.gpu_load_pct, 1);
+        if (s.gpu_mem_used_gb >= 0.0) o += ",\"mem_used_gb\":" + num(s.gpu_mem_used_gb, 2);
+        if (s.gpu_temp_c > 0.0) o += ",\"temp_c\":" + num(s.gpu_temp_c, 1);
+        o += "},\"ram\":{\"total_bytes\":" + std::to_string(s.ram_total_bytes) +
+             ",\"installed_bytes\":" + std::to_string(s.ram_installed_bytes) +
+             ",\"avail_bytes\":" + std::to_string(s.ram_avail_bytes) +
+             ",\"used_bytes\":" +
+             std::to_string(s.ram_total_bytes >= s.ram_avail_bytes
+                                ? s.ram_total_bytes - s.ram_avail_bytes
+                                : 0) +
+             "}";
+        if (s.disk_busy_pct >= 0.0)
+            o += ",\"disk\":{\"busy_pct\":" + num(s.disk_busy_pct, 1) + "}";
+        o += "}";
+        res.set_content(o, "application/json");
+    });
+
     // ---- server-side profile: survives a restart, a new window and a new port ----
     svr.Get("/api/profile", [](const httplib::Request&, httplib::Response& res) {
         std::string json, err;
@@ -693,7 +734,8 @@ int serve(const ServeOptions& opt_in) {
         res.set_content("{\"rev\":" + std::to_string(nrev) + "}", "application/json");
     });
 
-    // ---- sandboxed workspace (local only) ----
+    // ---- conversations on disk (local only) ----
+    // <exe_dir>/chats/<date-time>/chat.json + /workspace/...
     auto deny_remote = [](httplib::Response& res) {
         res.status = 403;
         res.set_content("{\"error\":\"local requests only; set AULTRAI_ALLOW_REMOTE_TOOLS=1 to "
@@ -704,6 +746,37 @@ int serve(const ServeOptions& opt_in) {
         res.status = code;
         res.set_content("{\"error\":" + jstr(e) + "}", "application/json");
     };
+    svr.Get("/api/chats", [&](const httplib::Request&, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        std::vector<std::string> list;
+        std::string err;
+        if (!chat_list(list, &err)) { ws_error(res, 500, err); return; }
+        std::string o = "{\"ok\":true,\"dir\":" + jstr(workspace_root()) + ",\"chats\":[";
+        for (size_t i = 0; i < list.size(); i++) {
+            if (i) o += ",";
+            o += list[i];
+        }
+        o += "]}";
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(o, "application/json");
+    });
+    svr.Put(R"(/api/chats/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string id = req.matches[1].str();
+        std::string err;
+        if (!chat_save(id, req.body, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true,\"id\":" + jstr(id) + ",\"dir\":" +
+                        jstr(chat_dir(id)) + "}", "application/json");
+    });
+    svr.Delete(R"(/api/chats/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!tools_local) { deny_remote(res); return; }
+        const std::string id = req.matches[1].str();
+        std::string err;
+        if (!chat_delete(id, &err)) { ws_error(res, 400, err); return; }
+        res.set_content("{\"ok\":true,\"id\":" + jstr(id) + "}", "application/json");
+    });
+
+    // ---- sandboxed workspace (local only) ----
     svr.Get("/api/ws/list", [&](const httplib::Request& req, httplib::Response& res) {
         if (!tools_local) { deny_remote(res); return; }
         const std::string path = req.has_param("path") ? req.get_param_value("path") : "";

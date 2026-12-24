@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(aultrai VERSION 2.1.8 LANGUAGES CXX)
+project(aultrai VERSION 2.1.9 LANGUAGES CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -184,13 +184,13 @@ if(AULTRAI_ENABLE_VULKAN)
 endif()
 
 if(AULTRAI_HTTP_BACKEND STREQUAL "winhttp")
-    target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} windowscodecs psapi shell32 user32 comdlg32 ole32 uuid)
+    target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} windowscodecs psapi shell32 user32 comdlg32 ole32 uuid pdh dxgi advapi32 gdi32)
 else()
     target_link_libraries(aultrai_core PUBLIC ${AULTRAI_HTTP_LIBS} ${CMAKE_DL_LIBS})
 endif()
 
 if(WIN32)
-    target_link_libraries(aultrai_core PUBLIC windowscodecs psapi shell32 user32 comdlg32 ole32 uuid)
+    target_link_libraries(aultrai_core PUBLIC windowscodecs psapi shell32 user32 comdlg32 ole32 uuid pdh dxgi advapi32 gdi32)
 endif()
 
 add_executable(aultrai "${CMAKE_SOURCE_DIR}/src/main.cpp")

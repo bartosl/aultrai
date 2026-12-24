@@ -164,48 +164,48 @@
   <!-- FLOATING 3D HOLOGRAPHIC TELEMETRY CARDS -->
   <div id="holo-cpu" data-widget="holo-cpu" class="holo-card accent-rim draggable-widget hidden md:block">
     <div class="flex items-center justify-between gap-2">
-      <span id="hcpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">AMD RYZEN™ 9 7940HS</span>
-      <span id="hcpu-temp" class="mono text-[10px] text-slate-300">68°C</span>
+      <span id="hcpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">PROCESSOR</span>
+      <span id="hcpu-temp" class="mono text-[10px] text-slate-300" style="display:none">—</span>
     </div>
-    <div id="hcpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">LOAD: 24% · 4.95 GHz · 8C/16T</div>
+    <div id="hcpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">LOAD: —</div>
     <svg class="w-full h-9 mt-1.5 overflow-visible" viewBox="0 0 180 36">
       <line x1="0" y1="8" x2="180" y2="8" stroke="rgba(251,146,60,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
       <polyline id="hcpu-spark" fill="none" stroke="var(--ui-accent)" stroke-width="1.8" points="0,28 180,28"/>
     </svg>
     <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-0.5">
-      <span id="hcpu-pwr">PACKAGE: 42 W</span>
-      <span id="hcpu-lim" class="accent-text">LIMIT: 54 W (78%)</span>
+      <span id="hcpu-pwr">PACKAGE: — W</span>
+      <span id="hcpu-lim" class="accent-text" style="display:none">—</span>
     </div>
   </div>
 
   <div id="holo-ram" data-widget="holo-ram" class="holo-card draggable-widget hidden lg:block" style="width: 232px;">
     <div class="flex items-center justify-between gap-2">
-      <span id="hram-title" class="text-[11px] font-extrabold tracking-wide text-sky-400 uppercase truncate">UMA DDR5-5600 (64 GB)</span>
-      <span id="hram-pct" class="mono text-[10px] text-amber-300">91% BUS</span>
+      <span id="hram-title" class="text-[11px] font-extrabold tracking-wide text-sky-400 uppercase truncate">SYSTEM RAM</span>
+      <span id="hram-pct" class="mono text-[10px] text-amber-300">— % USED</span>
     </div>
-    <div id="hram-sub" class="mono text-[10px] text-slate-200 mt-0.5">RESIDENT: 45.2 / 64.0 GB · DUAL-CH</div>
+    <div id="hram-sub" class="mono text-[10px] text-slate-200 mt-0.5">USED: — / — GB</div>
     <div class="w-full h-2 rounded-full bg-slate-800/90 overflow-hidden mt-2 border border-slate-700/60">
-      <div id="hram-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 91%"></div>
+      <div id="hram-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 0%"></div>
     </div>
     <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-1.5">
-      <span id="hram-bw">64.1 GB/s</span>
-      <span id="hram-ceil" class="text-sky-300">CEILING: 70.17 GB/s</span>
+      <span id="hram-bw">FREE: — GB</span>
+      <span id="hram-ceil" class="text-sky-300" style="display:none">—</span>
     </div>
   </div>
 
   <div id="holo-gpu" data-widget="holo-gpu" class="holo-card accent-rim draggable-widget hidden md:block">
     <div class="flex items-center justify-between gap-2">
-      <span id="hgpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">AMD RADEON™ 780M</span>
-      <span id="hgpu-load" class="mono text-[10px] accent-text">94% CU</span>
+      <span id="hgpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">GRAPHICS</span>
+      <span id="hgpu-load" class="mono text-[10px] accent-text">— %</span>
     </div>
-    <div id="hgpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">2.80 GHz · 12 CU · 984 disp/tok</div>
+    <div id="hgpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">GPU MEM: — GB</div>
     <svg class="w-full h-9 mt-1.5 overflow-visible" viewBox="0 0 180 36">
       <line x1="0" y1="6" x2="180" y2="6" stroke="rgba(56,189,248,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
-      <polyline id="hgpu-spark" fill="none" stroke="#38bdf8" stroke-width="1.8" points="0,20 180,20"/>
+      <polyline id="hgpu-spark" fill="none" stroke="#38bdf8" stroke-width="1.8" points="0,32 180,32"/>
     </svg>
     <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-0.5">
-      <span id="hgpu-tps" class="text-emerald-300 font-semibold">26.35 tok/s</span>
-      <span id="hgpu-mode">Vulkan 1.4 UMA</span>
+      <span id="hgpu-tps" class="text-emerald-300 font-semibold">— tok/s</span>
+      <span id="hgpu-mode" class="truncate max-w-[140px]">—</span>
     </div>
   </div>
 
@@ -217,8 +217,8 @@
     </div>
     <div id="ht-name" class="text-xs font-bold text-white mt-0.5">Radeon 780M WGP 0 (CU 0–1)</div>
     <div class="flex items-center justify-between mt-1 text-[10.5px] mono">
-      <span id="ht-load" class="accent-text font-semibold">93% of limit</span>
-      <span id="ht-temp" class="text-slate-300">71.4 °C</span>
+      <span id="ht-load" class="accent-text font-semibold">—%</span>
+      <span id="ht-temp" class="text-slate-300" style="display:none">—</span>
     </div>
   </div>
 
@@ -235,7 +235,7 @@
           <span class="text-xs sm:text-sm font-bold tracking-tight text-white">PROCESSOR &amp; GPU <span class="accent-text">SILICON X-RAY</span></span>
           <span class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-400/30 hidden sm:inline">AULTRAI 3D · 1 mm</span>
         </div>
-        <div id="hdr-sub" class="mono text-[10px] text-slate-400 truncate max-w-[230px] sm:max-w-md">Minisforum UM790 Pro · Ryzen 9 7940HS + Radeon 780M</div>
+        <div id="hdr-sub" class="mono text-[10px] text-slate-400 truncate max-w-[230px] sm:max-w-md">Live hardware telemetry</div>
       </div>
     </div>
 
@@ -266,9 +266,9 @@
         <span>Customize UI</span>
       </button>
 
-      <button id="btn-live-api" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] mono text-slate-300 hover:border-emerald-400/50 transition flex items-center gap-1.5" title="Connect to live /metrics endpoint on local aultrai.exe (:8080)">
+      <button id="btn-live-api" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] mono text-slate-300 hover:border-emerald-400/50 transition flex items-center gap-1.5" title="Toggle live telemetry from local aultrai.exe">
         <span id="api-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
-        <span id="api-txt" class="hidden xl:inline">Simulation</span>
+        <span id="api-txt" class="hidden xl:inline">Connecting...</span>
       </button>
     </div>
   </header>
@@ -277,21 +277,21 @@
   <div id="top-xray-banner" data-widget="top-banner" class="draggable-widget fixed top-[62px] left-1/2 -translate-x-1/2 z-20 pointer-events-none text-center px-4 py-1.5 rounded-2xl hw-glass border border-sky-400/30 shadow-2xl max-w-[92vw]">
     <div class="mono text-[9.5px] uppercase tracking-[0.22em] text-sky-400 font-semibold">ACTIVE PROCESSOR &amp; SILICON DIE X-RAY</div>
     <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 mt-0.5">
-      <span id="banner-cpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight text-white drop-shadow">AMD RYZEN™ 9 7940HS</span>
+      <span id="banner-cpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight text-white drop-shadow">PROCESSOR</span>
       <span class="accent-text font-bold text-xs sm:text-base">+</span>
-      <span id="banner-gpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight accent-text drop-shadow">AMD RADEON™ 780M (12 CU)</span>
+      <span id="banner-gpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight accent-text drop-shadow">GRAPHICS</span>
     </div>
-    <div id="banner-arch-sub" class="mono text-[9.5px] sm:text-[10.5px] text-slate-300">MINISFORUM UM790 PRO · 4nm PHOENIX MONOLITH (13.7 × 13.0 mm) · 64 GB DDR5-5600 UMA</div>
+    <div id="banner-arch-sub" class="mono text-[9.5px] sm:text-[10.5px] text-slate-300">Live hardware telemetry</div>
   </div>
 
   <!-- SLIM COLLAPSIBLE TELEMETRY DRAWER (Left) -->
   <aside id="left-drawer" data-widget="left-drawer" class="draggable-widget ui-scalable fixed top-[138px] left-2.5 z-20 w-64 max-h-[calc(100vh-194px)] overflow-y-auto hw-glass rounded-xl p-3 flex flex-col gap-2.5 transition-opacity duration-200">
     <div class="flex items-center justify-between">
-      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Workload &amp; X-Ray Cut</span>
-      <button id="btn-auto-sim" class="mono text-[9.5px] px-1.5 py-0.5 rounded accent-bg-soft accent-text accent-border border">AUTO: ON</button>
+      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Hardware X-Ray Cut</span>
+      <button id="btn-auto-sim" class="sim-only mono text-[9.5px] px-1.5 py-0.5 rounded accent-bg-soft accent-text accent-border border">AUTO: ON</button>
     </div>
 
-    <select id="workload-select" class="hw-chip w-full text-[11px] text-slate-100 rounded-lg px-2 py-1.5 outline-none">
+    <select id="workload-select" class="sim-only hw-chip w-full text-[11px] text-slate-100 rounded-lg px-2 py-1.5 outline-none">
       <option value="qwen4_mtp">Qwen4-35B-A3B (IQ3_XXS + MTP · 26.3 t/s)</option>
       <option value="minicpm5_dspark">MiniCPM5-15B + DSpark (56.3 t/s)</option>
       <option value="prefill_wmma">Prefill pp512 (WMMA 16×16×16 Full CU)</option>
@@ -314,23 +314,23 @@
       </div>
     </div>
 
-    <!-- Bandwidth Ceiling Meter -->
+    <!-- System Memory Usage Meter -->
     <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2.5">
       <div class="flex items-center justify-between text-[10.5px]">
-        <span class="text-slate-400">Memory Bus Throughput</span>
-        <span id="ui-bw-pct" class="mono font-bold accent-text">91.4%</span>
+        <span class="text-slate-400">System Memory Usage</span>
+        <span id="ui-bw-pct" class="mono font-bold accent-text">— %</span>
       </div>
       <div class="flex items-baseline justify-between mt-0.5">
-        <span class="mono text-sm font-bold text-white"><span id="ui-bw-val">64.1</span> <span class="text-[10px] text-slate-400">GB/s</span></span>
-        <span class="mono text-[10px] text-slate-400">Limit <span id="ui-bw-max" class="text-sky-300">70.17 GB/s</span></span>
+        <span class="mono text-sm font-bold text-white"><span id="ui-bw-val">—</span> <span class="text-[10px] text-slate-400">GB</span></span>
+        <span class="mono text-[10px] text-slate-400">of <span id="ui-bw-max" class="text-sky-300">— GB</span></span>
       </div>
       <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden mt-1.5">
-        <div id="ui-bw-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 91%"></div>
+        <div id="ui-bw-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 0%"></div>
       </div>
     </div>
 
-    <!-- Fine Subsystem Sliders -->
-    <div class="space-y-1.5 pt-0.5">
+    <!-- Fine Subsystem Sliders (demo/simulation only) -->
+    <div class="sim-only space-y-1.5 pt-0.5">
       <div>
         <div class="flex justify-between text-[10.5px]">
           <span class="text-slate-300">GPU WGP / Shader Units</span>
@@ -367,14 +367,14 @@
         <span class="text-[9.5px] font-bold uppercase tracking-wider accent-text">Zone Inspector (Click 3D)</span>
         <span id="ins-dim" class="mono text-[9.5px] text-slate-400">2.9×2.2 mm</span>
       </div>
-      <div id="ins-name" class="text-xs font-bold text-white mt-0.5">780M WGP 0 (CU 0–1)</div>
+      <div id="ins-name" class="text-xs font-bold text-white mt-0.5">—</div>
       <div id="ins-desc" class="text-[10.5px] text-slate-400 mt-0.5 leading-snug">
-        RDNA 3 Workgroup Processor: 2× Compute Units, 128× SIMD32 lanes, WMMA F16 coopmat 16×16×16.
+        Click any silicon zone in the 3D package to inspect it.
       </div>
       <div class="grid grid-cols-3 gap-1 mt-2 pt-1.5 border-t border-slate-800/90 mono text-[10px]">
-        <div><span class="text-slate-500 block text-[8.5px]">LOAD</span><span id="ins-load" class="accent-text font-bold">94%</span></div>
-        <div><span class="text-slate-500 block text-[8.5px]">TEMP</span><span id="ins-temp" class="text-rose-300 font-bold">72.1 °C</span></div>
-        <div><span class="text-slate-500 block text-[8.5px]">CLOCK</span><span id="ins-clk" class="text-sky-300 font-bold">2800 MHz</span></div>
+        <div><span class="text-slate-500 block text-[8.5px]">LOAD</span><span id="ins-load" class="accent-text font-bold">—%</span></div>
+        <div id="ins-temp-cell" style="display:none"><span class="text-slate-500 block text-[8.5px]">TEMP</span><span id="ins-temp" class="text-rose-300 font-bold">—</span></div>
+        <div id="ins-clk-cell" style="display:none"><span class="text-slate-500 block text-[8.5px]">CLOCK</span><span id="ins-clk" class="text-sky-300 font-bold">—</span></div>
       </div>
     </div>
   </aside>
@@ -1298,15 +1298,17 @@
       buildVRMAndConnectors(hw);
       buildXRayHardwareCovers(hw);
 
-      document.getElementById('hdr-sub').textContent = `${hw.name} · Ceiling ${hw.ceilingGbs.toFixed(2)} GB/s`;
-      document.getElementById('banner-cpu-name').textContent = hw.cpuTitle;
-      document.getElementById('banner-gpu-name').textContent = hw.gpuTitle;
-      document.getElementById('banner-arch-sub').textContent = `${hw.name.toUpperCase()} · ${hw.ramTitle} · BUS LIMIT ${hw.ceilingGbs.toFixed(2)} GB/s`;
-      document.getElementById('ui-bw-max').textContent = `${hw.ceilingGbs.toFixed(2)} GB/s`;
-      document.getElementById('hcpu-title').textContent = hw.cpuTitle;
-      document.getElementById('hgpu-title').textContent = hw.gpuTitle;
-      document.getElementById('hram-title').textContent = hw.ramTitle;
-      document.getElementById('hram-ceil').textContent = `CEILING: ${hw.ceilingGbs.toFixed(1)} GB/s`;
+      if (!LIVE_MODE) {
+        document.getElementById('hdr-sub').textContent = `${hw.name} · Ceiling ${hw.ceilingGbs.toFixed(2)} GB/s`;
+        document.getElementById('banner-cpu-name').textContent = hw.cpuTitle;
+        document.getElementById('banner-gpu-name').textContent = hw.gpuTitle;
+        document.getElementById('banner-arch-sub').textContent = `${hw.name.toUpperCase()} · ${hw.ramTitle} · BUS LIMIT ${hw.ceilingGbs.toFixed(2)} GB/s`;
+        document.getElementById('ui-bw-max').textContent = `${hw.ceilingGbs.toFixed(2)} GB/s`;
+        document.getElementById('hcpu-title').textContent = hw.cpuTitle;
+        document.getElementById('hgpu-title').textContent = hw.gpuTitle;
+        document.getElementById('hram-title').textContent = hw.ramTitle;
+        document.getElementById('hram-ceil').textContent = `CEILING: ${hw.ceilingGbs.toFixed(1)} GB/s`;
+      }
 
       const firstWgp = interactiveZones.find(z => z.userData.litho === 'wgp') || interactiveZones[0];
       if (firstWgp) selectSiliconZone(firstWgp);
@@ -2547,25 +2549,120 @@
     // =========================================================================
     // 8. TELEMETRY, CAMERA GLIDE, RAYCASTING & SMOOTH CIRCUIT GLOW
     // =========================================================================
+    // Embedded in the aultrai UI (?live=1&metrics=...): every telemetry number
+    // comes from live OS counters (/api/sysinfo + /metrics). Standalone (no
+    // live param) keeps the interactive simulation until the LIVE button is hit.
+    const hwQp = new URLSearchParams(location.search);
+    const LIVE_MODE = hwQp.get('live') === '1';
+    const METRICS_URL = hwQp.get('metrics') || '/metrics';
+    let SYSINFO_URL = '/api/sysinfo';
+    try {
+      SYSINFO_URL = new URL('api/sysinfo', new URL(METRICS_URL, location.href)).href;
+    } catch { /* keep root-relative default */ }
+
     let sim = {
-      auto: true,
-      liveApi: false,
-      preset: 'qwen4_mtp',
-      gpu: 0.94,
-      cpu: 0.24,
-      mem: 0.914,
-      dsk: 0.08,
-      tps: 26.35,
-      disp: 984,
-      mode: 'Qwen4 IQ3_XXS + MTP'
+      auto: !LIVE_MODE,
+      liveApi: LIVE_MODE,
+      preset: LIVE_MODE ? 'live' : 'qwen4_mtp',
+      gpu: LIVE_MODE ? 0 : 0.94,
+      cpu: LIVE_MODE ? 0 : 0.24,
+      mem: LIVE_MODE ? 0 : 0.914,
+      dsk: LIVE_MODE ? 0 : 0.08,
+      tps: LIVE_MODE ? 0 : 26.35,
+      disp: LIVE_MODE ? 0 : 984,
+      mode: LIVE_MODE ? '—' : 'Qwen4 IQ3_XXS + MTP'
+    };
+
+    // Latest real measurements (null/0 = not available from the OS)
+    const real = {
+      active: false,
+      metricsOk: false,
+      cpuName: '', gpuName: '',
+      cores: 0, threads: 0,
+      cpuLoad: null, gpuLoad: null, ramPct: null, diskPct: null,
+      cpuFreqMhz: null, cpuPowerW: null, gpuMemGb: null, gpuTempC: null,
+      ramTotal: 0, ramAvail: 0, ramInstalled: 0
     };
 
     // Temporally smoothed state eliminates bloom threshold strobing
-    const smoothSim = { gpu: 0.94, cpu: 0.24, mem: 0.914, dsk: 0.08 };
+    const smoothSim = LIVE_MODE
+      ? { gpu: 0, cpu: 0, mem: 0, dsk: 0 }
+      : { gpu: 0.94, cpu: 0.24, mem: 0.914, dsk: 0.08 };
 
-    const cpuHistory = new Array(28).fill(0.24);
-    const gpuHistory = new Array(28).fill(0.92);
+    const cpuHistory = new Array(28).fill(LIVE_MODE ? 0 : 0.24);
+    const gpuHistory = new Array(28).fill(LIVE_MODE ? 0 : 0.92);
     let lastSparkTick = 0;
+
+    // Simulation-only controls and unmeasurable sensors (temperature, GPU
+    // clock, TDP limit, bus ceiling) are hidden instead of showing fake data.
+    if (LIVE_MODE) {
+      document.querySelectorAll('.sim-only').forEach(el => { el.style.display = 'none'; });
+    }
+    ['hcpu-temp', 'hcpu-lim', 'hram-ceil', 'ins-clk-cell'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+
+    function prettyGpuName(n) {
+      return String(n || '').replace(/\((tm|r)\)/gi, '').replace(/\s+/g, ' ').trim();
+    }
+
+    function applySysinfo(d) {
+      if (!d || !d.ok) return;
+      const c = d.cpu || {}, g = d.gpu || {}, r = d.ram || {}, k = d.disk || {};
+      const fin = (v) => typeof v === 'number' && isFinite(v);
+      real.active = true;
+      if (c.name) real.cpuName = String(c.name).trim();
+      if (g.name) real.gpuName = prettyGpuName(g.name);
+      real.cores = fin(c.cores) ? c.cores : 0;
+      real.threads = fin(c.threads) ? c.threads : 0;
+      real.cpuLoad = fin(c.load_pct) ? Math.max(0, Math.min(100, c.load_pct)) : null;
+      real.cpuFreqMhz = fin(c.freq_mhz) ? c.freq_mhz : null;
+      real.cpuPowerW = fin(c.power_w) ? c.power_w : null;
+      real.gpuLoad = fin(g.load_pct) ? Math.max(0, Math.min(100, g.load_pct)) : null;
+      real.gpuMemGb = fin(g.mem_used_gb) ? g.mem_used_gb : null;
+      real.gpuTempC = fin(g.temp_c) && g.temp_c > 0 ? g.temp_c : null;
+      if (fin(r.total_bytes) && r.total_bytes > 0) {
+        real.ramTotal = r.total_bytes;
+        real.ramAvail = fin(r.avail_bytes) ? r.avail_bytes : 0;
+        real.ramInstalled = fin(r.installed_bytes) ? r.installed_bytes : 0;
+        real.ramPct = Math.max(0, Math.min(100, (1 - real.ramAvail / real.ramTotal) * 100));
+      }
+      real.diskPct = fin(k.busy_pct) ? Math.max(0, Math.min(100, k.busy_pct)) : null;
+
+      if (real.cpuLoad !== null) sim.cpu = real.cpuLoad / 100;
+      if (real.gpuLoad !== null) sim.gpu = real.gpuLoad / 100;
+      if (real.ramPct !== null) sim.mem = real.ramPct / 100;
+      if (real.diskPct !== null) sim.dsk = real.diskPct / 100;
+
+      if (real.cpuName) {
+        const cpuShort = real.cpuName.replace(/\s+w\/.*$/i, '').trim() || real.cpuName;
+        document.getElementById('hcpu-title').textContent = cpuShort.toUpperCase();
+        document.getElementById('banner-cpu-name').textContent = cpuShort.toUpperCase();
+      }
+      if (real.gpuName) {
+        document.getElementById('hgpu-title').textContent = real.gpuName.toUpperCase();
+        document.getElementById('banner-gpu-name').textContent = real.gpuName.toUpperCase();
+      }
+      if (real.cpuName || real.gpuName) {
+        document.getElementById('hdr-sub').textContent =
+          [real.cpuName, real.gpuName].filter(Boolean).join(' · ');
+      }
+      const installedGb = real.ramInstalled > 0 ? real.ramInstalled / 1073741824 : 0;
+      const totalGb = real.ramTotal > 0 ? real.ramTotal / 1073741824 : 0;
+      if (totalGb > 0) {
+        document.getElementById('hram-title').textContent =
+          (installedGb > totalGb + 0.5
+            ? `SYSTEM RAM (${Math.round(installedGb)} GB · ${totalGb.toFixed(1)} GB USABLE)`
+            : `SYSTEM RAM (${totalGb.toFixed(1)} GB)`).toUpperCase();
+        document.getElementById('ui-bw-max').textContent = `${totalGb.toFixed(1)} GB`;
+      }
+      const archParts = [];
+      if (real.cpuName) archParts.push(real.cpuName);
+      if (real.cores && real.threads) archParts.push(`${real.cores}C/${real.threads}T`);
+      if (installedGb > 0) archParts.push(`${Math.round(installedGb)} GB RAM`);
+      if (archParts.length) document.getElementById('banner-arch-sub').textContent = archParts.join(' · ');
+    }
 
     function updateSparklinePolyline(id, arr) {
       const pts = arr.map((v, idx) => {
@@ -2642,8 +2739,16 @@
           document.getElementById('ht-id').textContent = u.id.toUpperCase();
           document.getElementById('ht-dim').textContent = u.dims;
           document.getElementById('ht-name').textContent = u.name;
-          document.getElementById('ht-load').textContent = u.locked ? 'DARK SILICON' : `${Math.round(u.load * 100)}% of limit`;
-          document.getElementById('ht-temp').textContent = `${u.tempC.toFixed(1)} °C`;
+          document.getElementById('ht-load').textContent = u.locked
+            ? 'DARK SILICON'
+            : (LIVE_MODE ? `${Math.round(u.load * 100)}%` : `${Math.round(u.load * 100)}% of limit`);
+          const htTemp = document.getElementById('ht-temp');
+          if (u.id.startsWith('gpu.') && real.gpuTempC !== null) {
+            htTemp.style.display = '';
+            htTemp.textContent = `${real.gpuTempC.toFixed(1)} °C`;
+          } else {
+            htTemp.style.display = 'none';
+          }
         } else {
           hoverTip.classList.add('hidden');
         }
@@ -2831,10 +2936,6 @@
     });
 
     let apiTimer = null;
-    // Embedded in the aultrai UI: the parent passes ?live=1&metrics=<url>.
-    // Standalone keeps the demo (simulation) mode until the LIVE button is hit.
-    const hwQp = new URLSearchParams(location.search);
-    const METRICS_URL = hwQp.get('metrics') || '/metrics';
     async function pollMetrics() {
       const dot = document.getElementById('api-dot');
       const txt = document.getElementById('api-txt');
@@ -2842,8 +2943,13 @@
         const r = await fetch(METRICS_URL, { cache: 'no-store' });
         if (!r.ok) throw new Error('offline');
         const d = await r.json();
-        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
-        txt.textContent = 'Aultrai LIVE';
+        real.metricsOk = true;
+        dot.className = (LIVE_MODE && !real.active)
+          ? 'w-2 h-2 rounded-full bg-amber-400'
+          : 'w-2 h-2 rounded-full bg-emerald-400';
+        txt.textContent = LIVE_MODE
+          ? (real.active ? 'Live Telemetry' : 'Telemetry unavailable')
+          : 'Aultrai LIVE';
         // aultrai /metrics nests the last request under "last"; accept the
         // flat shape too so an older server keeps working.
         const last = d.last || d;
@@ -2851,16 +2957,39 @@
         const pre = Number(last.prefill_tps || d.prefill_tps || 0);
         if (dec > 0 || pre > 0) {
           sim.tps = dec > 0 ? dec : pre;
-          sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
-          sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
-          sim.cpu = Math.min(0.90, 0.10 + (pre > 0 ? 0.45 : 0.15));
+          if (!LIVE_MODE) {
+            // demo mode only: derive a plausible visual from token rates
+            sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
+            sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
+            sim.cpu = Math.min(0.90, 0.10 + (pre > 0 ? 0.45 : 0.15));
+          }
         }
         if (d.total && Number(d.total.requests) > 0)
           sim.disp = Number(d.total.tokens_out || sim.disp);
         if (d.model) sim.mode = d.model + (d.kv_pos ? ' · kv ' + d.kv_pos : '');
       } catch {
+        real.metricsOk = false;
         dot.className = 'w-2 h-2 rounded-full bg-rose-500';
-        txt.textContent = 'Offline (Sim)';
+        txt.textContent = LIVE_MODE ? 'Offline' : 'Offline (Sim)';
+      }
+    }
+    async function pollSysinfo() {
+      const dot = document.getElementById('api-dot');
+      const txt = document.getElementById('api-txt');
+      try {
+        const r = await fetch(SYSINFO_URL, { cache: 'no-store' });
+        if (!r.ok) throw new Error('sysinfo ' + r.status);
+        const d = await r.json();
+        if (!d || !d.ok) throw new Error('sysinfo unavailable');
+        applySysinfo(d);
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        txt.textContent = 'Live Telemetry';
+      } catch {
+        real.active = false;
+        real.gpuTempC = null;
+        real.gpuMemGb = null;
+        dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        txt.textContent = 'Offline';
       }
     }
     function setLive(on) {
@@ -2869,16 +2998,21 @@
       const txt = document.getElementById('api-txt');
       if (!on) {
         if (apiTimer) { clearInterval(apiTimer); apiTimer = null; }
+        real.active = false;
         dot.className = 'w-2 h-2 rounded-full bg-amber-400';
-        txt.textContent = 'Simulation';
+        txt.textContent = LIVE_MODE ? 'Offline' : 'Simulation';
         return;
       }
       txt.textContent = 'Connecting...';
       pollMetrics();
-      apiTimer = setInterval(pollMetrics, 1600);
+      pollSysinfo();
+      apiTimer = setInterval(() => { pollMetrics(); pollSysinfo(); }, 1000);
     }
-    document.getElementById('btn-live-api').addEventListener('click', () => setLive(!sim.liveApi));
-    if (hwQp.get('live') === '1') setLive(true);
+    document.getElementById('btn-live-api').addEventListener('click', () => {
+      if (LIVE_MODE) { pollMetrics(); pollSysinfo(); return; }
+      setLive(!sim.liveApi);
+    });
+    if (LIVE_MODE) setLive(true);
 
     // =========================================================================
     // 10. FLICKER-FREE REAL-TIME ANIMATION & CIRCUIT GLOW LOOP
@@ -2907,20 +3041,23 @@
         if (p >= 1.0) camGlide = null;
       }
 
-      // Gentle, natural thermal/telemetry wave + temporal damping (no rapid high-frequency strobing)
-      const jGpu = sim.auto ? Math.sin(t * 2.4) * 0.025 + Math.cos(t * 4.1) * 0.015 : 0;
-      const jMem = sim.auto ? Math.sin(t * 2.1 + 1.1) * 0.020 : 0;
-      const jCpu = sim.auto ? Math.sin(t * 1.9 + 2.0) * 0.022 : 0;
+      // Real measurements drive the visuals in live mode; the sine "wave" is
+      // kept only for standalone demo simulation.
+      const demoWave = sim.auto && !real.active;
+      const jGpu = demoWave ? Math.sin(t * 2.4) * 0.025 + Math.cos(t * 4.1) * 0.015 : 0;
+      const jMem = demoWave ? Math.sin(t * 2.1 + 1.1) * 0.020 : 0;
+      const jCpu = demoWave ? Math.sin(t * 1.9 + 2.0) * 0.022 : 0;
 
-      const targetGpu = Math.max(0.02, Math.min(1, sim.gpu + jGpu));
-      const targetMem = Math.max(0.02, Math.min(1, sim.mem + jMem));
-      const targetCpu = Math.max(0.02, Math.min(1, sim.cpu + jCpu));
-      const targetDsk = Math.max(0.01, Math.min(1, sim.dsk));
+      const targetGpu = Math.max(LIVE_MODE ? 0 : 0.02, Math.min(1, sim.gpu + jGpu));
+      const targetMem = Math.max(LIVE_MODE ? 0 : 0.02, Math.min(1, sim.mem + jMem));
+      const targetCpu = Math.max(LIVE_MODE ? 0 : 0.02, Math.min(1, sim.cpu + jCpu));
+      const targetDsk = Math.max(LIVE_MODE ? 0 : 0.01, Math.min(1, sim.dsk));
 
-      smoothSim.gpu += (targetGpu - smoothSim.gpu) * 0.12;
-      smoothSim.mem += (targetMem - smoothSim.mem) * 0.12;
-      smoothSim.cpu += (targetCpu - smoothSim.cpu) * 0.12;
-      smoothSim.dsk += (targetDsk - smoothSim.dsk) * 0.12;
+      const smoothing = real.active ? 0.30 : 0.12;
+      smoothSim.gpu += (targetGpu - smoothSim.gpu) * smoothing;
+      smoothSim.mem += (targetMem - smoothSim.mem) * smoothing;
+      smoothSim.cpu += (targetCpu - smoothSim.cpu) * smoothing;
+      smoothSim.dsk += (targetDsk - smoothSim.dsk) * smoothing;
 
       const curGpu = smoothSim.gpu;
       const curMem = smoothSim.mem;
@@ -2935,29 +3072,102 @@
       if (now - lastHudDomTick > 85) {
         lastHudDomTick = now;
 
-        document.getElementById('ui-bw-val').textContent = gbs.toFixed(1);
-        document.getElementById('ui-bw-pct').textContent = `${pct.toFixed(1)}%`;
-        document.getElementById('ui-bw-bar').style.width = `${Math.min(100, pct)}%`;
+        if (LIVE_MODE) {
+          const pwrEl = document.getElementById('hcpu-pwr');
+          const gsubEl = document.getElementById('hgpu-sub');
+          const tpsEl = document.getElementById('hgpu-tps');
+          if (!real.active) {
+            // No fake fallback values: show neutral placeholders while offline
+            document.getElementById('ui-bw-val').textContent = '—';
+            document.getElementById('ui-bw-pct').textContent = '— %';
+            document.getElementById('ui-bw-bar').style.width = '0%';
+            document.getElementById('hcpu-sub').textContent = 'LOAD: —';
+            pwrEl.style.display = 'none';
+            document.getElementById('hram-pct').textContent = '— % USED';
+            document.getElementById('hram-sub').textContent = 'USED: — / — GB';
+            document.getElementById('hram-bw').textContent = 'FREE: — GB';
+            document.getElementById('hram-bar').style.width = '0%';
+            document.getElementById('hgpu-load').textContent = '— %';
+            gsubEl.style.display = 'none';
+            tpsEl.textContent = '— tok/s';
+            document.getElementById('hgpu-mode').textContent = '—';
+            if (selectedZone) {
+              document.getElementById('ins-load').textContent = '—%';
+              document.getElementById('ins-temp-cell').style.display = 'none';
+            }
+          } else {
+            const totalGb = real.ramTotal / 1073741824;
+            const usedGb = curMem * totalGb;
+            const ramPct = curMem * 100;
+            document.getElementById('ui-bw-val').textContent = usedGb.toFixed(1);
+            document.getElementById('ui-bw-pct').textContent = `${ramPct.toFixed(1)}%`;
+            document.getElementById('ui-bw-bar').style.width = `${Math.min(100, ramPct)}%`;
 
-        document.getElementById('hcpu-sub').textContent = `LOAD: ${Math.round(curCpu * 100)}% · ${(3.8 + curCpu * 1.35).toFixed(2)} GHz`;
-        document.getElementById('hcpu-temp').textContent = `${Math.round(45 + curCpu * 38)}°C`;
-        document.getElementById('hcpu-pwr').textContent = `PACKAGE: ${watts} W`;
-        document.getElementById('hcpu-lim').textContent = `LIMIT: ${currentHw.tdpWatts} W (${Math.round((watts / currentHw.tdpWatts) * 100)}%)`;
+            let cpuLine = `LOAD: ${Math.round(curCpu * 100)}%`;
+            if (real.cpuFreqMhz !== null) cpuLine += ` · ${(real.cpuFreqMhz / 1000).toFixed(2)} GHz`;
+            if (real.cores && real.threads) cpuLine += ` · ${real.cores}C/${real.threads}T`;
+            document.getElementById('hcpu-sub').textContent = cpuLine;
+            if (real.cpuPowerW !== null) {
+              pwrEl.style.display = '';
+              pwrEl.textContent = `PACKAGE: ${real.cpuPowerW.toFixed(1)} W`;
+            } else {
+              pwrEl.style.display = 'none';
+            }
 
-        document.getElementById('hram-pct').textContent = `${Math.round(pct)}% BUS`;
-        document.getElementById('hram-bw').textContent = `${gbs.toFixed(1)} GB/s`;
-        document.getElementById('hram-bar').style.width = `${Math.min(100, pct)}%`;
+            document.getElementById('hram-pct').textContent = `${Math.round(ramPct)}% USED`;
+            document.getElementById('hram-sub').textContent =
+              `USED: ${usedGb.toFixed(1)} / ${totalGb.toFixed(1)} GB`;
+            document.getElementById('hram-bw').textContent =
+              `FREE: ${Math.max(0, totalGb - usedGb).toFixed(1)} GB`;
+            document.getElementById('hram-bar').style.width = `${Math.min(100, ramPct)}%`;
 
-        document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}% CU`;
-        document.getElementById('hgpu-sub').textContent = `${(2.2 + curGpu * 0.65).toFixed(2)} GHz · ${sim.disp} disp/tok`;
-        document.getElementById('hgpu-tps').textContent = `${sim.tps.toFixed(2)} tok/s`;
-        document.getElementById('hgpu-mode').textContent = sim.mode;
+            document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}%`;
+            const gpuParts = [];
+            if (real.gpuMemGb !== null) gpuParts.push(`GPU MEM: ${real.gpuMemGb.toFixed(2)} GB`);
+            if (real.gpuTempC !== null) gpuParts.push(`TEMP: ${real.gpuTempC.toFixed(1)} °C`);
+            if (gpuParts.length) {
+              gsubEl.style.display = '';
+              gsubEl.textContent = gpuParts.join(' · ');
+            } else {
+              gsubEl.style.display = 'none';
+            }
+            tpsEl.textContent = real.metricsOk ? `${sim.tps.toFixed(2)} tok/s` : '— tok/s';
+            document.getElementById('hgpu-mode').textContent = real.metricsOk ? (sim.mode || '—') : '—';
 
-        if (selectedZone) {
-          const su = selectedZone.userData;
-          document.getElementById('ins-load').textContent = su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
-          document.getElementById('ins-temp').textContent = `${su.tempC.toFixed(1)} °C`;
-          document.getElementById('ins-clk').textContent = `${Math.round(su.clockMhz * (0.45 + su.load * 0.55))} MHz`;
+            if (selectedZone) {
+              const su = selectedZone.userData;
+              document.getElementById('ins-load').textContent =
+                su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
+              const tcell = document.getElementById('ins-temp-cell');
+              if (su.id.startsWith('gpu.') && real.gpuTempC !== null) {
+                tcell.style.display = '';
+                document.getElementById('ins-temp').textContent = `${real.gpuTempC.toFixed(1)} °C`;
+              } else {
+                tcell.style.display = 'none';
+              }
+            }
+          }
+        } else {
+          document.getElementById('ui-bw-val').textContent = gbs.toFixed(1);
+          document.getElementById('ui-bw-pct').textContent = `${pct.toFixed(1)}%`;
+          document.getElementById('ui-bw-bar').style.width = `${Math.min(100, pct)}%`;
+
+          document.getElementById('hcpu-sub').textContent = `LOAD: ${Math.round(curCpu * 100)}% · ${(3.8 + curCpu * 1.35).toFixed(2)} GHz`;
+          document.getElementById('hcpu-pwr').textContent = `PACKAGE: ${watts} W`;
+
+          document.getElementById('hram-pct').textContent = `${Math.round(pct)}% USED`;
+          document.getElementById('hram-bw').textContent = `${gbs.toFixed(1)} GB/s`;
+          document.getElementById('hram-bar').style.width = `${Math.min(100, pct)}%`;
+
+          document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}%`;
+          document.getElementById('hgpu-sub').textContent = `${(2.2 + curGpu * 0.65).toFixed(2)} GHz · ${sim.disp} disp/tok`;
+          document.getElementById('hgpu-tps').textContent = `${sim.tps.toFixed(2)} tok/s`;
+          document.getElementById('hgpu-mode').textContent = sim.mode;
+
+          if (selectedZone) {
+            const su = selectedZone.userData;
+            document.getElementById('ins-load').textContent = su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
+          }
         }
       }
 
@@ -2977,13 +3187,13 @@
         let targetCol = heatAmber;
 
         if (u.id.startsWith('cpu.')) {
-          const wave = Math.sin(t * 2.6 + idx * 1.1) * 0.08;
+          const wave = LIVE_MODE ? 0 : Math.sin(t * 2.6 + idx * 1.1) * 0.08;
           targetLoad = Math.max(0.03, Math.min(1, curCpu + wave * curCpu));
           targetCol = targetLoad > 0.72 ? heatAmber : heatCyan;
         } else if (u.id.startsWith('gpu.')) {
-          const moeWave = sim.preset === 'prefill_wmma'
+          const moeWave = LIVE_MODE ? 0 : (sim.preset === 'prefill_wmma'
             ? 0.02
-            : (Math.sin(t * 3.4 + idx * 1.5) * 0.08);
+            : (Math.sin(t * 3.4 + idx * 1.5) * 0.08));
           targetLoad = Math.max(0.04, Math.min(1, curGpu + moeWave * curGpu));
           targetCol = heatAmber;
         } else if (u.id.startsWith('ram.') || u.id.startsWith('vram.') || u.id.startsWith('uma.') || u.id.startsWith('iod.')) {
@@ -2993,7 +3203,7 @@
           targetLoad = curDsk;
           targetCol = heatGreen;
         } else if (u.id.startsWith('power.')) {
-          targetLoad = watts / currentHw.tdpWatts;
+          targetLoad = LIVE_MODE ? Math.max(curCpu, curGpu) : watts / currentHw.tdpWatts;
           targetCol = heatAmber;
         }
 

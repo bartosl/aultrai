@@ -35,9 +35,13 @@ static constexpr size_t kMaxEntries = 2000;
 std::string workspace_root() {
     std::lock_guard<std::mutex> lk(g_mu);
     if (!g_root.empty()) return g_root;
-    std::string dir = plat::config_dir();
+    // Everything chat-related lives next to the executable:
+    //   <exe_dir>/chats/<date-time>/chat.json
+    //   <exe_dir>/chats/<date-time>/workspace/...
+    // --workspace DIR overrides the chats root (workspace_set_root below).
+    std::string dir = plat::exe_dir();
     if (dir.empty()) dir = ".";
-    g_root = (fs::path(dir) / "workspace").string();
+    g_root = (fs::path(dir) / "chats").string();
     std::error_code ec;
     fs::create_directories(g_root, ec);
     return g_root;
@@ -117,7 +121,7 @@ uint64_t ws_usage_bytes() {
              root, fs::directory_options::skip_permission_denied, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
-        if (it->path().string().find("/.trash/") != std::string::npos) continue;
+        if (it->path().generic_string().find("/.trash/") != std::string::npos) continue;
         total += (uint64_t)it->file_size(ec);
     }
     return total;
@@ -158,17 +162,18 @@ bool ws_list(const std::string& rel, std::vector<WsEntry>& out, std::string* err
     if (!ws_abs(rel, abs, err)) return false;
     std::error_code ec;
     if (!fs::is_directory(abs, ec)) {
-        // Conversation folders for chats created before the workspace existed
-        // (or before any file was written): create chats/<id>/ on demand so
-        // the panel shows the (empty) folder instead of an error.
+        // Conversation workspace folders (chats/<id>/workspace) are created
+        // on demand too, so the panel shows the (empty) folder instead of an
+        // error even before the first file or chat.json write lands.
         std::string r = rel;
         for (auto& c : r) if (c == '\\') c = '/';
         while (!r.empty() && r.front() == '/') r.erase(r.begin());
         while (!r.empty() && r.back() == '/') r.pop_back();
         bool conv_root = false;
-        if (r.rfind("chats/", 0) == 0) {
-            const std::string id = r.substr(6);
-            conv_root = !id.empty() && id.find('/') == std::string::npos && id != ".." && id != ".";
+        const size_t sep = r.find('/');
+        if (sep != std::string::npos && r.compare(sep + 1, std::string::npos, "workspace") == 0) {
+            const std::string id = r.substr(0, sep);
+            conv_root = !id.empty() && id != ".." && id != "." && id[0] != '.';
         }
         if (conv_root) {
             fs::create_directories(abs, ec);
@@ -407,7 +412,7 @@ bool ws_zip(const std::string& rel, std::string& out, std::string* err) {
         for (auto it = fs::recursive_directory_iterator(
                  abs, fs::directory_options::skip_permission_denied, ec);
              !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file(ec) && it->path().string().find("/.trash/") == std::string::npos)
+            if (it->is_regular_file(ec) && it->path().generic_string().find("/.trash/") == std::string::npos)
                 if (!add_file(it->path())) return false;
             if (items.size() > 4096) break;
         }

@@ -19,17 +19,58 @@
 #include <shobjidl.h>
 #include <winhttp.h>
 #include <wincodec.h>
+#include <pdh.h>
+#include <pdhmsg.h>
+#include <dxgi.h>
+#include <powrprof.h>
 
 #include "platform.h"
 
+// Minimal WDDM D3DKMT ABI declarations (shared/d3dkmthk.h needs WDK NTSTATUS
+// headers that are absent from the plain Windows SDK INCLUDE set).
+struct AulD3dkmtOpenAdapterFromLuid {
+    LUID AdapterLuid;
+    UINT32 hAdapter;
+};
+struct AulD3dkmtQueryAdapterInfo {
+    UINT32 hAdapter;
+    UINT32 Type;
+    void* pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+};
+struct AulD3dkmtCloseAdapter {
+    UINT32 hAdapter;
+};
+struct AulD3dkmtAdapterPerfData {
+    UINT32 PhysicalAdapterIndex;
+    ULONGLONG MemoryFrequency;
+    ULONGLONG MaxMemoryFrequency;
+    ULONGLONG MaxMemoryFrequencyOC;
+    ULONGLONG MemoryBandwidth;
+    ULONGLONG PCIEBandwidth;
+    ULONG FanRPM;
+    ULONG Power;
+    ULONG Temperature;
+    UCHAR PowerStateOverride;
+};
+constexpr UINT32 AUL_KMTQAITYPE_ADAPTERPERFDATA = 62;
+extern "C" __declspec(dllimport) LONG WINAPI
+D3DKMTOpenAdapterFromLuid(AulD3dkmtOpenAdapterFromLuid*);
+extern "C" __declspec(dllimport) LONG WINAPI
+D3DKMTQueryAdapterInfo(const AulD3dkmtQueryAdapterInfo*);
+extern "C" __declspec(dllimport) LONG WINAPI
+D3DKMTCloseAdapter(const AulD3dkmtCloseAdapter*);
+
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <malloc.h>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -611,6 +652,17 @@ bool pick_file(const std::string& title, const std::string& filter,
     wchar_t file[32768]{};
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
+    // Own the dialog by whatever window the user is looking at (the browser
+    // that clicked "Open model"). A dialog with no owner can land behind the
+    // browser and only flash in the taskbar; an owned dialog comes up on top
+    // of its owner, centred over it.
+    HWND owner = ::GetForegroundWindow();
+    if (owner) {
+        DWORD pid = 0;
+        ::GetWindowThreadProcessId(owner, &pid);
+        if (pid == ::GetCurrentProcessId()) owner = nullptr; // not our own hidden window
+    }
+    ofn.hwndOwner = owner;
     ofn.lpstrFilter = wfilter.c_str();
     ofn.lpstrFile = file;
     ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
@@ -849,6 +901,384 @@ bool decode_image_rgb(const uint8_t* data, size_t size, std::vector<uint8_t>& rg
     if (factory) factory->Release();
     if (!ok) rgb.clear();
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Live host telemetry (HW X-Ray /api/sysinfo). Everything is read from the OS:
+// GetSystemTimes + CallNtPowerInformation (CPU), DXGI + PDH GPU Engine /
+// GPU Adapter Memory counters (GPU), GlobalMemoryStatusEx +
+// GetPhysicallyInstalledSystemMemory (RAM), PDH PhysicalDisk (disk), and
+// PDH Energy Meter RAPL (CPU package power). Temperature, GPU clock and
+// memory bandwidth have no standard Windows counter, so they stay absent.
+// ---------------------------------------------------------------------------
+namespace {
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    return s;
+}
+
+std::string trim_ws(std::string s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char)s[a] <= ' ') ++a;
+    while (b > a && (unsigned char)s[b - 1] <= ' ') --b;
+    return s.substr(a, b - a);
+}
+
+std::string registry_cpu_name() {
+    wchar_t buf[512];
+    DWORD sz = sizeof(buf);
+    if (::RegGetValueW(HKEY_LOCAL_MACHINE,
+                       L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                       L"ProcessorNameString", RRF_RT_REG_SZ, nullptr, buf, &sz) ==
+        ERROR_SUCCESS) {
+        buf[511] = 0;
+        return trim_ws(narrow(buf));
+    }
+    return {};
+}
+
+int cpu_core_count() {
+    DWORD len = 0;
+    ::GetLogicalProcessorInformation(nullptr, &len);
+    if (!len) return 0;
+    std::vector<BYTE> buf(len);
+    if (!::GetLogicalProcessorInformation(
+            reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION>(buf.data()), &len))
+        return 0;
+    int cores = 0;
+    const size_t n = len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
+    const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION*>(buf.data());
+    for (size_t i = 0; i < n; ++i)
+        if (info[i].Relationship == RelationProcessorCore) ++cores;
+    return cores;
+}
+
+// PROCESSOR_POWER_INFORMATION for CallNtPowerInformation(ProcessorInformation).
+// Newer Windows SDKs no longer ship the typedef in powrprof.h, so define the
+// documented ABI-compatible layout locally.
+#ifndef _PROCESSOR_POWER_INFORMATION_DEFINED
+#define _PROCESSOR_POWER_INFORMATION_DEFINED
+struct PROCESSOR_POWER_INFORMATION {
+    ULONG Number;
+    ULONG MaxMhz;
+    ULONG CurrentMhz;
+    ULONG MhzLimit;
+    ULONG MaxIdleState;
+    ULONG CurrentIdleState;
+};
+#endif
+
+double cpu_freq_mhz_now() {
+    static HMODULE powr = ::LoadLibraryW(L"powrprof.dll");
+    if (!powr) return -1.0;
+    using Fn = LONG(WINAPI*)(POWER_INFORMATION_LEVEL, PVOID, ULONG, PVOID, ULONG);
+    static Fn fn = reinterpret_cast<Fn>(::GetProcAddress(powr, "CallNtPowerInformation"));
+    if (!fn) return -1.0;
+    SYSTEM_INFO si{};
+    ::GetSystemInfo(&si);
+    DWORD cpus = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    std::vector<PROCESSOR_POWER_INFORMATION> ppi(cpus);
+    LONG st = fn(ProcessorInformation, nullptr, 0, ppi.data(),
+                 (ULONG)(ppi.size() * sizeof(PROCESSOR_POWER_INFORMATION)));
+    if (st != 0) return -1.0;
+    double sum = 0.0;
+    int n = 0;
+    for (const auto& e : ppi) {
+        if (e.CurrentMhz > 0) { sum += (double)e.CurrentMhz; ++n; }
+    }
+    return n ? sum / n : -1.0;
+}
+
+// Extract a formatted wildcard counter array, sum items whose (lowercased)
+// instance name contains `needle` (or all items when needle is empty).
+bool pdh_sum_array(PDH_HCOUNTER counter, const std::string& needle, double& sum,
+                   bool& any_match) {
+    sum = 0.0;
+    any_match = false;
+    if (!counter) return false;
+    DWORD size = 0, count = 0;
+    PDH_STATUS st = ::PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                                                   &size, &count, nullptr);
+    if (st != (PDH_STATUS)PDH_MORE_DATA || size == 0) return false;
+    std::vector<BYTE> buf(size);
+    auto* items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(buf.data());
+    st = ::PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &size,
+                                        &count, items);
+    if (st != ERROR_SUCCESS) return false;
+    for (DWORD i = 0; i < count; ++i) {
+        if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA &&
+            items[i].FmtValue.CStatus != PDH_CSTATUS_NEW_DATA)
+            continue;
+        const std::string name =
+            lower_ascii(items[i].szName ? narrow(items[i].szName) : std::string());
+        if (!needle.empty() && name.find(needle) == std::string::npos) continue;
+        const double v = items[i].FmtValue.doubleValue;
+        if (std::isfinite(v)) { sum += v; any_match = true; }
+    }
+    return any_match;
+}
+
+struct TelemetryState {
+    std::mutex mu;
+    double last_at = -1.0;
+    SysInfo cached;
+    bool have_cache = false;
+
+    // CPU load via GetSystemTimes delta
+    bool cpu_init = false;
+    uint64_t prev_idle = 0, prev_kern = 0, prev_user = 0;
+
+    // CPU name/cores
+    std::string cpu_name;
+    int cores = 0, threads = 0;
+
+    // GPU identity via DXGI
+    bool gpu_init = false;
+    bool gpu_has_luid = false;
+    LUID gpu_luid_id{};
+    std::string gpu_name;
+    std::string gpu_luid; // "luid_0x00000000_0x00012af7"
+
+    // PDH query
+    bool pdh_tried = false;
+    PDH_HQUERY query = nullptr;
+    PDH_HCOUNTER c_gpu_eng = nullptr;
+    PDH_HCOUNTER c_gpu_ded = nullptr;
+    PDH_HCOUNTER c_gpu_shr = nullptr;
+    PDH_HCOUNTER c_energy = nullptr;
+    PDH_HCOUNTER c_disk = nullptr;
+    PDH_HCOUNTER c_cpu_freq = nullptr;
+    PDH_HCOUNTER c_cpu_perf = nullptr;
+    bool pdh_first = true;
+};
+
+double mono_now_s() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+void init_gpu(TelemetryState& ts) {
+    ts.gpu_init = true;
+    IDXGIFactory1* fac = nullptr;
+    if (FAILED(::CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                    reinterpret_cast<void**>(&fac))) ||
+        !fac)
+        return;
+    for (UINT i = 0;; ++i) {
+        IDXGIAdapter1* ad = nullptr;
+        if (fac->EnumAdapters1(i, &ad) == DXGI_ERROR_NOT_FOUND) break;
+        if (!ad) continue;
+        DXGI_ADAPTER_DESC1 d{};
+        if (SUCCEEDED(ad->GetDesc1(&d)) &&
+            !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && d.Description[0]) {
+            ts.gpu_name = trim_ws(narrow(d.Description));
+            ts.gpu_luid_id = d.AdapterLuid;
+            ts.gpu_has_luid = true;
+            char buf[64];
+            snprintf(buf, sizeof(buf), "luid_0x%08x_0x%08x", (unsigned)d.AdapterLuid.HighPart,
+                     (unsigned)d.AdapterLuid.LowPart);
+            ts.gpu_luid = lower_ascii(buf);
+            ad->Release();
+            break;
+        }
+        ad->Release();
+    }
+    fac->Release();
+}
+
+// GPU die temperature through the WDDM kernel thunk Task Manager uses
+// (KMTQAITYPE_ADAPTERPERFDATA). Drivers that do not report it yield 0 -> -1.
+double gpu_temp_c_now(const TelemetryState& ts) {
+    if (!ts.gpu_has_luid) return -1.0;
+    AulD3dkmtOpenAdapterFromLuid open{};
+    open.AdapterLuid = ts.gpu_luid_id;
+    if (D3DKMTOpenAdapterFromLuid(&open) != 0 || !open.hAdapter) return -1.0;
+    AulD3dkmtAdapterPerfData perf{};
+    perf.PhysicalAdapterIndex = 0;
+    AulD3dkmtQueryAdapterInfo qi{};
+    qi.hAdapter = open.hAdapter;
+    qi.Type = AUL_KMTQAITYPE_ADAPTERPERFDATA;
+    qi.pPrivateDriverData = &perf;
+    qi.PrivateDriverDataSize = sizeof(perf);
+    const LONG st = D3DKMTQueryAdapterInfo(&qi);
+    AulD3dkmtCloseAdapter close{};
+    close.hAdapter = open.hAdapter;
+    D3DKMTCloseAdapter(&close);
+    if (st != 0 || perf.Temperature == 0) return -1.0;
+    const double c = (double)perf.Temperature / 10.0;
+    return (c > 0.0 && c < 150.0) ? c : -1.0;
+}
+
+void init_pdh(TelemetryState& ts) {
+    ts.pdh_tried = true;
+    if (::PdhOpenQueryW(nullptr, 0, &ts.query) != ERROR_SUCCESS) {
+        ts.query = nullptr;
+        return;
+    }
+    auto add = [&](const wchar_t* path, PDH_HCOUNTER& c) {
+        if (::PdhAddEnglishCounterW(ts.query, path, 0, &c) != ERROR_SUCCESS) c = nullptr;
+    };
+    add(L"\\GPU Engine(*)\\Utilization Percentage", ts.c_gpu_eng);
+    add(L"\\GPU Adapter Memory(*)\\Dedicated Usage", ts.c_gpu_ded);
+    add(L"\\GPU Adapter Memory(*)\\Shared Usage", ts.c_gpu_shr);
+    add(L"\\Energy Meter(*)\\Power", ts.c_energy);
+    add(L"\\PhysicalDisk(_Total)\\% Disk Time", ts.c_disk);
+    add(L"\\Processor Information(_Total)\\Processor Frequency", ts.c_cpu_freq);
+    add(L"\\Processor Information(_Total)\\% Processor Performance", ts.c_cpu_perf);
+    ::PdhCollectQueryData(ts.query);
+    if (ts.c_gpu_eng || ts.c_disk || ts.c_energy || ts.c_cpu_perf) {
+        // Rate counters need two samples; one short wait on the very first
+        // call gives the inspector a real reading immediately.
+        ::Sleep(110);
+        ::PdhCollectQueryData(ts.query);
+    }
+}
+
+} // namespace
+
+bool read_sysinfo(SysInfo& out) {
+    static TelemetryState ts;
+    std::lock_guard<std::mutex> lk(ts.mu);
+    const double now = mono_now_s();
+    if (ts.have_cache && now - ts.last_at < 0.45) {
+        out = ts.cached;
+        return out.valid;
+    }
+
+    SysInfo s;
+    s.valid = true;
+
+    if (!ts.cpu_init) {
+        ts.cpu_init = true;
+        ts.cpu_name = registry_cpu_name();
+        ts.cores = cpu_core_count();
+        SYSTEM_INFO si{};
+        ::GetSystemInfo(&si);
+        ts.threads = (int)si.dwNumberOfProcessors;
+    }
+    s.cpu_name = ts.cpu_name;
+    s.cpu_cores = ts.cores;
+    s.cpu_threads = ts.threads;
+
+    // CPU load: delta of GetSystemTimes (kernel includes idle).
+    auto read_times = [](uint64_t& idle, uint64_t& kern, uint64_t& user) {
+        FILETIME i{}, k{}, u{};
+        if (!::GetSystemTimes(&i, &k, &u)) return false;
+        idle = ((uint64_t)i.dwHighDateTime << 32) | i.dwLowDateTime;
+        kern = ((uint64_t)k.dwHighDateTime << 32) | k.dwLowDateTime;
+        user = ((uint64_t)u.dwHighDateTime << 32) | u.dwLowDateTime;
+        return true;
+    };
+    if (ts.prev_idle == 0 && ts.prev_kern == 0 && ts.prev_user == 0) {
+        uint64_t i, k, u;
+        if (read_times(i, k, u)) {
+            ts.prev_idle = i; ts.prev_kern = k; ts.prev_user = u;
+            ::Sleep(90);
+        }
+    }
+    {
+        uint64_t idle = 0, kern = 0, user = 0;
+        if (read_times(idle, kern, user) && ts.prev_kern != 0) {
+            const uint64_t dIdle = idle >= ts.prev_idle ? idle - ts.prev_idle : 0;
+            const uint64_t dKern = kern >= ts.prev_kern ? kern - ts.prev_kern : 0;
+            const uint64_t dUser = user >= ts.prev_user ? user - ts.prev_user : 0;
+            const uint64_t total = dKern + dUser;
+            if (total > 0) {
+                const uint64_t busy = total > dIdle ? total - dIdle : 0;
+                double pct = 100.0 * (double)busy / (double)total;
+                s.cpu_load_pct = std::max(0.0, std::min(100.0, pct));
+            }
+            ts.prev_idle = idle; ts.prev_kern = kern; ts.prev_user = user;
+        }
+    }
+
+    s.cpu_freq_mhz = cpu_freq_mhz_now();
+
+    // RAM
+    {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (::GlobalMemoryStatusEx(&ms)) {
+            s.ram_total_bytes = ms.ullTotalPhys;
+            s.ram_avail_bytes = ms.ullAvailPhys;
+        }
+        unsigned long long kb = 0;
+        if (::GetPhysicallyInstalledSystemMemory(&kb)) s.ram_installed_bytes = kb * 1024ull;
+    }
+
+    if (!ts.gpu_init) init_gpu(ts);
+    s.gpu_name = ts.gpu_name;
+    s.gpu_temp_c = gpu_temp_c_now(ts);
+
+    if (!ts.pdh_tried) init_pdh(ts);
+    if (ts.query) {
+        if (!ts.pdh_first) ::PdhCollectQueryData(ts.query);
+        const double elapsed = ts.last_at >= 0.0 ? now - ts.last_at : 1.0;
+        if (elapsed >= 0.4 || ts.pdh_first) {
+            double sum = 0.0;
+            bool any = false;
+            if (ts.c_gpu_eng && !ts.gpu_luid.empty() &&
+                pdh_sum_array(ts.c_gpu_eng, ts.gpu_luid, sum, any)) {
+                s.gpu_load_pct = std::max(0.0, std::min(100.0, sum));
+            }
+            if (!ts.gpu_luid.empty()) {
+                double ded = 0.0, shr = 0.0;
+                bool any_ded = false, any_shr = false;
+                if (ts.c_gpu_ded)
+                    pdh_sum_array(ts.c_gpu_ded, ts.gpu_luid, ded, any_ded);
+                if (ts.c_gpu_shr)
+                    pdh_sum_array(ts.c_gpu_shr, ts.gpu_luid, shr, any_shr);
+                if (any_ded || any_shr)
+                    s.gpu_mem_used_gb = (ded + shr) / (1024.0 * 1024.0 * 1024.0);
+            }
+            if (ts.c_cpu_freq && ts.c_cpu_perf) {
+                PDH_FMT_COUNTERVALUE fv{}, pv{};
+                if (::PdhGetFormattedCounterValue(ts.c_cpu_freq, PDH_FMT_DOUBLE, nullptr,
+                                                  &fv) == ERROR_SUCCESS &&
+                    ::PdhGetFormattedCounterValue(ts.c_cpu_perf,
+                                                  PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, nullptr,
+                                                  &pv) == ERROR_SUCCESS &&
+                    (fv.CStatus == PDH_CSTATUS_VALID_DATA ||
+                     fv.CStatus == PDH_CSTATUS_NEW_DATA) &&
+                    (pv.CStatus == PDH_CSTATUS_VALID_DATA ||
+                     pv.CStatus == PDH_CSTATUS_NEW_DATA) && std::isfinite(fv.doubleValue) &&
+                    std::isfinite(pv.doubleValue) && fv.doubleValue > 100.0 &&
+                    pv.doubleValue > 1.0) {
+                    const double mhz = fv.doubleValue * pv.doubleValue / 100.0;
+                    if (mhz > 100.0 && mhz < 10000.0) s.cpu_freq_mhz = mhz;
+                }
+            }
+
+            if (ts.c_energy) {
+                double e = 0.0;
+                bool any_e = false;
+                pdh_sum_array(ts.c_energy, "_pkg", e, any_e);
+                if (any_e && e > 0.0) {
+                    const double watts = e / 1000.0;
+                    if (watts > 0.2 && watts < 500.0) s.cpu_power_w = watts;
+                }
+            }
+            if (ts.c_disk) {
+                PDH_FMT_COUNTERVALUE val{};
+                if (::PdhGetFormattedCounterValue(ts.c_disk, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                                                  nullptr, &val) == ERROR_SUCCESS &&
+                    (val.CStatus == PDH_CSTATUS_VALID_DATA ||
+                     val.CStatus == PDH_CSTATUS_NEW_DATA) &&
+                    std::isfinite(val.doubleValue)) {
+                    s.disk_busy_pct = std::max(0.0, std::min(100.0, val.doubleValue));
+                }
+            }
+        }
+        ts.pdh_first = false;
+    }
+
+    ts.cached = s;
+    ts.have_cache = true;
+    ts.last_at = now;
+    out = s;
+    return s.valid;
 }
 
 } // namespace aul::plat

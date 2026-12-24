@@ -1,9 +1,11 @@
 /* Right-hand workspace pane: file tree, tabs and a sandboxed preview.
  *
- * One responsibility: browsing chats/<conversation>/ and previewing files.
- * Paths are resolved with AulWs (web/ws_sandbox.js); the server validates with
- * ws_abs() and serves HTML under a CSP sandbox. The iframe here never gets
- * allow-same-origin, so a generated page cannot touch the UI or /api/*.
+ * One responsibility: browsing <conversation>/workspace/ and previewing files.
+ * The server's workspace root is <exe_dir>/chats, so this is the concrete
+ * workspace folder of the active conversation. Paths are resolved with AulWs
+ * (web/ws_sandbox.js); the server validates with ws_abs() and serves HTML under
+ * a CSP sandbox. The iframe here never gets allow-same-origin, so a generated
+ * page cannot touch the UI or /api/*.
  */
 (() => {
   'use strict';
@@ -22,6 +24,7 @@
       offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
       inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation', openFolder: 'Open folder in file manager',
+      collapse: 'Slide panel right (hide)',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
     sk: {
@@ -31,6 +34,7 @@
       offline: 'Čakám na server…', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
       inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
       restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia', openFolder: 'Otvoriť zložku v správcovi súborov',
+      collapse: 'Zasunúť panel doprava (skryť)',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
     }
   };
@@ -42,7 +46,7 @@
   const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
   const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
   const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
-  const root = () => 'chats/' + convId;
+  const root = () => convId + '/workspace';
   const joinRoot = (rel) => root() + '/' + rel;
   const relOf = (full) => full.startsWith(root() + '/') ? full.slice(root().length + 1) : '';
   const isOverlay = () => window.matchMedia('(max-width:1100px)').matches;
@@ -117,11 +121,14 @@
     pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
     pane.setAttribute('aria-label', t('workspace'));
     pane.innerHTML =
+      '<button type="button" class="ws-toggle" id="wsToggle" data-ws-title="collapse" data-ws-aria="collapse" aria-controls="wsPane" aria-label="Slide panel right (hide)">' +
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>' +
       '<div class="ws-head"><div class="ws-head-main"><span class="ws-title" data-ws-label="workspace">Workspace</span>' +
       '<span class="ws-folder" id="wsFolder"></span></div>' +
       '<div class="ws-head-actions">' +
       '<button type="button" class="ws-btn" id="wsRefresh" data-ws-title="refresh">↻</button>' +
       '<button type="button" class="ws-btn" id="wsReveal" data-ws-title="openFolder"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 3.5h4l1.4 1.7h7.6v7.3H1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>' +
+      '<button type="button" class="ws-btn ws-collapse" id="wsCollapse" data-ws-title="collapse" aria-label="Slide panel right (hide)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>' +
       '</div></div>' +
       '<div class="ws-actions">' +
       '<button type="button" class="ws-btn" id="wsNewFile" data-ws-label="newFile">+ File</button>' +
@@ -139,6 +146,8 @@
     app.appendChild(pane);
 
     $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+    $('#wsCollapse').onclick = () => setOpen(false);
+    $('#wsToggle').onclick = () => setOpen(false);
     $('#wsReveal').onclick = async () => {
       if (!convId) { toast(t('noConv'), true); return; }
       // Trash entries are server-managed: there the workspace root is shown.
@@ -196,28 +205,59 @@
   function applyLabels() {
     document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
     document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
+    document.querySelectorAll('[data-ws-aria]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.wsAria)); });
     const f = $('#wsFilter');
     if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
   }
 
   function applyWidth() {
     if (!pane || !state) return;
-    if (isOverlay()) { pane.style.flex = ''; splitter.hidden = true; return; }
+    if (isOverlay()) { pane.style.flex = ''; pane.style.setProperty('--ws-w', '100%'); splitter.hidden = true; return; }
     const sideW = ($('.side') && $('.side').getBoundingClientRect().width) || 260;
     const avail = window.innerWidth - sideW - CHAT_MIN - 70;
     if (avail < MINW) { setOpen(false); return; }
     state.width = Math.max(MINW, Math.min(MAXW, Math.min(state.width || 340, avail)));
     pane.style.flex = '0 0 ' + state.width + 'px';
+    pane.style.setProperty('--ws-w', state.width + 'px');
     splitter.hidden = !state.open || isOverlay();
   }
 
-  function setOpen(on) {
+  let closeTimer = 0;
+  function setOpen(on, instant) {
     if (!convId || !state) return;
     state.open = !!on; saveState();
-    pane.hidden = !on;
-    splitter.hidden = !on || isOverlay();
-    pressed(on);
-    if (on) { applyWidth(); refresh(); renderTabs(); renderPreview(); }
+    clearTimeout(closeTimer);
+    if (on) {
+      pane.hidden = false;
+      splitter.hidden = isOverlay();
+      applyWidth();
+      pressed(true);
+      refresh(); renderTabs(); renderPreview();
+      if (!instant) {
+        pane.classList.add('ws-collapsed');
+        splitter.classList.add('ws-collapsed');
+        void pane.offsetWidth; // start from the off-screen state
+      }
+      pane.classList.remove('ws-collapsed');
+      splitter.classList.remove('ws-collapsed');
+    } else {
+      pressed(false);
+      if (instant) {
+        pane.hidden = true; splitter.hidden = true;
+        pane.classList.remove('ws-collapsed');
+        splitter.classList.remove('ws-collapsed');
+        return;
+      }
+      pane.classList.add('ws-collapsed');
+      splitter.classList.add('ws-collapsed');
+      closeTimer = setTimeout(() => {
+        if (state && !state.open) {
+          pane.hidden = true; splitter.hidden = true;
+          pane.classList.remove('ws-collapsed');
+          splitter.classList.remove('ws-collapsed');
+        }
+      }, 320);
+    }
   }
 
   function onConv(id) {
@@ -227,9 +267,10 @@
     state = convId ? stateFor(convId, true) : null;
     trash = false; entries = []; filter = '';
     const f = $('#wsFilter'); if (f) f.value = '';
+    clearTimeout(closeTimer);
     if (!convId || !state) { if (pane) pane.hidden = true; if (splitter) splitter.hidden = true; pressed(false); return; }
     $('#wsFolder').textContent = root() + '/';
-    if (state.open) setOpen(true); else { pane.hidden = true; splitter.hidden = true; pressed(false); }
+    if (state.open) setOpen(true, true); else { pane.hidden = true; splitter.hidden = true; pressed(false); }
   }
 
   /* ---------------------------------------------------------------- tree */

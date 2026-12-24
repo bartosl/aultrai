@@ -14,8 +14,8 @@
 # Aultrai Engine
 
 <p align="center">
-  <a href="https://github.com/bartosl/aultrai/releases/download/v2.1.8/aultrai.exe">
-    <img alt="Download Aultrai Engine 2.1.8 for Windows x64" src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD_AULTRAI_2.1.8-Windows_x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white" height="44">
+  <a href="https://github.com/bartosl/aultrai/releases/download/v2.1.9/aultrai.exe">
+    <img alt="Download Aultrai Engine 2.1.9 for Windows x64" src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD_AULTRAI_2.1.9-Windows_x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white" height="44">
   </a>
   <a href="https://github.com/bartosl/aultrai/releases">
     <img alt="All releases" src="https://img.shields.io/badge/RELEASES-ALL_BUILDS-0078D4?style=for-the-badge&logo=github&logoColor=white" height="44">
@@ -30,11 +30,11 @@ No install step, no Python, no runtime folder, no DLLs beyond the Vulkan driver 
 
 | File | What it is |
 |---|---|
-| **[&#11015; `aultrai.exe` - stable 2.1.8 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.1.8/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
-| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.8/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
-| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.8/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.8/VERSION.txt) | checksum and build identity |
+| **[&#11015; `aultrai.exe` - stable 2.1.9 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.1.9/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
+| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.9/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
+| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.9/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.9/VERSION.txt) | checksum and build identity |
 
-**Latest stable release:** [v2.1.8 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.1.8)  
+**Latest stable release:** [v2.1.9 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.1.9)  
 **Nightly build:** [`release` branch](https://github.com/bartosl/aultrai/tree/release) / [nightly release](https://github.com/bartosl/aultrai/releases/tag/nightly) (rebuilt once a night at 03:00 UTC)
 
 ```bat
@@ -333,7 +333,8 @@ the HW X-Ray inspector:
   take an opt-in screenshot and read/write files in a per-conversation
   workspace; XML and bare or fenced JSON call formats are executed.
 - **Workspace sandbox** - a right-hand file tree with tabs and HTML preview over
-  `chats/<id>/`; the model's file tools write into the same folder.
+  `chats/<date-time>/workspace/` next to the executable; the model's file tools
+  write into the same folder and each conversation keeps its `chat.json` beside it.
 - **MCP** - configure, test, discover and call MCP servers beside the model.
 - **HW X-Ray** - a 3D inspector of the CPU/GPU package with live decode and
   prefill rates from the engine's `/metrics`, opened with the `HW` button.
@@ -367,7 +368,7 @@ models - the honest list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Project status
 
-**Version 2.1.8.** Active, aggressive development. Kernels, quantization paths and the graph
+**Version 2.1.9.** Active, aggressive development. Kernels, quantization paths and the graph
 are changed and re-measured continuously; numbers in the tables always carry the
 build and date they were taken on. Muse Glimmer 30B (IQ2_XXS + DFlash Q4_0) reaches
 **18.04 t/s** decode on exact raw 2048 + DFlash auto (55.4 ms/tok, accept 89.3 %)

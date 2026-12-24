@@ -640,5 +640,11 @@ bool decode_image_rgb(const uint8_t*, size_t, std::vector<uint8_t>& rgb, int& w,
     return false;
 }
 
+bool read_sysinfo(SysInfo& out) {
+    out = SysInfo{};
+    out.valid = false;
+    return false;
+}
+
 } // namespace aul::plat
 #endif // !defined(_WIN32)

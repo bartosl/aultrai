@@ -64,19 +64,48 @@ R"HTML(    url(data:image/webp;base64,UklGRlwcAABXRUJQVlA4IFAcAAAQigGdASoABdACPm
 #splash{position:fixed;inset:0;z-index:1000;background:#05080f;opacity:1;transition:opacity .9s ease}
 #splash iframe{display:block;width:100%;height:100%;border:0}
 #splash.hide{opacity:0;pointer-events:none}
+/* Elegant "Skip intro" pill, bottom-right over the 3D splash. */
+#splash .splash-skip{
+  position:absolute;right:28px;bottom:28px;z-index:2;
+  display:inline-flex;align-items:center;gap:9px;padding:11px 18px;
+  border:1px solid rgba(140,200,255,.28);border-radius:999px;
+  background:rgba(8,18,32,.58);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  color:#d7e9fb;font:600 12.5px/1 ui-sans-serif,system-ui,"Segoe UI",sans-serif;
+  letter-spacing:.06em;text-transform:uppercase;cursor:pointer;
+  box-shadow:0 10px 30px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);
+  transition:background-color .2s ease,border-color .2s ease,color .2s ease,transform .15s ease,box-shadow .2s ease;
+}
+#splash .splash-skip svg{display:block;transition:transform .2s ease}
+#splash .splash-skip:hover{background:rgba(47,129,247,.22);border-color:rgba(120,190,255,.55);color:#fff;box-shadow:0 12px 34px rgba(0,20,50,.45)}
+#splash .splash-skip:hover svg{transform:translateX(3px)}
+#splash .splash-skip:active{transform:scale(.96)}
+#splash .splash-skip:focus-visible{outline:2px solid rgba(120,190,255,.8);outline-offset:3px}
+body.no-anim .splash-skip,body.no-anim .splash-skip svg{transition:none}
 body.no-anim #bg{display:none}
 .app{position:relative;z-index:1}
 body::after{display:none}
+/* Animated ambient glow. It must sit ABOVE the frosted .side/.main panels
+   (z-index 1) to stay visible; appbar (5), modals (20+), menus (60+) and the
+   splash (1000) still paint above it. pointer-events:none keeps the UI usable.
+   body.no-anim hides it (the "Animated background" toggle). */
 body::before{
-  content:"";position:fixed;inset:-12%;z-index:0;pointer-events:none;
+  content:"";position:fixed;inset:-14%;z-index:2;pointer-events:none;
   background:
-    radial-gradient(42% 36% at 18% 26%, rgba(42,126,168,.13), transparent 70%),
-    radial-gradient(38% 32% at 82% 74%, rgba(23,84,125,.10), transparent 72%);
-  animation:ambientDrift 26s ease-in-out infinite alternate;
+    radial-gradient(46% 40% at 16% 24%, rgba(42,126,168,.18), transparent 70%),
+    radial-gradient(42% 36% at 84% 76%, rgba(23,84,125,.14), transparent 72%),
+)HTML"
+R"HTML(    radial-gradient(34% 30% at 62% 16%, rgba(86,156,196,.09), transparent 74%);
+  animation:ambientDrift 22s ease-in-out infinite alternate;
 }
 @keyframes ambientDrift{
-  from{transform:translate3d(-1%,0,0) scale(1)}
-  to{transform:translate3d(1.6%,2%,0) scale(1.05)}
+  from{transform:translate3d(-1.4%,0,0) scale(1)}
+  to{transform:translate3d(1.8%,2%,0) scale(1.06)}
+}
+body.dark::before{
+  background:
+    radial-gradient(46% 40% at 16% 24%, rgba(47,129,247,.18), transparent 70%),
+    radial-gradient(42% 36% at 84% 76%, rgba(57,210,192,.10), transparent 72%),
+    radial-gradient(34% 30% at 62% 16%, rgba(90,140,220,.08), transparent 74%);
 }
 body.no-anim::before{display:none}
 
@@ -104,8 +133,7 @@ body.no-anim::before{display:none}
   margin:0;padding:3px 8px 3px 3px;font-size:8.5px;
   border-color:rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#dbe8f1;
 }
-)HTML"
-R"HTML(.appbar .fc-badge:hover{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.35)}
+.appbar .fc-badge:hover{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.35)}
 .appbar .fc-badge .fc-mark{width:16px;height:16px;flex:0 0 16px;border-radius:5px;font-size:9px;background:#f2f7fa;color:#123c60;box-shadow:none}
 .appbar-sep{width:1px;height:26px;background:rgba(255,255,255,.18);margin:0 3px;flex:0 0 auto}
 .appbar .chip{background:rgba(255,255,255,.13);color:#eef5fa;max-width:34vw}
@@ -145,26 +173,44 @@ R"HTML(.appbar .fc-badge:hover{background:rgba(255,255,255,.16);border-color:rgb
 .langswitch button.active{background:#eef4f9;color:#123c60}
 .themeswitch svg{width:15px;height:15px;display:block}
 
+/* ---------------- gentle motion ---------------- */
+/* Press feedback for every button; state changes ease instead of snapping. */
+button{transition:background-color .15s ease,color .15s ease,border-color .15s ease,box-shadow .15s ease,transform .12s ease,opacity .15s ease}
+button:not(:disabled):active{transform:scale(.96)}
+body.no-anim button{transition:none}
+body.no-anim button:not(:disabled):active{transform:none}
+
 /* ---------------- language dropdown ---------------- */
 .langselect{position:relative}
 .lang-toggle{display:flex;align-items:center;gap:6px}
 .lang-toggle #langCode{font-weight:700;letter-spacing:.07em}
 .lang-caret{font-size:9px;opacity:.7}
-.lang-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:168px;padding:6px;border-radius:13px;background:#fff;box-shadow:0 18px 44px rgba(6,18,30,.28);display:none}
-.langselect.open .lang-menu{display:block}
+.lang-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:168px;max-height:0;padding:0 6px;border:0;border-radius:13px;background:#fff;box-shadow:0 18px 44px rgba(6,18,30,.28);overflow:hidden;opacity:0;transform:translateY(-6px);pointer-events:none;visibility:hidden;transition:max-height .22s ease,opacity .16s ease,transform .22s ease,padding .22s ease,visibility .22s}
+.langselect.open .lang-menu{max-height:240px;padding:6px;opacity:1;transform:none;pointer-events:auto;visibility:visible;overflow-y:auto}
 .lang-menu button{display:flex;align-items:center;gap:9px;width:100%;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--ink);font:700 12.5px/1 ui-sans-serif,system-ui;letter-spacing:.05em;cursor:pointer}
 .lang-menu button:hover{background:rgba(47,129,247,.10)}
 .lang-menu button.active{background:rgba(47,129,247,.16)}
-body.dark .lang-menu{background:#11161d;border:1px solid #1b222b;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+body.dark .lang-menu{background:#11161d;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+body.dark .langselect.open .lang-menu{border:1px solid #1b222b}
 
 /* ---------------- picked model card ---------------- */
 .picked-model{position:relative;display:flex;align-items:center;gap:12px;width:100%;margin:10px 0 2px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,rgba(47,129,247,.06),rgba(47,129,247,.02));color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s}
 .picked-model:hover{border-color:rgba(47,129,247,.55);box-shadow:0 8px 22px rgba(47,129,247,.12)}
-.pm-change{margin-left:auto;border:0;border-radius:8px;background:transparent;color:var(--muted);font-size:15px;line-height:1;cursor:pointer;padding:4px 6px}
+.pm-change{margin-left:auto;display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--muted);line-height:1;cursor:pointer;padding:0}
+.pm-change svg{display:block;transition:transform .22s ease}
 .pm-change:hover,.pm-change[aria-expanded="true"]{color:var(--accent);background:rgba(47,129,247,.10)}
-/* opened-model history: full-width dropdown under the card, scrolls when long */
-.pm-history{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:70;max-height:280px;overflow-y:auto;padding:6px;border:1px solid var(--line);border-radius:14px;background:#fff;box-shadow:0 18px 44px rgba(6,18,30,.28);display:flex;flex-direction:column;gap:2px;text-align:left;cursor:default}
-.pm-history[hidden]{display:none}
+.pm-change[aria-expanded="true"] svg{transform:rotate(180deg)}
+body.no-anim .pm-change svg{transition:none}
+/* opened-model history: full-width dropdown under the card, rolls down and
+   back up; scrolls once it gets long */
+.pm-history{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:70;max-height:0;padding:0 6px;border:0 solid var(--line);border-radius:14px;background:#fff;box-shadow:0 18px 44px rgba(6,18,30,.28);display:flex;flex-direction:column;gap:2px;text-align:left;cursor:default;overflow:hidden;opacity:0;transform:translateY(-6px);pointer-events:none;visibility:hidden;transition:max-height .22s ease,opacity .16s ease,transform .22s ease,padding .22s ease,visibility .22s}
+.pm-history.open{max-height:280px;padding:6px;border-width:1px;overflow-y:auto;opacity:1;transform:none;pointer-events:auto;visibility:visible}
+@keyframes pmItemIn{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+.pm-history.open>*{animation:pmItemIn .24s ease both}
+.pm-history.open>*:nth-child(2){animation-delay:.03s}
+.pm-history.open>*:nth-child(3){animation-delay:.06s}
+.pm-history.open>*:nth-child(4){animation-delay:.09s}
+.pm-history.open>*:nth-child(5){animation-delay:.12s}
 .pm-history::-webkit-scrollbar{width:8px}
 .pm-history::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:8px}
 .pm-hist-row{display:flex;align-items:center;gap:2px;border-radius:10px}
@@ -187,9 +233,16 @@ body.dark .pm-hist-item{color:#e6edf3}
 .pm-name{display:block;font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pm-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:pre-line}
 .pm-gear,.pm-add{flex:0 0 auto;display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);cursor:pointer;padding:0}
+.pm-gear svg,.pm-add svg{display:block;transition:transform .2s ease}
+.pm-gear:hover svg,.pm-add:hover svg,.pm-gear[aria-expanded="true"] svg{transform:scale(1.08)}
 .pm-gear:hover,.pm-gear[aria-expanded="true"],.pm-add:hover{color:var(--accent);border-color:rgba(47,129,247,.55)}
-.pm-special{margin:6px 0 2px;padding:12px 14px;border:1px dashed var(--line-2);border-radius:14px;display:flex;flex-direction:column;gap:10px}
-.pm-special[hidden]{display:none}
+.pm-special{margin:0;border:0 dashed var(--line-2);border-radius:14px;display:grid;grid-template-rows:0fr;overflow:hidden;opacity:0;transform:translateY(-4px);pointer-events:none;transition:grid-template-rows .24s ease,opacity .16s ease,transform .22s ease,margin .22s ease,border-width .22s ease}
+.pm-special.open{margin:6px 0 2px;border-width:1px;grid-template-rows:1fr;opacity:1;transform:none;pointer-events:auto}
+.pm-special-inner{min-height:0;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.pm-special.open .pm-special-inner>*{animation:pmItemIn .26s ease both}
+.pm-special.open .pm-special-inner>*:nth-child(2){animation-delay:.04s}
+.pm-special.open .pm-special-inner>*:nth-child(3){animation-delay:.08s}
+.pm-special.open .pm-special-inner>*:nth-child(4){animation-delay:.12s}
 .pm-row{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 .pm-input{display:flex;gap:8px}
 .pm-input input{flex:1;min-width:0}
@@ -198,7 +251,8 @@ body.dark .pm-hist-item{color:#e6edf3}
 body.dark .pm-input .ghost{background:#161b22;color:#c2ccd6}
 
 /* ---------------- copy-only connection values ---------------- */
-.copy-item{display:flex;flex-direction:column;gap:3px;min-width:0;padding:8px 0;border-bottom:1px solid var(--line)}
+)HTML"
+R"HTML(.copy-item{display:flex;flex-direction:column;gap:3px;min-width:0;padding:8px 0;border-bottom:1px solid var(--line)}
 .copy-item:nth-last-child(-n+2){border-bottom:0}
 .ci-key{font-size:10.5px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
 .copy-row{display:flex;align-items:center;gap:8px;min-width:0}
@@ -278,8 +332,7 @@ body.dark .copy-val{color:#c8d6e3}
   width:100%;box-sizing:border-box;padding:9px 12px;border-radius:12px;
   border:1px solid var(--line);background:rgba(255,255,255,.7);
   font:inherit;font-size:13px;color:var(--ink);outline:none;
-)HTML"
-R"HTML(  transition:border-color .12s,box-shadow .12s
+  transition:border-color .12s,box-shadow .12s
 }
 .search::placeholder{color:var(--muted)}
 .search:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(31,111,235,.12)}
@@ -370,7 +423,8 @@ R"HTML(  transition:border-color .12s,box-shadow .12s
 .code-btn.pv{background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff;border-color:transparent;box-shadow:0 2px 8px rgba(31,111,235,.25)}
 .code-btn.pv:hover{color:#fff;filter:brightness(1.08)}
 .code-btn.pv[aria-expanded="true"]{filter:brightness(1.15);box-shadow:0 0 0 2px rgba(31,111,235,.25)}
-.code-btn:hover{color:var(--code-ink);border-color:var(--code-border);background:var(--code-btn-hover)}
+)HTML"
+R"HTML(.code-btn:hover{color:var(--code-ink);border-color:var(--code-border);background:var(--code-btn-hover)}
 .code-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .code-btn.done{color:var(--ok);border-color:var(--ok)}
 .bubble .body .code-block pre{margin:0;border:0;border-radius:0;background:transparent;color:var(--code-ink);padding:12px 14px;white-space:pre;overflow:auto;font:12.5px/1.55 var(--mono)}
@@ -422,8 +476,7 @@ body.dark .think-body{color:#9aa7b5}
 .trace pre{margin:4px 0 0;padding:0;white-space:pre-wrap;font:11.5px/1.45 var(--mono);color:var(--muted);max-height:160px;overflow:auto;border:0;background:transparent}
 .meta-line{margin-top:10px;font-size:11.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:var(--panel-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .meta-line:empty{display:none}
-)HTML"
-R"HTML(.ws-note{margin-top:8px;font-size:12px;color:var(--muted)}
+.ws-note{margin-top:8px;font-size:12px;color:var(--muted)}
 .ws-note[hidden]{display:none}
 body.dark .meta-line{background:#0d131a;border-color:#1b222b}
 .empty{height:100%;display:grid;place-items:center;text-align:center;color:var(--muted)}
@@ -461,9 +514,12 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .attach-preview .x{border:0;background:#f2f3fb;border-radius:9px;width:28px;height:28px;cursor:pointer;color:var(--muted)}
 
 /* ---------------- modal ---------------- */
-.modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px}
-.modal.open{display:grid}
-.sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px}
+.modal{position:fixed;inset:0;background:rgba(9,14,20,.35);backdrop-filter:blur(6px);display:none;place-items:center;z-index:20;padding:20px;opacity:0;transition:opacity .18s ease,display .18s allow-discrete}
+.modal.open{display:grid;opacity:1}
+@starting-style{.modal.open{opacity:0}}
+.sheet{width:min(560px,96vw);background:var(--panel);border-radius:22px;box-shadow:0 30px 80px rgba(9,14,20,.25);padding:22px;opacity:0;transform:translateY(10px) scale(.985);transition:opacity .18s ease,transform .2s cubic-bezier(.2,.8,.2,1)}
+.modal.open .sheet{opacity:1;transform:none}
+@starting-style{.modal.open .sheet{opacity:0;transform:translateY(10px) scale(.985)}}
 .sheet-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:14px}
 .sheet-head h2{margin:0;font-size:19px;letter-spacing:-.02em}
 .sheet-head p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
@@ -506,7 +562,8 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .model-card .mc-name{font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-card .mc-meta{font-size:11.5px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-card .mc-reason{font-size:11px;color:var(--danger);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.model-suggest{display:flex;align-items:center;gap:12px;margin-top:10px;padding:10px 12px;border:1px dashed var(--line-2);border-radius:14px;flex-wrap:wrap}
+)HTML"
+R"HTML(.model-suggest{display:flex;align-items:center;gap:12px;margin-top:10px;padding:10px 12px;border:1px dashed var(--line-2);border-radius:14px;flex-wrap:wrap}
 .model-suggest .mc-main{flex:1;min-width:0}
 .model-suggest .mc-name{font-weight:700;font-size:13px}
 .model-suggest .mc-meta{font-size:11.5px;color:var(--muted);margin-top:2px}
@@ -556,8 +613,7 @@ body.dark .tools-toggle[aria-pressed="false"]{background:transparent}
 .snippet pre{margin:0;padding:0 12px 12px;overflow:auto;font:11.5px/1.55 var(--mono);color:var(--ink-2);white-space:pre-wrap}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;z-index:40;max-width:min(560px,92vw);padding:10px 16px;border-radius:12px;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;box-shadow:var(--shadow);transition:opacity .18s,transform .18s}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-)HTML"
-R"HTML(@media (max-width:700px){.conn-grid{grid-template-columns:1fr}.models-dir-row{flex-wrap:wrap}.models-dir-row .ghost{width:100%}}
+@media (max-width:700px){.conn-grid{grid-template-columns:1fr}.models-dir-row{flex-wrap:wrap}.models-dir-row .ghost{width:100%}}
 
 @media (max-width:900px){
   .app{padding:8px;gap:8px}
@@ -628,6 +684,26 @@ body.dark .wordmark .wm-a{filter:drop-shadow(0 4px 12px rgba(47,129,247,.35))}
 body.dark .wordmark .wm-ai{background:#12233d;border-color:#1d3a5f;color:#79b8ff}
 body.dark .tag{color:#6e7b8b}
 
+/* ---------------- theme switch (light <-> dark) ---------------- */
+/* Every surface that changes colour with the theme eases instead of snapping
+   (panels, cards, inputs, switches and the range sliders). :where keeps zero
+   specificity so component transitions (buttons, dropdowns) still win. */
+:where(body, .side, .main, .top, .composer, .box, .bubble, .think, .think-body,
+.item, .search, .chip, .tool, .icon-btn, .stop, .attach-preview, .sheet, .modal,
+.field input, .field select, .field textarea, .sheet-actions button, .tag,
+.metrics, .meta-line, .sched-item, .sched-editor, .sched-btn, .sched-out,
+.sched-day, .models-apply, .pm-history, .lang-menu, .pm-icon, .pm-gear, .pm-add,
+.pm-change, .side-api, .side-sched, .rail-btn, .ws-pane, .hw-pane, .ws-btn,
+.copy-item, .copy-val, .empty-brand, .fc-badge, .chat-error, button, input,
+select, textarea, .switch, .switch span, input[type="range"], .loader,
+.load-strip, .load-banner, .wordmark, .avatar, .trace, .typing i){
+  transition: background-color .25s ease, color .25s ease, border-color .25s ease,
+              box-shadow .25s ease;
+}
+/* the user's explicit "no animations" toggle wins; OS reduced-motion is not
+   allowed to blank out the micro-interactions the UI is built around */
+body.no-anim *{transition:none !important;animation:none !important}
+
 /* ---------------- FORCECODE branding ---------------- */
 .fc-mark{
   width:26px;height:26px;flex:0 0 26px;border-radius:8px;display:grid;place-items:center;
@@ -663,7 +739,8 @@ body.dark .empty-brand{background:rgba(47,129,247,.12);border-color:#21262d}
 *{scrollbar-width:thin;scrollbar-color:#2a3644 transparent}
 *::-webkit-scrollbar{width:10px;height:10px}
 *::-webkit-scrollbar-track{background:transparent}
-*::-webkit-scrollbar-thumb{background:#26313d;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+)HTML"
+R"HTML(*::-webkit-scrollbar-thumb{background:#26313d;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
 *::-webkit-scrollbar-thumb:hover{background:#35465a;background-clip:padding-box}
 *::-webkit-scrollbar-corner{background:transparent}
 body:not(.dark){scrollbar-color:#c3ccd8 transparent}
@@ -761,8 +838,7 @@ input[type="range"] { width: 100%; accent-color: #38bdf8; height: 22px; }
 .models-apply button{border:0;border-radius:11px;padding:10px 22px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--accent),#0891b2);color:#fff}
 .models-apply button:disabled{opacity:.55;cursor:default}
 body.dark .models-apply{background:#0f151c}
-)HTML"
-R"HTML(.ctx-note { max-width: 240px; }
+.ctx-note { max-width: 240px; }
 
 /* corner brand on the empty screen: out of the centered content, subtle */
 .empty-brand.corner{
@@ -783,7 +859,6 @@ body.dark .empty-brand.corner:hover{background:rgba(47,129,247,.10);border-color
 .hw-pane[hidden]{display:none}
 .hw-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--panel-2);flex:0 0 auto}
 .hw-title{font:600 12px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
-.hw-sub{font:10.5px var(--mono);color:var(--muted)}
 .hw-bar .chip{padding:2px 8px;font-size:12px}
 .hw-device{max-width:220px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--ink-2);font:11px ui-sans-serif,system-ui,"Segoe UI",sans-serif;padding:3px 6px;outline:none;cursor:pointer}
 .hw-device:hover{border-color:var(--accent);color:var(--accent)}
@@ -801,12 +876,32 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .appbar .appbar-tool:disabled{opacity:.38;pointer-events:none}
 
 /* ---------------- right workspace pane ---------------- */
-.ws-splitter{flex:0 0 6px;cursor:col-resize;position:relative;align-self:stretch;touch-action:none}
+.ws-splitter{flex:0 0 6px;cursor:col-resize;position:relative;align-self:stretch;touch-action:none;transition:flex-basis .3s cubic-bezier(.4,0,.2,1),opacity .2s ease}
 .ws-splitter[hidden]{display:none}
+.ws-splitter.ws-collapsed{flex-basis:0;opacity:0;pointer-events:none}
 .ws-splitter::before{content:"";position:absolute;top:8px;bottom:8px;left:2px;right:2px;border-radius:3px;background:var(--line);opacity:.65;transition:background .12s,opacity .12s}
 .ws-splitter:hover::before,.ws-splitter.drag::before{background:var(--accent);opacity:1}
-.ws-pane{flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
+.ws-pane{position:relative;flex:0 0 340px;min-width:280px;max-width:620px;display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-sm);overflow:visible;transition:margin-left .3s cubic-bezier(.4,0,.2,1),transform .3s cubic-bezier(.4,0,.2,1),opacity .22s ease,background-color .25s ease,border-color .25s ease,box-shadow .25s ease}
 .ws-pane[hidden]{display:none}
+/* same edge tab as the sidebar collapse handle, mirrored onto the left edge
+   of the workspace pane */
+.ws-toggle{
+  position:absolute;top:50%;left:-9px;transform:translateY(-50%);
+  width:18px;height:48px;padding:0;display:grid;place-items:center;cursor:pointer;
+  border:1px solid var(--line);border-right:0;border-radius:8px 0 0 8px;
+  background:var(--panel);color:var(--muted);z-index:4;
+  box-shadow:-2px 0 6px rgba(24,40,55,.05);
+}
+.ws-toggle:hover{color:var(--accent);background:#fff}
+body.dark .ws-toggle:hover{background:#0f151c}
+.ws-toggle svg{display:block;transition:transform .2s ease}
+.ws-toggle:hover svg{transform:translateX(2px)}
+body.no-anim .ws-toggle svg{transition:none}
+/* slide the pane off to the right and reclaim its space in the chat */
+.ws-pane.ws-collapsed{margin-left:calc(var(--ws-w,340px) * -1);transform:translateX(100%);opacity:0;pointer-events:none}
+.ws-collapse svg{display:block;transition:transform .2s ease}
+.ws-collapse:hover svg{transform:translateX(2px)}
+body.no-anim .ws-pane,body.no-anim .ws-splitter,body.no-anim .ws-collapse svg{transition:none}
 .ws-head{display:flex;align-items:center;gap:8px;padding:10px 12px 5px}
 .ws-head-main{min-width:0;flex:1;display:flex;flex-direction:column}
 .ws-title{font:600 13px/1.3 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
@@ -818,7 +913,8 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-small{font-size:10px;padding:3px 7px;margin-left:auto}
 .ws-back{margin:6px 8px;display:inline-block}
 .ws-tabs{display:flex;align-items:flex-end;gap:2px;padding:0 8px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin;flex:0 0 auto}
-.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
+)HTML"
+R"HTML(.ws-tab{display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:170px;padding:6px 8px 5px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);font-size:11.5px;cursor:pointer}
 .ws-tab.active{background:var(--panel);border-color:var(--line);color:var(--ink);margin-bottom:-1px;padding-bottom:6px;font-weight:600;box-shadow:inset 0 2px 0 var(--accent)}
 .ws-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-tab-x{border:0;background:transparent;color:inherit;opacity:.55;font-size:13px;line-height:1;cursor:pointer;padding:0 1px}
@@ -840,7 +936,7 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 .ws-wait{padding:14px 10px;color:var(--muted);font-size:12px;animation:wsPulse 1.8s ease-in-out infinite}
 @keyframes wsPulse{0%,100%{opacity:.5}50%{opacity:1}}
 .ws-sub{color:var(--muted);font-size:11px;margin-top:4px}
-.ws-preview{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.ws-preview{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;border-radius:0 0 15px 15px}
 .ws-pv-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--line);min-width:0;flex:0 0 auto}
 .ws-pv-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px var(--mono);color:var(--muted)}
 .ws-trunc{font-size:10px;color:var(--muted);flex:0 0 auto}
@@ -852,6 +948,7 @@ body.hw-resizing{cursor:row-resize;user-select:none}
 body.ws-resizing{cursor:col-resize;user-select:none}
 @media (max-width:1100px){
   .ws-pane{position:fixed;top:76px;right:14px;bottom:14px;width:min(360px,92vw);max-width:92vw;min-width:0;z-index:65;box-shadow:0 24px 60px rgba(9,14,20,.35)}
+  .ws-pane.ws-collapsed{margin-left:0;transform:translateX(120%)}
   .ws-splitter{display:none}
 }
 
@@ -890,17 +987,31 @@ body.dark .sched-editor .field textarea,body.dark .sched-day{background:#0b0f14;
 </style>
 </head>
 <body class="no-anim">
-<div id="splash" role="presentation"><iframe src="aultrai_hnl_3d_splash_screen.html" title="AULTRAI" scrolling="no"></iframe></div>
+<div id="splash" role="presentation">
+  <iframe src="aultrai_hnl_3d_splash_screen.html" title="AULTRAI" scrolling="no"></iframe>
+  <button type="button" class="splash-skip" id="splashSkip">
+    <span data-i18n="skipIntro">Skip intro</span>
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+  </button>
+</div>
 <script>
   // Show the 3D splash once on open, then fade into the app after 7 s.
+  // The Skip button lets the user cut straight to the app at any time.
   (function () {
     var s = document.getElementById('splash');
     if (!s) return;
-    setTimeout(function () {
+    var skipped = false;
+    function dismiss() {
+      if (skipped) return;
+      skipped = true;
+      clearTimeout(timer);
       s.classList.add('hide');
       s.addEventListener('transitionend', function () { s.remove(); }, { once: true });
       setTimeout(function () { if (s.parentNode) s.remove(); }, 1600);
-    }, 7000);
+    }
+    var timer = setTimeout(dismiss, 7000);
+    var skip = document.getElementById('splashSkip');
+    if (skip) skip.addEventListener('click', function (e) { e.stopPropagation(); dismiss(); });
   })();
 </script>
 <canvas id="bg" hidden></canvas>
@@ -921,7 +1032,7 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
     <span class="chip ghost" id="ctxChip">ctx -</span>
   </div>
   <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
-  <button id="hwBtn" class="chip ghost icon-chip" aria-pressed="false" title="HW X-Ray" aria-label="HW X-Ray">
+  <button id="hwBtn" class="chip ghost icon-chip" aria-pressed="false" title="HW X-Ray" aria-label="HW X-Ray" style="display:none" hidden>
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>
       <path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/>
@@ -984,9 +1095,9 @@ R"HTML(Jt/mbNTDSjFt1XdXecmBj4bDVvW6kcNK3Ho4D5FJ1SWCd2CEhZ1ilmqjTg55nfhkzdkc6qKrZ
       </div>
     </div>
 
-    <div class="side-rail">
 )HTML"
-R"HTML(      <button class="rail-btn primary" id="railNew" title="Nová konverzácia">+</button>
+R"HTML(    <div class="side-rail">
+      <button class="rail-btn primary" id="railNew" title="Nová konverzácia">+</button>
       <button class="rail-btn" id="railSearch" title="Hľadať">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
@@ -1012,7 +1123,6 @@ R"HTML(      <button class="rail-btn primary" id="railNew" title="Nová konverz�
   <div class="hw-pane" id="hwPane" hidden>
     <div class="hw-bar">
       <span class="hw-title">HW X-Ray</span>
-      <span class="hw-sub" id="hwSub">demo</span>
       <select id="hwDevice" class="hw-device" title="Device">
         <option value="um790_pro">Ryzen 9 7940HS + 780M</option>
         <option value="strix_halo">Ryzen AI Max+ 395 + 8060S</option>
@@ -1160,7 +1270,11 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
         <span class="pm-name" id="pickedModelName">Open model file…</span>
         <span class="pm-meta" id="pickedModelMeta"></span>
       </span>
-      <button type="button" class="pm-change" id="pmHistory" aria-expanded="false" aria-controls="pmHistoryMenu" data-i18n-title="modelHistory" title="Previously opened models">⌄</button>
+      <button type="button" class="pm-change" id="pmHistory" aria-expanded="false" aria-controls="pmHistoryMenu" data-i18n-title="modelHistory" title="Previously opened models">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6"/>
+        </svg>
+      </button>
       <button type="button" class="pm-gear" id="pmGear" aria-expanded="false" aria-controls="pmSpecial" data-i18n-title="specialPaths" title="Special file paths">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 3 3 8l9 5 9-5-9-5z"/>
@@ -1168,15 +1282,16 @@ R"HTML(ICAgICAgICAgICAgICAgCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI
           <path d="M3 16l9 5 9-5"/>
         </svg>
       </button>
-      <div class="pm-history" id="pmHistoryMenu" hidden></div>
+      <div class="pm-history" id="pmHistoryMenu"></div>
     </div>
-    <div class="pm-special" id="pmSpecial" hidden>
-      <div class="pm-row">
+    <div class="pm-special" id="pmSpecial">
+      <div class="pm-special-inner">
+)HTML"
+R"HTML(      <div class="pm-row">
         <span data-i18n="drafterPath">Drafter / DSpark draft</span>
         <span class="pm-input">
           <input id="pmDraft" type="text" spellcheck="false" autocomplete="off" placeholder="…">
-)HTML"
-R"HTML(          <button type="button" class="ghost" data-pick="draft" data-i18n="browse">Browse</button>
+          <button type="button" class="ghost" data-pick="draft" data-i18n="browse">Browse</button>
         </span>
       </div>
       <div class="pm-row">
@@ -1194,6 +1309,7 @@ R"HTML(          <button type="button" class="ghost" data-pick="draft" data-i18n
         </span>
       </div>
       <div class="muted-note" data-i18n="specialHint">Empty = the files next to the model are used.</div>
+      </div>
     </div>
     <div class="muted-note" id="pickHint"></div>
 
@@ -1387,9 +1503,9 @@ R"HTML(          <button type="button" class="ghost" data-pick="draft" data-i18n
 
   const C_KW = 'auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while class namespace public private protected virtual override final template typename using new delete try catch throw constexpr noexcept bool true false nullptr this operator friend mutable explicit static_cast reinterpret_cast const_cast dynamic_cast wchar_t char8_t char16_t char32_t uint8_t uint16_t uint32_t uint64_t int8_t int16_t int32_t int64_t size_t ssize_t NULL';
   const JAVA_KW = 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while var record sealed permits yield true false null';
-  const CS_KW = 'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await yield record init get set value nameof when';
 )HTML"
-R"HTML(  const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
+R"HTML(  const CS_KW = 'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await yield record init get set value nameof when';
+  const RUST_KW = 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules';
   const GO_KW = 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota';
   const KOTLIN_KW = 'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg';
   const SWIFT_KW = 'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try';
@@ -1524,7 +1640,8 @@ R"HTML(  const RUST_KW = 'as async await break const continue crate dyn else enu
       ['\\/\\*[\\s\\S]*?(?:\\*\\/|$)', 'tok-com'],
       ['"(?:\\\\.|[^"\\\\\\n])*"', 'tok-str'],
       ["'(?:\\\\.|[^'\\\\\\n])*'", 'tok-str'],
-      ['@[A-Za-z-]+', 'tok-meta'],
+)HTML"
+R"HTML(      ['@[A-Za-z-]+', 'tok-meta'],
       ['[-A-Za-z]+(?=\\s*:)', 'tok-key'],
       ['#[0-9a-fA-F]{3,8}\\b', 'tok-num'],
       ['\\b\\d+(?:\\.\\d+)?(?:px|em|rem|%|vh|vw|vmin|vmax|s|ms|deg|fr|pt)?\\b', 'tok-num'],
@@ -1537,8 +1654,7 @@ R"HTML(  const RUST_KW = 'as async await break const continue crate dyn else enu
       ['^ {0,3}(?:[-*+]|\\d+[.)])[ \\t]+', 'tok-meta'],
       ['`[^`\\n]+`', 'tok-str'],
       ['\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__', 'tok-key'],
-)HTML"
-R"HTML(      ['\\[[^\\]\\n]*\\]\\([^)\\n]*\\)', 'tok-str'],
+      ['\\[[^\\]\\n]*\\]\\([^)\\n]*\\)', 'tok-str'],
       ['<[^>\\n]+>', 'tok-tag']
     ],
     yaml: [
@@ -1817,7 +1933,8 @@ R"HTML(      ['\\[[^\\]\\n]*\\]\\([^)\\n]*\\)', 'tok-str'],
 
   function downloadCode(code, filename, mime) {
     const body = String(code == null ? '' : code);
-    const blob = new Blob([body], { type: mime || 'text/plain;charset=utf-8' });
+)HTML"
+R"HTML(    const blob = new Blob([body], { type: mime || 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1835,8 +1952,7 @@ R"HTML(      ['\\[[^\\]\\n]*\\]\\([^)\\n]*\\)', 'tok-str'],
     if (!pane || pane.hidden) return;
     pane.hidden = true;
     document.body.classList.remove('preview-open');
-)HTML"
-R"HTML(    const sp = document.getElementById('previewSplitter');
+    const sp = document.getElementById('previewSplitter');
     if (sp) sp.hidden = true;
     const side = document.querySelector('.side');
     if (side && pane.__sideWasOpen) {
@@ -1983,10 +2099,17 @@ R"HTML(    const sp = document.getElementById('previewSplitter');
 <script>
 /* Per-conversation workspace sandbox for model file tools.
  *
- * Every model path is relative to chats/<conversation id>/. The mapping is
- * pure and side-effect free so it can be tested with node (tests/web).
- * The server still validates the final relative path with ws_abs(); this
- * module only decides *which* sandbox folder a tool call refers to.
+ * The server's workspace root is <exe_dir>/chats (the folder itself is named
+ * after the conversation's creation date-time). Every model path is relative
+ * to <conversation id>/workspace/ inside that root:
+ *
+ *   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/chat.json
+ *   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/workspace/<files>
+ *
+ * The mapping is pure and side-effect free so it can be tested with node
+ * (tests/web). The server still validates the final relative path with
+ * ws_abs(); this module only decides *which* sandbox folder a tool call refers
+ * to.
  */
 (function (root) {
   'use strict';
@@ -1995,7 +2118,7 @@ R"HTML(    const sp = document.getElementById('previewSplitter');
   function convDir(convId) {
     const id = String(convId == null ? '' : convId);
     if (!ID_RE.test(id)) throw new Error('invalid conversation id');
-    return 'chats/' + id;
+    return id + '/workspace';
   }
 
   // Preview routing for the workspace pane.
@@ -2011,15 +2134,16 @@ R"HTML(    const sp = document.getElementById('previewSplitter');
     return 'binary';
   }
 
-  // Resolve a model-supplied path inside the conversation folder.
+  // Resolve a model-supplied path inside the conversation workspace.
   // Models often emit absolute paths, ".." or the sandbox prefix itself, so
   // the path is sanitised instead of rejected: separators are normalised, a
   // drive letter and leading slashes are stripped, "." and ".." segments are
-  // dropped (a ".." can never escape), and repeated "chats/<id>/" or
-  // "workspace/" prefixes are collapsed. The result always stays under
-  // chats/<id>/.
+  // dropped (a ".." can never escape), and repeated "<id>/workspace/",
+  // "chats/<id>/" or "workspace/" prefixes are collapsed. The result always
+  // stays under <id>/workspace/.
   function resolve(convId, p) {
-    const base = convDir(convId);
+    const id = String(convId == null ? '' : convId);
+    const base = convDir(id);
     let s = (p == null ? '' : String(p)).trim().replace(/\\/g, '/');
     s = s.replace(/^[A-Za-z]:/, '');      // drive-absolute -> sandbox-relative
     s = s.replace(/^\/+/, '');            // leading "/" can never escape
@@ -2034,6 +2158,9 @@ R"HTML(    const sp = document.getElementById('previewSplitter');
     for (;;) {
       if (s === base) { s = ''; break; }
       if (s.startsWith(base + '/')) { s = s.slice(base.length + 1); continue; }
+      if (s === id + '/workspace') { s = ''; break; }
+      if (s.startsWith(id + '/workspace/')) { s = s.slice((id + '/workspace/').length); continue; }
+      if (s.startsWith('chats/' + id + '/')) { s = s.slice(('chats/' + id + '/').length); continue; }
       if (s.startsWith('workspace/')) { s = s.slice('workspace/'.length); continue; }
       break;
     }
@@ -2113,7 +2240,8 @@ R"HTML(    const sp = document.getElementById('previewSplitter');
       return 'finish';
     }
     if (round >= budget) return 'finish';
-    if (status === 'error') return 'retry';
+)HTML"
+R"HTML(    if (status === 'error') return 'retry';
     return 'continue';
   }
 
@@ -2140,8 +2268,7 @@ R"HTML(    const sp = document.getElementById('previewSplitter');
     const list = msgs || [];
     if (estimateTokens(list) <= budget * ratio) return 0;
     const toolIdx = [];
-)HTML"
-R"HTML(    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role === 'tool') toolIdx.push(i);
+    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role === 'tool') toolIdx.push(i);
     const protectedIdx = new Set(toolIdx.slice(-keep));
     let replaced = 0;
     for (const i of toolIdx) {
@@ -2295,6 +2422,7 @@ R"HTML(    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role ===
       apply: 'Apply',
       loadBtn: 'Load',
       modelHistory: 'Previously opened models', historyNone: 'None',
+      skipIntro: 'Skip intro',
       historyEmpty: 'No models opened yet', addProfile: 'Add model profile',
       historyRemove: 'Remove from list',
       weightsRam: 'Weights in RAM',
@@ -2317,7 +2445,8 @@ R"HTML(    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role ===
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
-      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
+)HTML"
+R"HTML(      attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
       newTitle: 'Nová konverzácia', serverDown: 'čakám na server', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
       themeLight: 'Svetlá téma', themeDark: 'Tmavá téma', themeAuto: 'Štandard (podľa systému)',
       search: 'Hľadať v konverzáciách…', pin: 'Pripnúť na vrch', unpin: 'Odopnúť', del: 'Zmazať konverzáciu',
@@ -2330,8 +2459,7 @@ R"HTML(    for (let i = 0; i < list.length; i++) if (list[i] && list[i].role ===
       workspace: 'Pracovný priestor', mcp: 'MCP',
       modelsNote: 'Vyber GGUF súbor na tomto počítači a načítaj ho do enginu.',
       modelsDir: 'Priečinok s modelmi', scan: 'Skenovať', refresh: 'Obnoviť',
-)HTML"
-R"HTML(      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
+      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Načítať',
       plePath: 'N-gram/PLE shard (voliteľné, --ple)', openPleFile: 'Otvoriť',
       pleHint: 'Pri delených Qwen4 GGUF súboroch vyber aj n-gram shard. Bez neho sa model nenačíta.',
       openModelFile: 'Otvoriť model…', advanced: 'Pokročilé: skenovať priečinok',
@@ -2369,6 +2497,7 @@ R"HTML(      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Na
       apply: 'Použiť',
       loadBtn: 'Načítať',
       modelHistory: 'Predtým otvorené modely', historyNone: 'Žiadny',
+      skipIntro: 'Preskočiť intro',
       historyEmpty: 'Zatiaľ žiadne otvorené modely', addProfile: 'Pridať profil modelu',
       historyRemove: 'Odstrániť zo zoznamu',
       weightsRam: 'Váhy v RAM',
@@ -2439,13 +2568,15 @@ R"HTML(      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Na
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
   // v8: 16k default context; v9: weights-in-RAM slider; v14: weights in RAM
-  // defaults to 100% again.
-  const SET_VER = 14;
+  // defaults to 100% again; v15: the ambient background is drawn above the
+  // frosted panels now, so re-enable it once for existing installs.
+  const SET_VER = 15;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   const prevVer = storedSet.ver || 0;
   if (prevVer < 13)
     storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true };
   if (prevVer < 14) storedSet = { ...storedSet, weightsRam: 100 };
+  if (prevVer < 15) storedSet = { ...storedSet, anim: true };
   storedSet.ver = SET_VER;
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
@@ -2499,8 +2630,107 @@ R"HTML(      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Na
   modelHistory = modelHistory.filter(p => typeof p === 'string' && p).slice(0, HISTORY_MAX);
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
-  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
-  function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  // Conversation folders on disk are named after their creation date-time:
+  //   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/chat.json
+  //   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/workspace/...
+  function stampId(ms, taken) {
+    const d = new Date(Number(ms) || Date.now());
+    const base = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+      '_' + pad2(d.getHours()) + '-' + pad2(d.getMinutes()) + '-' + pad2(d.getSeconds());
+    let id = base, n = 2;
+    while (taken && taken.has(id)) id = base + '-' + (n++);
+    return id;
+  }
+)HTML"
+R"HTML(  function uid() { return stampId(Date.now(), new Set(chats.map(c => c.id))); }
+  const CHAT_ID_RE = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
+  function normalizeChats() {
+    const taken = new Set();
+    for (const c of chats) {
+      if (!c || typeof c !== 'object') continue;
+      if (!c.createdAt) c.createdAt = c.updated || Date.now();
+      if (!c.id || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(c.id) || !CHAT_ID_RE.test(c.id)) {
+        const old = c.id;
+        c.id = stampId(c.createdAt, taken);
+        if (old && old !== c.id) {
+          // carry the workspace pane state over to the date-time id
+          try {
+            const all = JSON.parse(localStorage.getItem('aultrai_ws_ui_v1') || '{}');
+            if (all && all[old] && !all[c.id]) {
+              all[c.id] = all[old];
+              delete all[old];
+              localStorage.setItem('aultrai_ws_ui_v1', JSON.stringify(all));
+            }
+          } catch {}
+        }
+      }
+      taken.add(c.id);
+    }
+    try { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); } catch {}
+  }
+  normalizeChats();
+  if (!chats.some(c => c.id === active)) active = chats[0] ? chats[0].id : null;
+  const syncedChats = new Map();
+  let chatSyncTimer = 0;
+  function canSyncChats() { return location.protocol === 'http:' || location.protocol === 'https:'; }
+  // localStorage stays the instant cache; every change is also written to the
+  // engine's chats/<id>/chat.json so conversations survive a cleared browser.
+  function saveChats() {
+    localStorage.setItem(LS_CHATS, JSON.stringify(chats));
+    scheduleChatSync();
+  }
+  function scheduleChatSync() {
+    if (!canSyncChats()) return;
+    clearTimeout(chatSyncTimer);
+    chatSyncTimer = setTimeout(syncChatsToServer, 150);
+  }
+  async function syncChatsToServer() {
+    chatSyncTimer = 0;
+    if (!canSyncChats()) return;
+    for (const c of chats) {
+      if (!c || !c.id) continue;
+      const body = JSON.stringify(c);
+      if (syncedChats.get(c.id) === body) continue;
+      try {
+        const r = await fetch(settings.api + '/api/chats/' + encodeURIComponent(c.id), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body
+        });
+        if (r.ok) syncedChats.set(c.id, body);
+      } catch {}
+    }
+  }
+  function deleteChatOnServer(id) {
+    syncedChats.delete(id);
+    clearTimeout(chatSyncTimer); chatSyncTimer = 0;
+    if (!canSyncChats()) return;
+    fetch(settings.api + '/api/chats/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {});
+  }
+  async function mergeServerChats() {
+    if (!canSyncChats()) return;
+    try {
+      const r = await fetch(settings.api + '/api/chats', { cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      const list = Array.isArray(j && j.chats)
+        ? j.chats.filter(c => c && typeof c === 'object' && typeof c.id === 'string') : [];
+      if (list.length) {
+        const merged = [];
+        for (const sc of list) {
+          const lc = chats.find(c => c.id === sc.id);
+          merged.push(lc && (lc.updated || 0) >= (sc.updated || 0) ? lc : sc);
+        }
+        for (const lc of chats) if (!list.some(sc => sc.id === lc.id)) merged.push(lc);
+        merged.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+        chats = merged;
+        normalizeChats();
+        if (!chats.some(c => c.id === active)) active = chats[0] ? chats[0].id : null;
+        localStorage.setItem(LS_CHATS, JSON.stringify(chats));
+        renderList(); renderChat();
+      }
+      scheduleChatSync(); // upload local-only conversations / edits
+    } catch {}
+  }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
   // Theme: light / dark / auto (standard = follow the OS preference). The
   // switcher lives in the top bar and applies immediately on click.
@@ -2542,8 +2772,7 @@ R"HTML(      modelPath: 'Absolútna cesta (záložná možnosť)', loadPath: 'Na
   // Per-model reasoning preference (true = thinking on). The wire field stays
   // `nothink`; this map only remembers what the user chose for each model.
   const LS_REASON = 'aultrai_reason_v1';
-)HTML"
-R"HTML(  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
+  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
   let currentArch = '';
   const THINKING_ARCHS = ['minicpm5_moe', 'qwen4exp', 'qwen3next', 'qwen3', 'qwen3moe',
                           'qwen35', 'lfm2moe', 'inkling2_loop'];
@@ -2601,7 +2830,8 @@ R"HTML(  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
     return c.msgs.some(m => m.role === 'user') ? (titleOf(c) || c.title || '') : L().newTitle;
   }
   function newChat() {
-    const c = { id: uid(), msgs: [], updated: Date.now(), title: '' };
+    const now = Date.now();
+    const c = { id: uid(), createdAt: now, msgs: [], updated: now, title: '' };
     chats.unshift(c);
     active = c.id;
     chatQuery = '';
@@ -2610,8 +2840,10 @@ R"HTML(  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
     saveChats(); renderList(); renderChat(); $('#input').focus();
   }
   function deleteChat(c) {
-    chats = chats.filter(k => k.id !== c.id);
-    if (active === c.id) active = chats[0] ? chats[0].id : null;
+    const gone = c && c.id;
+    chats = chats.filter(k => k.id !== gone);
+    if (active === gone) active = chats[0] ? chats[0].id : null;
+    if (gone) deleteChatOnServer(gone);
     saveChats();
     if (!active) newChat(); else { renderList(); renderChat(); }
   }
@@ -2698,7 +2930,8 @@ R"HTML(  let reasonPrefs = safeParse(localStorage.getItem(LS_REASON), {});
     turn.className = 'turn ' + msg.role;
     turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? L().you : 'AULTRAI';
-    if (msg.attach && msg.attach.length) {
+)HTML"
+R"HTML(    if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
       wrap.className = 'msg-attach';
       wrap.innerHTML = msg.attach.map(a => {
@@ -3739,11 +3972,11 @@ R"HTML(    return m ? fenceHint(m[1]) : '';
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
-      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
-      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
-      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
-      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
-      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s workspace folder. With no path, list the workspace folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to the workspace folder' } } } } },
+      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to the workspace folder. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to the workspace folder' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to the workspace folder). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to the workspace folder' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to the workspace folder).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to the workspace folder' } }, required: ['path'] } } },
+      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under shots/ (inside the workspace folder). Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
 
@@ -3772,7 +4005,10 @@ R"HTML(    return m ? fenceHint(m[1]) : '';
   function convIdOf(c) {
     let ok = false;
     if (c.id) { try { AulWs.convDir(c.id); ok = true; } catch {} }
-    if (!ok) { c.id = uid(); saveChats(); renderList(); }
+    if (!ok) {
+      if (!c.createdAt) c.createdAt = Date.now();
+      c.id = uid(); saveChats(); renderList();
+    }
     return c.id;
   }
 
@@ -3822,7 +4058,7 @@ R"HTML(    return m ? fenceHint(m[1]) : '';
     }
     if (written > 0) {
       assistant.wsNote = written + ' file' + (written > 1 ? 's' : '') +
-                         ' salvaged into chats/' + convIdOf(c) + '/';
+                         ' salvaged into chats/' + convIdOf(c) + '/workspace/';
       if (lastErr) assistant.wsNote += ' (last error: ' + lastErr + ')';
     } else if (lastErr) {
       assistant.wsSalvageError = lastErr;
@@ -3896,11 +4132,11 @@ R"HTML(    return m ? fenceHint(m[1]) : '';
           return 'screenshot error: upload failed (' + msg + ')';
         }
         notifyWsChanged(full);
-        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
+)HTML"
+R"HTML(        return 'screenshot saved to ' + full + ' (' + blob.size + ' bytes). You cannot see the image; only this file path was returned.';
       } catch (e) {
         if (e && e.name === 'AbortError') throw e;
-)HTML"
-R"HTML(        return 'screenshot error: ' + ((e && e.message) || String(e));
+        return 'screenshot error: ' + ((e && e.message) || String(e));
       } finally {
         if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
       }
@@ -3950,7 +4186,7 @@ R"HTML(        return 'screenshot error: ' + ((e && e.message) || String(e));
         if (assistant) {
           assistant.wsWrites = (assistant.wsWrites || 0) + 1;
           assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
-                             ' written to chats/' + convIdOf(c) + '/';
+                             ' written to chats/' + convIdOf(c) + '/workspace/';
         }
         notifyWsChanged(full);
         return 'wrote ' + full + ' (' + n + ' bytes)';
@@ -4116,12 +4352,12 @@ R"HTML(        return 'screenshot error: ' + ((e && e.message) || String(e));
       if (planOn && planText) planSync();
       const reqBody = {
         model: 'x', messages: msgs,
-        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
+)HTML"
+R"HTML(        max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
       if (toolRound) { reqBody.tools = tools; reqBody.tool_choice = 'auto'; }
-)HTML"
-R"HTML(      if (settings.samplingAuto === false || toolRound || finalAnswerPass)
+      if (settings.samplingAuto === false || toolRound || finalAnswerPass)
         reqBody.temperature = requestTemperature(settings.temp, toolRound);
       if (settings.samplingAuto === false) {
         reqBody.top_p = settings.topp;
@@ -4263,8 +4499,8 @@ R"HTML(      if (settings.samplingAuto === false || toolRound || finalAnswerPass
             verifyRounds++;
             const missing = (v.missing && v.missing.length) ? v.missing.join(', ') : (sk ? 'ziadny subor' : 'any file');
             msgs.push({ role: 'user', content: sk
-              ? 'Kontrola pracovneho priestoru: v chats/' + convIdOf(c) + '/ zatial nie je pozadovany vystup (' + missing + '). Vytvor chybajuce subory nastrojom ws_write s uplnym obsahom, potom odpovedz.'
-              : 'Workspace check: the requested output is not in chats/' + convIdOf(c) + '/ yet (missing: ' + missing + '). Create the missing files with ws_write and the full content, then answer.' });
+              ? 'Kontrola pracovneho priestoru: v chats/' + convIdOf(c) + '/workspace/ zatial nie je pozadovany vystup (' + missing + '). Vytvor chybajuce subory nastrojom ws_write s uplnym obsahom, potom odpovedz.'
+              : 'Workspace check: the requested output is not in chats/' + convIdOf(c) + '/workspace/ yet (missing: ' + missing + '). Create the missing files with ws_write and the full content, then answer.' });
             assistant.content = '';
             assistant.reasoning = '';
             updateTurn(el, assistant);
@@ -4314,11 +4550,11 @@ R"HTML(      if (settings.samplingAuto === false || toolRound || finalAnswerPass
         // that writes nothing is the honest nothing-was-written note added.
         if (toolRound && hasWs && !usedTool && wantsFiles(lastUser) && !(assistant.wsWrites > 0)) {
           if (!proseRetried && !retried && fin !== 'length') {
-            proseRetried = true;
+)HTML"
+R"HTML(            proseRetried = true;
             if (assistant.content) msgs.push({ role: 'assistant', content: assistant.content.slice(-2000) });
             msgs.push({ role: 'user', content: sk
-)HTML"
-R"HTML(              ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
+              ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah suborov do chatu a nic nezapisala. Teraz pouzi nastroj ws_write: pre kazdy poziadovany subor zavolaj ws_write s relativnou cestou (napr. "index.html") a uplnym obsahom suboru. Nevkladaj kod do chatu.'
               : 'Your previous reply only described or pasted file contents into the chat and nothing was written. Now use the ws_write tool: for every requested file call ws_write with a relative path (e.g. "index.html") and the full file content. Do not paste code into the chat.' });
             assistant.content = '';
             assistant.reasoning = '';
@@ -4562,13 +4798,13 @@ R"HTML(              ? 'Predchadzajuca odpoved len opisala alebo vlozila obsah s
     if (busy || loading) return;
     const c = current();
     if (!c || !c.msgs.length) return;
-    const assistant = c.msgs[c.msgs.length - 1];
+)HTML"
+R"HTML(    const assistant = c.msgs[c.msgs.length - 1];
     if (!assistant || assistant.role !== 'assistant') return;
     assistant.content = '';
     assistant.reasoning = '';
     assistant.error = '';
-)HTML"
-R"HTML(    delete assistant.metrics;
+    delete assistant.metrics;
     delete assistant.metricsAgg;
     updateTurn(el, assistant);
     busy = true; $('#send').disabled = true; $('#stop').disabled = false;
@@ -4751,12 +4987,19 @@ R"HTML(    delete assistant.metrics;
     if (changed) markPending(); // the Apply row must appear for a pending change
   }
   const pmGear = $('#pmGear');
+  function setSpecialOpen(open) {
+    const panel = $('#pmSpecial');
+    if (!panel) return;
+    panel.classList.toggle('open', open);
+    if (pmGear) pmGear.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
   if (pmGear) pmGear.onclick = (e) => {
     e.stopPropagation();
     const panel = $('#pmSpecial');
     if (!panel) return;
-    panel.hidden = !panel.hidden;
-    pmGear.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    const open = !panel.classList.contains('open');
+    if (open) closeHistory();
+    setSpecialOpen(open);
   };
   document.querySelectorAll('#pmSpecial [data-pick]').forEach(btn => {
     btn.onclick = async (e) => {
@@ -4819,7 +5062,8 @@ R"HTML(    delete assistant.metrics;
     const show = pendingDirty && !!path;
     row.hidden = !show;
     btn.disabled = loading || !show;
-    // A freshly launched app has nothing loaded yet: the same button then
+)HTML"
+R"HTML(    // A freshly launched app has nothing loaded yet: the same button then
     // reads "Load" instead of "Apply".
     btn.textContent = modelPath ? L().apply : L().loadBtn;
     if (lab) lab.textContent = show ? path.split(/[\\/]/).pop() : '';
@@ -4829,8 +5073,7 @@ R"HTML(    delete assistant.metrics;
   if (modelsApply) {
     modelsApply.onclick = async () => {
       if (loading) return;
-)HTML"
-R"HTML(      const path = pendingModelPath();
+      const path = pendingModelPath();
       if (!path) { toast(L().pathRequired, true); return; }
       const wantCtx = ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx);
       const wantWeights = weightsSlider ? +weightsSlider.value : settings.weightsRam;
@@ -4886,7 +5129,7 @@ R"HTML(      const path = pendingModelPath();
   }
   function closeHistory() {
     const m = $('#pmHistoryMenu');
-    if (m) m.hidden = true;
+    if (m) m.classList.remove('open');
     const b = $('#pmHistory');
     if (b) b.setAttribute('aria-expanded', 'false');
   }
@@ -4949,18 +5192,19 @@ R"HTML(      const path = pendingModelPath();
   const pmHistoryBtn = $('#pmHistory');
   const pmMenu = $('#pmHistoryMenu');
   if (pmMenu) pmMenu.onclick = (e) => e.stopPropagation(); // never open the file picker
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHistory(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeHistory(); setSpecialOpen(false); } });
   if (pmHistoryBtn) pmHistoryBtn.onclick = (e) => {
     e.stopPropagation();
     const m = $('#pmHistoryMenu');
     if (!m) return;
-    if (m.hidden) { renderHistory(); m.hidden = false; }
-    else m.hidden = true;
-    pmHistoryBtn.setAttribute('aria-expanded', m.hidden ? 'false' : 'true');
+    const open = !m.classList.contains('open');
+    if (open) { setSpecialOpen(false); renderHistory(); }
+    m.classList.toggle('open', open);
+    pmHistoryBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   };
   document.addEventListener('click', (e) => {
     const m = $('#pmHistoryMenu');
-    if (!m || m.hidden) return;
+    if (!m || !m.classList.contains('open')) return;
     if (!m.contains(e.target) && !e.target.closest('#pmHistory')) closeHistory();
   });
   // Everything the model needs is expected next to it: scan the folder and
@@ -5087,12 +5331,16 @@ R"HTML(      const path = pendingModelPath();
   $('#railSettings').onclick = () => $('#settings').click();
 
   /* ---------------- HW X-Ray pane ---------------- */
+  // Hidden in this version: the top-bar button, auto-open on generation and
+  // persisted open state are all disabled. Flip HW_ENABLED to restore.
+  const HW_ENABLED = false;
   // The inspector is a standalone page served from web/. It runs its demo
   // (simulation) mode by default; its own LIVE button can poll /metrics.
   // Preference: 'auto' (open only while generating) | 'open' | 'closed'.
   const HW_KEY = 'aultrai_hw_pref_v1', HW_H_KEY = 'aultrai_hw_h_v1', HW_DEV_KEY = 'aultrai_hw_device_v1';
   let hwPref = 'auto';
-  try { hwPref = localStorage.getItem(HW_KEY) || 'auto'; } catch {}
+)HTML"
+R"HTML(  try { hwPref = localStorage.getItem(HW_KEY) || 'auto'; } catch {}
   if (!['auto', 'open', 'closed'].includes(hwPref)) hwPref = 'auto';
   let hwAutoOpened = false;
   function hwDevice() {
@@ -5108,8 +5356,7 @@ R"HTML(      const path = pendingModelPath();
   function hwEnsureSrc(force) {
     const f = $('#hwFrame');
     if (!f) return;
-)HTML"
-R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
+    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
   }
   function hwSetOpen(open, opts) {
     const pane = $('#hwPane'), splitter = $('#hwSplitter'), btn = $('#hwBtn');
@@ -5130,7 +5377,7 @@ R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
     if (opts && opts.auto) hwAutoOpened = open;
   }
   function hwAutoStart() {
-    if (hwPref !== 'auto') return;
+    if (!HW_ENABLED || hwPref !== 'auto') return;
     const pane = $('#hwPane');
     if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
   }
@@ -5138,10 +5385,14 @@ R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
     if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpened = false; }
   }
   const hwBtn = $('#hwBtn');
-  if (hwBtn) hwBtn.onclick = () => {
-    const pane = $('#hwPane');
-    hwSetOpen(!pane || pane.hidden, { persist: true });
-  };
+  if (hwBtn) {
+    hwBtn.hidden = !HW_ENABLED;
+    hwBtn.style.display = HW_ENABLED ? '' : 'none';
+    if (HW_ENABLED) hwBtn.onclick = () => {
+      const pane = $('#hwPane');
+      hwSetOpen(!pane || pane.hidden, { persist: true });
+    };
+  }
   const hwClose = $('#hwClose');
   if (hwClose) hwClose.onclick = () => hwSetOpen(false, { persist: true });
   const hwReload = $('#hwReload');
@@ -5181,7 +5432,7 @@ R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
     hwSplitter.addEventListener('pointerup', hwEnd);
     hwSplitter.addEventListener('pointercancel', hwEnd);
   }
-  if (hwPref === 'open') hwSetOpen(true);
+  if (HW_ENABLED && hwPref === 'open') hwSetOpen(true);
 
   /* boot */
   // Small surface for the optional panels (schedules.js, loaded after this).
@@ -5191,8 +5442,18 @@ R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
     apiRoot: () => (settings.api || '').replace(/\/+$/, ''),
     lang: () => settings.lang
   };
-  if (!chats.length) newChat();
-  else { renderList(); renderChat(); }
+  if (!chats.length) {
+    renderList(); renderChat();
+    // If the server already has saved conversations, restore them before
+    // creating the first empty chat.
+    mergeServerChats().then(() => {
+      if (!chats.length) newChat();
+      else { renderList(); renderChat(); }
+    });
+  } else {
+    renderList(); renderChat();
+    mergeServerChats();
+  }
   applyI18n();
   restorePaths();
   document.body.classList.toggle('no-anim', settings.anim === false);
@@ -5393,7 +5654,8 @@ R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
   function bindList() {
     const list = $('#schedList');
     if (!list) return;
-    list.addEventListener('change', async (e) => {
+)HTML"
+R"HTML(    list.addEventListener('change', async (e) => {
       const cb = e.target;
       if (!cb || cb.dataset.act !== 'toggle') return;
       const id = cb.closest('.sched-item').dataset.id;
@@ -5422,8 +5684,7 @@ R"HTML(    if (force || !f.getAttribute('src')) f.src = hwInspectorUrl();
         try {
           await call('/api/schedules/' + encodeURIComponent(id), { method: 'DELETE' });
           toast('Task deleted');
-)HTML"
-R"HTML(          refresh();
+          refresh();
         } catch (err) {
           toast(err.message, true);
         }
@@ -5608,7 +5869,9 @@ R"HTML(          refresh();
  */
 (() => {
   'use strict';
-  const PROFILE_KEYS = ['aultrai_web_chats_v1', 'aultrai_web_settings_v1', 'aultrai_web_paths_v1', 'aultrai_reason_v1', 'aultrai_side_collapsed_v1'];
+  // Conversations live in <exe_dir>/chats/<date-time>/ on the server now;
+  // the profile only syncs preferences.
+  const PROFILE_KEYS = ['aultrai_web_settings_v1', 'aultrai_web_paths_v1', 'aultrai_reason_v1', 'aultrai_side_collapsed_v1'];
   const APPLIED = 'aultrai_profile_applied';
   const TEXT_EXT = /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|xml|svg|ya?ml|toml|ini|cfg|conf|c|cc|cpp|cxx|h|hpp|cs|rs|go|py|sh|bash|bat|ps1|log|csv|sql|vue|lua|rb|php|swift|kt)$/i;
   const $ = (s, r) => (r || document).querySelector(s);
@@ -5698,7 +5961,8 @@ R"HTML(          refresh();
       if (applyProfile(j)) return;
       lastPushed = JSON.stringify(subset(j)); status('saved');
       if (JSON.stringify(snapshot()) !== lastPushed) push();
-    } catch (e) { status(unsupported(e) ? 'off' : 'offline', e.message); }
+)HTML"
+R"HTML(    } catch (e) { status(unsupported(e) ? 'off' : 'offline', e.message); }
     setInterval(() => push(), 5000);
     document.addEventListener('visibilitychange', () => push());
     window.addEventListener('beforeunload', () => push(true));
@@ -5723,8 +5987,7 @@ R"HTML(          refresh();
         throw new Error('profile revision conflict');
       });
     } catch (e) {
-)HTML"
-R"HTML(      if (unsupported(e)) { profileBad = true; status('off', e.message); } else status('offline', e.message);
+      if (unsupported(e)) { profileBad = true; status('off', e.message); } else status('offline', e.message);
     }
   }
   function mutateProfile(fn) {
@@ -5752,8 +6015,8 @@ R"HTML(      if (unsupported(e)) { profileBad = true; status('off', e.message); 
     s.id = 'extStyle';
     s.textContent = `
 #toolsBtn{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px} #toolsBtn svg{display:block}
-.ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px} .ext-modal.open{display:grid} .ext-on-top{z-index:80}
-.ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden}
+.ext-modal{position:fixed;inset:0;z-index:70;background:rgba(9,14,20,.38);backdrop-filter:blur(6px);display:none;place-items:center;padding:20px;opacity:0;transition:opacity .18s ease,display .18s allow-discrete} .ext-modal.open{display:grid;opacity:1} @starting-style{.ext-modal.open{opacity:0}} .ext-modal.open .ext-sheet{opacity:1;transform:none} @starting-style{.ext-modal.open .ext-sheet{opacity:0;transform:translateY(10px) scale(.985)}} .ext-on-top{z-index:80}
+.ext-sheet{width:min(920px,97vw);max-height:92vh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(9,14,20,.3);padding:18px 20px;overflow:hidden;opacity:0;transform:translateY(10px) scale(.985);transition:opacity .18s ease,transform .2s cubic-bezier(.2,.8,.2,1)}
 .ext-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:12px} .ext-head h2{margin:0;font-size:19px;letter-spacing:-.02em} .ext-head p{margin:4px 0 0;color:var(--muted);font-size:12px}
 .ext-head-right{display:flex;align-items:center;gap:10px;flex:none} .ext-x{border:0;background:transparent;color:var(--muted);font-size:24px;line-height:1;cursor:pointer;padding:0 4px}
 .ext-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px} .ext-tab{border:0;background:transparent;color:var(--muted);font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px} .ext-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
@@ -5836,7 +6099,8 @@ R"HTML(      if (unsupported(e)) { profileBad = true; status('off', e.message); 
     modal.innerHTML =
       '<div class="ext-sheet" role="dialog" aria-modal="true" aria-label="Workspace and MCP tools">' +
       '<div class="ext-head"><div><h2>Tools</h2><p>Workspace files and MCP servers. The server profile is the source of truth; MCP servers live in mcp.json on the server.</p></div>' +
-      '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
+)HTML"
+R"HTML(      '<div class="ext-head-right"><span id="extProfile" class="ext-profile">Profile: …</span><button type="button" class="ext-x" id="extClose" aria-label="Close">×</button></div></div>' +
       '<div class="ext-tabs"><button type="button" class="ext-tab active" data-tab="workspace">Workspace</button><button type="button" class="ext-tab" data-tab="mcp">MCP</button></div>' +
       '<div class="ext-body" id="extBody"></div></div>';
     document.body.appendChild(modal);
@@ -5863,8 +6127,7 @@ R"HTML(      if (unsupported(e)) { profileBad = true; status('off', e.message); 
     n = Number(n) || 0;
     const u = ['B', 'KB', 'MB', 'GB', 'TB'];
     let i = 0;
-)HTML"
-R"HTML(    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
   }
   function wsJoin(p, name) { return p ? p + '/' + name : name; }
@@ -5890,7 +6153,7 @@ R"HTML(    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     const st = readSettings();
     const filesOn = !(st.tools && st.tools.files === false);
     b.innerHTML =
-      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) — the model can list, read and write inside chats/&lt;conversation&gt;/ only</label>' +
+      '<label class="ext-switch"><input type="checkbox" id="wsToolFiles"' + (filesOn ? ' checked' : '') + '> Files (workspace) - the model can list, read and write inside the conversation workspace folder only</label>' +
       '<div class="ext-row"><span class="ext-usage" id="wsUsage">Usage: …</span><span class="ext-grow"></span>' +
       '<button class="ext-btn" id="wsMkdir">New folder</button><button class="ext-btn" id="wsUploadBtn">Upload</button>' +
       '<button class="ext-btn" id="wsZip">Download ZIP</button><button class="ext-btn" id="wsTrash">Trash</button>' +
@@ -6038,7 +6301,8 @@ R"HTML(    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
       '<div class="ext-bad" id="mcpWarningBanner">' +
       'MCP servers run outside the workspace sandbox with your user permissions. A server can read and write any file you can, use the network, and run commands.' +
       '</div>' +
-      '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
+)HTML"
+R"HTML(      '<div class="ext-row"><button class="ext-btn ext-primary" id="mcpAdd">Add server</button>' +
       '<button class="ext-btn" id="mcpDiscover">Discover tools</button><span class="ext-grow"></span></div>' +
       '<div id="mcpCatalog"></div>' +
       '<div id="mcpForm"></div><div class="ext-table-wrap" id="mcpTable"></div>' +
@@ -6070,8 +6334,7 @@ R"HTML(    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     // Render catalog cards (always render, even if cfg empty)
     if (catalog && catalog.length) {
       const cardHtml = catalog.map((s) => {
-)HTML"
-R"HTML(        const isNew = !cfg.some((c) => c.id === s.id);
+        const isNew = !cfg.some((c) => c.id === s.id);
         const badge = isNew ? ' <span class="ext-badge">full</span>' : '';
         return '<div class="ext-tool"><div>' + (isNew ? '<b>[new]</b> ' : '') + '</div>' +
           '<span>' + esc(s.name || s.id) + '</span>' +
@@ -6222,7 +6485,8 @@ R"HTML(        const isNew = !cfg.some((c) => c.id === s.id);
       if (!m || !m.classList.contains('open') || wsTrash || !$('#wsToolFiles')) return;
       wsLoad(wsPath);
     });
-    // Both app bar entry points need the local server; disable them while it
+)HTML"
+R"HTML(    // Both app bar entry points need the local server; disable them while it
     // is unreachable (the status dot already shows the same state).
     window.addEventListener('aultrai:server-state', (e) => {
       const on = !!(e.detail && e.detail.online);
@@ -6239,10 +6503,12 @@ R"HTML(        const isNew = !cfg.some((c) => c.id === s.id);
 <script>
 /* Right-hand workspace pane: file tree, tabs and a sandboxed preview.
  *
- * One responsibility: browsing chats/<conversation>/ and previewing files.
- * Paths are resolved with AulWs (web/ws_sandbox.js); the server validates with
- * ws_abs() and serves HTML under a CSP sandbox. The iframe here never gets
- * allow-same-origin, so a generated page cannot touch the UI or /api/*.
+ * One responsibility: browsing <conversation>/workspace/ and previewing files.
+ * The server's workspace root is <exe_dir>/chats, so this is the concrete
+ * workspace folder of the active conversation. Paths are resolved with AulWs
+ * (web/ws_sandbox.js); the server validates with ws_abs() and serves HTML under
+ * a CSP sandbox. The iframe here never gets allow-same-origin, so a generated
+ * page cannot touch the UI or /api/*.
  */
 (() => {
   'use strict';
@@ -6258,10 +6524,10 @@ R"HTML(        const isNew = !cfg.some((c) => c.id === s.id);
       workspace: 'Workspace', newFile: '+ File', newFolder: '+ Folder', upload: 'Upload',
       zip: 'ZIP', trash: 'Trash', refresh: 'Refresh', filter: 'Filter files',
       selectFile: 'Select a file', emptyFolder: 'This folder is empty', noMatch: 'No matching files',
-)HTML"
-R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
+      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', openTab: 'Open in new tab',
       inspect3d: '🔬 3D X-Ray', close: 'Close tab', binary: 'Binary file', truncated: 'truncated at 64 KB',
       restore: 'Restore', back: 'Back to files', noConv: 'No conversation', openFolder: 'Open folder in file manager',
+      collapse: 'Slide panel right (hide)',
       newFileName: 'New file name:', newFolderName: 'New folder name:', trashEmpty: 'Trash is empty.'
     },
     sk: {
@@ -6271,6 +6537,7 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
       offline: 'Čakám na server…', run: 'Spustiť', reload: 'Obnoviť', openTab: 'Otvoriť v novej karte',
       inspect3d: '🔬 3D X-Ray', close: 'Zavrieť kartu', binary: 'Binárny súbor', truncated: 'skrátené na 64 KB',
       restore: 'Obnoviť', back: 'Späť na súbory', noConv: 'Žiadna konverzácia', openFolder: 'Otvoriť zložku v správcovi súborov',
+      collapse: 'Zasunúť panel doprava (skryť)',
       newFileName: 'Názov nového súboru:', newFolderName: 'Názov novej zložky:', trashEmpty: 'Kôš je prázdny.'
     }
   };
@@ -6282,7 +6549,7 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
   const settings = () => { try { return JSON.parse(localStorage.getItem('aultrai_web_settings_v1') || '{}') || {}; } catch { return {}; } };
   const t = (k) => (TEXT[lang] || TEXT.en)[k] || k;
   const apiRoot = () => String(settings().api || location.origin).replace(/\/+$/, '');
-  const root = () => 'chats/' + convId;
+  const root = () => convId + '/workspace';
   const joinRoot = (rel) => root() + '/' + rel;
   const relOf = (full) => full.startsWith(root() + '/') ? full.slice(root().length + 1) : '';
   const isOverlay = () => window.matchMedia('(max-width:1100px)').matches;
@@ -6357,11 +6624,14 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
     pane.id = 'wsPane'; pane.className = 'ws-pane'; pane.hidden = true;
     pane.setAttribute('aria-label', t('workspace'));
     pane.innerHTML =
+      '<button type="button" class="ws-toggle" id="wsToggle" data-ws-title="collapse" data-ws-aria="collapse" aria-controls="wsPane" aria-label="Slide panel right (hide)">' +
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>' +
       '<div class="ws-head"><div class="ws-head-main"><span class="ws-title" data-ws-label="workspace">Workspace</span>' +
       '<span class="ws-folder" id="wsFolder"></span></div>' +
       '<div class="ws-head-actions">' +
       '<button type="button" class="ws-btn" id="wsRefresh" data-ws-title="refresh">↻</button>' +
       '<button type="button" class="ws-btn" id="wsReveal" data-ws-title="openFolder"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 3.5h4l1.4 1.7h7.6v7.3H1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>' +
+      '<button type="button" class="ws-btn ws-collapse" id="wsCollapse" data-ws-title="collapse" aria-label="Slide panel right (hide)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>' +
       '</div></div>' +
       '<div class="ws-actions">' +
       '<button type="button" class="ws-btn" id="wsNewFile" data-ws-label="newFile">+ File</button>' +
@@ -6379,6 +6649,8 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
     app.appendChild(pane);
 
     $('#wsRefresh').onclick = () => { trash = false; refresh(); };
+    $('#wsCollapse').onclick = () => setOpen(false);
+    $('#wsToggle').onclick = () => setOpen(false);
     $('#wsReveal').onclick = async () => {
       if (!convId) { toast(t('noConv'), true); return; }
       // Trash entries are server-managed: there the workspace root is shown.
@@ -6435,29 +6707,61 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
 
   function applyLabels() {
     document.querySelectorAll('[data-ws-label]').forEach((el) => { el.textContent = t(el.dataset.wsLabel); });
-    document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
+)HTML"
+R"HTML(    document.querySelectorAll('[data-ws-title]').forEach((el) => { el.title = t(el.dataset.wsTitle); });
+    document.querySelectorAll('[data-ws-aria]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.wsAria)); });
     const f = $('#wsFilter');
     if (f) { f.placeholder = t('filter'); f.setAttribute('aria-label', t('filter')); }
   }
 
   function applyWidth() {
     if (!pane || !state) return;
-    if (isOverlay()) { pane.style.flex = ''; splitter.hidden = true; return; }
+    if (isOverlay()) { pane.style.flex = ''; pane.style.setProperty('--ws-w', '100%'); splitter.hidden = true; return; }
     const sideW = ($('.side') && $('.side').getBoundingClientRect().width) || 260;
     const avail = window.innerWidth - sideW - CHAT_MIN - 70;
     if (avail < MINW) { setOpen(false); return; }
     state.width = Math.max(MINW, Math.min(MAXW, Math.min(state.width || 340, avail)));
     pane.style.flex = '0 0 ' + state.width + 'px';
+    pane.style.setProperty('--ws-w', state.width + 'px');
     splitter.hidden = !state.open || isOverlay();
   }
 
-  function setOpen(on) {
+  let closeTimer = 0;
+  function setOpen(on, instant) {
     if (!convId || !state) return;
     state.open = !!on; saveState();
-    pane.hidden = !on;
-    splitter.hidden = !on || isOverlay();
-    pressed(on);
-    if (on) { applyWidth(); refresh(); renderTabs(); renderPreview(); }
+    clearTimeout(closeTimer);
+    if (on) {
+      pane.hidden = false;
+      splitter.hidden = isOverlay();
+      applyWidth();
+      pressed(true);
+      refresh(); renderTabs(); renderPreview();
+      if (!instant) {
+        pane.classList.add('ws-collapsed');
+        splitter.classList.add('ws-collapsed');
+        void pane.offsetWidth; // start from the off-screen state
+      }
+      pane.classList.remove('ws-collapsed');
+      splitter.classList.remove('ws-collapsed');
+    } else {
+      pressed(false);
+      if (instant) {
+        pane.hidden = true; splitter.hidden = true;
+        pane.classList.remove('ws-collapsed');
+        splitter.classList.remove('ws-collapsed');
+        return;
+      }
+      pane.classList.add('ws-collapsed');
+      splitter.classList.add('ws-collapsed');
+      closeTimer = setTimeout(() => {
+        if (state && !state.open) {
+          pane.hidden = true; splitter.hidden = true;
+          pane.classList.remove('ws-collapsed');
+          splitter.classList.remove('ws-collapsed');
+        }
+      }, 320);
+    }
   }
 
   function onConv(id) {
@@ -6467,9 +6771,10 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
     state = convId ? stateFor(convId, true) : null;
     trash = false; entries = []; filter = '';
     const f = $('#wsFilter'); if (f) f.value = '';
+    clearTimeout(closeTimer);
     if (!convId || !state) { if (pane) pane.hidden = true; if (splitter) splitter.hidden = true; pressed(false); return; }
     $('#wsFolder').textContent = root() + '/';
-    if (state.open) setOpen(true); else { pane.hidden = true; splitter.hidden = true; pressed(false); }
+    if (state.open) setOpen(true, true); else { pane.hidden = true; splitter.hidden = true; pressed(false); }
   }
 
   /* ---------------------------------------------------------------- tree */
@@ -6505,8 +6810,7 @@ R"HTML(      offline: 'Waiting for server…', run: 'Run', reload: 'Reload', ope
       if (rel === base) continue;
       if (!rel.startsWith(base + '/')) continue;
       rel = rel.slice(base.length + 1);
-)HTML"
-R"HTML(      const segs = rel.split('/').filter(Boolean);
+      const segs = rel.split('/').filter(Boolean);
       let node = top, acc = '';
       for (let i = 0; i < segs.length; i++) {
         acc = acc ? acc + '/' + segs[i] : segs[i];
@@ -6666,7 +6970,8 @@ R"HTML(      const segs = rel.split('/').filter(Boolean);
     await refresh(); notifyChanged(full); openTab(rel);
   }
   async function newFolder() {
-    if (!convId) return;
+)HTML"
+R"HTML(    if (!convId) return;
     const name = prompt(t('newFolderName'), 'folder');
     if (!name || !name.trim()) return;
     let full;
@@ -6747,8 +7052,7 @@ R"HTML(      const segs = rel.split('/').filter(Boolean);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-)HTML"
-R"HTML(  else init();
+  else init();
 })();
 
 </script>
@@ -6929,48 +7233,48 @@ R"HTML(<!DOCTYPE html>
   <!-- FLOATING 3D HOLOGRAPHIC TELEMETRY CARDS -->
   <div id="holo-cpu" data-widget="holo-cpu" class="holo-card accent-rim draggable-widget hidden md:block">
     <div class="flex items-center justify-between gap-2">
-      <span id="hcpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">AMD RYZEN™ 9 7940HS</span>
-      <span id="hcpu-temp" class="mono text-[10px] text-slate-300">68°C</span>
+      <span id="hcpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">PROCESSOR</span>
+      <span id="hcpu-temp" class="mono text-[10px] text-slate-300" style="display:none">—</span>
     </div>
-    <div id="hcpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">LOAD: 24% · 4.95 GHz · 8C/16T</div>
+    <div id="hcpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">LOAD: —</div>
     <svg class="w-full h-9 mt-1.5 overflow-visible" viewBox="0 0 180 36">
       <line x1="0" y1="8" x2="180" y2="8" stroke="rgba(251,146,60,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
       <polyline id="hcpu-spark" fill="none" stroke="var(--ui-accent)" stroke-width="1.8" points="0,28 180,28"/>
     </svg>
     <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-0.5">
-      <span id="hcpu-pwr">PACKAGE: 42 W</span>
-      <span id="hcpu-lim" class="accent-text">LIMIT: 54 W (78%)</span>
+      <span id="hcpu-pwr">PACKAGE: — W</span>
+      <span id="hcpu-lim" class="accent-text" style="display:none">—</span>
     </div>
   </div>
 
   <div id="holo-ram" data-widget="holo-ram" class="holo-card draggable-widget hidden lg:block" style="width: 232px;">
     <div class="flex items-center justify-between gap-2">
-      <span id="hram-title" class="text-[11px] font-extrabold tracking-wide text-sky-400 uppercase truncate">UMA DDR5-5600 (64 GB)</span>
-      <span id="hram-pct" class="mono text-[10px] text-amber-300">91% BUS</span>
+      <span id="hram-title" class="text-[11px] font-extrabold tracking-wide text-sky-400 uppercase truncate">SYSTEM RAM</span>
+      <span id="hram-pct" class="mono text-[10px] text-amber-300">— % USED</span>
     </div>
-    <div id="hram-sub" class="mono text-[10px] text-slate-200 mt-0.5">RESIDENT: 45.2 / 64.0 GB · DUAL-CH</div>
+    <div id="hram-sub" class="mono text-[10px] text-slate-200 mt-0.5">USED: — / — GB</div>
     <div class="w-full h-2 rounded-full bg-slate-800/90 overflow-hidden mt-2 border border-slate-700/60">
-      <div id="hram-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 91%"></div>
+      <div id="hram-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 0%"></div>
     </div>
     <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-1.5">
-      <span id="hram-bw">64.1 GB/s</span>
-      <span id="hram-ceil" class="text-sky-300">CEILING: 70.17 GB/s</span>
+      <span id="hram-bw">FREE: — GB</span>
+      <span id="hram-ceil" class="text-sky-300" style="display:none">—</span>
     </div>
   </div>
 
   <div id="holo-gpu" data-widget="holo-gpu" class="holo-card accent-rim draggable-widget hidden md:block">
     <div class="flex items-center justify-between gap-2">
-      <span id="hgpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">AMD RADEON™ 780M</span>
-      <span id="hgpu-load" class="mono text-[10px] accent-text">94% CU</span>
+      <span id="hgpu-title" class="text-[11px] font-extrabold tracking-wide accent-text uppercase truncate">GRAPHICS</span>
+      <span id="hgpu-load" class="mono text-[10px] accent-text">— %</span>
     </div>
-    <div id="hgpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">2.80 GHz · 12 CU · 984 disp/tok</div>
+    <div id="hgpu-sub" class="mono text-[10px] text-slate-200 mt-0.5">GPU MEM: — GB</div>
     <svg class="w-full h-9 mt-1.5 overflow-visible" viewBox="0 0 180 36">
       <line x1="0" y1="6" x2="180" y2="6" stroke="rgba(56,189,248,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
-      <polyline id="hgpu-spark" fill="none" stroke="#38bdf8" stroke-width="1.8" points="0,20 180,20"/>
+      <polyline id="hgpu-spark" fill="none" stroke="#38bdf8" stroke-width="1.8" points="0,32 180,32"/>
     </svg>
     <div class="flex justify-between mono text-[9.5px] text-slate-400 mt-0.5">
-      <span id="hgpu-tps" class="text-emerald-300 font-semibold">26.35 tok/s</span>
-      <span id="hgpu-mode">Vulkan 1.4 UMA</span>
+      <span id="hgpu-tps" class="text-emerald-300 font-semibold">— tok/s</span>
+      <span id="hgpu-mode" class="truncate max-w-[140px]">—</span>
     </div>
   </div>
 
@@ -6982,8 +7286,8 @@ R"HTML(<!DOCTYPE html>
     </div>
     <div id="ht-name" class="text-xs font-bold text-white mt-0.5">Radeon 780M WGP 0 (CU 0–1)</div>
     <div class="flex items-center justify-between mt-1 text-[10.5px] mono">
-      <span id="ht-load" class="accent-text font-semibold">93% of limit</span>
-      <span id="ht-temp" class="text-slate-300">71.4 °C</span>
+      <span id="ht-load" class="accent-text font-semibold">—%</span>
+      <span id="ht-temp" class="text-slate-300" style="display:none">—</span>
     </div>
   </div>
 
@@ -7000,7 +7304,7 @@ R"HTML(<!DOCTYPE html>
           <span class="text-xs sm:text-sm font-bold tracking-tight text-white">PROCESSOR &amp; GPU <span class="accent-text">SILICON X-RAY</span></span>
           <span class="mono text-[9.5px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-400/30 hidden sm:inline">AULTRAI 3D · 1 mm</span>
         </div>
-        <div id="hdr-sub" class="mono text-[10px] text-slate-400 truncate max-w-[230px] sm:max-w-md">Minisforum UM790 Pro · Ryzen 9 7940HS + Radeon 780M</div>
+        <div id="hdr-sub" class="mono text-[10px] text-slate-400 truncate max-w-[230px] sm:max-w-md">Live hardware telemetry</div>
       </div>
     </div>
 
@@ -7032,9 +7336,9 @@ R"HTML(          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.8
         <span>Customize UI</span>
       </button>
 
-      <button id="btn-live-api" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] mono text-slate-300 hover:border-emerald-400/50 transition flex items-center gap-1.5" title="Connect to live /metrics endpoint on local aultrai.exe (:8080)">
+      <button id="btn-live-api" class="hw-chip px-2.5 py-1.5 rounded-lg text-[11px] mono text-slate-300 hover:border-emerald-400/50 transition flex items-center gap-1.5" title="Toggle live telemetry from local aultrai.exe">
         <span id="api-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
-        <span id="api-txt" class="hidden xl:inline">Simulation</span>
+        <span id="api-txt" class="hidden xl:inline">Connecting...</span>
       </button>
     </div>
   </header>
@@ -7043,21 +7347,21 @@ R"HTML(          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.8
   <div id="top-xray-banner" data-widget="top-banner" class="draggable-widget fixed top-[62px] left-1/2 -translate-x-1/2 z-20 pointer-events-none text-center px-4 py-1.5 rounded-2xl hw-glass border border-sky-400/30 shadow-2xl max-w-[92vw]">
     <div class="mono text-[9.5px] uppercase tracking-[0.22em] text-sky-400 font-semibold">ACTIVE PROCESSOR &amp; SILICON DIE X-RAY</div>
     <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 mt-0.5">
-      <span id="banner-cpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight text-white drop-shadow">AMD RYZEN™ 9 7940HS</span>
+      <span id="banner-cpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight text-white drop-shadow">PROCESSOR</span>
       <span class="accent-text font-bold text-xs sm:text-base">+</span>
-      <span id="banner-gpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight accent-text drop-shadow">AMD RADEON™ 780M (12 CU)</span>
+      <span id="banner-gpu-name" class="text-sm sm:text-lg font-extrabold tracking-tight accent-text drop-shadow">GRAPHICS</span>
     </div>
-    <div id="banner-arch-sub" class="mono text-[9.5px] sm:text-[10.5px] text-slate-300">MINISFORUM UM790 PRO · 4nm PHOENIX MONOLITH (13.7 × 13.0 mm) · 64 GB DDR5-5600 UMA</div>
+    <div id="banner-arch-sub" class="mono text-[9.5px] sm:text-[10.5px] text-slate-300">Live hardware telemetry</div>
   </div>
 
   <!-- SLIM COLLAPSIBLE TELEMETRY DRAWER (Left) -->
   <aside id="left-drawer" data-widget="left-drawer" class="draggable-widget ui-scalable fixed top-[138px] left-2.5 z-20 w-64 max-h-[calc(100vh-194px)] overflow-y-auto hw-glass rounded-xl p-3 flex flex-col gap-2.5 transition-opacity duration-200">
     <div class="flex items-center justify-between">
-      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Workload &amp; X-Ray Cut</span>
-      <button id="btn-auto-sim" class="mono text-[9.5px] px-1.5 py-0.5 rounded accent-bg-soft accent-text accent-border border">AUTO: ON</button>
+      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Hardware X-Ray Cut</span>
+      <button id="btn-auto-sim" class="sim-only mono text-[9.5px] px-1.5 py-0.5 rounded accent-bg-soft accent-text accent-border border">AUTO: ON</button>
     </div>
 
-    <select id="workload-select" class="hw-chip w-full text-[11px] text-slate-100 rounded-lg px-2 py-1.5 outline-none">
+    <select id="workload-select" class="sim-only hw-chip w-full text-[11px] text-slate-100 rounded-lg px-2 py-1.5 outline-none">
       <option value="qwen4_mtp">Qwen4-35B-A3B (IQ3_XXS + MTP · 26.3 t/s)</option>
       <option value="minicpm5_dspark">MiniCPM5-15B + DSpark (56.3 t/s)</option>
       <option value="prefill_wmma">Prefill pp512 (WMMA 16×16×16 Full CU)</option>
@@ -7080,23 +7384,23 @@ R"HTML(          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.8
       </div>
     </div>
 
-    <!-- Bandwidth Ceiling Meter -->
+    <!-- System Memory Usage Meter -->
     <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2.5">
       <div class="flex items-center justify-between text-[10.5px]">
-        <span class="text-slate-400">Memory Bus Throughput</span>
-        <span id="ui-bw-pct" class="mono font-bold accent-text">91.4%</span>
+        <span class="text-slate-400">System Memory Usage</span>
+        <span id="ui-bw-pct" class="mono font-bold accent-text">— %</span>
       </div>
       <div class="flex items-baseline justify-between mt-0.5">
-        <span class="mono text-sm font-bold text-white"><span id="ui-bw-val">64.1</span> <span class="text-[10px] text-slate-400">GB/s</span></span>
-        <span class="mono text-[10px] text-slate-400">Limit <span id="ui-bw-max" class="text-sky-300">70.17 GB/s</span></span>
+        <span class="mono text-sm font-bold text-white"><span id="ui-bw-val">—</span> <span class="text-[10px] text-slate-400">GB</span></span>
+        <span class="mono text-[10px] text-slate-400">of <span id="ui-bw-max" class="text-sky-300">— GB</span></span>
       </div>
       <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden mt-1.5">
-        <div id="ui-bw-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 91%"></div>
+        <div id="ui-bw-bar" class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-orange-500" style="width: 0%"></div>
       </div>
     </div>
 
-    <!-- Fine Subsystem Sliders -->
-    <div class="space-y-1.5 pt-0.5">
+    <!-- Fine Subsystem Sliders (demo/simulation only) -->
+    <div class="sim-only space-y-1.5 pt-0.5">
       <div>
         <div class="flex justify-between text-[10.5px]">
           <span class="text-slate-300">GPU WGP / Shader Units</span>
@@ -7133,14 +7437,14 @@ R"HTML(          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.8
         <span class="text-[9.5px] font-bold uppercase tracking-wider accent-text">Zone Inspector (Click 3D)</span>
         <span id="ins-dim" class="mono text-[9.5px] text-slate-400">2.9×2.2 mm</span>
       </div>
-      <div id="ins-name" class="text-xs font-bold text-white mt-0.5">780M WGP 0 (CU 0–1)</div>
+      <div id="ins-name" class="text-xs font-bold text-white mt-0.5">—</div>
       <div id="ins-desc" class="text-[10.5px] text-slate-400 mt-0.5 leading-snug">
-        RDNA 3 Workgroup Processor: 2× Compute Units, 128× SIMD32 lanes, WMMA F16 coopmat 16×16×16.
+        Click any silicon zone in the 3D package to inspect it.
       </div>
       <div class="grid grid-cols-3 gap-1 mt-2 pt-1.5 border-t border-slate-800/90 mono text-[10px]">
-        <div><span class="text-slate-500 block text-[8.5px]">LOAD</span><span id="ins-load" class="accent-text font-bold">94%</span></div>
-        <div><span class="text-slate-500 block text-[8.5px]">TEMP</span><span id="ins-temp" class="text-rose-300 font-bold">72.1 °C</span></div>
-        <div><span class="text-slate-500 block text-[8.5px]">CLOCK</span><span id="ins-clk" class="text-sky-300 font-bold">2800 MHz</span></div>
+        <div><span class="text-slate-500 block text-[8.5px]">LOAD</span><span id="ins-load" class="accent-text font-bold">—%</span></div>
+        <div id="ins-temp-cell" style="display:none"><span class="text-slate-500 block text-[8.5px]">TEMP</span><span id="ins-temp" class="text-rose-300 font-bold">—</span></div>
+        <div id="ins-clk-cell" style="display:none"><span class="text-slate-500 block text-[8.5px]">CLOCK</span><span id="ins-clk" class="text-sky-300 font-bold">—</span></div>
       </div>
     </div>
   </aside>
@@ -8068,15 +8372,17 @@ R"HTML(        anchors: { cpu: [-11.5, 4.0, 0.0], gpu: [-4.5, 4.0, 0.0], ram: [2
 R"HTML(      buildVRMAndConnectors(hw);
       buildXRayHardwareCovers(hw);
 
-      document.getElementById('hdr-sub').textContent = `${hw.name} · Ceiling ${hw.ceilingGbs.toFixed(2)} GB/s`;
-      document.getElementById('banner-cpu-name').textContent = hw.cpuTitle;
-      document.getElementById('banner-gpu-name').textContent = hw.gpuTitle;
-      document.getElementById('banner-arch-sub').textContent = `${hw.name.toUpperCase()} · ${hw.ramTitle} · BUS LIMIT ${hw.ceilingGbs.toFixed(2)} GB/s`;
-      document.getElementById('ui-bw-max').textContent = `${hw.ceilingGbs.toFixed(2)} GB/s`;
-      document.getElementById('hcpu-title').textContent = hw.cpuTitle;
-      document.getElementById('hgpu-title').textContent = hw.gpuTitle;
-      document.getElementById('hram-title').textContent = hw.ramTitle;
-      document.getElementById('hram-ceil').textContent = `CEILING: ${hw.ceilingGbs.toFixed(1)} GB/s`;
+      if (!LIVE_MODE) {
+        document.getElementById('hdr-sub').textContent = `${hw.name} · Ceiling ${hw.ceilingGbs.toFixed(2)} GB/s`;
+        document.getElementById('banner-cpu-name').textContent = hw.cpuTitle;
+        document.getElementById('banner-gpu-name').textContent = hw.gpuTitle;
+        document.getElementById('banner-arch-sub').textContent = `${hw.name.toUpperCase()} · ${hw.ramTitle} · BUS LIMIT ${hw.ceilingGbs.toFixed(2)} GB/s`;
+        document.getElementById('ui-bw-max').textContent = `${hw.ceilingGbs.toFixed(2)} GB/s`;
+        document.getElementById('hcpu-title').textContent = hw.cpuTitle;
+        document.getElementById('hgpu-title').textContent = hw.gpuTitle;
+        document.getElementById('hram-title').textContent = hw.ramTitle;
+        document.getElementById('hram-ceil').textContent = `CEILING: ${hw.ceilingGbs.toFixed(1)} GB/s`;
+      }
 
       const firstWgp = interactiveZones.find(z => z.userData.litho === 'wgp') || interactiveZones[0];
       if (firstWgp) selectSiliconZone(firstWgp);
@@ -8321,9 +8627,9 @@ R"HTML(      buildVRMAndConnectors(hw);
           });
         }
         for (let w = 0; w < 8; w++) {
-          createSiliconZone(grp, {
 )HTML"
-R"HTML(            id: `gpu.wgp_${w}`, name: `Radeon 890M WGP ${w} (16 CU RDNA 3.5)`,
+R"HTML(          createSiliconZone(grp, {
+            id: `gpu.wgp_${w}`, name: `Radeon 890M WGP ${w} (16 CU RDNA 3.5)`,
             desc: 'RDNA 3.5 Workgroup Processor paired with 128-bit LPDDR5X-7500 unified memory.',
             x: cx + 1.9 + (w % 2) * 3.15, y: yDie, z: -4.2 + Math.floor(w / 2) * 2.8,
             w: 2.9, h: 0.16, d: 2.5, litho: 'wgp', tintHex: 0xfed7aa, clockMhz: 2900
@@ -8570,9 +8876,9 @@ R"HTML(            id: `gpu.wgp_${w}`, name: `Radeon 890M WGP ${w} (16 CU RDNA 3
           for (let d = 0; d < 4; d++) {
             const dz = zPos - 15.5 + d * 10.3 + (d >= 2 ? 1.5 : -1.5);
             createSiliconZone(grp, {
-              id: `ram.sodimm${idx}_ic_${d}`,
 )HTML"
-R"HTML(              name: `DDR5-5600 SO-DIMM Channel ${idx === 0 ? 'A' : 'B'} · DRAM #${d}`,
+R"HTML(              id: `ram.sodimm${idx}_ic_${d}`,
+              name: `DDR5-5600 SO-DIMM Channel ${idx === 0 ? 'A' : 'B'} · DRAM #${d}`,
               desc: 'Shared 64 GB UMA memory pool: holds the 16 GB iGPU carveout, 2 GiB VK_EXT_external_memory_host windows, and the PLE n-gram table.',
               x: 41.0, y: yLvl + 0.52, z: dz, w: 9.5, h: 0.85, d: 7.8,
               litho: 'cache', isICPackage: true, icLabels: ['DDR5', '5600B'], clockMhz: 2800
@@ -8849,9 +9155,9 @@ R"HTML(              name: `DDR5-5600 SO-DIMM Channel ${idx === 0 ? 'A' : 'B'} �
         hwRoot.add(lidGrp);
 
         const beamGroup = new THREE.Group();
-        const hw2 = lidW * 0.36, hd2 = lidD * 0.36;
 )HTML"
-R"HTML(        const cornerPts = [
+R"HTML(        const hw2 = lidW * 0.36, hd2 = lidD * 0.36;
+        const cornerPts = [
           [-hw2, -hd2], [hw2, -hd2], [-hw2, hd2], [hw2, hd2],
           [0, -hd2], [0, hd2], [-hw2, 0], [hw2, 0]
         ];
@@ -9129,9 +9435,9 @@ R"HTML(        const cornerPts = [
       document.getElementById('lbl-ui-blur').textContent = `${uiCfg.glassBlur} px`;
       document.getElementById('sl-ui-scale').value = uiCfg.uiScale;
       document.getElementById('lbl-ui-scale').textContent = `${uiCfg.uiScale}%`;
-      document.getElementById('sl-ui-bloom').value = uiCfg.bloomPct;
 )HTML"
-R"HTML(      document.getElementById('lbl-ui-bloom').textContent = `${uiCfg.bloomPct}%`;
+R"HTML(      document.getElementById('sl-ui-bloom').value = uiCfg.bloomPct;
+      document.getElementById('lbl-ui-bloom').textContent = `${uiCfg.bloomPct}%`;
 
       document.getElementById('leader-cpu-dot').setAttribute('fill', uiCfg.accentHex);
       document.getElementById('leader-cpu-line').setAttribute('stroke', uiCfg.accentHex);
@@ -9321,25 +9627,121 @@ R"HTML(      document.getElementById('lbl-ui-bloom').textContent = `${uiCfg.bloo
     // =========================================================================
     // 8. TELEMETRY, CAMERA GLIDE, RAYCASTING & SMOOTH CIRCUIT GLOW
     // =========================================================================
+    // Embedded in the aultrai UI (?live=1&metrics=...): every telemetry number
+    // comes from live OS counters (/api/sysinfo + /metrics). Standalone (no
+    // live param) keeps the interactive simulation until the LIVE button is hit.
+    const hwQp = new URLSearchParams(location.search);
+    const LIVE_MODE = hwQp.get('live') === '1';
+    const METRICS_URL = hwQp.get('metrics') || '/metrics';
+    let SYSINFO_URL = '/api/sysinfo';
+    try {
+      SYSINFO_URL = new URL('api/sysinfo', new URL(METRICS_URL, location.href)).href;
+    } catch { /* keep root-relative default */ }
+
     let sim = {
-      auto: true,
-      liveApi: false,
-      preset: 'qwen4_mtp',
-      gpu: 0.94,
-      cpu: 0.24,
-      mem: 0.914,
-      dsk: 0.08,
-      tps: 26.35,
-      disp: 984,
-      mode: 'Qwen4 IQ3_XXS + MTP'
+      auto: !LIVE_MODE,
+      liveApi: LIVE_MODE,
+      preset: LIVE_MODE ? 'live' : 'qwen4_mtp',
+      gpu: LIVE_MODE ? 0 : 0.94,
+      cpu: LIVE_MODE ? 0 : 0.24,
+      mem: LIVE_MODE ? 0 : 0.914,
+      dsk: LIVE_MODE ? 0 : 0.08,
+      tps: LIVE_MODE ? 0 : 26.35,
+      disp: LIVE_MODE ? 0 : 984,
+      mode: LIVE_MODE ? '—' : 'Qwen4 IQ3_XXS + MTP'
+    };
+
+    // Latest real measurements (null/0 = not available from the OS)
+    const real = {
+      active: false,
+      metricsOk: false,
+      cpuName: '', gpuName: '',
+      cores: 0, threads: 0,
+      cpuLoad: null, gpuLoad: null, ramPct: null, diskPct: null,
+      cpuFreqMhz: null, cpuPowerW: null, gpuMemGb: null, gpuTempC: null,
+      ramTotal: 0, ramAvail: 0, ramInstalled: 0
     };
 
     // Temporally smoothed state eliminates bloom threshold strobing
-    const smoothSim = { gpu: 0.94, cpu: 0.24, mem: 0.914, dsk: 0.08 };
+    const smoothSim = LIVE_MODE
+      ? { gpu: 0, cpu: 0, mem: 0, dsk: 0 }
+      : { gpu: 0.94, cpu: 0.24, mem: 0.914, dsk: 0.08 };
 
-    const cpuHistory = new Array(28).fill(0.24);
-    const gpuHistory = new Array(28).fill(0.92);
+    const cpuHistory = new Array(28).fill(LIVE_MODE ? 0 : 0.24);
+    const gpuHistory = new Array(28).fill(LIVE_MODE ? 0 : 0.92);
     let lastSparkTick = 0;
+
+    // Simulation-only controls and unmeasurable sensors (temperature, GPU
+    // clock, TDP limit, bus ceiling) are hidden instead of showing fake data.
+    if (LIVE_MODE) {
+      document.querySelectorAll('.sim-only').forEach(el => { el.style.display = 'none'; });
+    }
+    ['hcpu-temp', 'hcpu-lim', 'hram-ceil', 'ins-clk-cell'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+
+    function prettyGpuName(n) {
+      return String(n || '').replace(/\((tm|r)\)/gi, '').replace(/\s+/g, ' ').trim();
+    }
+
+    function applySysinfo(d) {
+      if (!d || !d.ok) return;
+      const c = d.cpu || {}, g = d.gpu || {}, r = d.ram || {}, k = d.disk || {};
+      const fin = (v) => typeof v === 'number' && isFinite(v);
+      real.active = true;
+      if (c.name) real.cpuName = String(c.name).trim();
+      if (g.name) real.gpuName = prettyGpuName(g.name);
+      real.cores = fin(c.cores) ? c.cores : 0;
+      real.threads = fin(c.threads) ? c.threads : 0;
+      real.cpuLoad = fin(c.load_pct) ? Math.max(0, Math.min(100, c.load_pct)) : null;
+      real.cpuFreqMhz = fin(c.freq_mhz) ? c.freq_mhz : null;
+      real.cpuPowerW = fin(c.power_w) ? c.power_w : null;
+      real.gpuLoad = fin(g.load_pct) ? Math.max(0, Math.min(100, g.load_pct)) : null;
+      real.gpuMemGb = fin(g.mem_used_gb) ? g.mem_used_gb : null;
+      real.gpuTempC = fin(g.temp_c) && g.temp_c > 0 ? g.temp_c : null;
+      if (fin(r.total_bytes) && r.total_bytes > 0) {
+        real.ramTotal = r.total_bytes;
+        real.ramAvail = fin(r.avail_bytes) ? r.avail_bytes : 0;
+        real.ramInstalled = fin(r.installed_bytes) ? r.installed_bytes : 0;
+        real.ramPct = Math.max(0, Math.min(100, (1 - real.ramAvail / real.ramTotal) * 100));
+      }
+      real.diskPct = fin(k.busy_pct) ? Math.max(0, Math.min(100, k.busy_pct)) : null;
+
+      if (real.cpuLoad !== null) sim.cpu = real.cpuLoad / 100;
+      if (real.gpuLoad !== null) sim.gpu = real.gpuLoad / 100;
+      if (real.ramPct !== null) sim.mem = real.ramPct / 100;
+      if (real.diskPct !== null) sim.dsk = real.diskPct / 100;
+
+      if (real.cpuName) {
+        const cpuShort = real.cpuName.replace(/\s+w\/.*$/i, '').trim() || real.cpuName;
+        document.getElementById('hcpu-title').textContent = cpuShort.toUpperCase();
+        document.getElementById('banner-cpu-name').textContent = cpuShort.toUpperCase();
+      }
+      if (real.gpuName) {
+        document.getElementById('hgpu-title').textContent = real.gpuName.toUpperCase();
+        document.getElementById('banner-gpu-name').textContent = real.gpuName.toUpperCase();
+      }
+      if (real.cpuName || real.gpuName) {
+        document.getElementById('hdr-sub').textContent =
+)HTML"
+R"HTML(          [real.cpuName, real.gpuName].filter(Boolean).join(' · ');
+      }
+      const installedGb = real.ramInstalled > 0 ? real.ramInstalled / 1073741824 : 0;
+      const totalGb = real.ramTotal > 0 ? real.ramTotal / 1073741824 : 0;
+      if (totalGb > 0) {
+        document.getElementById('hram-title').textContent =
+          (installedGb > totalGb + 0.5
+            ? `SYSTEM RAM (${Math.round(installedGb)} GB · ${totalGb.toFixed(1)} GB USABLE)`
+            : `SYSTEM RAM (${totalGb.toFixed(1)} GB)`).toUpperCase();
+        document.getElementById('ui-bw-max').textContent = `${totalGb.toFixed(1)} GB`;
+      }
+      const archParts = [];
+      if (real.cpuName) archParts.push(real.cpuName);
+      if (real.cores && real.threads) archParts.push(`${real.cores}C/${real.threads}T`);
+      if (installedGb > 0) archParts.push(`${Math.round(installedGb)} GB RAM`);
+      if (archParts.length) document.getElementById('banner-arch-sub').textContent = archParts.join(' · ');
+    }
 
     function updateSparklinePolyline(id, arr) {
       const pts = arr.map((v, idx) => {
@@ -9416,8 +9818,16 @@ R"HTML(      document.getElementById('lbl-ui-bloom').textContent = `${uiCfg.bloo
           document.getElementById('ht-id').textContent = u.id.toUpperCase();
           document.getElementById('ht-dim').textContent = u.dims;
           document.getElementById('ht-name').textContent = u.name;
-          document.getElementById('ht-load').textContent = u.locked ? 'DARK SILICON' : `${Math.round(u.load * 100)}% of limit`;
-          document.getElementById('ht-temp').textContent = `${u.tempC.toFixed(1)} °C`;
+          document.getElementById('ht-load').textContent = u.locked
+            ? 'DARK SILICON'
+            : (LIVE_MODE ? `${Math.round(u.load * 100)}%` : `${Math.round(u.load * 100)}% of limit`);
+          const htTemp = document.getElementById('ht-temp');
+          if (u.id.startsWith('gpu.') && real.gpuTempC !== null) {
+            htTemp.style.display = '';
+            htTemp.textContent = `${real.gpuTempC.toFixed(1)} °C`;
+          } else {
+            htTemp.style.display = 'none';
+          }
         } else {
           hoverTip.classList.add('hidden');
         }
@@ -9437,8 +9847,7 @@ R"HTML(      document.getElementById('lbl-ui-bloom').textContent = `${uiCfg.bloo
     });
 
     // =========================================================================
-)HTML"
-R"HTML(    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
+    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
     // =========================================================================
     function syncSliderLabels() {
       document.getElementById('sl-gpu').value = Math.round(sim.gpu * 100);
@@ -9606,19 +10015,21 @@ R"HTML(    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
     });
 
     let apiTimer = null;
-    // Embedded in the aultrai UI: the parent passes ?live=1&metrics=<url>.
-    // Standalone keeps the demo (simulation) mode until the LIVE button is hit.
-    const hwQp = new URLSearchParams(location.search);
-    const METRICS_URL = hwQp.get('metrics') || '/metrics';
     async function pollMetrics() {
       const dot = document.getElementById('api-dot');
       const txt = document.getElementById('api-txt');
       try {
-        const r = await fetch(METRICS_URL, { cache: 'no-store' });
+)HTML"
+R"HTML(        const r = await fetch(METRICS_URL, { cache: 'no-store' });
         if (!r.ok) throw new Error('offline');
         const d = await r.json();
-        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
-        txt.textContent = 'Aultrai LIVE';
+        real.metricsOk = true;
+        dot.className = (LIVE_MODE && !real.active)
+          ? 'w-2 h-2 rounded-full bg-amber-400'
+          : 'w-2 h-2 rounded-full bg-emerald-400';
+        txt.textContent = LIVE_MODE
+          ? (real.active ? 'Live Telemetry' : 'Telemetry unavailable')
+          : 'Aultrai LIVE';
         // aultrai /metrics nests the last request under "last"; accept the
         // flat shape too so an older server keeps working.
         const last = d.last || d;
@@ -9626,16 +10037,39 @@ R"HTML(    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
         const pre = Number(last.prefill_tps || d.prefill_tps || 0);
         if (dec > 0 || pre > 0) {
           sim.tps = dec > 0 ? dec : pre;
-          sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
-          sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
-          sim.cpu = Math.min(0.90, 0.10 + (pre > 0 ? 0.45 : 0.15));
+          if (!LIVE_MODE) {
+            // demo mode only: derive a plausible visual from token rates
+            sim.mem = Math.min(0.99, (dec * 2.43) / currentHw.ceilingGbs);
+            sim.gpu = pre > dec ? 0.98 : Math.min(0.98, 0.35 + sim.mem * 0.65);
+            sim.cpu = Math.min(0.90, 0.10 + (pre > 0 ? 0.45 : 0.15));
+          }
         }
         if (d.total && Number(d.total.requests) > 0)
           sim.disp = Number(d.total.tokens_out || sim.disp);
         if (d.model) sim.mode = d.model + (d.kv_pos ? ' · kv ' + d.kv_pos : '');
       } catch {
+        real.metricsOk = false;
         dot.className = 'w-2 h-2 rounded-full bg-rose-500';
-        txt.textContent = 'Offline (Sim)';
+        txt.textContent = LIVE_MODE ? 'Offline' : 'Offline (Sim)';
+      }
+    }
+    async function pollSysinfo() {
+      const dot = document.getElementById('api-dot');
+      const txt = document.getElementById('api-txt');
+      try {
+        const r = await fetch(SYSINFO_URL, { cache: 'no-store' });
+        if (!r.ok) throw new Error('sysinfo ' + r.status);
+        const d = await r.json();
+        if (!d || !d.ok) throw new Error('sysinfo unavailable');
+        applySysinfo(d);
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        txt.textContent = 'Live Telemetry';
+      } catch {
+        real.active = false;
+        real.gpuTempC = null;
+        real.gpuMemGb = null;
+        dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        txt.textContent = 'Offline';
       }
     }
     function setLive(on) {
@@ -9644,16 +10078,21 @@ R"HTML(    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
       const txt = document.getElementById('api-txt');
       if (!on) {
         if (apiTimer) { clearInterval(apiTimer); apiTimer = null; }
+        real.active = false;
         dot.className = 'w-2 h-2 rounded-full bg-amber-400';
-        txt.textContent = 'Simulation';
+        txt.textContent = LIVE_MODE ? 'Offline' : 'Simulation';
         return;
       }
       txt.textContent = 'Connecting...';
       pollMetrics();
-      apiTimer = setInterval(pollMetrics, 1600);
+      pollSysinfo();
+      apiTimer = setInterval(() => { pollMetrics(); pollSysinfo(); }, 1000);
     }
-    document.getElementById('btn-live-api').addEventListener('click', () => setLive(!sim.liveApi));
-    if (hwQp.get('live') === '1') setLive(true);
+    document.getElementById('btn-live-api').addEventListener('click', () => {
+      if (LIVE_MODE) { pollMetrics(); pollSysinfo(); return; }
+      setLive(!sim.liveApi);
+    });
+    if (LIVE_MODE) setLive(true);
 
     // =========================================================================
     // 10. FLICKER-FREE REAL-TIME ANIMATION & CIRCUIT GLOW LOOP
@@ -9682,20 +10121,23 @@ R"HTML(    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
         if (p >= 1.0) camGlide = null;
       }
 
-      // Gentle, natural thermal/telemetry wave + temporal damping (no rapid high-frequency strobing)
-      const jGpu = sim.auto ? Math.sin(t * 2.4) * 0.025 + Math.cos(t * 4.1) * 0.015 : 0;
-      const jMem = sim.auto ? Math.sin(t * 2.1 + 1.1) * 0.020 : 0;
-      const jCpu = sim.auto ? Math.sin(t * 1.9 + 2.0) * 0.022 : 0;
+      // Real measurements drive the visuals in live mode; the sine "wave" is
+      // kept only for standalone demo simulation.
+      const demoWave = sim.auto && !real.active;
+      const jGpu = demoWave ? Math.sin(t * 2.4) * 0.025 + Math.cos(t * 4.1) * 0.015 : 0;
+      const jMem = demoWave ? Math.sin(t * 2.1 + 1.1) * 0.020 : 0;
+      const jCpu = demoWave ? Math.sin(t * 1.9 + 2.0) * 0.022 : 0;
 
-      const targetGpu = Math.max(0.02, Math.min(1, sim.gpu + jGpu));
-      const targetMem = Math.max(0.02, Math.min(1, sim.mem + jMem));
-      const targetCpu = Math.max(0.02, Math.min(1, sim.cpu + jCpu));
-      const targetDsk = Math.max(0.01, Math.min(1, sim.dsk));
+      const targetGpu = Math.max(LIVE_MODE ? 0 : 0.02, Math.min(1, sim.gpu + jGpu));
+      const targetMem = Math.max(LIVE_MODE ? 0 : 0.02, Math.min(1, sim.mem + jMem));
+      const targetCpu = Math.max(LIVE_MODE ? 0 : 0.02, Math.min(1, sim.cpu + jCpu));
+      const targetDsk = Math.max(LIVE_MODE ? 0 : 0.01, Math.min(1, sim.dsk));
 
-      smoothSim.gpu += (targetGpu - smoothSim.gpu) * 0.12;
-      smoothSim.mem += (targetMem - smoothSim.mem) * 0.12;
-      smoothSim.cpu += (targetCpu - smoothSim.cpu) * 0.12;
-      smoothSim.dsk += (targetDsk - smoothSim.dsk) * 0.12;
+      const smoothing = real.active ? 0.30 : 0.12;
+      smoothSim.gpu += (targetGpu - smoothSim.gpu) * smoothing;
+      smoothSim.mem += (targetMem - smoothSim.mem) * smoothing;
+      smoothSim.cpu += (targetCpu - smoothSim.cpu) * smoothing;
+      smoothSim.dsk += (targetDsk - smoothSim.dsk) * smoothing;
 
       const curGpu = smoothSim.gpu;
       const curMem = smoothSim.mem;
@@ -9710,30 +10152,102 @@ R"HTML(    // 9. UI CONTROLS, CUSTOMIZER EVENTS & LIVE AULTRAI /metrics POLLING
       if (now - lastHudDomTick > 85) {
         lastHudDomTick = now;
 
-        document.getElementById('ui-bw-val').textContent = gbs.toFixed(1);
-        document.getElementById('ui-bw-pct').textContent = `${pct.toFixed(1)}%`;
-        document.getElementById('ui-bw-bar').style.width = `${Math.min(100, pct)}%`;
+        if (LIVE_MODE) {
+          const pwrEl = document.getElementById('hcpu-pwr');
+          const gsubEl = document.getElementById('hgpu-sub');
+          const tpsEl = document.getElementById('hgpu-tps');
+          if (!real.active) {
+            // No fake fallback values: show neutral placeholders while offline
+            document.getElementById('ui-bw-val').textContent = '—';
+            document.getElementById('ui-bw-pct').textContent = '— %';
+            document.getElementById('ui-bw-bar').style.width = '0%';
+            document.getElementById('hcpu-sub').textContent = 'LOAD: —';
+            pwrEl.style.display = 'none';
+            document.getElementById('hram-pct').textContent = '— % USED';
+            document.getElementById('hram-sub').textContent = 'USED: — / — GB';
+            document.getElementById('hram-bw').textContent = 'FREE: — GB';
+            document.getElementById('hram-bar').style.width = '0%';
+            document.getElementById('hgpu-load').textContent = '— %';
+            gsubEl.style.display = 'none';
+            tpsEl.textContent = '— tok/s';
+            document.getElementById('hgpu-mode').textContent = '—';
+            if (selectedZone) {
+              document.getElementById('ins-load').textContent = '—%';
+              document.getElementById('ins-temp-cell').style.display = 'none';
+            }
+          } else {
+            const totalGb = real.ramTotal / 1073741824;
+            const usedGb = curMem * totalGb;
+            const ramPct = curMem * 100;
+            document.getElementById('ui-bw-val').textContent = usedGb.toFixed(1);
+            document.getElementById('ui-bw-pct').textContent = `${ramPct.toFixed(1)}%`;
+            document.getElementById('ui-bw-bar').style.width = `${Math.min(100, ramPct)}%`;
 
-        document.getElementById('hcpu-sub').textContent = `LOAD: ${Math.round(curCpu * 100)}% · ${(3.8 + curCpu * 1.35).toFixed(2)} GHz`;
-        document.getElementById('hcpu-temp').textContent = `${Math.round(45 + curCpu * 38)}°C`;
-        document.getElementById('hcpu-pwr').textContent = `PACKAGE: ${watts} W`;
-        document.getElementById('hcpu-lim').textContent = `LIMIT: ${currentHw.tdpWatts} W (${Math.round((watts / currentHw.tdpWatts) * 100)}%)`;
+            let cpuLine = `LOAD: ${Math.round(curCpu * 100)}%`;
+            if (real.cpuFreqMhz !== null) cpuLine += ` · ${(real.cpuFreqMhz / 1000).toFixed(2)} GHz`;
+            if (real.cores && real.threads) cpuLine += ` · ${real.cores}C/${real.threads}T`;
+            document.getElementById('hcpu-sub').textContent = cpuLine;
+            if (real.cpuPowerW !== null) {
+              pwrEl.style.display = '';
+              pwrEl.textContent = `PACKAGE: ${real.cpuPowerW.toFixed(1)} W`;
+            } else {
+              pwrEl.style.display = 'none';
+            }
 
-        document.getElementById('hram-pct').textContent = `${Math.round(pct)}% BUS`;
-)HTML"
-R"HTML(        document.getElementById('hram-bw').textContent = `${gbs.toFixed(1)} GB/s`;
-        document.getElementById('hram-bar').style.width = `${Math.min(100, pct)}%`;
+            document.getElementById('hram-pct').textContent = `${Math.round(ramPct)}% USED`;
+            document.getElementById('hram-sub').textContent =
+              `USED: ${usedGb.toFixed(1)} / ${totalGb.toFixed(1)} GB`;
+            document.getElementById('hram-bw').textContent =
+              `FREE: ${Math.max(0, totalGb - usedGb).toFixed(1)} GB`;
+            document.getElementById('hram-bar').style.width = `${Math.min(100, ramPct)}%`;
 
-        document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}% CU`;
-        document.getElementById('hgpu-sub').textContent = `${(2.2 + curGpu * 0.65).toFixed(2)} GHz · ${sim.disp} disp/tok`;
-        document.getElementById('hgpu-tps').textContent = `${sim.tps.toFixed(2)} tok/s`;
-        document.getElementById('hgpu-mode').textContent = sim.mode;
+            document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}%`;
+            const gpuParts = [];
+            if (real.gpuMemGb !== null) gpuParts.push(`GPU MEM: ${real.gpuMemGb.toFixed(2)} GB`);
+            if (real.gpuTempC !== null) gpuParts.push(`TEMP: ${real.gpuTempC.toFixed(1)} °C`);
+            if (gpuParts.length) {
+              gsubEl.style.display = '';
+              gsubEl.textContent = gpuParts.join(' · ');
+            } else {
+              gsubEl.style.display = 'none';
+            }
+            tpsEl.textContent = real.metricsOk ? `${sim.tps.toFixed(2)} tok/s` : '— tok/s';
+            document.getElementById('hgpu-mode').textContent = real.metricsOk ? (sim.mode || '—') : '—';
 
-        if (selectedZone) {
-          const su = selectedZone.userData;
-          document.getElementById('ins-load').textContent = su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
-          document.getElementById('ins-temp').textContent = `${su.tempC.toFixed(1)} °C`;
-          document.getElementById('ins-clk').textContent = `${Math.round(su.clockMhz * (0.45 + su.load * 0.55))} MHz`;
+            if (selectedZone) {
+              const su = selectedZone.userData;
+              document.getElementById('ins-load').textContent =
+                su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
+              const tcell = document.getElementById('ins-temp-cell');
+              if (su.id.startsWith('gpu.') && real.gpuTempC !== null) {
+                tcell.style.display = '';
+                document.getElementById('ins-temp').textContent = `${real.gpuTempC.toFixed(1)} °C`;
+              } else {
+                tcell.style.display = 'none';
+              }
+            }
+          }
+        } else {
+          document.getElementById('ui-bw-val').textContent = gbs.toFixed(1);
+          document.getElementById('ui-bw-pct').textContent = `${pct.toFixed(1)}%`;
+          document.getElementById('ui-bw-bar').style.width = `${Math.min(100, pct)}%`;
+
+          document.getElementById('hcpu-sub').textContent = `LOAD: ${Math.round(curCpu * 100)}% · ${(3.8 + curCpu * 1.35).toFixed(2)} GHz`;
+          document.getElementById('hcpu-pwr').textContent = `PACKAGE: ${watts} W`;
+
+          document.getElementById('hram-pct').textContent = `${Math.round(pct)}% USED`;
+          document.getElementById('hram-bw').textContent = `${gbs.toFixed(1)} GB/s`;
+          document.getElementById('hram-bar').style.width = `${Math.min(100, pct)}%`;
+
+          document.getElementById('hgpu-load').textContent = `${Math.round(curGpu * 100)}%`;
+          document.getElementById('hgpu-sub').textContent = `${(2.2 + curGpu * 0.65).toFixed(2)} GHz · ${sim.disp} disp/tok`;
+          document.getElementById('hgpu-tps').textContent = `${sim.tps.toFixed(2)} tok/s`;
+          document.getElementById('hgpu-mode').textContent = sim.mode;
+
+          if (selectedZone) {
+            const su = selectedZone.userData;
+            document.getElementById('ins-load').textContent = su.locked ? '0%' : `${Math.round(su.load * 100)}%`;
+          }
         }
       }
 
@@ -9753,13 +10267,14 @@ R"HTML(        document.getElementById('hram-bw').textContent = `${gbs.toFixed(1
         let targetCol = heatAmber;
 
         if (u.id.startsWith('cpu.')) {
-          const wave = Math.sin(t * 2.6 + idx * 1.1) * 0.08;
+          const wave = LIVE_MODE ? 0 : Math.sin(t * 2.6 + idx * 1.1) * 0.08;
           targetLoad = Math.max(0.03, Math.min(1, curCpu + wave * curCpu));
           targetCol = targetLoad > 0.72 ? heatAmber : heatCyan;
         } else if (u.id.startsWith('gpu.')) {
-          const moeWave = sim.preset === 'prefill_wmma'
+          const moeWave = LIVE_MODE ? 0 : (sim.preset === 'prefill_wmma'
             ? 0.02
-            : (Math.sin(t * 3.4 + idx * 1.5) * 0.08);
+)HTML"
+R"HTML(            : (Math.sin(t * 3.4 + idx * 1.5) * 0.08));
           targetLoad = Math.max(0.04, Math.min(1, curGpu + moeWave * curGpu));
           targetCol = heatAmber;
         } else if (u.id.startsWith('ram.') || u.id.startsWith('vram.') || u.id.startsWith('uma.') || u.id.startsWith('iod.')) {
@@ -9769,7 +10284,7 @@ R"HTML(        document.getElementById('hram-bw').textContent = `${gbs.toFixed(1
           targetLoad = curDsk;
           targetCol = heatGreen;
         } else if (u.id.startsWith('power.')) {
-          targetLoad = watts / currentHw.tdpWatts;
+          targetLoad = LIVE_MODE ? Math.max(curCpu, curGpu) : watts / currentHw.tdpWatts;
           targetCol = heatAmber;
         }
 

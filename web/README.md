@@ -9,7 +9,7 @@ set of source files plus a logo:
 | `style.css` | the whole visual style; colors and radii live in `:root` |
 | `app.js` | logic: conversations, streaming, attachments, settings |
 | `ext.js` | Tools dialog: profile sync, workspace files, MCP servers |
-| `ws_sandbox.js` | maps model file-tool paths into `chats/<conversation>/` |
+| `ws_sandbox.js` | maps model file-tool paths into `<conversation>/workspace/` under the server's `chats` root |
 | `ws_panel.js` | right-hand workspace pane: tree, tabs, sandboxed preview |
 | `highlight.js` | safe markdown rendering, syntax highlighting, Copy/Download |
 | `logo.svg` | logo and favicon |
@@ -38,8 +38,9 @@ The API base URL can be changed in the UI settings (default
 - attachments and code blocks,
 - **workspace file tools**: with the Tools -> Workspace toggle on (default), the
   model can list, read and write text files in a per-conversation sandbox
-  (`chats/<conversation id>/`), so multi-file output lands on disk instead of
-  only in the chat,
+  (`<exe_dir>/chats/<date-time>/workspace/`), so multi-file output lands on disk
+  instead of only in the chat; the conversation itself is stored as
+  `<exe_dir>/chats/<date-time>/chat.json`,
 - **workspace pane**: a collapsible right-hand file browser for the current
   conversation, with tabs, a filter and a preview. HTML files run inside a
   `sandbox` iframe (no same-origin) served by `GET /ws/<path>` with

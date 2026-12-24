@@ -78,6 +78,7 @@
       apply: 'Apply',
       loadBtn: 'Load',
       modelHistory: 'Previously opened models', historyNone: 'None',
+      skipIntro: 'Skip intro',
       historyEmpty: 'No models opened yet', addProfile: 'Add model profile',
       historyRemove: 'Remove from list',
       weightsRam: 'Weights in RAM',
@@ -151,6 +152,7 @@
       apply: 'Použiť',
       loadBtn: 'Načítať',
       modelHistory: 'Predtým otvorené modely', historyNone: 'Žiadny',
+      skipIntro: 'Preskočiť intro',
       historyEmpty: 'Zatiaľ žiadne otvorené modely', addProfile: 'Pridať profil modelu',
       historyRemove: 'Odstrániť zo zoznamu',
       weightsRam: 'Váhy v RAM',
@@ -221,13 +223,15 @@
   // (vendor recommendation) and adds "use model sampling defaults". Per-model
   // reasoning choices are stored separately and override this default.
   // v8: 16k default context; v9: weights-in-RAM slider; v14: weights in RAM
-  // defaults to 100% again.
-  const SET_VER = 14;
+  // defaults to 100% again; v15: the ambient background is drawn above the
+  // frosted panels now, so re-enable it once for existing installs.
+  const SET_VER = 15;
   let storedSet = safeParse(localStorage.getItem(LS_SET), {});
   const prevVer = storedSet.ver || 0;
   if (prevVer < 13)
     storedSet = { ...storedSet, nothink: false, samplingAuto: true, maxtok: 50000, ctx: 65536, weightsRam: 100, theme: 'auto', anim: true };
   if (prevVer < 14) storedSet = { ...storedSet, weightsRam: 100 };
+  if (prevVer < 15) storedSet = { ...storedSet, anim: true };
   storedSet.ver = SET_VER;
   let settings = { ...DEFAULTS, ...storedSet, ver: SET_VER };
   // Older settings have no tools.files flag: the workspace file tools default
@@ -281,8 +285,106 @@
   modelHistory = modelHistory.filter(p => typeof p === 'string' && p).slice(0, HISTORY_MAX);
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
-  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
-  function saveChats() { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  // Conversation folders on disk are named after their creation date-time:
+  //   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/chat.json
+  //   <exe_dir>/chats/<YYYY-MM-DD_HH-MM-SS>/workspace/...
+  function stampId(ms, taken) {
+    const d = new Date(Number(ms) || Date.now());
+    const base = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+      '_' + pad2(d.getHours()) + '-' + pad2(d.getMinutes()) + '-' + pad2(d.getSeconds());
+    let id = base, n = 2;
+    while (taken && taken.has(id)) id = base + '-' + (n++);
+    return id;
+  }
+  function uid() { return stampId(Date.now(), new Set(chats.map(c => c.id))); }
+  const CHAT_ID_RE = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
+  function normalizeChats() {
+    const taken = new Set();
+    for (const c of chats) {
+      if (!c || typeof c !== 'object') continue;
+      if (!c.createdAt) c.createdAt = c.updated || Date.now();
+      if (!c.id || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(c.id) || !CHAT_ID_RE.test(c.id)) {
+        const old = c.id;
+        c.id = stampId(c.createdAt, taken);
+        if (old && old !== c.id) {
+          // carry the workspace pane state over to the date-time id
+          try {
+            const all = JSON.parse(localStorage.getItem('aultrai_ws_ui_v1') || '{}');
+            if (all && all[old] && !all[c.id]) {
+              all[c.id] = all[old];
+              delete all[old];
+              localStorage.setItem('aultrai_ws_ui_v1', JSON.stringify(all));
+            }
+          } catch {}
+        }
+      }
+      taken.add(c.id);
+    }
+    try { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); } catch {}
+  }
+  normalizeChats();
+  if (!chats.some(c => c.id === active)) active = chats[0] ? chats[0].id : null;
+  const syncedChats = new Map();
+  let chatSyncTimer = 0;
+  function canSyncChats() { return location.protocol === 'http:' || location.protocol === 'https:'; }
+  // localStorage stays the instant cache; every change is also written to the
+  // engine's chats/<id>/chat.json so conversations survive a cleared browser.
+  function saveChats() {
+    localStorage.setItem(LS_CHATS, JSON.stringify(chats));
+    scheduleChatSync();
+  }
+  function scheduleChatSync() {
+    if (!canSyncChats()) return;
+    clearTimeout(chatSyncTimer);
+    chatSyncTimer = setTimeout(syncChatsToServer, 150);
+  }
+  async function syncChatsToServer() {
+    chatSyncTimer = 0;
+    if (!canSyncChats()) return;
+    for (const c of chats) {
+      if (!c || !c.id) continue;
+      const body = JSON.stringify(c);
+      if (syncedChats.get(c.id) === body) continue;
+      try {
+        const r = await fetch(settings.api + '/api/chats/' + encodeURIComponent(c.id), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body
+        });
+        if (r.ok) syncedChats.set(c.id, body);
+      } catch {}
+    }
+  }
+  function deleteChatOnServer(id) {
+    syncedChats.delete(id);
+    clearTimeout(chatSyncTimer); chatSyncTimer = 0;
+    if (!canSyncChats()) return;
+    fetch(settings.api + '/api/chats/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {});
+  }
+  async function mergeServerChats() {
+    if (!canSyncChats()) return;
+    try {
+      const r = await fetch(settings.api + '/api/chats', { cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      const list = Array.isArray(j && j.chats)
+        ? j.chats.filter(c => c && typeof c === 'object' && typeof c.id === 'string') : [];
+      if (list.length) {
+        const merged = [];
+        for (const sc of list) {
+          const lc = chats.find(c => c.id === sc.id);
+          merged.push(lc && (lc.updated || 0) >= (sc.updated || 0) ? lc : sc);
+        }
+        for (const lc of chats) if (!list.some(sc => sc.id === lc.id)) merged.push(lc);
+        merged.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+        chats = merged;
+        normalizeChats();
+        if (!chats.some(c => c.id === active)) active = chats[0] ? chats[0].id : null;
+        localStorage.setItem(LS_CHATS, JSON.stringify(chats));
+        renderList(); renderChat();
+      }
+      scheduleChatSync(); // upload local-only conversations / edits
+    } catch {}
+  }
   function saveSettings() { localStorage.setItem(LS_SET, JSON.stringify(settings)); }
   // Theme: light / dark / auto (standard = follow the OS preference). The
   // switcher lives in the top bar and applies immediately on click.
@@ -382,7 +484,8 @@
     return c.msgs.some(m => m.role === 'user') ? (titleOf(c) || c.title || '') : L().newTitle;
   }
   function newChat() {
-    const c = { id: uid(), msgs: [], updated: Date.now(), title: '' };
+    const now = Date.now();
+    const c = { id: uid(), createdAt: now, msgs: [], updated: now, title: '' };
     chats.unshift(c);
     active = c.id;
     chatQuery = '';
@@ -391,8 +494,10 @@
     saveChats(); renderList(); renderChat(); $('#input').focus();
   }
   function deleteChat(c) {
-    chats = chats.filter(k => k.id !== c.id);
-    if (active === c.id) active = chats[0] ? chats[0].id : null;
+    const gone = c && c.id;
+    chats = chats.filter(k => k.id !== gone);
+    if (active === gone) active = chats[0] ? chats[0].id : null;
+    if (gone) deleteChatOnServer(gone);
     saveChats();
     if (!active) newChat(); else { renderList(); renderChat(); }
   }
@@ -1510,11 +1615,11 @@
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
-      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s folder chats/<id>/. With no path, list the conversation folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } } } } },
-      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to chats/<id>/. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' } }, required: ['path'] } } },
-      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to chats/<id>/). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to chats/<id>/' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
-      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to chats/<id>/).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to chats/<id>/' } }, required: ['path'] } } },
-      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under chats/<id>/shots/. Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
+      t.files && { type: 'function', function: { name: 'ws_list', description: 'List a folder in the conversation workspace. All paths are relative to this conversation\'s workspace folder. With no path, list the workspace folder.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to the workspace folder' } } } } },
+      t.files && { type: 'function', function: { name: 'ws_read', description: 'Read a text file from the conversation workspace. Paths are relative to the workspace folder. Output is truncated after 16 KB.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to the workspace folder' } }, required: ['path'] } } },
+      t.files && { type: 'function', function: { name: 'ws_write', description: 'Write a whole text file in the conversation workspace (paths relative to the workspace folder). Creates parent folders. Use this to build multi-file output instead of pasting it into the chat.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path, relative to the workspace folder' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } } },
+      t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to the workspace folder).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to the workspace folder' } }, required: ['path'] } } },
+      settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under shots/ (inside the workspace folder). Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
   }
 
@@ -1543,7 +1648,10 @@
   function convIdOf(c) {
     let ok = false;
     if (c.id) { try { AulWs.convDir(c.id); ok = true; } catch {} }
-    if (!ok) { c.id = uid(); saveChats(); renderList(); }
+    if (!ok) {
+      if (!c.createdAt) c.createdAt = Date.now();
+      c.id = uid(); saveChats(); renderList();
+    }
     return c.id;
   }
 
@@ -1593,7 +1701,7 @@
     }
     if (written > 0) {
       assistant.wsNote = written + ' file' + (written > 1 ? 's' : '') +
-                         ' salvaged into chats/' + convIdOf(c) + '/';
+                         ' salvaged into chats/' + convIdOf(c) + '/workspace/';
       if (lastErr) assistant.wsNote += ' (last error: ' + lastErr + ')';
     } else if (lastErr) {
       assistant.wsSalvageError = lastErr;
@@ -1720,7 +1828,7 @@
         if (assistant) {
           assistant.wsWrites = (assistant.wsWrites || 0) + 1;
           assistant.wsNote = assistant.wsWrites + ' file' + (assistant.wsWrites > 1 ? 's' : '') +
-                             ' written to chats/' + convIdOf(c) + '/';
+                             ' written to chats/' + convIdOf(c) + '/workspace/';
         }
         notifyWsChanged(full);
         return 'wrote ' + full + ' (' + n + ' bytes)';
@@ -2032,8 +2140,8 @@
             verifyRounds++;
             const missing = (v.missing && v.missing.length) ? v.missing.join(', ') : (sk ? 'ziadny subor' : 'any file');
             msgs.push({ role: 'user', content: sk
-              ? 'Kontrola pracovneho priestoru: v chats/' + convIdOf(c) + '/ zatial nie je pozadovany vystup (' + missing + '). Vytvor chybajuce subory nastrojom ws_write s uplnym obsahom, potom odpovedz.'
-              : 'Workspace check: the requested output is not in chats/' + convIdOf(c) + '/ yet (missing: ' + missing + '). Create the missing files with ws_write and the full content, then answer.' });
+              ? 'Kontrola pracovneho priestoru: v chats/' + convIdOf(c) + '/workspace/ zatial nie je pozadovany vystup (' + missing + '). Vytvor chybajuce subory nastrojom ws_write s uplnym obsahom, potom odpovedz.'
+              : 'Workspace check: the requested output is not in chats/' + convIdOf(c) + '/workspace/ yet (missing: ' + missing + '). Create the missing files with ws_write and the full content, then answer.' });
             assistant.content = '';
             assistant.reasoning = '';
             updateTurn(el, assistant);
@@ -2518,12 +2626,19 @@
     if (changed) markPending(); // the Apply row must appear for a pending change
   }
   const pmGear = $('#pmGear');
+  function setSpecialOpen(open) {
+    const panel = $('#pmSpecial');
+    if (!panel) return;
+    panel.classList.toggle('open', open);
+    if (pmGear) pmGear.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
   if (pmGear) pmGear.onclick = (e) => {
     e.stopPropagation();
     const panel = $('#pmSpecial');
     if (!panel) return;
-    panel.hidden = !panel.hidden;
-    pmGear.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    const open = !panel.classList.contains('open');
+    if (open) closeHistory();
+    setSpecialOpen(open);
   };
   document.querySelectorAll('#pmSpecial [data-pick]').forEach(btn => {
     btn.onclick = async (e) => {
@@ -2652,7 +2767,7 @@
   }
   function closeHistory() {
     const m = $('#pmHistoryMenu');
-    if (m) m.hidden = true;
+    if (m) m.classList.remove('open');
     const b = $('#pmHistory');
     if (b) b.setAttribute('aria-expanded', 'false');
   }
@@ -2715,18 +2830,19 @@
   const pmHistoryBtn = $('#pmHistory');
   const pmMenu = $('#pmHistoryMenu');
   if (pmMenu) pmMenu.onclick = (e) => e.stopPropagation(); // never open the file picker
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHistory(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeHistory(); setSpecialOpen(false); } });
   if (pmHistoryBtn) pmHistoryBtn.onclick = (e) => {
     e.stopPropagation();
     const m = $('#pmHistoryMenu');
     if (!m) return;
-    if (m.hidden) { renderHistory(); m.hidden = false; }
-    else m.hidden = true;
-    pmHistoryBtn.setAttribute('aria-expanded', m.hidden ? 'false' : 'true');
+    const open = !m.classList.contains('open');
+    if (open) { setSpecialOpen(false); renderHistory(); }
+    m.classList.toggle('open', open);
+    pmHistoryBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   };
   document.addEventListener('click', (e) => {
     const m = $('#pmHistoryMenu');
-    if (!m || m.hidden) return;
+    if (!m || !m.classList.contains('open')) return;
     if (!m.contains(e.target) && !e.target.closest('#pmHistory')) closeHistory();
   });
   // Everything the model needs is expected next to it: scan the folder and
@@ -2853,6 +2969,9 @@
   $('#railSettings').onclick = () => $('#settings').click();
 
   /* ---------------- HW X-Ray pane ---------------- */
+  // Hidden in this version: the top-bar button, auto-open on generation and
+  // persisted open state are all disabled. Flip HW_ENABLED to restore.
+  const HW_ENABLED = false;
   // The inspector is a standalone page served from web/. It runs its demo
   // (simulation) mode by default; its own LIVE button can poll /metrics.
   // Preference: 'auto' (open only while generating) | 'open' | 'closed'.
@@ -2895,7 +3014,7 @@
     if (opts && opts.auto) hwAutoOpened = open;
   }
   function hwAutoStart() {
-    if (hwPref !== 'auto') return;
+    if (!HW_ENABLED || hwPref !== 'auto') return;
     const pane = $('#hwPane');
     if (pane && pane.hidden) { hwSetOpen(true); hwAutoOpened = true; }
   }
@@ -2903,10 +3022,14 @@
     if (hwPref === 'auto' && hwAutoOpened) { hwSetOpen(false); hwAutoOpened = false; }
   }
   const hwBtn = $('#hwBtn');
-  if (hwBtn) hwBtn.onclick = () => {
-    const pane = $('#hwPane');
-    hwSetOpen(!pane || pane.hidden, { persist: true });
-  };
+  if (hwBtn) {
+    hwBtn.hidden = !HW_ENABLED;
+    hwBtn.style.display = HW_ENABLED ? '' : 'none';
+    if (HW_ENABLED) hwBtn.onclick = () => {
+      const pane = $('#hwPane');
+      hwSetOpen(!pane || pane.hidden, { persist: true });
+    };
+  }
   const hwClose = $('#hwClose');
   if (hwClose) hwClose.onclick = () => hwSetOpen(false, { persist: true });
   const hwReload = $('#hwReload');
@@ -2946,7 +3069,7 @@
     hwSplitter.addEventListener('pointerup', hwEnd);
     hwSplitter.addEventListener('pointercancel', hwEnd);
   }
-  if (hwPref === 'open') hwSetOpen(true);
+  if (HW_ENABLED && hwPref === 'open') hwSetOpen(true);
 
   /* boot */
   // Small surface for the optional panels (schedules.js, loaded after this).
@@ -2956,8 +3079,18 @@
     apiRoot: () => (settings.api || '').replace(/\/+$/, ''),
     lang: () => settings.lang
   };
-  if (!chats.length) newChat();
-  else { renderList(); renderChat(); }
+  if (!chats.length) {
+    renderList(); renderChat();
+    // If the server already has saved conversations, restore them before
+    // creating the first empty chat.
+    mergeServerChats().then(() => {
+      if (!chats.length) newChat();
+      else { renderList(); renderChat(); }
+    });
+  } else {
+    renderList(); renderChat();
+    mergeServerChats();
+  }
   applyI18n();
   restorePaths();
   document.body.classList.toggle('no-anim', settings.anim === false);

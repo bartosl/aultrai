@@ -1,5 +1,6 @@
 // Sandboxed file workspace served to the UI and to model tools.
-// Root: --workspace DIR, default <config_dir>/workspace.
+// Root: --workspace DIR, default <exe_dir>/chats.
+// Each conversation lives in <root>/<date-time>/ with chat.json and workspace/.
 #pragma once
 #include <cstdint>
 #include <string>
