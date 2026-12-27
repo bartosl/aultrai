@@ -1,0 +1,84 @@
+[mcp] enabled (loopback)
+[serve] prefill_chunk=512 ctx=4096
+[serve] loading C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf in the background
+[serve] http://127.0.0.1:8815/  (model: Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf)
+[mem] PLE/ngram table: auto-discovered C:\llm\qwen4\Qwen4-35B-A3B-engram-IQ4_NL.gguf
+[sched] scheduler started (tick 15 s)
+[mem] PLE/ngram table: external C:\llm\qwen4\Qwen4-35B-A3B-engram-IQ4_NL.gguf
+[model] qwen4exp: HC 4 streams x 256 low-rank, PLE layer 1 (16 heads, ngram 3)
+[mem] PLE/ngram table: preloaded 10.73 GiB into host RAM (avail 35.7 GiB, zero SSD faults)
+[model] qwen4exp PLE table: 160003584 rows x 128 (IQ4_NL, 10986.6 MB, row 72 B, host RAM)
+[model] MoE: 256 experts, top-8, expert ff 512 + shared expert, routed scale 1.0000
+[model] qwen4exp arch: 40 layers (10 attn, 30 ssm, 0 conv, 40 moe) + MTP | embd 2048 ff 1 heads 16/2 hd 256 rope 64
+[hnl] qwen4hnl: arch=qwen4hnl profile=p_def99ac69a625a63 artifact=C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl mtp=off
+[mmproj] 768px patch16 hidden1152 27 blocks -> 576 tokens/image
+[mmproj] C:\llm\qwen4\mmproj-Qwen4-35B-A3B-BF16.gguf (auto-discovered)
+[model] Qwen4 35B A3B GSQ-RCO: 40 layers, embd 2048, ff 1, heads 16/2, hd 256, vocab 248320
+[vk] GPU0: AMD Radeon 780M Graphics (iGPU, api 1.4.359)
+[vk] coopmat 16x16x16  A=f16 B=f16 C=f32 res=f32
+[vk] coopmat 16x16x16  A=f16 B=f16 C=f16 res=f16
+[vk] coopmat 16x16x16  A=f16 B=f16 C=f16 res=f16
+[vk] coopmat 16x16x16  A=u8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=u8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=u8 B=s8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=u8 B=s8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=s8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=s8 C=s32 res=s32
+[vk] maxMemoryAllocationSize = 2048 MB | host-import align = 4096 (VK_EXT_external_memory_host)
+[vk] using: AMD Radeon 780M Graphics | uma=1 | subgroup=64 | shared=32768 | int8dot=1 coopmat=1
+[vk] coopmat: f16 16x16x16 -> f32 (subgroup scope)
+[mem] mmproj_w16 844 MB: memory type 3 (devlocal=0 cached=1)
+[mmproj] weights: 844.2 MB F16 + 11.7 MB F32
+[act] X 0 XB 1048576 QKV 2097152 Q 9962496 GATE 12059648 ATTN 6815744 RES 8912896 | SQKV 14156800 SGATE 18351104 SAB 20448256 SCONV 20497408 SOUT 24691712 | MOE_LOG 26788864 GU 26919936 UP 29017088 total 77642177
+[mem] weights 13013.6 MB (q 12977.4 + s 36.2) | kv 80.0 MB | state 60.0 MB | act 296.18 MB
+[hnl] using optimized HNL file: C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl (14.62 GB, 612 tensors, mapped in place, profile p_def99ac69a625a63)
+[mem] weight blob: 13.58 GiB file-backed (mmap), 7 window(s) of 2.00 GiB
+[mem] act  296 MB: memory type 3 (devlocal=0 cached=1)
+[mem] wscratch 64 MB: memory type 2 (devlocal=1 cached=0)
+[moe] flat worklist capacity 513 descriptors (n_exp=256 top_k=8) - dyn enlarged
+[mem] ssmst 98 MB: memory type 3 (devlocal=0 cached=1)
+[hnl] qwen4hnl v3.4 codec contract: ssm(qkv/ag/so)=15/15/17 attn(q/k/v/wo)=18/0/0/16 hc=0/0 sh=0/0/0 cap=7/22 head=6
+[hnl] qwen4hnl v3 ready: 8 chunk(s) (13.58 GiB Q + 37.8 MB WS, 0 MB global WSC, 40 capsules)
+[mem] GGUF mmap released before import (metadata kept)
+[mem] wq0  1903 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1815 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1988 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1766 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  2037 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1748 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1776 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  869 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] qwen4hnl v2: 8 chunk-aligned host-memory window(s) imported (align 4096, 13901 MB)
+[mem] token_embd: copied 970 MB to anonymous RAM (host, one row/token)
+[hnl] qwen4hnl_dense_gemm_pre_cm (v4.36b RDNA3 128x64x64 hc16+conv65+scan32): mode=2 cm=ACTIVE hc_pre=ACTIVE
+[mem] mmproj_act 100 MB: memory type 3 (devlocal=0 cached=1)
+[mmproj] graph: act 99.7 MB + f16 44.2 MB
+[mmproj] vision graph ready (warmup 6529.4 ms, 1179648 values)
+[hw] autotune: off by default (AULTRAI_AUTOTUNE=1 opts in) - using today's dense tiles
+[trace] dispatch_l cb=000001F01F8B17C0
+[trace] dispatch_l cb=000001F01F8B52E0
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=512, with_head=1)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=512, with_head=0)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=1, with_head=1)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=1, with_head=0)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=32, with_head=0)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=32, with_head=1)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=8, with_head=0)
+[q4h-dbg] act total=77642177 buffer_floats=77642177 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=8, with_head=1)
+[model] ready in 54843 ms (gpu mem 15502 MB)
+[sampling] arch=qwen4exp thinking=1 temp=0.00 top_p=0.95 top_k=20 presence=1.50 frequency=0.00 repetition=1.050
+[api] chat: prompt=13 ctx=4096 max=8
+[prefill] chunk 0 pos 0..12
+[sampling] arch=qwen4exp thinking=1 temp=0.00 top_p=0.95 top_k=20 presence=1.50 frequency=0.00 repetition=1.050
+[api] chat: prompt=15 ctx=4096 max=8
+[prefill] chunk 0 pos 0..14

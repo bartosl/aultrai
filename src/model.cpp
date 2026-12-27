@@ -116,13 +116,18 @@ void Engine::init(const Options& opt) {
         draft_path = dspark::discover(model_path_, dt);
         auto_draft = !draft_path.empty();
     }
+    // A draft that came from discovery or a UI/API request is a hint: an
+    // incompatible target skips it with a log and loads the model normally.
+    // Only an explicit --draft fails the load.
+    const bool draft_soft = auto_draft || !opt.draft_explicit;
     if (!draft_path.empty()) {
         // P4.2: only for this target arch. Both checks run before
-        // vk.init/alloc_buffers, so a bad file or a wrong target fails with
-        // nothing allocated on the GPU.
+        // vk.init/alloc_buffers, so a bad file or a wrong target skips/fails
+        // with nothing allocated on the GPU.
         if (arch_ != "minicpm5_moe" && arch_ != "muse-glimmer") {
-            if (auto_draft) {
-                logi("[dspark] auto-attach skipped: target arch is '%s'", arch_.c_str());
+            if (draft_soft) {
+                logi("[dspark] %s skipped: target arch is '%s'",
+                     auto_draft ? "auto-attach" : "requested draft", arch_.c_str());
                 draft_path.clear();
             } else {
                 fail("--draft: target arch is '%s'; draft requires minicpm5_moe or muse-glimmer",
@@ -136,9 +141,9 @@ void Engine::init(const Options& opt) {
         const GGUFTensor* oh = gguf.find("output.weight");
         const uint8_t head_fmt = oh ? native_fmt_of(oh->type) : 0;
         if (head_fmt != 0 && head_fmt != 2 && head_fmt != 4 && head_fmt != 14) {
-            if (auto_draft) {
-                logi("[dspark] auto-attach skipped: target lm_head is fmt %d (need Q8_0/Q5_K/Q6_K/IQ2_c66)",
-                     (int)head_fmt);
+            if (draft_soft) {
+                logi("[dspark] %s skipped: target lm_head is fmt %d (need Q8_0/Q5_K/Q6_K/IQ2_c66)",
+                     auto_draft ? "auto-attach" : "requested draft", (int)head_fmt);
                 draft_path.clear();
             } else {
                 fail("--draft %s: target lm_head %s is not supported by draft (need Q8_0/Q5_K/Q6_K/IQ2_c66)",
@@ -150,14 +155,15 @@ void Engine::init(const Options& opt) {
         std::string derr;
         dspark_ = dspark::DSparkCtx::load(draft_path, cfg.n_layers, derr);
         if (!dspark_) {
-            if (auto_draft) {
-                logi("[dspark] auto-attach skipped: %s", derr.c_str());
+            if (draft_soft) {
+                logi("[dspark] %s skipped: %s",
+                     auto_draft ? "auto-attach" : "requested draft", derr.c_str());
                 draft_path.clear();
             } else {
                 fail("--draft %s: %s", draft_path.c_str(), derr.c_str());
             }
         } else {
-            dspark_auto_ = auto_draft;
+            dspark_auto_ = draft_soft;
             std::string ids;
             for (size_t k = 0; k < dspark_->layers().size(); k++)
                 ids += (k ? "," : "") + std::to_string(dspark_->layers()[k]);

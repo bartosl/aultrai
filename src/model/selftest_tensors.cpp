@@ -9,6 +9,24 @@
 #include <vector>
 
 namespace aul {
+namespace {
+// The dense per-tensor arm can only verify formats that gemv_pipe()/gemm_pipe()
+// (src/model/pipes.cpp) actually map. Compact expert formats such as 22
+// (compact IQ3_S: 96 B records + side array) are absent from both switches, so
+// dispatching them would silently run the Q8_0/Q4_K fallback on the wrong
+// layout and print a bogus MISMATCH. Keep this list in sync with those switches.
+bool dense_fmt_verifiable(uint8_t fmt) {
+    switch (fmt) {
+        case 0: case 1: case 2: case 3: case 4:
+        case 5: case 6: case 7: case 8: case 9:
+        case 10: case 11: case 12: case 13: case 14:
+            return true;
+        default:
+            return false;
+    }
+}
+} // namespace
+
 void Engine::selftest_q4k_layer(int li, int embd) {
     const Layer& L = layers_[(size_t)li];
     struct Cand { const char* n; uint8_t fmt; uint64_t off; uint64_t soff; int cols; };
@@ -37,6 +55,12 @@ void Engine::selftest_q4k_layer(int li, int embd) {
         if (!t) continue;
         const int cols = c.cols;
         if (cols <= 0 || cols > (int)(asum_.size / 4) * 16) continue;
+        if (!dense_fmt_verifiable(c.fmt)) {
+            logi("[test] gemv L%d %-18s fmt %d K %5d | SKIP (%s is only verifiable via AULTRAI_VERIFY_MOE)",
+                 li, c.n, (int)c.fmt, cols,
+                 c.fmt == 22 ? "compact IQ3_S" : "no dense kernel for this format");
+            continue;
+        }
         // quantize fresh (non-zero) activations of the right width
         {
             float* xb = (float*)act_.ptr + act_off_.XB;
@@ -311,6 +335,15 @@ void Engine::selftest_full_tensor(const std::string& name) {
         if (const char* s = getenv("AULTRAI_VERIFY_MOE_F")) moe_flags = (uint32_t)atoi(s);
         if (mrows < 1) mrows = 1;
         if (moe_nsl < 1) moe_nsl = 1;
+    }
+    // The dense arm has no kernel for compact expert formats: gemv_pipe() /
+    // gemm_pipe() fall back to Q8_0 / Q4_K and would compare garbage. Only the
+    // MoE arm (AULTRAI_VERIFY_MOE) knows the compact layout.
+    if (!use_moe && !dense_fmt_verifiable((uint8_t)fmt)) {
+        logi("[full] %-24s fmt %d %6dx%-6d %s | SKIP (%s is only verifiable via AULTRAI_VERIFY_MOE)",
+             name.c_str(), fmt, cols, rows, use_gemm ? "GEMM" : "GEMV",
+             fmt == 22 ? "compact IQ3_S" : "no dense kernel for this format");
+        return;
     }
     if (use_moe || use_gemm) {
         uint32_t* d = (uint32_t*)dyn_.ptr;

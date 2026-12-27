@@ -150,8 +150,11 @@ shared float16_t sasc[NTOK * NT];  // 512 B: per-32-value activation scales
 
 void main() {
     const uint tid = gl_LocalInvocationID.x;
-    const uint npass = pc.cols / 512u;
-    if (npass == 0u || (pc.cols % 512u) != 0u) return; // host gates on cols%512==0
+    // Full 512-value passes plus, when K is not a multiple of 512, one 256-value
+    // tail pass (hy_v3 expert down is K=768). K%512==0 keeps the old loop.
+    const uint nfull = pc.cols / 512u;
+    const uint ntail = (pc.cols % 512u) != 0u ? 1u : 0u;
+    if ((pc.cols % 256u) != 0u) return;
 
     for (uint i = tid; i < 512u; i += 256u) sgrid[i] = grid[i];
     barrier();
@@ -180,31 +183,36 @@ void main() {
         float acc4 = 0.0, acc5 = 0.0, acc6 = 0.0, acc7 = 0.0;
         float acc8 = 0.0, acc9 = 0.0, acc10 = 0.0, acc11 = 0.0;
         float acc12 = 0.0, acc13 = 0.0, acc14 = 0.0, acc15 = 0.0;
-        for (uint kw = 0u; kw < npass; kw++) {
-            // stage this pass's 512 activation values for the 16 entries
-            for (uint i = tid; i < NTOK * NW; i += 256u) {
-                uint t = i / NW, w = i - t * NW;
+        for (uint kw = 0u; kw < nfull + ntail; kw++) {
+            // the tail pass stages 256 values (16 uvec4 / 8 scales) and runs
+            // only the first 256-value block
+            const bool tail = kw == nfull;
+            const uint nw = tail ? 16u : NW;
+            const uint nt = tail ? 8u : NT;
+            // stage this pass's activation values for the 16 entries
+            for (uint i = tid; i < NTOK * nw; i += 256u) {
+                uint t = i / nw, w = i - t * nw;
                 if (t < jn) {
                     uint entry = dyn[listb + st + j0 + t];
                     uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
-                    saq[i] = aq[aqo * aqstride + kw * NW + w];
+                    saq[t * NW + w] = aq[aqo * aqstride + kw * NW + w];
                 } else {
-                    saq[i] = uvec4(0u);
+                    saq[t * NW + w] = uvec4(0u);
                 }
             }
-            for (uint i = tid; i < NTOK * NT; i += 256u) {
-                uint t = i / NT, s = i - t * NT;
+            for (uint i = tid; i < NTOK * nt; i += 256u) {
+                uint t = i / nt, s = i - t * nt;
                 if (t < jn) {
                     uint entry = dyn[listb + st + j0 + t];
                     uint aqo = ((pc.flags & 2u) != 0u) ? entry : (entry / pc.nslot);
-                    sasc[i] = asc[aqo * asstride + kw * NT + s];
+                    sasc[t * NT + s] = asc[aqo * asstride + kw * NT + s];
                 } else {
-                    sasc[i] = float16_t(0.0);
+                    sasc[t * NT + s] = float16_t(0.0);
                 }
             }
             barrier();
 
-            for (uint bl = 0u; bl < 2u; bl++) {
+            for (uint bl = 0u; bl < (tail ? 1u : 2u); bl++) {
                 const uint sd = row_s + (kw * 2u + bl) * 4u;
                 const uint sdv0 = wsc[sd], sdv1 = wsc[sd + 1u];
                 const uint sw = wsc[sd + 2u];

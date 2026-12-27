@@ -15,8 +15,9 @@
   // Agent scratchpad (chats/<id>/.agent/PLAN.md). One switch to disable it.
   const PLAN_ENABLED = true;
   const PLAN_TAIL = 15;
-  // Context assembly: trim tool results once msgs exceed this share of ctx.
-  const CONTEXT_TRIM_RATIO = 0.6;
+  // Context assembly: trim old tool results once msgs exceed this share of ctx.
+  // Keeping the full prefix below this watermark preserves server-side prefix reuse.
+  const CONTEXT_TRIM_RATIO = 0.8;
   const KEEP_TOOL_RESULTS = 2;
   // Rough browser-side estimate; no tokenizer is shipped with the UI.
   const CHARS_PER_TOKEN = 4;

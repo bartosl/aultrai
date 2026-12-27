@@ -72,7 +72,7 @@ int real_main(int argc, char** argv) {
         opt_mmproj;
     int n_predict = 64, top_k = 40, ctx = 16384, runs = 3, n_layers = 0; // ctx 0 = auto
     int prefill_chunk = 512;
-    int prefill_kv_span = 2048;
+    int prefill_kv_span = 131072;
     int pp_tokens = 512;
     int port = 8080;
     std::string host = "127.0.0.1";
@@ -316,6 +316,7 @@ int real_main(int argc, char** argv) {
             so.workspace = workspace;
             so.ctx = ctx;
             so.prefill_chunk = prefill_chunk;
+            so.prefill_kv_span = prefill_kv_span;
             so.validation = validation;
             so.mtp = opt_mtp;
             so.mtp_n = opt_mtp_n;
@@ -721,6 +722,7 @@ int real_main(int argc, char** argv) {
     opt.weight_cache_gb = opt_cache_gb;
     opt.auto_memory = opt_auto || (opt_cache_gb > 0 && !opt_stream);
     opt.draft = opt_draft;
+    opt.draft_explicit = !opt_draft.empty();
         opt.layers = n_layers;
         opt.prefill_chunk = prefill_chunk;
         opt.prefill_kv_span = prefill_kv_span;

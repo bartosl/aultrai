@@ -4,6 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace aul {
 // Inkling-2 M1 loop allocates one KV/conv slot per physical layer plus every
@@ -46,6 +52,7 @@ struct ArchDesc {
     bool swa_nope;      // NoPE on non-sliding layers when rope_pattern is absent
     bool rope_norm;     // NORM-style RoPE (adjacent pairs) instead of NeoX split-halves
     bool iq2_c66;       // compact 66 B/block IQ2_XXS (records in wq, d in ws_)
+    bool hy3;           // hy_v3 family quirks: exp_probs_b (no .bias) + its metadata validation
 };
 
 static const ArchDesc kArchs[] = {
@@ -103,7 +110,14 @@ static const ArchDesc kArchs[] = {
     // expert, no gated attention - i.e. the qwen3 dense shape with the q/k
     // norms absent, like granite but with the default 1/sqrt(head_dim) scale.
     {"minicpm5_dense", false, false, false, false, false, false, false, false, false,
-     false, false, false, false, false, false, false, false, false, true, false},
+     false, false, false, false, false, false, false, false, false, true, false,
+     false, /* ds41 */
+     false, /* sandwich_norm */
+     false, /* sep_qkv */
+     false, /* swa_nope */
+     true,  /* rope_norm (llama.cpp LLAMA_ROPE_TYPE_NORM for GGUF llama) */
+     false, /* iq2_c66 */
+     false},/* hy3 */
     // DeepSeek-R1-Distill-Llama-8B (`llama` GGUF arch + llama-bpe tokenizer pre,
     // mapped to this internal name in load_config): the same plain dense shape
     // as minicpm5_dense above (separate q/k/v, no biases, no q/k RMSNorm, no
@@ -162,7 +176,40 @@ static const ArchDesc kArchs[] = {
      false, /* sep_qkv */
      false, /* swa_nope */
      false, /* rope_norm */
-     false},/* iq2_c66 */
+     false, /* iq2_c66 */
+     false},/* hy3 */
+    // Tencent Hunyuan Hy-MT3-30B-A3B (`hy_v3`): 48 full-attention GQA layers
+    // (32/4 heads, hd 128, per-head QK-norm, NeoX RoPE theta 11,158,840), block 0
+    // dense 6912 FFN, blocks 1-47 128-expert top-8 MoE (sigmoid + selection bias,
+    // renorm x2.826) plus one ungated 768-wide shared FFN.
+    {"hy_v3",
+     false, /* hybrid */
+     true,  /* moe */
+     true,  /* shared_expert */
+     false, /* ssm_ba */
+     false, /* ssm_qk_repeat */
+     false, /* shortconv */
+     true,  /* sigmoid_route */
+     false, /* dense_lead (no leading_dense_block_count KV; per-layer moe_ handles it) */
+     true,  /* shexp_add (shared expert is an ungated FFN added to the MoE out) */
+     false, /* qwen4 */
+     false, /* inkling */
+     false, /* loop */
+     false, /* rel_bias */
+     false, /* no_rope */
+     false, /* fused_gate_up */
+     false, /* padded_vocab */
+     true,  /* f32_router (ffn_gate_inp.weight is F32) */
+     false, /* gated_attn */
+     false, /* no_qk_norm (attn_q_norm/attn_k_norm are present) */
+     false, /* qkv_bias */
+     false, /* ds41 */
+     false, /* sandwich_norm */
+     false, /* sep_qkv (MoE already keeps q/k/v separate) */
+     false, /* swa_nope */
+     false, /* rope_norm (NeoX split-halves) */
+     false, /* iq2_c66 */
+     true}, /* hy3 */
 };
 
 static const ArchDesc* find_arch(const std::string& name) {
@@ -194,6 +241,8 @@ bool engine_supports_arch(const std::string& name, const std::string& pre) {
     // Gemma 4 GGUFs omit tokenizer.ggml.pre; the tokenizer model key is "gemma4".
     if (name == "gemma4")
         return pre.empty() || pre == "gemma4";
+    if (name == "hy_v3")
+        return pre == "hunyuan-dense";
     return find_arch(name) != nullptr;
 }
 
@@ -247,6 +296,7 @@ void Engine::load_config() {
     caps_.sep_qkv = ad->sep_qkv;
     caps_.swa_nope = ad->swa_nope;
     caps_.rope_norm = ad->rope_norm;
+    caps_.hy3 = ad->hy3;
     // Compact 66 B/block IQ2_XXS is now the global dense layout for every arch
     // (the ArchDesc column is kept for source compatibility and ignored here).
     // The custom Inkling and DeepSeek-V4.1 loaders/streamers explicitly keep the
@@ -606,28 +656,60 @@ void Engine::load_config() {
         const size_t bb = gguf_type_block_bytes(pt->type);
         if (!be || !bb || (pt->ne[0] % be))
             fail("qwen4exp: bad PLE embedding type %s", gguf_type_name(pt->type));
-        ple_table_ = src->tensor_data(*pt);
         ple_rows_ = pt->ne[1];
         ple_type_ = pt->type;
         ple_row_bytes_ = (pt->ne[0] / be) * bb;
         ple_tok_.clear();
-        // The n-gram table is read as 16 random rows/token. A cold file-backed
-        // mapping costs milliseconds per token; copy it to anonymous RAM when it
-        // fits the host (opt out with AULTRAI_PLE_MMAP=1). Huge tables stay mmap.
         const uint64_t ple_bytes = ple_rows_ * ple_row_bytes_;
-        const bool ple_ram = !getenv("AULTRAI_PLE_MMAP") && ple_bytes <= (16ull << 30);
-        if (ple_ram) {
+        bool ple_ram = false;
+        if (src->streaming) {
+            // Split/oversized GGUFs are read through positioned I/O, so there is
+            // no mapping to point at: read the whole table once into host RAM.
             try {
                 ple_ram_.resize((size_t)ple_bytes);
-                memcpy(ple_ram_.data(), ple_table_, (size_t)ple_bytes);
+                src->read_tensor(*pt, 0, ple_ram_.data(), (size_t)ple_bytes);
                 ple_table_ = ple_ram_.data();
-                if (ple_external_) ple_gguf_.release_data();
-                logi("[model] qwen4exp PLE table: %.1f MB copied to host RAM (no paging)",
+                ple_ram = true;
+                logi("[model] qwen4exp PLE table: %.1f MB read from streaming shard into host RAM",
                      (double)ple_bytes / 1048576.0);
             } catch (const std::bad_alloc&) {
-                ple_ram_.clear();
-                logi("[model] qwen4exp PLE table: %.1f MB RAM copy failed, using mmap",
+                fail("qwen4exp PLE table: cannot allocate %.1f MB for a streaming shard",
                      (double)ple_bytes / 1048576.0);
+            }
+        } else {
+            ple_table_ = src->tensor_data(*pt);
+            const bool force_ple_ram = getenv("AULTRAI_FORCE_PLE_RAM") != nullptr;
+            const bool disable_ple_ram = getenv("AULTRAI_PLE_MMAP") != nullptr ||
+                                         getenv("AULTRAI_NO_PLE_RAM") != nullptr;
+            uint64_t avail_ram = 32ull << 30;
+#ifdef _WIN32
+            MEMORYSTATUSEX msx{};
+            msx.dwLength = sizeof(msx);
+            if (GlobalMemoryStatusEx(&msx) && msx.ullAvailPhys > 0)
+                avail_ram = (uint64_t)msx.ullAvailPhys;
+#else
+            if (uint64_t tot = plat::total_ram_bytes(); tot > 0) avail_ram = tot / 2ull;
+#endif
+            uint64_t max_ple_ram = (avail_ram > (2ull << 30)) ? (avail_ram - (2ull << 30)) : 0ull;
+            if (const char* egb = getenv("AULTRAI_PLE_RAM_GB")) {
+                const long gb = atol(egb);
+                if (gb > 0) max_ple_ram = std::min<uint64_t>(max_ple_ram, (uint64_t)gb << 30);
+            }
+            ple_ram = !disable_ple_ram && (force_ple_ram || (ple_bytes <= max_ple_ram && ple_bytes <= (24ull << 30)));
+            if (ple_ram) {
+                try {
+                    ple_ram_.resize((size_t)ple_bytes);
+                    memcpy(ple_ram_.data(), ple_table_, (size_t)ple_bytes);
+                    ple_table_ = ple_ram_.data();
+                    if (ple_external_) ple_gguf_.release_data();
+                    logi("[model] qwen4exp PLE table: %.1f MB copied to host RAM (no paging)",
+                         (double)ple_bytes / 1048576.0);
+                } catch (const std::bad_alloc&) {
+                    ple_ram_.clear();
+                    ple_ram = false;
+                    logi("[model] qwen4exp PLE table: %.1f MB RAM copy failed, using mmap",
+                         (double)ple_bytes / 1048576.0);
+                }
             }
         }
         logi("[model] qwen4exp PLE table: %llu rows x %llu (%s, %.1f MB, row %llu B, %s)",
@@ -715,6 +797,19 @@ void Engine::load_config() {
     if (!caps_.no_rope && (cfg.n_rot <= 0 || cfg.n_rot > cfg.head_dim || (cfg.n_rot & 1)))
         fail("Bad rope.dimension_count=%d (head_dim %d)", cfg.n_rot, cfg.head_dim);
 
+    if (caps_.hy3) {
+        const int gating = gi("expert_gating_func", 2);
+        if (gating != 2)
+            fail("hy_v3: expert_gating_func=%d (engine supports 2 = sigmoid + bias)", gating);
+        const int v_len = gi("attention.value_length", cfg.head_dim);
+        if (v_len != cfg.head_dim)
+            fail("hy_v3: attention.value_length=%d differs from attention.key_length=%d "
+                 "(the engine has one V width per KV head)", v_len, cfg.head_dim);
+        if (cfg.n_layers_all != cfg.n_layers)
+            fail("hy_v3: nextn/MTP block is not supported yet (%d trunk + %d nextn layers)",
+                 cfg.n_layers, cfg.n_layers_all - cfg.n_layers);
+    }
+
     // layer kinds come from the tensors themselves, not from a "every 4th" rule
     kind_.assign((size_t)cfg.n_layers, LayerKind::ATTN);
     moe_.assign((size_t)cfg.n_layers, 0);
@@ -744,6 +839,13 @@ void Engine::load_config() {
     if (caps_.dense_lead && n_moe_eff != cfg.n_layers - cfg.n_dense_lead)
         fail("leading_dense_block_count=%d does not match the tensor layout (%d MoE layers)",
              cfg.n_dense_lead, n_moe_eff);
+    if (caps_.hy3) {
+        int n_dense = 0;
+        for (int i = 0; i < cfg.n_layers; i++) n_dense += moe_[(size_t)i] ? 0 : 1;
+        if (n_dense != 1 || moe_[0] != 0)
+            fail("hy_v3: expected exactly one dense lead block at layer 0 (found %d dense, "
+                 "block 0 is %s)", n_dense, moe_[0] ? "MoE" : "dense");
+    }
     if (arch_ == "minicpm5_dense" || arch_ == "llama_dense") {
         // Sliding-window attention (Mistral-style llama files) is not
         // implemented: refuse it here with a clear reason instead of silently
@@ -820,6 +922,13 @@ void Engine::load_config() {
         logi("[model] granite: attn_scale %.7g | emb %.4g res %.4g logit %.4g",
              (double)cfg.attn_scale, (double)cfg.emb_scale, (double)cfg.res_scale,
              (double)cfg.logit_scale);
+    if (caps_.hy3) {
+        int dense_lead = 0;
+        while (dense_lead < cfg.n_layers && !moe_[(size_t)dense_lead]) dense_lead++;
+        logi("[model] hy_v3: %d experts, top-%d, scale %.4f | shared ff %d | dense lead %d",
+             cfg.n_expert, cfg.n_expert_used, (double)cfg.expert_weights_scale,
+             cfg.n_ff_shexp, dense_lead);
+    }
     if (caps_.inkling)
         logi("[model] inkling: loop %d..%d x%d rank %d%s | %d SWA / %d full | vocab %d "
              "(padded %d) softcap %.1f | %d visits, %d cache slots",

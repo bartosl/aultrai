@@ -1,0 +1,105 @@
+Muse Finta 1 + Finta 2 (muse_prefix + skip dead Q8) verification
+===================================================================
+Package: zip\aultrai_muse_finta12_prefix_hnl.zip (3 files, 73226 B)
+SHA-256: 1a65d094d04609bb7889679fa47fd7df6dc86169f378921f4989cf4995bd740f (matches)
+Applied on: clean 7dc6ff8 (Step 7)
+Model: C:\llm\muse-glimmer\Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf
+Draft: C:\llm\muse-glimmer\dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf
+Prompt: scripts/perf-compare/prompt_2k.txt (2934 tokens via chat template)
+Cache: reused 10,253,346,816 B .aultrai via mmap, no repack (mtime 17:15:37)
+Logs: logs\muse_finta12_prefix_hnl\
+
+BUILD FIX REQUIRED
+--------------------
+Package as delivered fails with:
+  src/model/sampling.cpp(195): error C2039: 'muse_prefix_match': is not a member of 'aul::Engine'
+  src/model/sampling.cpp(217): error C2039: 'muse_prefix_save': is not a member of 'aul::Engine'
+  src/model/sampling.cpp(257): muse_prefix_restore / Engine members undeclared
+Cause: src/model/model.h adds struct MusePrefixCache and member muse_prefix_ but does NOT
+declare the three Engine methods.
+Fix applied in src/model/model.h (after q4h_prefix_save):
+  uint32_t muse_prefix_match(const std::vector<int32_t>& prompt) const;
+  void muse_prefix_save(const std::vector<int32_t>& prompt);
+  void muse_prefix_restore(uint32_t len, bool with_dspark);
+Then build OK.
+
+CLI CONSECUTIVE RUNS (separate processes)
+------------------------------------------
+DFlash2 k=7, run 1 (cold):
+  prompt=2934 gen=128 | prefill 27288.1 ms (107.5 tok/s) | decode 9229.0 ms (13.76 t/s, 72.67 ms/tok)
+  [dspark] auto | 31 rounds (0 short, 31 long) | drafts accepted 44.7% | 4.13 emitted/step | 297.69 ms/round
+  output 542 B
+DFlash2 k=7, run 2:
+  prompt=2934 gen=128 | prefill 27648.9 ms (106.1 tok/s) | decode 9302.7 ms (13.65 t/s, 73.25 ms/tok)
+  [dspark] auto | 31 rounds (0 short, 31 long) | drafts accepted 44.7% | 4.13 emitted/step | 300.07 ms/round
+  output 542 B, identical to run 1
+  NO "[prefix] muse 64-tok chunk reuse" line in run 2.
+
+No draft, run 1 (cold):
+  prompt=2934 gen=128 | prefill 24654.1 ms (119.0 tok/s) | decode 21821.0 ms (5.82 t/s, 171.82 ms/tok)
+  output 543 B
+No draft, run 2:
+  prompt=2934 gen=128 | prefill 24993.2 ms (117.4 tok/s) | decode 21568.9 ms (5.89 t/s, 169.83 ms/tok)
+  output 543 B, identical to run 1
+  NO "[prefix] muse 64-tok chunk reuse" line in run 2.
+
+Why: muse_prefix_ is an in-memory Engine member (src/model/model.h) with no disk persistence.
+Each CLI invocation starts a new process, so the cache is empty.
+
+IN-PROCESS TEST (server --serve, two/three requests in one process)
+-------------------------------------------------------------------
+NOTE: the prefix cache only works inside one long-lived process, so I started a server and sent
+requests through /v1/chat/completions.
+
+DFlash2 k=7 server:
+  req1 cold:      wall 35982 ms, prompt 2934, aultrai.prompt_tokens (prefilled) = 2934
+  req2 identical:wall 36102 ms, prompt 2934, prefilled = 2934  (no reuse)
+  req3 longer (+2 tok): wall 13999 ms, prompt 2936, prefilled = 56
+    server log: [prefix] muse 64-tok chunk reuse 2880/2936 (dspark=1)
+
+No draft server:
+  req1 cold:      wall 46096 ms, prompt 2934, prefilled = 2934
+  req2 identical:wall 46090 ms, prompt 2934, prefilled = 2934  (no reuse)
+  req3 longer (+2 tok): wall 21905 ms, prompt 2936, prefilled = 56
+    server log: [prefix] muse 64-tok chunk reuse 2880/2936 (dspark=0)
+
+Cause of identical-prompt miss: src/model/sampling.cpp:197
+  if (!c.valid || prompt.size() <= c.ids.size() || c.ids.size() < kMusePrefixChunk) return 0u;
+An identical prompt (same token length) is rejected; the second prompt must be strictly longer.
+The first matching chunks are 2880/2936 (45 x 64 tokens) and the remaining 56 tokens are prefilled.
+This works both with DFlash2 (dspark=1, restores hctx/ctx_k/ctx_v) and without draft
+(dspark=0, restores SSM/conv state).
+
+Server response note: choices[0].message.content was empty (text_len=0) for all Muse server
+requests (thinking=1), so I verified the reuse via the `[prefix]` log and aultrai.prompt_tokens,
+not by response text.
+
+COMPARISON WITH STEP 7 (7dc6ff8)
+----------------------------------
+  metric                     step7        finta12 (cold)
+  DFlash2 k=7 prefill        112.8 t/s    106.1-107.5 t/s
+  DFlash2 k=7 decode         14.83 t/s    13.65-13.76 t/s
+  DFlash2 k=7 acceptance     47.6%        44.7%
+  DFlash2 k=7 emitted/step   4.33         4.13
+  DFlash2 k=7 rounds         30           31
+  no-draft prefill           120.0 t/s    117.4-119.0 t/s
+  no-draft M=1 decode        6.19 t/s     5.82-5.89 t/s
+  output k=7                 543 B        542 B (different text)
+  output no draft            555 B        543 B (different text)
+
+Finta 2 cold run did NOT show a speed gain in this test; all cold metrics are slightly lower
+than Step 7. Output text also differs from Step 7, so the "100% bit-exact" claim was not observed.
+A control run with AULTRAI_MUSE_KEEP_DEAD_Q8=1 (disabling the quantize skip) still gave
+acceptance 44.7%, 13.87 t/s, prefill 107.2 t/s and output != Step 7, so the observed difference
+is not isolated to the Finta 2 quantize change.
+
+CONCLUSIONS
+-------------
+- Finta 1 (prefix reuse) works IN-PROCESS only, and ONLY when the next prompt is longer:
+  same-length identical prompt is rejected by the `prompt.size() <= c.ids.size()` guard.
+  With +2 tokens, 2880/2936 tokens were skipped and wall time dropped:
+  DFlash2 36.1 s -> 14.0 s, no draft 46.1 s -> 21.9 s.
+- Finta 1 does NOT work across separate CLI processes (muse_prefix_ is RAM-only).
+- Finta 2 did not improve cold-run speed vs Step 7 in these measurements.
+- Package requires one missing-declaration fix in src/model/model.h to compile.
+- No commit, no push.

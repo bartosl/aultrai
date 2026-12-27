@@ -8,6 +8,7 @@
 #include "gguf.h"
 #include "tokenizer.h"
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -267,8 +268,9 @@ int main(int argc, char** argv) {
 
     // ---- synthetic llama3 header-format file (pre llama3 alias) ----------
     {
-        const char* synth_path = "llama_bpe_synth_header.gguf";
-        check(write_synthetic_header_gguf(synth_path), "synthetic GGUF written");
+        const std::string synth_path =
+            (std::filesystem::temp_directory_path() / "aultrai_llama_bpe_synth_header.gguf").string();
+        check(write_synthetic_header_gguf(synth_path.c_str()), "synthetic GGUF written");
         aul::GGUF sg;
         sg.open(synth_path, false, false);
         aul::Tokenizer stok;
@@ -289,7 +291,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "llama_bpe_tokenizer: FAIL synthetic header render\n  got: [%s]\n  want:[%s]\n",
                     got.c_str(), want.c_str());
         }
-        remove(synth_path);
+        remove(synth_path.c_str());
     }
 
     if (fail) return 1;

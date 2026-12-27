@@ -1,0 +1,67 @@
+Muse step8b r32 fix verification
+==================================
+Package: aultrai_muse_step8b_r32_fix.zip (33 files, 170798 B)
+SHA-256: 11bbc5c3a1904880a50ca99d0befb1619d71dfa36cd76534441d8bc6b71f75b1 (matches)
+Applied on: clean 7dc6ff8 (Step 7)
+Build: OK on first try - C:\2privateAultrai\aultrai.exe
+Model: C:\llm\muse-glimmer\Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf
+Draft: C:\llm\muse-glimmer\dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf
+Prompt: scripts/perf-compare/prompt_2k.txt (prompt=2934)
+Args: --ctx 4096 --temp 0 -n 128
+Cache: reused Step 5b/7 cache via mmap, no repack (10,253,346,816 B, mtime 17:15:37)
+All runs exit code 0, no errors/warnings in logs.
+
+RESULTS
+-------
+DFlash2 default k=7 (AULTRAI_DSPARK_TIME=1):
+  [mem] weight cache: reusing ...Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf.aultrai (10.3 GB, mmap)
+  [mem] big-model mode: weights 10.1 GB on disk, RAM cache 25.7 GB (of 51.3 GB)
+  [dspark] auto-attached C:\llm\muse-glimmer\dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf
+  [dspark] graph: ctx window [4096/4160 rows] + 5 block layers, 8 block rows (k=7), proj=q4k_soa, kv=fp16, rope=neox, sw=2048, causal=0, conv=1, sel=1, fused_head=0, fuse=1
+  [dspark] verify graphs built (long k=7, short k=2, q4h_v2=0)
+  [model] ready in 8135 ms (gpu mem 12044 MB)
+  [ttft 27679.8 ms | prefill 106.00 tok/s]
+  [dspark] auto | 30 rounds (0 short, 30 long) | drafts accepted 47.6% | 4.33 emitted/step | 300.73 ms/round (spec only)
+  prompt=2934 gen=128 | prefill 27679.8 ms (106.0 tok/s) | decode 9022.5 ms (14.08 t/s, 71.04 ms/tok) | gpu 9021.9 ms cpu 0.6 ms
+  [mtp] 30 rounds | drafts accepted 47.6% | 4.33 tokens per spec pass
+  per-round avg: trunk 242.33 ms, head 13.30 ms, draft block 50.70 ms (22 blocks)
+  output: 543 B, coherent/non-repetitive (" to=self<|message|># file: smallchat-server.c ...")
+
+No draft (AULTRAI_NO_AUTO_DRAFT=1, AULTRAI_DSPARK_TIME=1):
+  [mem] weight cache: reusing ...aultrai (10.3 GB, mmap)
+  [mem] big-model mode: weights 10.1 GB on disk, RAM cache 25.7 GB (of 51.3 GB)
+  [model] ready in 4717 ms (gpu mem 10254 MB)
+  [ttft 24916.9 ms | prefill 117.75 tok/s]
+  prompt=2934 gen=128 | prefill 24916.9 ms (117.8 tok/s) | decode 21199.0 ms (5.99 t/s, 166.92 ms/tok) | gpu 21193.4 ms cpu 5.6 ms
+  output: 543 B, coherent/non-repetitive (identical text to k=7)
+
+COMPARISON WITH step7 (7dc6ff8)
+---------------------------------
+                                   step7           step8b          change
+  DFlash2 k=7 prefill             112.8 t/s       106.0 t/s       -6.0%
+  DFlash2 k=7 decode              14.83 t/s       14.08 t/s       -5.1%
+  DFlash2 k=7 acceptance          47.6%           47.6%           same
+  DFlash2 k=7 emitted/step        4.33            4.33            same
+  DFlash2 k=7 rounds              30              30              same
+  DFlash2 k=7 trunk avg           234.02 ms       242.33 ms       +3.6%
+  DFlash2 k=7 head avg            12.18 ms        13.30 ms        +9.2%
+  DFlash2 k=7 block avg           45.27 ms        50.70 ms        +12.0%
+  DFlash2 k=7 ms/round            285.53 ms       300.73 ms       +5.3%
+  no-draft prefill                120.0 t/s       117.8 t/s       -1.9%
+  no-draft M=1 decode             6.19 t/s        5.99 t/s        -3.2%
+
+COMPARISON WITH llama.cpp (logs/muse_llama_ref, not re-measured)
+-----------------------------------------------------------------
+  llama-cli prompt_2k DFlash2: 97.7 t/s prefill, 9.1 t/s generation
+  llama-cli prompt_2k no draft: 128.9 t/s prefill, 6.5 t/s generation
+  step8b DFlash2 k=7: prefill 106.0 vs 97.7 t/s (+8.5%), decode 14.08 vs 9.1 t/s (+54.7%)
+  step8b no draft:    prefill 117.8 vs 128.9 t/s (-8.6%), decode 5.99 vs 6.5 t/s (-7.8%)
+
+NOTES
+-----
+- Step 8b no longer crashes (Step 8 crashed on 0xC0000005).
+- All requested runs completed with coherent, non-repetitive output.
+- Compared with Step 7, every measured metric regressed slightly:
+  DFlash2 14.83 -> 14.08 t/s, trunk 234.02 -> 242.33 ms, no-draft 6.19 -> 5.99 t/s,
+  prefill 112.8 -> 106.0 t/s (DFlash2) and 120.0 -> 117.8 t/s (no draft).
+- No commit, no push.

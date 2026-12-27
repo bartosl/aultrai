@@ -1,0 +1,10 @@
+The user wants me to identify the most likely bug in the message handling of this small C chat server, in 5 sentences: naming the bug, its location, and how to fix it.
+
+Looking at the code, the main message handling loop reads from clients:
+
+```c
+char readbuf[256];
+for (int j = 0; j <= Chat->maxclient; j++) {
+    if (Chat->clients[j] == NULL) continue;
+    if (FD_ISSET(j, &readfds)) {
+        int nread = read(j,readbuf,sizeof(readbuf)-

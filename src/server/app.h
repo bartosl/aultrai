@@ -201,9 +201,13 @@ struct App {
         eo.ple_path = ple.empty() ? opt.ple_path : ple;
         eo.mmproj = mmproj.empty() ? opt.mmproj : mmproj;
         eo.draft = draft;
+        // Server CLI --draft is explicit; a draft sent by the UI/API is only a
+        // hint and must not fail a load for an incompatible target model.
+        eo.draft_explicit = !opt.draft.empty() && draft == opt.draft;
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;
         eo.prefill_chunk = opt.prefill_chunk;
+        eo.prefill_kv_span = opt.prefill_kv_span;
         eo.mtp = opt.mtp;
         eo.mtp_n = opt.mtp_n;
         eo.layers = load_layers;
@@ -261,7 +265,7 @@ struct App {
         model_path = path;
         model_name = fs::path(path).filename().string();
         model_ple = ple;
-        model_draft = draft;
+        model_draft = engine->draft_active() ? draft : "";
         last_error.clear();
         return true;
     }
@@ -331,6 +335,8 @@ struct ChatReq {
     bool presence_set = false;
     bool frequency_set = false;
     bool repetition_set = false;
+    int reason_budget = 0; // 0 = automatic (server default)
+    std::string chat_id;   // optional conversation id for the context checkpoint
     bool no_think = false;
     bool raw = false;
 };

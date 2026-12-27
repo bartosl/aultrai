@@ -45,7 +45,8 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail) {
                   near(d.repetition_penalty, repetition),
               name);
     };
-    row("qwen4exp", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: qwen4exp thinking");
+    row("qwen4exp", true, 1.0f, 0.95f, 20, aul::kQwen4ReasoningPresencePenalty,
+        aul::kQwen4ReasoningRepetitionPenalty, "defaults: qwen4exp thinking");
     row("qwen4exp", false, 0.7f, 0.80f, 20, 1.5f, 1.0f, "defaults: qwen4exp non-thinking");
     row("qwen3next", true, 1.0f, 0.95f, 20, 0.0f, 1.0f, "defaults: qwen3next thinking");
     row("qwen3next", false, 0.7f, 0.80f, 20, 1.5f, 1.0f, "defaults: qwen3next non-thinking");
@@ -71,6 +72,10 @@ void run_sampling_defaults_tests(int& g_pass, int& g_fail) {
     // applies to both modes.
     row("llama_dense", true, 0.6f, 0.95f, 0, 0.0f, 1.0f, "defaults: llama_dense thinking");
     row("llama_dense", false, 0.6f, 0.95f, 0, 0.0f, 1.0f, "defaults: llama_dense non-thinking");
+    // Hy-MT3-30B-A3B (`hy_v3`): the card publishes one row (0.7 / 1.0 / no
+    // top-k, neutral penalties) shared by thinking and non-thinking.
+    row("hy_v3", true, 0.7f, 1.0f, 0, 0.0f, 1.0f, "defaults: hy_v3 thinking (0.7/1.0/0)");
+    row("hy_v3", false, 0.7f, 1.0f, 0, 0.0f, 1.0f, "defaults: hy_v3 non-thinking (0.7/1.0/0)");
 
     // ---- every other / unknown arch keeps the legacy constants -------------
     for (const char* arch : {"qwen35moe", "", "not_a_real_arch"}) {

@@ -106,7 +106,9 @@ public:
     bool r1_qwen_template = false; // DeepSeek-R1-distill template (<｜User｜> turns, no ChatML)
     bool granite_docling = false; // `granite-docling`: the GPT-2 pre-tokenizer rules
     bool ds41 = false;            // DeepSeek-V4.1 (`joyai-llm` + DSML tools)
+    bool hy3_tok = false;         // Tencent Hunyuan Hy-MT3 (`hunyuan-dense` pre + hy_v3 chat)
     bool muse = false;            // Meta Muse Glimmer (`muse-glimmer`): EOT ends generation
+    bool muse15 = false;          // Muse Glimmer 1.5 template (numeric reasoning strength + commentary)
     bool gemma4 = false;          // Google Gemma 4 (`gemma4`): SPM-style BPE, <|turn>/<turn|>
     bool inkling = false;         // Inkling GGUF chat template (message_*/content_*)
     bool ignore_merges = false;   // emit a pre-token id directly when the span is in vocab

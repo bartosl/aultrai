@@ -127,8 +127,9 @@ Two icons at the right edge of the app bar, after the language switch:
   it, discover its tools and call a tool with JSON arguments. MCP works out of
   the box when the server listens on localhost; a network bind needs
   `--allow-mcp`, and `--no-mcp` forces it off everywhere (every `/api/mcp/*`
-  route then returns 403 and the UI cannot turn spawning on). MCP tools are not
-  added to the chat model's tool list in this build: the panel calls them. The
+  route then returns 403 and the UI cannot turn spawning on). When the Tools
+  toggle is on, enabled MCP tools are also added to the chat model's tool list
+  and dispatched through `/api/mcp/call`. The
   panel shows a persistent "runs outside the workspace sandbox" warning, and
   behind `AULTRAI_MCP_CATALOG=1` on the server (otherwise the catalog endpoint
   answers 404) it also lists a catalog of verified servers; **Add** asks for

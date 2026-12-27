@@ -30,6 +30,13 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
             d.temp = 1.0f;
             d.top_p = 0.95f;
             d.top_k = 20;
+            if (arch == "qwen4exp") {
+                // Qwen4 reasoning recommendation: presence 1.5 (min 1.2),
+                // frequency 0.0, repeat/repetition 1.05.
+                d.presence_penalty = kQwen4ReasoningPresencePenalty;
+                d.frequency_penalty = kQwen4ReasoningFrequencyPenalty;
+                d.repetition_penalty = kQwen4ReasoningRepetitionPenalty;
+            }
         } else {
             d.temp = 0.7f;
             d.top_p = 0.80f;
@@ -97,6 +104,15 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
         d.temp = 1.0f;
         d.top_p = 0.95f;
         d.top_k = 0;
+    } else if (arch == "hy_v3") {
+        // Tencent Hy-MT3-30B-A3B card: one row for thinking and non-thinking
+        // (temp 0.7 / top_p 1.0 / no top-k cut, neutral penalties).
+        d.temp = 0.7f;
+        d.top_p = 1.0f;
+        d.top_k = 0;
+        d.presence_penalty = 0.0f;
+        d.frequency_penalty = 0.0f;
+        d.repetition_penalty = 1.0f;
     }
     // qwen35moe deliberately keeps the legacy row: two vendors ship the same arch
     // key with different recommendations (Ornith 0.6 vs upstream 1.0), so an

@@ -84,16 +84,18 @@ if exist "%ROOT%web\index.html" (
 )
 
 rem ---- C++ ----
-set "SRCS="
-for %%f in ("%ROOT%src\*.cpp") do set "SRCS=!SRCS! "%%~f""
-for %%f in ("%ROOT%src\model\*.cpp") do if exist "%%~f" set "SRCS=!SRCS! "%%~f""
-for %%f in ("%ROOT%src\server\*.cpp") do if exist "%%~f" set "SRCS=!SRCS! "%%~f""
-for %%f in ("%ROOT%src\vk\*.cpp") do if exist "%%~f" set "SRCS=!SRCS! "%%~f""
+rem Pass source list via response file to stay under cmd.exe's 8191-char limit.
+set "RSP=%BUILD%\sources.rsp"
+if exist "%RSP%" del /f /q "%RSP%"
+for %%f in ("%ROOT%src\*.cpp") do echo "%%~f">>"%RSP%"
+for %%f in ("%ROOT%src\model\*.cpp") do if exist "%%~f" echo "%%~f">>"%RSP%"
+for %%f in ("%ROOT%src\server\*.cpp") do if exist "%%~f" echo "%%~f">>"%RSP%"
+for %%f in ("%ROOT%src\vk\*.cpp") do if exist "%%~f" echo "%%~f">>"%RSP%"
 
 cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /GL /EHsc /MT /W3 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /utf-8 ^
   /I"%ROOT%src" /I"%ROOT%third_party" /I"%VULKAN_SDK%\Include" /I"%BUILD%" ^
   /Fo:"%BUILD%\\" /Fd:"%BUILD%\aultrai.pdb" ^
-  %SRCS% /Fe:"%OUT%" ^
+  @"%RSP%" /Fe:"%OUT%" ^
   /link /LTCG /LIBPATH:"%VULKAN_SDK%\Lib" vulkan-1.lib ws2_32.lib winhttp.lib windowscodecs.lib psapi.lib shell32.lib user32.lib comdlg32.lib ole32.lib uuid.lib pdh.lib dxgi.lib advapi32.lib gdi32.lib /SUBSYSTEM:CONSOLE
 
 if errorlevel 1 ( echo [build] FAILED & exit /b 1 )

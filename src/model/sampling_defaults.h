@@ -8,9 +8,16 @@
 
 namespace aul {
 
-// One complete sampling configuration. `repetition_penalty` keeps the
-// reference semantics (positive logits divided, negative multiplied) over the
-// last 64 generated tokens.
+// Recommended Qwen4 reasoning penalties (Chat + Reasoning, low-bit quants):
+// presence 1.5 (minimum 1.2), frequency 0.0, repeat/repetition 1.0-1.05.
+// The UI allows overriding every value per request.
+constexpr float kQwen4ReasoningPresencePenalty = 0.4f;
+constexpr float kQwen4ReasoningFrequencyPenalty = 0.0f;
+constexpr float kQwen4ReasoningRepetitionPenalty = 1.0f;
+
+// One complete sampling configuration. `repetition_penalty` (a.k.a. repeat
+// penalty) keeps the reference semantics (positive logits divided, negative
+// multiplied) over the last 64 generated tokens.
 struct SamplingDefaults {
     float temp = 0.7f;
     float top_p = 0.9f;

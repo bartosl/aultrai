@@ -153,7 +153,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                const std::function<bool(const ToolCallOut&)>& on_tool,
                const std::function<bool()>& peer_alive,
                const std::function<bool(const std::string&)>& on_reason, float presence,
-               float frequency, float repetition) {
+               float frequency, float repetition, int reason_budget_override,
+               const std::string& context_ckpt, bool save_context) {
     Engine& e = *app.engine;
     g = GenOut{};
     const bool lfm = e.tok.lfm2;
@@ -182,16 +183,20 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         const int v = atoi(rb_env);
         if (v > 0) reason_budget = v;
     }
+    if (reason_budget_override > 0) reason_budget = reason_budget_override;
     std::vector<int32_t> think_close_ids;
-    if (tools && !inkling && !muse) {
+    if (!inkling && !muse) {
         const int32_t one = e.tok.token_id(think_close_tag());
         if (one >= 0) think_close_ids.push_back(one);
         else think_close_ids = e.tok.encode(think_close_tag());
+        const std::vector<int32_t> nl = e.tok.encode("\n\n", false);
+        for (int32_t nid : nl) think_close_ids.push_back(nid);
     }
-    const bool reason_on = tools && !inkling && !muse && !think_close_ids.empty();
+    const bool reason_on = !inkling && !muse && !think_close_ids.empty();
     const bool reason_starts_inside =
         reason_on && starts_inside_think(e.tok.decode(ids));
-    ReasonBudget reason(reason_on, reason_starts_inside, reason_budget);
+    const bool think_loop_guard = getenv("AULTRAI_NO_THINK_LOOP_GUARD") == nullptr;
+    ReasonBudget reason(reason_on, reason_starts_inside, reason_budget, think_loop_guard);
     if (tools && getenv("AULTRAI_DBG_TOKENS"))
         logi("[reason] on=%d starts_inside=%d close_ids=%zu budget=%d", reason_on ? 1 : 0,
              reason_starts_inside ? 1 : 0, think_close_ids.size(), reason_budget);
@@ -202,6 +207,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     Ink ink = Ink::NONE;
     enum class Muse { HEADER, THINK, TEXT, INVOKE, WAIT_START };
     Muse muse_st = Muse::TEXT;
+    int muse_think_tokens = 0;
     std::string muse_hdr, muse_recipient, muse_invoke_buf;
     if (muse) {
         // Chat prompts end with an open `<|start|>assistant` header waiting for
@@ -585,7 +591,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 muse_recipient = muse_header_recipient(muse_hdr);
                 if (muse_recipient == "self") {
                     muse_st = Muse::THINK;
-                } else if (tools && !muse_recipient.empty() && muse_recipient != "user") {
+                } else if (tools && !muse_recipient.empty() &&
+                           muse_recipient != "user" && muse_recipient != "commentary") {
                     muse_invoke_buf.clear();
                     muse_st = Muse::INVOKE;
                 } else {
@@ -610,6 +617,16 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             if (muse_st == Muse::THINK) {
                 rbuf += e.tok.decode_stream(t);
                 flush_reason(false);
+                if (++muse_think_tokens == reason_budget &&
+                    muse_eom >= 0 && muse_start >= 0 && muse_msg >= 0) {
+                    e.set_forced_token(muse_eom);
+                    e.set_forced_token(muse_start);
+                    for (int32_t hid : e.tok.encode("assistant to=user", false))
+                        e.set_forced_token(hid);
+                    e.set_forced_token(muse_msg);
+                    logi("[reason] muse think budget %d reached -> forced assistant to=user",
+                         reason_budget);
+                }
                 return;
             }
             if (muse_st == Muse::INVOKE) {
@@ -624,7 +641,11 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         buf += dec;
         if (reason.on_token(dec)) {
             for (int32_t id : think_close_ids) e.set_forced_token(id);
-            logi("[reason] budget %d reached -> forced %s", reason_budget, think_close_tag());
+            if (reason.loop_detected())
+                logi("[reason] think loop (%s) at %d tokens -> forced %s",
+                     reason.stop_reason(), reason.used(), think_close_tag());
+            else
+                logi("[reason] budget %d reached -> forced %s", reason_budget, think_close_tag());
         }
         for (const auto& st : stops) {
             if (st.empty()) continue;
@@ -672,7 +693,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             logi("[prefix] no reuse: matched %zu floored below chunk %d", pm.matched, pchunk);
     }
     e.generate(ids, max_tokens, temp, top_k, top_p, seed, on_token, stop, presence, frequency,
-               repetition, resume_from);
+               repetition, resume_from, context_ckpt, save_context);
+    g.context_tokens = (long long)ids.size();
     // The full prompt is now written: positions < resume_from came from the slot,
     // the suffix from this run. Remember it for the next turn.
     if (prefix_eligible) prefix_cache().remember(ids, ids.size(), pchunk, prefix_key);
@@ -687,6 +709,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
         g.decode_ms = gs.decode_ms;
         g.prefill_tokens = gs.prefill_tokens;
         g.decode_tokens = gs.decode_tokens;
+        g.ctx_saved_tokens = gs.ctx_saved_tokens;
+        g.ctx_saved_bytes = (long long)gs.ctx_saved_bytes;
         g.kv_pos = gs.kv_pos;
     }
 }
@@ -720,11 +744,13 @@ std::string metrics_json(const GenOut& g) {
     double dec = (g.decode_ms > 0 && g.decode_tokens > 1)
                      ? (double)(g.decode_tokens - 1) * 1000.0 / g.decode_ms
                      : 0.0;
-    char b[384];
+    char b[512];
     snprintf(b, sizeof(b),
              "{\"ttft_ms\":%.1f,\"prefill_ms\":%.1f,\"prefill_tps\":%.1f,\"prompt_tokens\":%lld,"
-             "\"decode_ms\":%.1f,\"decode_tps\":%.1f,\"gen_tokens\":%lld}",
-             g.ttft_ms, g.prefill_ms, pre, g.prefill_tokens, g.decode_ms, dec, g.decode_tokens);
+             "\"context_tokens\":%lld,\"decode_ms\":%.1f,\"decode_tps\":%.1f,\"gen_tokens\":%lld,"
+             "\"ctx_saved_tokens\":%lld,\"ctx_saved_bytes\":%lld}",
+             g.ttft_ms, g.prefill_ms, pre, g.prefill_tokens, g.context_tokens, g.decode_ms, dec,
+             g.decode_tokens, g.ctx_saved_tokens, g.ctx_saved_bytes);
     return std::string(b);
 }
 

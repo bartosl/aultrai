@@ -1,0 +1,17 @@
+{
+  "id": "hy_v3/hy-mt3-30b-a3b/iq2",
+  "family": "hy_v3",
+  "model_name": "Hy-MT3-30B-A3B",
+  "arch": "hy_v3",
+  "quant": "IQ2",
+  "verdict": "pass",
+  "model": "llm/hy-mt3-30b-a3b/Hy-MT3-30B-A3B-IQ2.gguf",
+  "optional": true,
+  "ctx": 2048,
+  "checks": {
+    "info": {"arch": "hy_v3"},
+    "chat": true,
+    "prefill": {"prompt": "The capital of France is", "ok": 2, "mismatch": 0},
+    "gen_raw": {"prompt": "Translate into French: The cat is on the table.", "n": 16, "contains": "Le chat est sur la table."}
+  }
+}

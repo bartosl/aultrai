@@ -23,6 +23,8 @@ namespace aul {
 struct GenStats {
     double prefill_ms = 0, decode_ms = 0, ttft_ms = 0;
     int prefill_tokens = 0, decode_tokens = 0;
+    int ctx_saved_tokens = 0;
+    uint64_t ctx_saved_bytes = 0;
     int kv_pos = 0;
     double gpu_ms = 0;
     // MTP speculative decoding: drafts accepted / drafts generated tells the real
@@ -69,7 +71,7 @@ public:
         // rows*span stays under kPrefillMax*span. Keeps one submission bounded
         // (the O(position) attention in attn_prefill3). 2048 leaves pp<=2048
         // chunking untouched.
-        int prefill_kv_span = 2048;
+        int prefill_kv_span = 131072;
         bool native_q4k = true; // keep Q4_K weights 4-bit (dp4a); --no-native-q4k dequantizes to Q8_0
         bool keep_gguf = false; // keep the mmap (needed by --selftest's CPU reference)
         // Optional external n-gram/PLE GGUF: split models ship the table as the
@@ -100,6 +102,7 @@ public:
         // empty = no draft, no capture buffers, no extra dispatches (L2 of
         // MCP5-P0). P4.2 captures the target hidden states only.
         std::string draft;
+        bool draft_explicit = false; // true only for CLI --draft; UI/API draft is a soft hint
     };
 
     static constexpr int kPrefillMax = 512;
@@ -188,6 +191,7 @@ public:
     // Track the tokens the penalty window has already seen. The speculative path emits
     // several tokens per round, so it maintains this itself.
     void push_recent(int32_t id) {
+        if (id < 0 || tok.is_eog(id) || id == think_close_id_) return;
         recent_.push_back(id);
         if (recent_.size() > 64) recent_.erase(recent_.begin());
         if (presence_penalty_ != 0.0f || frequency_penalty_ != 0.0f) penalty_counts_[id]++;
@@ -199,7 +203,8 @@ public:
     float frequency_penalty_ = 0.0f;       // per request, 0 = off
     std::vector<int32_t> recent_;          // last N sampled tokens
     std::vector<int32_t> forced_;          // set_forced_token queue (reasoning budget)
-    PenaltyCounts penalty_counts_;         // context counts (prompt + generated), on demand
+    PenaltyCounts penalty_counts_;         // generated token counts for presence/frequency penalties
+    int32_t think_close_id_ = -1;          // cached </think> id (never penalized)
     int32_t argmax_last();
 
     void reset();
@@ -209,7 +214,55 @@ public:
                                   const std::function<void(int32_t, bool)>& on_token,
                                   const std::function<bool()>& should_stop = nullptr,
                                   float presence = 0.0f, float frequency = 0.0f,
-                                  float repetition = -1.0f, uint32_t resume_from = 0);
+                                  float repetition = -1.0f, uint32_t resume_from = 0,
+                                  const std::string& context_ckpt_path = std::string(),
+                                  bool save_context = true);
+    // Persistent per-conversation context checkpoint (standard KV + optional recurrent state).
+    bool context_checkpoint_save_generic(const std::string& path,
+                                         const std::vector<int32_t>& ids,
+                                         uint64_t* out_bytes = nullptr,
+                                         std::string* err = nullptr);
+    bool context_checkpoint_load_generic(const std::string& path,
+                                         const std::vector<int32_t>& prompt,
+                                         uint32_t* out_len = nullptr,
+                                         uint64_t* out_bytes = nullptr,
+                                         std::string* err = nullptr);
+    // In-RAM multi-slot prefix cache (standard KV + optional recurrent state).
+    struct PrefixSlot {
+        bool valid = false;
+        bool is_anchor = false;
+        uint64_t stamp = 0;
+        uint64_t img_sig = 0;
+        uint32_t rope_pos = 0;
+        std::vector<int32_t> ids;
+        std::vector<int32_t> ple_tok;
+        std::vector<uint8_t> ssm_state;
+        std::vector<uint8_t> ssm_conv;
+        std::vector<uint8_t> act_ple;
+        std::vector<uint8_t> act_sc;
+        std::vector<uint8_t> ple_hist_buf;
+        std::vector<uint8_t> mtp_h;
+        std::vector<uint8_t> kv_k; // anchor-only RAM backup: [kv_slots][n_kv_heads][n][hd]
+        std::vector<uint8_t> kv_v;
+        uint32_t kv_slots = 0;
+        uint32_t kv_row_bytes = 0;
+    };
+    std::vector<PrefixSlot> prefix_slots_;
+    std::vector<int32_t> live_kv_ids_;
+    std::vector<uint64_t> live_kv_img_;
+    uint64_t prefix_tick_ = 0;
+    bool in_generate_reset_ = false;
+    void rebuild_ple_tok(const std::vector<int32_t>& ids);
+    void live_kv_record(uint32_t p0, const int32_t* ids, const uint64_t* img_tags, size_t n);
+    std::vector<uint64_t> prefix_build_img_tags(size_t prompt_len) const;
+    static uint64_t prefix_img_sig(const std::vector<uint64_t>& tags, size_t len);
+    uint32_t prefix_find_anchor_len(const std::vector<int32_t>& prompt) const;
+    uint32_t prefix_find_turn_end_len(const std::vector<int32_t>& prompt) const;
+    uint32_t prefix_match_any(const std::vector<int32_t>& prompt,
+                              const std::vector<uint64_t>& img_tags,
+                              int* out_slot) const;
+    void prefix_restore_slot(int slot);
+    void prefix_store_slot(const std::vector<int32_t>& ids, bool is_anchor, uint64_t img_sig);
 
     // raw logits (n_vocab) for probes
     const float* logits() const;
@@ -372,6 +425,7 @@ public:
         bool swa_nope = false;       // NoPE on non-sliding layers when rope_pattern is absent
         bool rope_norm = false;      // NORM-style RoPE (adjacent pairs) instead of NeoX split-halves
         bool iq2_c66 = false;        // compact 66 B/block IQ2_XXS (64 B records in wq + 2 B d in ws_)
+        bool hy3 = false;            // hy_v3 family quirks: exp_probs_b (no .bias) + metadata validation
     } caps_;
 
     enum class LayerKind { ATTN, SSM, CONV };
@@ -948,7 +1002,7 @@ VkPipeline p_gemv_q2k_m_ = VK_NULL_HANDLE; // Q2_K GEMV for a 1..5-row verify ba
     uint32_t pos_ = 0;
     bool kv_warned_ = false; // one [kv] refusal line per process
     int prefill_chunk_ = 256;
-    int prefill_kv_span_ = 2048;
+    int prefill_kv_span_ = 131072;
     int32_t n_vocab_ = 0;
     double gpu_ms_last_ = 0;
     bool profile_ = false;

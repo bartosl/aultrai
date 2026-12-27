@@ -31,6 +31,9 @@
 #ifndef AULTRAI_BUILD_STAMP
 #define AULTRAI_BUILD_STAMP "dev"
 #endif
+#ifndef AULTRAI_VERSION
+#define AULTRAI_VERSION "dev"
+#endif
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -1482,6 +1485,7 @@ int serve(const ServeOptions& opt_in) {
         std::string out = "{\"root_url\":" + jstr(root) + ",\"base_url\":" + jstr(root + "/v1") +
                           ",\"model\":" + jstr(cur) + ",\"model_path\":" + jstr(path) +
                           ",\"arch\":" + jstr(arch) + ",\"ctx\":" + std::to_string(ctx) +
+                          ",\"version\":" + jstr(AULTRAI_VERSION) +
                           ",\"build_no\":" + std::to_string(AULTRAI_BUILD_NO) +
                           ",\"build_stamp\":" + jstr(AULTRAI_BUILD_STAMP) +
                           ",\"api_key_required\":false,\"models_dir\":" +

@@ -93,6 +93,13 @@ aul_add_test_target(aultrai_llama_bpe_tok
     "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
     "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
     "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
+
+# --- Hy-MT3 hunyuan-dense pre-tokenizer / hy_v3 chat (needs the Hy-MT3 GGUF) --
+aul_add_test_target(aultrai_hy3_tok
+    "${CMAKE_SOURCE_DIR}/tests/chat/hy_v3_tokenizer_test.cpp"
+    "${CMAKE_SOURCE_DIR}/src/tokenizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/gguf.cpp"
+    "${CMAKE_SOURCE_DIR}/src/server/json.cpp")
 # --- Qwen2 (R1 distill) tokenizer / DeepSeek chat template (needs the GGUF) --
 aul_add_test_target(aultrai_qwen2_tok
     "${CMAKE_SOURCE_DIR}/tests/chat/qwen2_tokenizer_test.cpp"
@@ -422,4 +429,13 @@ if(TARGET aultrai_vk_tests)
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         SKIP_RETURN_CODE 2
         TIMEOUT 900)
+endif()
+
+# --- Hy-MT3 hunyuan-dense tokenizer / hy_v3 chat ----------------------------
+if(AULTRAI_TEST_HY3)
+    add_test(NAME hy3_tokenizer
+        COMMAND aultrai_hy3_tok "${AULTRAI_TEST_HY3}")
+    set_tests_properties(hy3_tokenizer PROPERTIES
+        LABELS "portable;model" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        SKIP_RETURN_CODE 2)
 endif()

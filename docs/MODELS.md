@@ -23,6 +23,7 @@ IQ2/IQ3 experts - that is the normal case for the larger files.
 | `llama` | Llama 3.x-style dense, DeepSeek-R1 distills on Llama, MiniCPM5 2B dense | plain dense transformer, all dimensions KV-driven; loads only with a known tokenizer pre (`llama-bpe` / `llama3` / `llama-v3` or `minicpm5`) |
 | `qwen2` | Qwen2 / Qwen2.5 dense, R1 distills on Qwen2 | GQA, RoPE, learned Q/K/V biases added by the `bias_add` kernel, no QK norm; the R1 distill chat template is detected from the file's own template |
 | `deepseek41` | DeepSeek-V4.1-Flash (GSQ-RCO, IQ2/IQ4) | multi-head latent attention (q_lora 1280, o_lora 8x1024), CSA2 sliding window + compressed KV shared by `kv_source` layers, hyper-connections (4 streams, Sinkhorn), 192-expert MoE streamed from disk, Engram n-gram table in a separate shard, untied head; text only |
+| `hy_v3` | Hy-MT3-30B-A3B | 48 full-attention GQA layers (32 Q / 4 KV heads, head dim 128, per-head QK RMSNorm, NeoX RoPE theta 11,158,840), block 0 dense + 47 MoE layers: 128 experts top-8 with a sigmoid router and selection bias (F32 router, weights renormalised then x 2.826) plus one ungated shared expert; IQ2_S / Q4_K / IQ3_S experts. `Hy-MT3-30B-A3B-IQ2.gguf` runs at ctx 2048-4096 from the file-backed weight cache |
 
 A `llama` file is mapped to an internal dense row by its tokenizer:
 `minicpm5` goes to the MiniCPM5 dense row, the llama3 BPE family to the generic

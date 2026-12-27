@@ -12,6 +12,7 @@ tests/model_coverage/cases/
   qwen3/qwen3-4b/q4_k_m.json
   qwen3.5/qwen3.5-4b/q4_k_m.json
   qwen4/qwen4-35b-a3b/iq3_xxs.json
+  hy_v3/hy-mt3-30b-a3b/iq2.json
   granite/granite-4.0-micro/q4_k_m.json
   ...
 ```

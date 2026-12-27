@@ -97,6 +97,12 @@ void main() {
     // so without this 3/4 of the lanes idled and only a quarter of the rows were
     // written at all (the rest kept stale values).
     uint lpr = min(64u, sb_row * 8u);
+    // Power-of-two lane groups only (see gemv_iq3_s_c_moe): 768 columns gives
+    // lpr=24 and the XOR fold below would cross into the next row, so such rows
+    // use one superblock per lane (8 lanes/row) and walk the row one block per
+    // iteration. Old shapes keep lpr and the 8-block base step unchanged.
+    const bool narrow = (lpr & (lpr - 1u)) != 0u;
+    if (narrow) lpr = 8u;
     uint rpw = 64u / lpr;
     uint sub = lane / lpr;
     uint li = lane - sub * lpr;
@@ -114,7 +120,7 @@ void main() {
     uint row_off = pc.wq_off + dyn[16u + 2u * slot] * pc.stride + row * sb_row * 9u;
     uint aqo = ((pc.accumulate & 2u) != 0u) ? slot * (pc.cols / 16u) : 0u; // 1 entry per 16 values
     float acc = 0.0;
-    for (uint base = 0u; base < pc.cols; base += 2048u) {
+    for (uint base = 0u; base < pc.cols; base += (narrow ? 256u : 2048u)) {
         uint vbase = base + sb * 256u + (u / 2u) * 64u + (u % 2u) * 16u;
         if (vbase < pc.cols) {
             uint sboff = row_off + (base / 256u + sb) * 9u;

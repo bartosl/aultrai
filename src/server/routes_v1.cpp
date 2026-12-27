@@ -2,6 +2,7 @@
 // Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
 #include "server/routes.h"
 #include "server/app.h"
+#include "server/chats.h"
 #include "server/gen.h"
 #include "server/image_input.h"
 #include "server/json.h"
@@ -59,6 +60,7 @@ static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking,
     if (auto* v = j.get("presence_penalty")) r.presence = (float)v->n(r.presence);
     if (auto* v = j.get("frequency_penalty")) r.frequency = (float)v->n(r.frequency);
     if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) r.repetition = (float)atof(rp);
+    if (auto* v = j.get("repeat_penalty")) r.repetition = (float)v->n(r.repetition);
     if (auto* v = j.get("repetition_penalty")) r.repetition = (float)v->n(r.repetition);
     // One line per request: what the request actually resolved to after the
     // vendor table and the request fields. This is the audit trail for the
@@ -68,6 +70,46 @@ static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking,
          arch.c_str(), thinking ? 1 : 0, (double)r.temp, (double)r.top_p, r.top_k,
          (double)r.presence, (double)r.frequency, (double)r.repetition);
     return r;
+}
+
+static std::string messages_context_basis(const std::vector<ChatMsg>& msgs) {
+    for (const auto& m : msgs) {
+        if (m.role == "user" && !m.content.empty()) return m.content;
+    }
+    return msgs.empty() ? std::string() : msgs[0].content;
+}
+
+static bool model_requests_nothink(const std::string& m) {
+    auto ends_with = [&](const char* suf) {
+        const size_t sl = std::strlen(suf);
+        return m.size() >= sl && m.compare(m.size() - sl, sl, suf) == 0;
+    };
+    return ends_with(":nothink") || ends_with("-nothink") || ends_with(":compact");
+}
+
+static bool is_compaction_request(const std::vector<ChatMsg>& msgs) {
+    // OpenCode compaction prompts always ask for a structured summary matching a
+    // mandatory markdown "##" section template (## Goal / ## Objective / ## Instructions /
+    // ## Accomplished / ## Relevant files). Running them in non-thinking mode with zero
+    // presence penalty guarantees exact heading compliance without wasting tokens in <think>.
+    bool has_goal_or_obj = false, has_instr_or_req = false, has_acc_or_files = false;
+    for (const auto& m : msgs) {
+        const std::string& c = m.content;
+        if (c.empty()) continue;
+        if (c.find("Provide a detailed prompt for continuing our conversation") != std::string::npos ||
+            c.find("When constructing the summary, try to stick to this template") != std::string::npos ||
+            c.find("Compaction summary") != std::string::npos ||
+            c.find("summary template") != std::string::npos)
+            return true;
+        if (c.find("## Goal") != std::string::npos || c.find("## Objective") != std::string::npos)
+            has_goal_or_obj = true;
+        if (c.find("## Instructions") != std::string::npos || c.find("## Requirements") != std::string::npos)
+            has_instr_or_req = true;
+        if (c.find("## Accomplished") != std::string::npos || c.find("## Relevant files") != std::string::npos ||
+            c.find("## Discoveries") != std::string::npos)
+            has_acc_or_files = true;
+    }
+    return has_goal_or_obj && (has_instr_or_req || has_acc_or_files);
 }
 
 void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
@@ -92,10 +134,15 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             // Stable alias for OpenAI-compatible clients (OpenCode/Continue):
             // the loaded model is advertised as "aultrai" as well as its file name.
             out += std::string("{\"id\":\"aultrai\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"") +
-                   ",\"capabilities\":{\"vision\":false}" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
                    ",\"supported\":true,\"reason\":\"alias for the loaded model\"" +
+                   ",\"capabilities\":{\"vision\":" + (vision ? "true" : "false") + "}" +
+                   ",\"loaded\":true}" +
+                   ",{\"id\":\"aultrai:nothink\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"" +
+                   ",\"context_length\":" + std::to_string(app.opt.ctx) +
+                   ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
+                   ",\"supported\":true,\"reason\":\"non-thinking alias (ideal for compaction)\"" +
                    ",\"capabilities\":{\"vision\":" + (vision ? "true" : "false") + "}" +
                    ",\"loaded\":true}";
             first = false;
@@ -107,7 +154,6 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             snprintf(gb, sizeof(gb), "%.2f", m.gb);
             out += "{\"id\":" + jstr(m.name) +
                    ",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"" +
-                   ",\"capabilities\":{\"vision\":false}" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
@@ -219,12 +265,12 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             r1_qwen = app.engine->tok.r1_qwen_template;
             vision = app.engine->tok.vision_chat; // keep image parts for Qwen4
             arch = app.engine->arch();
-            if (arch == "granite") vs = read_vendor_sampling(app.engine->gguf);
+            if (arch == "granite" || arch == "muse-glimmer") vs = read_vendor_sampling(app.engine->gguf);
         }
         parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling || muse, minicpm5, vision, r1_qwen);
-        int max_tokens = 512;
-        if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(512);
-        else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(512);
+        int max_tokens = 4096;
+        if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(4096);
+        else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(4096);
         { const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000;
           max_tokens = std::max(1, std::min(cap, max_tokens)); }
         bool stream = false;
@@ -232,20 +278,58 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         bool include_usage = false;
         if (auto* so = j.get("stream_options"))
             if (auto* iu = so->get("include_usage")) include_usage = iu->flag(false);
+        std::string req_model;
+        if (auto* v = j.get("model")) req_model = v->s();
+        const bool compaction_req = !getenv("AULTRAI_NO_COMPACTION_GUARD") &&
+                                    is_compaction_request(msgs);
         // Thinking is ON by default; the server-wide --no-think (app.opt) is the
-        // only other default. Per-request no_think / enable_thinking=false wins.
-        bool no_think = app.opt.no_think;
+        // only other default. Per-request no_think / enable_thinking=false / :nothink wins.
+        bool no_think = app.opt.no_think || model_requests_nothink(req_model) || compaction_req;
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
+        if (compaction_req) no_think = true;
         const ResolvedSampling sp = resolve_sampling(arch, !no_think, j, &vs);
-        const float temp = sp.temp, top_p = sp.top_p;
-        const int top_k = sp.top_k;
-        const float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
+        float temp = sp.temp, top_p = sp.top_p;
+        int top_k = sp.top_k;
+        float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
+        if (compaction_req) {
+            temp = std::min(temp, 0.3f);
+            presence = 0.0f;
+            frequency = 0.0f;
+            repetition = 1.0f;
+            if (max_tokens < 2048) {
+                const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000;
+                max_tokens = std::min(cap, 2048);
+            }
+            logi("[v1] compaction request detected -> no_think=1 temp=%.2f presence=0 max_tokens=%d",
+                 (double)temp, max_tokens);
+        }
         std::string reasoning_effort;
         if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
         else if (auto* k = j.get("chat_template_kwargs"))
             if (auto* v = k->get("reasoning_effort")) reasoning_effort = v->s();
+        int reason_budget = 0;
+        if (auto* v = j.get("reason_budget")) reason_budget = (int)v->n(0);
+        else if (auto* v = j.get("reasoning_budget")) reason_budget = (int)v->n(0);
+        else if (auto* v = j.get("thinking_budget")) reason_budget = (int)v->n(0);
+        if (reason_budget < 0) reason_budget = 0;
+        // Map OpenAI/OpenCode reasoning_effort (none|low|medium|high) for generic
+        // thinking models (e.g. Qwen4) that do not consume it inside their template.
+        if (!inkling && !ds41 && !muse && !reasoning_effort.empty()) {
+            if (reasoning_effort == "none" || reasoning_effort == "off") {
+                no_think = true;
+            } else if (reason_budget == 0 && !no_think) {
+                if (reasoning_effort == "low" || reasoning_effort == "minimal") reason_budget = 1024;
+                else if (reasoning_effort == "medium") reason_budget = 4096;
+                else if (reasoning_effort == "high") reason_budget = 8192;
+            }
+        }
+        std::string context_chat_id;
+        if (auto* v = j.get("chat_id")) {
+            const std::string cid = v->s();
+            if (chat_id_valid(cid)) context_chat_id = cid;
+        }
         uint64_t seed = 1234;
         if (auto* v = j.get("seed")) seed = (uint64_t)v->n(1234);
         std::vector<std::string> stops;
@@ -282,7 +366,14 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 }
             }
         }
+        if (compaction_req) tools.clear();
         const bool tools_enabled = !tools.empty();
+        const bool save_ctx = !compaction_req;
+        const std::string context_ckpt =
+            !context_chat_id.empty()
+                ? chat_context_path(context_chat_id, tools_enabled)
+                : context_api_path(app.current_model(), messages_context_basis(msgs),
+                                    tools_enabled);
         std::vector<ChatTool> chat_tools;
         if (inkling || ds41 || muse) {
             for (const auto& ts : tools) {
@@ -391,7 +482,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
             GenOut g;
             gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g, tools_enabled,
-                    nullptr, nullptr, nullptr, presence, frequency, repetition);
+                    nullptr, nullptr, nullptr, presence, frequency, repetition, reason_budget,
+                    context_ckpt, save_ctx);
             note_gen_stats(app, g);  // /v1 must update /metrics too (UI context panel)
             const long long ts = (long long)std::time(nullptr);
             const long long tid = (long long)now_ms();
@@ -403,7 +495,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 if (tp != std::string::npos) {
                     reasoning = content.substr(0, tp);
                     size_t tq = reasoning.find("<think>");
-                    if (tq != std::string::npos) reasoning.erase(0, tq + 8);
+                    if (tq != std::string::npos) reasoning.erase(0, tq + 7);
                     reasoning = trim_ws(reasoning);
                     content = trim_ws(content.substr(tp + 8));
                 }
@@ -444,7 +536,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             "text/event-stream",
             [&app, st, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, no_think,
              system_block, tools_enabled, inkling, muse, include_usage, chat_tools,
-             reasoning_effort, presence, frequency, repetition](
+             reasoning_effort, presence, frequency, repetition, reason_budget, context_ckpt,
+             save_ctx](
                 size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& delta, const char* fin,
                                                const std::string& extra = std::string()) {
@@ -549,7 +642,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                                 if (n) {
                                     std::string r = pend.substr(0, n);
                                     size_t q = r.find("<think>");
-                                    if (q != std::string::npos) r.erase(0, q + 8);
+                                    if (q != std::string::npos) r.erase(0, q + 7);
                                     if (!r.empty() &&
                                         !chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})",
                                                nullptr))
@@ -561,7 +654,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                         }
                         std::string r = pend.substr(0, p);
                         size_t q = r.find("<think>");
-                        if (q != std::string::npos) r.erase(0, q + 8);
+                        if (q != std::string::npos) r.erase(0, q + 7);
                         if (!r.empty() &&
                             !chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr))
                             return false;
@@ -588,7 +681,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     };
                     gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, tools_enabled, on_t,
                             [&sink] { return sink.is_writable(); }, on_reason, presence, frequency,
-                            repetition);
+                            repetition, reason_budget, context_ckpt, save_ctx);
                     note_gen_stats(app, g);  // UI context panel reads /metrics
                     logi("[gen] stream: prompt=%zu gen=%d calls=%zu finish=%s chars=%zu", ids.size(),
                          g.n_out, g.calls.size(),
@@ -596,7 +689,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                          g.text.size());
                     if (!structured_reason && !think_done && !pend.empty()) {
                         size_t q = pend.find("<think>");
-                        if (q != std::string::npos) pend.erase(0, q + 8);
+                        if (q != std::string::npos) pend.erase(0, q + 7);
                         chunk(std::string(R"({"reasoning_content":)") + jstr(pend) + R"(})", nullptr);
                     }
                     chunk(R"({})", !g.calls.empty() ? "tool_calls" : (g.hit_limit ? "length" : "stop"),
@@ -646,7 +739,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
             // never wait for a multi-GB load just to pick defaults.
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
             if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) arch = app.engine->arch();
-            if (arch == "granite" && app.engine) vs = read_vendor_sampling(app.engine->gguf);
+            if ((arch == "granite" || arch == "muse-glimmer") && app.engine) vs = read_vendor_sampling(app.engine->gguf);
         }
         bool no_think = app.opt.no_think;
         if (auto* v = j.get("no_think")) no_think = v->flag(false);
@@ -657,6 +750,20 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         const float temp = sp.temp, top_p = sp.top_p;
         const int top_k = sp.top_k;
         const float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
+        int reason_budget = 0;
+        if (auto* v = j.get("reason_budget")) reason_budget = (int)v->n(0);
+        else if (auto* v = j.get("reasoning_budget")) reason_budget = (int)v->n(0);
+        else if (auto* v = j.get("thinking_budget")) reason_budget = (int)v->n(0);
+        if (reason_budget < 0) reason_budget = 0;
+        std::string context_chat_id;
+        if (auto* v = j.get("chat_id")) {
+            const std::string cid = v->s();
+            if (chat_id_valid(cid)) context_chat_id = cid;
+        }
+        const std::string context_ckpt =
+            !context_chat_id.empty()
+                ? chat_context_path(context_chat_id, false)
+                : context_api_path(app.current_model(), prompt, false);
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
         uint64_t seed = 1234;
@@ -695,7 +802,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
             }
             GenOut g;
             gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g, false, nullptr,
-                    nullptr, nullptr, presence, frequency, repetition);
+                    nullptr, nullptr, presence, frequency, repetition, reason_budget, context_ckpt);
             note_gen_stats(app, g);  // /v1 must update /metrics too
             const long long ts = (long long)std::time(nullptr);
             std::string out =
@@ -720,7 +827,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         res.set_chunked_content_provider(
             "text/event-stream",
             [&app, prompt_p, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, presence,
-             frequency, repetition](
+             frequency, repetition, reason_budget, context_ckpt](
                 size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& text, const char* fin) {
                     std::string p = "{\"id\":" + jstr(rid) +
@@ -761,7 +868,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                     auto on_d = [&](const std::string& d) { return chunk(d, nullptr); };
                     gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, false, nullptr,
                             [&sink] { return sink.is_writable(); }, nullptr, presence, frequency,
-                            repetition);
+                            repetition, reason_budget, context_ckpt);
                     note_gen_stats(app, g);  // /v1 must update /metrics too
                     chunk("", g.hit_limit ? "length" : "stop");
                 } catch (const std::exception& ex) {

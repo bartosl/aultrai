@@ -1,0 +1,62 @@
+Qwen4-35B-A3B measurement on build 7dc6ff8 (Step 7)
+===================================================
+Date: 2026-12-25
+Model: C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+Engram/PLE: C:\llm\qwen4\Qwen4-35B-A3B-engram-IQ4_NL.gguf (auto-discovered)
+Draft: C:\llm\qwen4\Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf (auto-attached)
+HNL: C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl (14.62 GB, 612 tensors)
+Prompt: scripts/perf-compare/prompt_2k.txt (prompt=2767 tokens)
+Args: --ctx 4096 --temp 0 -n 128
+All runs exit code 0, no errors/warnings in logs.
+
+First run note: the existing HNL was regenerated once
+  [hnl] generating HNL file: ...qwen4hnl.v3.hnl (one-time pack, no runtime conversion)
+  [model] ready in 135164 ms (gpu mem 16304 MB)
+  File now: 14,617,520,256 B, LastWriteTime 2026-12-25 20:18:34
+Subsequent runs reused it ([hnl] using optimized HNL file ... mapped in place), load 71-77 s.
+
+RESULTS
+-------
+1) DFlash2 auto (default k=3; AULTRAI_DSPARK_TIME=1), run 1 (HNL repack):
+  [model] ready in 135164 ms (gpu mem 16304 MB)
+  [ttft 6548.2 ms | prefill 422.56 tok/s]
+  [dspark] auto | 40 rounds (2 short, 38 long) | drafts accepted 76.3% | 3.25 emitted/step | 78.78 ms/round (spec only)
+  prompt=2767 gen=128 | prefill 6548.2 ms (422.6 tok/s) | decode 3151.7 ms (40.30 t/s, 24.82 ms/tok) | gpu 3151.1 ms cpu 0.6 ms
+  [mtp] 40 rounds | drafts accepted 76.3% | 3.25 tokens per spec pass
+  per-round avg: trunk 63.50 ms, head 6.11 ms, draft block 7.97 ms (40 blocks)
+  output: 448 B, coherent answer (starts "The user wants me to identify the most likely bug...")
+  [dspark] graph: ctx window [4096/4160 rows] + 5 block layers, 4 block rows (k=3), proj=q4k_soa, kv=f32, rope=neox, sw=2048, causal=1, conv=1, sel=1, fused_head=1, fuse=1
+
+2) DFlash2 auto (default k=3), run 2 (HNL mmap reuse):
+  [hnl] using optimized HNL file: ...qwen4hnl.v3.hnl (14.62 GB, 612 tensors, mapped in place, profile p_def99ac69a625a63)
+  [model] ready in 71355 ms (gpu mem 16304 MB)
+  [ttft 6688.2 ms | prefill 413.71 tok/s]
+  [dspark] auto | 40 rounds (2 short, 38 long) | drafts accepted 76.3% | 3.25 emitted/step | 78.98 ms/round (spec only)
+  prompt=2767 gen=128 | prefill 6688.2 ms (413.7 tok/s) | decode 3159.6 ms (40.19 t/s, 24.88 ms/tok) | gpu 3159.0 ms cpu 0.6 ms
+  [mtp] 40 rounds | drafts accepted 76.3% | 3.25 tokens per spec pass
+  per-round avg: trunk 63.97 ms, head 6.10 ms, draft block 7.86 ms (40 blocks)
+  output: 448 B, identical to run 1
+
+3) Without DFlash2 (AULTRAI_NO_AUTO_DRAFT=1; native Qwen4 MTP remained active):
+  [mtp] qwen4hnl v3 native draft head graph built (chunk 7, kv slot 10, own_hc=1)
+  [mtp] qwen4hnl v3 native draft body graph built (chunk 7, kv slot 10, own_hc=1)
+  [mtp] speculative decoding on: 1 draft(s), 2-row verify pass, h = raw (as trained)
+  [model] ready in 77156 ms (gpu mem 15794 MB)
+  [ttft 7096.9 ms | prefill 389.89 tok/s]
+  prompt=2767 gen=128 | prefill 7096.9 ms (389.9 tok/s) | decode 4432.3 ms (28.65 t/s, 34.90 ms/tok) | gpu 4427.2 ms cpu 5.1 ms
+  [mtp] 23 rounds | drafts accepted 48.6% | 1.74 tokens per spec pass
+  output: 591 B, coherent answer
+
+SUMMARY
+-------
+  DFlash2 (k=3):        prefill 413.7-422.6 t/s | decode 40.19-40.30 t/s (24.82-24.88 ms/tok)
+  No DFlash2 (MTP on):  prefill 389.9 t/s      | decode 28.65 t/s (34.90 ms/tok)
+
+  DFlash2 draft: capture layers [20,24,28,32,36], 5 planes, Q4_K/Q6_K-SOA 150.2 MB GPU + 68.2 MB host selector, kv=f32
+  [mem] PLE/ngram table: preloaded 10.73 GiB into host RAM
+  [model] MoE: 256 experts, top-8, expert ff 512 + shared expert, routed scale 1.0000
+
+Logs:
+  logs/qwen4_35b_step7/prompt2k_dflash2_log.txt / _out.txt
+  logs/qwen4_35b_step7/prompt2k_dflash2_run2_log.txt / _out.txt
+  logs/qwen4_35b_step7/prompt2k_nodraft_log.txt / _out.txt

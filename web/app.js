@@ -10,7 +10,9 @@
     api: (location.protocol === 'http:' || location.protocol === 'https:')
       ? location.origin
       : 'http://127.0.0.1:8080',
-    temp: 0.7, topk: 40, topp: 0.9, maxtok: 50000, ctx: 65536,
+    temp: 0.7, topk: 40, topp: 0.9,
+    presence: 0, frequency: 0, repetition: 1.0, reasonBudget: 0,
+    maxtok: 50000, ctx: 65536,
     weightsRam: 100,
     mtp: true, mtpN: 1,
     nothink: false, samplingAuto: true, raw: false, lang: 'en', anim: true, theme: 'auto',
@@ -24,6 +26,9 @@
       new: 'New conversation', ph: 'Type a message…   Enter = send, Shift+Enter = new line',
       send: 'Send', stop: 'Stop', attach: 'Attach', thinking: 'Reasoning', you: 'You',
       samplingAuto: 'Use model sampling defaults',
+      presencePenalty: 'presence penalty', frequencyPenalty: 'frequency penalty',
+      repetitionPenalty: 'repeat penalty', reasonBudget: 'thinking budget (0 = auto)',
+      penaltyNote: 'Presence, frequency and repeat penalties apply when model sampling defaults are off; thinking budget 0 = automatic.',
       emptyTitle: 'How can I help?', emptySub: 'The local model runs on this machine.<br>Type a task or attach an image.',
       settings: 'Settings', settingsNote: 'Everything is stored locally in this browser.',
       api: 'API server', model: 'model', load: 'Load model', reset: 'Reset defaults', save: 'Save',
@@ -100,6 +105,9 @@
       emptyTitle: 'Ako ti môžem pomôcť?', emptySub: 'Lokálny model beží priamo na tomto stroji.<br>Napíš zadanie alebo prilož obrázok.',
       settings: 'Nastavenia', settingsNote: 'Všetko sa ukladá lokálne v tomto prehliadači.',
       samplingAuto: 'Použiť predvolené vzorkovanie modelu',
+      presencePenalty: 'penalizácia prítomnosti', frequencyPenalty: 'penalizácia frekvencie',
+      repetitionPenalty: 'penalizácia opakovania', reasonBudget: 'rozpočet myslenia (0 = automaticky)',
+      penaltyNote: 'Penalizácie sa použijú, keď sú vypnuté predvolené vzorkovanie modelu; rozpočet myslenia 0 = automaticky.',
       api: 'API server', model: 'model', load: 'Načítať model', reset: 'Obnoviť predvolené', save: 'Uložiť',
       attachNote: 'Textové súbory sa odosielajú ako text (max 128 KB na súbor, 256 KB spolu). Obrázky sa odosielajú len s vision modelom; inak sa neodošlú. Iné súbory: len názov a veľkosť.', noReq: 'zatiaľ 0 požiadaviek', generating: 'generuje sa…',
       newTitle: 'Nová konverzácia', serverDown: 'čakám na server', loadError: 'Model sa nepodarilo načítať:', anim: 'Animované pozadie', dark: 'Tmavá téma',
@@ -261,6 +269,7 @@
   let attached = [], busy = false, ctrl = null;
   let visionKnown = null; // null = unknown yet; resolved from /v1/models capabilities.vision
   let ctxLimit = 0, modelId = '', modelPath = ''; // 0 = let the server auto-size ctx
+  let lastCtxUsed = 0;
   let weightsRamLimit = 0; // 0 = unknown; fall back to settings.weightsRam
   let models = [], modelsDir = '', selectedPath = '';
   let pendingDirty = false;
@@ -283,6 +292,58 @@
   let modelHistory = safeParse(localStorage.getItem(LS_HISTORY), []);
   if (!Array.isArray(modelHistory)) modelHistory = [];
   modelHistory = modelHistory.filter(p => typeof p === 'string' && p).slice(0, HISTORY_MAX);
+  // Per-profile settings (context, weights in RAM and custom special paths).
+  // Keyed by the exact model path so selecting a history entry restores the
+  // last values used with that model.
+  const LS_PROFILES = 'aultrai_model_profiles_v1';
+  let modelProfiles = safeParse(localStorage.getItem(LS_PROFILES), {});
+  if (!modelProfiles || typeof modelProfiles !== 'object' || Array.isArray(modelProfiles))
+    modelProfiles = {};
+  function saveModelProfiles() {
+    try { localStorage.setItem(LS_PROFILES, JSON.stringify(modelProfiles)); } catch {}
+  }
+  function getModelProfile(p) {
+    const r = p && modelProfiles[p];
+    if (!r || typeof r !== 'object') return null;
+    const sp = (r.special && typeof r.special === 'object') ? r.special : {};
+    const ctx = Number(r.ctx), weightsRam = Number(r.weightsRam);
+    return {
+      ctx: Number.isFinite(ctx) && ctx > 0 ? ctx : 0,
+      weightsRam: Number.isFinite(weightsRam) && weightsRam >= 10 ? weightsRam : 0,
+      special: {
+        draft: typeof sp.draft === 'string' ? sp.draft : '',
+        mmproj: typeof sp.mmproj === 'string' ? sp.mmproj : '',
+        ple: typeof sp.ple === 'string' ? sp.ple : ''
+      }
+    };
+  }
+  function saveModelProfile(p, data) {
+    if (!p) return;
+    const src = (data && typeof data === 'object') ? data : {};
+    const sp = src.special || specialPaths;
+    const ctx = src.ctx != null ? Number(src.ctx)
+      : (ctxSlider ? +ctxSlider.value : (ctxLimit || settings.ctx));
+    const weightsRam = src.weightsRam != null ? Number(src.weightsRam)
+      : (weightsSlider ? +weightsSlider.value : settings.weightsRam);
+    const prev = getModelProfile(p);
+    modelProfiles[p] = {
+      ctx: Number.isFinite(ctx) && ctx > 0 ? ctx : (prev ? prev.ctx : 0),
+      weightsRam: Number.isFinite(weightsRam) && weightsRam >= 10
+        ? weightsRam : (prev ? prev.weightsRam : 0),
+      special: {
+        draft: sp && typeof sp.draft === 'string' ? sp.draft : '',
+        mmproj: sp && typeof sp.mmproj === 'string' ? sp.mmproj : '',
+        ple: sp && typeof sp.ple === 'string' ? sp.ple : ''
+      },
+      updated: Date.now()
+    };
+    saveModelProfiles();
+  }
+  function deleteModelProfile(p) {
+    if (!p || !Object.prototype.hasOwnProperty.call(modelProfiles, p)) return;
+    delete modelProfiles[p];
+    saveModelProfiles();
+  }
 
   function safeParse(s, d) { try { return JSON.parse(s) || d; } catch { return d; } }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -447,10 +508,24 @@
   }
   function syncSamplingInputs() {
     const auto = $('#samplingAuto').checked;
-    for (const id of ['temp', 'topk', 'topp']) {
+    for (const id of ['temp', 'topk', 'topp', 'presence', 'frequency', 'repetition']) {
       const el = $('#' + id);
       if (el) el.disabled = auto;
     }
+  }
+  function addSamplingOverrides(body) {
+    if (settings.samplingAuto === false) {
+      body.presence_penalty = settings.presence;
+      body.frequency_penalty = settings.frequency;
+      body.repetition_penalty = settings.repetition;
+    }
+    if (settings.reasonBudget > 0) body.thinking_budget = settings.reasonBudget;
+  }
+  function readNum(id, fallback, min, max) {
+    const el = $('#' + id);
+    const v = el ? Number(el.value) : fallback;
+    if (!Number.isFinite(v)) return fallback;
+    return Math.min(max, Math.max(min, v));
   }
   function savePaths() {
     try {
@@ -543,6 +618,14 @@
       const t = document.createElement('span');
       t.className = 't';
       t.textContent = chatLabel(c);
+      let ctxBadge = null;
+      if (c.savedCtx && c.savedCtx.tokens > 0) {
+        ctxBadge = document.createElement('span');
+        ctxBadge.className = 'ctx-badge';
+        ctxBadge.textContent = 'ctx ' + compactCtx(c.savedCtx.tokens);
+        ctxBadge.title = 'Saved context: ' + c.savedCtx.tokens + ' tokens' +
+          (c.savedCtx.bytes ? ' (' + toolBytes(c.savedCtx.bytes) + ')' : '');
+      }
 
       // Delete on the RIGHT: two clicks, so one stray click cannot wipe a chat.
       const x = document.createElement('button');
@@ -565,24 +648,43 @@
         }, 2500);
       };
 
-      row.append(pin, t, x);
+      row.append(pin, t);
+      if (ctxBadge) row.append(ctxBadge);
+      row.append(x);
       row.onclick = () => { active = c.id; renderList(); renderChat(); };
       box.appendChild(row);
     }
   }
 
-  function traceHtml(list) {
+  function traceHtml(list, running) {
     if (!list || !list.length) return '';
-    return '<details class="trace" open><summary>' + list.length + ' tool call' + (list.length > 1 ? 's' : '') + '</summary>' +
-      list.map(t => '<div class="t-row"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
-        (t.result !== null && t.result !== undefined ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre>…</pre>') +
-        '</div>').join('') + '</details>';
+    const done = (t) => t.result !== null && t.result !== undefined;
+    const active = [...list].reverse().find(t => !done(t)) || list[list.length - 1];
+    const pending = !done(active);
+    const count = list.length + ' tool call' + (list.length > 1 ? 's' : '');
+    const spin = (pending || running)
+      ? '<span class="trace-spin" aria-hidden="true"></span>'
+      : '<span class="trace-ok" aria-hidden="true">✓</span>';
+    const summary = spin +
+      '<code>' + esc(active.name || 'tool') + '</code>' +
+      ' <span class="trace-args">' + esc(String(active.args || '').replace(/\s+/g, ' ')) + '</span>' +
+      '<span class="trace-count">' + count + '</span>';
+    const rows = list.map(t => {
+      const ok = done(t);
+      const err = ok && /^tool error:/i.test(String(t.result));
+      return '<div class="t-row' + (ok ? (err ? ' error' : ' done') : ' pending') + '">' +
+        '<div class="t-head"><code>' + esc(t.name) + '</code> <span class="args">' + esc(t.args || '') + '</span>' +
+        (ok ? '' : ' <span class="trace-spin" aria-hidden="true"></span>') + '</div>' +
+        (ok ? '<pre>' + esc(String(t.result).slice(0, 1500)) + '</pre>' : '<pre class="pending-text">running…</pre>') +
+        '</div>';
+    }).join('');
+    return '<details class="trace"><summary>' + summary + '</summary>' + rows + '</details>';
   }
 
   function turnEl(msg) {
     const turn = document.createElement('div');
     turn.className = 'turn ' + msg.role;
-    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
+    turn.innerHTML = '<div class="avatar"></div><div class="bubble"><div class="gen-progress" hidden></div><div class="think" style="display:none"><details><summary>' + L().thinking + '</summary><div class="think-body"></div></details><div class="think-resize"></div></div><div class="trace"></div><div class="body"></div><div class="ws-note" hidden></div><div class="typing" hidden><i></i><i></i><i></i></div><div class="chat-error" hidden></div><div class="meta-line"></div></div>';
     turn.querySelector('.avatar').textContent = msg.role === 'user' ? L().you : 'AULTRAI';
     if (msg.attach && msg.attach.length) {
       const wrap = document.createElement('div');
@@ -639,6 +741,15 @@
         if (chatTween) return; // our own animation, not the reader
         chatStick = chatNearBottom(pane);
       }, { passive: true });
+      // The thinking box is capped at 1/2.5 of the chat viewport height and
+      // scrolls internally. Recompute on resize so it tracks the real pane.
+      const syncThinkMaxHeight = () => {
+        const h = Math.floor(pane.clientHeight / 2.5);
+        if (h > 0) pane.style.setProperty('--think-max-h', h + 'px');
+      };
+      syncThinkMaxHeight();
+      if (window.ResizeObserver) new ResizeObserver(syncThinkMaxHeight).observe(pane);
+      else window.addEventListener('resize', syncThinkMaxHeight);
     }
   }
   function renderChat() {
@@ -683,7 +794,12 @@
         // thinking then gets the normal code block (Copy/Download/Preview), so it
         // is no longer trapped in an unselectable <pre>.
         const tb = wrap.querySelector('.think-body');
-        if (tb) tb.innerHTML = md(msg.reasoning);
+        if (tb) {
+          const prevTop = tb.scrollTop;
+          const follow = (tb.scrollHeight - prevTop - tb.clientHeight) < 32;
+          tb.innerHTML = md(msg.reasoning);
+          tb.scrollTop = follow ? tb.scrollHeight : prevTop;
+        }
         const det = wrap.querySelector('details');
         if (det && !wrap.dataset.opened) {
           det.open = true; // open once while thinking; the user can collapse it
@@ -707,8 +823,21 @@
         wrap.style.display = 'none';
       }
     }
+    const streaming = el.classList.contains('streaming');
+    const gp = el.querySelector('.gen-progress');
+    if (gp) gp.hidden = !streaming;
     const tr = el.querySelector('.trace');
-    if (tr) tr.innerHTML = traceHtml(msg.toolTrace);
+    if (tr) {
+      const prevDet = tr.querySelector('details.trace');
+      const keepOpen = prevDet ? prevDet.open : false;
+      const html = traceHtml(msg.toolTrace, streaming);
+      if (tr.dataset.html !== html) {
+        tr.innerHTML = html;
+        tr.dataset.html = html;
+        const det = tr.querySelector('details.trace');
+        if (det) det.open = keepOpen;
+      }
+    }
     const wn = el.querySelector('.ws-note');
     if (wn) { wn.hidden = !msg.wsNote; wn.textContent = msg.wsNote || ''; }
     const typing = el.querySelector('.typing');
@@ -778,9 +907,13 @@
     currentArch = j.arch || currentArch;
     if (j.ctx) ctxLimit = j.ctx;
     if (typeof j.weights_ram === 'number') weightsRamLimit = j.weights_ram;
-    syncCtxSlider(j.ctx || settings.ctx);
+    // Do not clobber a profile selection / slider edit while the Models dialog
+    // is open and has pending changes (loadModels polls /api/info every 5 s).
+    if (!$('#modelsModal').classList.contains('open') || !pendingDirty) {
+      syncCtxSlider(j.ctx || settings.ctx);
+      syncWeightsSlider(settings.weightsRam);
+    }
     updateMaxtokHint();
-    syncWeightsSlider(settings.weightsRam);
     {
       const ld = j.load;
       const note = $('#mtpNote');
@@ -800,7 +933,7 @@
       }
     }
     $('#modelName').textContent = j.model || 'no model';
-    $('#ctxChip').textContent = 'ctx ' + (j.ctx || '-');
+    setCtxChip(lastCtxUsed);
     $('#sideModel').textContent = j.model || 'no model';
     $('#dot').classList.remove('bad');
     const rd = $('#railDot'); if (rd) rd.classList.remove('bad');
@@ -985,6 +1118,11 @@
     lastModelPath = path;
     lastDraftPath = comp.draft;
     savePaths();
+    saveModelProfile(path, {
+      ctx: wantCtx || settings.ctx || 65536,
+      weightsRam: wantWeightsRam ?? settings.weightsRam ?? 100,
+      special: path === pickedPath ? specialPaths : { draft: '', mmproj: '', ple: '' }
+    });
     setLoading(true, path.split(/[\\/]/).pop());
     try {
       const r = await fetch(settings.api + '/api/load', {
@@ -1142,9 +1280,12 @@
     if (hint) hint.textContent = location.protocol === 'file:' ? L().needServedUi : '';
     fetchModels(inp ? inp.value : '');
     updateLoadBanner(loadInfo);
-    syncCtxSlider(ctxLimit || settings.ctx);
-    syncWeightsSlider(settings.weightsRam);
-    renderPickedModel();
+    if (pickedPath) applyModelProfile(pickedPath);
+    else {
+      syncCtxSlider(ctxLimit || settings.ctx);
+      syncWeightsSlider(settings.weightsRam);
+      renderPickedModel();
+    }
     if (pickedPath && companions.path !== pickedPath) discoverCompanions(pickedPath);
   }
 
@@ -1152,6 +1293,7 @@
   async function pollMetrics() {
     try {
       const j = await (await fetch(settings.api + '/metrics')).json();
+      if (ctxLimit > 0 && typeof j.kv_pos === 'number') updateCtx({ context_tokens: j.kv_pos });
       const last = j.last, tot = j.total;
       const tr = I18N[settings.lang] || I18N.en;
       if (!tot || !tot.requests) {
@@ -1358,12 +1500,43 @@
     const b = $('#ctxBar');
     if (b) b.style.display = on ? 'flex' : 'none';
   }
+  function compactCtx(n) {
+    n = Math.max(0, Number(n) || 0);
+    if (n >= 1000000) {
+      const v = n / 1000000;
+      return (Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1).replace(/\.0$/, '')) + 'M';
+    }
+    if (n >= 1000) return Math.round(n / 1000) + 'k';
+    return String(Math.round(n));
+  }
+  function setCtxChip(used) {
+    const chip = $('#ctxChip');
+    if (!chip) return;
+    const limit = Math.max(0, Number(ctxLimit) || 0);
+    const u = Math.max(0, Number(used) || 0);
+    const pct = limit > 0 ? Math.max(0, Math.min(1, u / limit)) : 0;
+    const label = chip.querySelector('.ctx-chip-label');
+    if (label) label.textContent = limit > 0 ? compactCtx(limit) : '-';
+    const ring = chip.querySelector('.ctx-ring-fill');
+    if (ring) {
+      const c = 2 * Math.PI * 6;
+      ring.style.strokeDasharray = c.toFixed(2);
+      ring.style.strokeDashoffset = (c * (1 - pct)).toFixed(2);
+    }
+    chip.classList.toggle('warn', limit > 0 && pct >= 0.85 && pct < 0.98);
+    chip.classList.toggle('crit', limit > 0 && pct >= 0.98);
+    const tip = limit > 0
+      ? 'context ' + Math.round(u) + ' / ' + Math.round(limit) + ' (' + Math.round(pct * 100) + ' %)'
+      : 'Context usage';
+    chip.title = tip;
+    chip.dataset.ctxTip = tip;
+  }
   function updateCtx(m) {
     if (!m) return;
-    const used = (m.prompt_tokens || 0) + (m.gen_tokens || 0);
-    const chip = $('#ctxChip');
-    if (chip) chip.textContent = 'ctx ' + (used / 1000).toFixed(1) + 'k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
-    showCtxBar(used > ctxLimit * 0.85);
+    const used = (m.context_tokens || m.prompt_tokens || 0) + (m.gen_tokens || 0);
+    lastCtxUsed = Math.max(0, Number(used) || 0);
+    setCtxChip(lastCtxUsed);
+    showCtxBar(ctxLimit > 0 && lastCtxUsed > ctxLimit * 0.85);
   }
   function makeThumb(url) {
     return new Promise((res) => {
@@ -1427,7 +1600,7 @@
           { role: 'assistant', content: 'Rozumiem. Pokracujeme so zhrnutim v kontexte.' }
         ];
         saveChats(); renderList(); renderChat();
-        $('#ctxChip').textContent = 'ctx 0.0k / ' + (ctxLimit / 1000).toFixed(0) + 'k';
+        setCtxChip(0);
         showCtxBar(false);
       }
     } catch (e) { /* ignore */ }
@@ -1457,6 +1630,7 @@
     ctxSlider.addEventListener('change', () => {
       settings.ctx = +ctxSlider.value;
       saveSettings();
+      saveModelProfile(pickedPath);
       markPending();
     });
   }
@@ -1480,6 +1654,7 @@
     weightsSlider.addEventListener('change', () => {
       settings.weightsRam = +weightsSlider.value;
       saveSettings();
+      saveModelProfile(pickedPath);
       markPending();
     });
   }
@@ -1607,11 +1782,14 @@
   }
   // SALVAGE-END
 
-  function enabledTools(lastUser) {
+  const mcpToolServers = new Map();
+  async function enabledTools(lastUser) {
     const t = settings.tools || {};
     if (t.on === false) return [];
-    const web = wantsWebTools(lastUser);
-    return [
+    // Keep the tool list stable across turns so the system prompt prefix
+    // stays identical and server-side prefix reuse hits 100%.
+    const web = true;
+    const list = [
       web && t.fetch && { type: 'function', function: { name: 'fetch_url', description: 'Fetch a URL from the internet and return its text content.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } } },
       web && t.search && { type: 'function', function: { name: 'web_search', description: 'Search the web (' + (({ ddg: 'DuckDuckGo', mojeek: 'Mojeek', searxng: 'SearXNG', custom: 'custom engine' })[settings.searchEngine] || 'DuckDuckGo') + ') and return result snippets as text.', parameters: { type: 'object', properties: { query: { type: 'string' }, engine: { type: 'string', enum: ['ddg', 'mojeek', 'searxng', 'custom'], description: 'Search engine preset; omit to use the Settings choice' } }, required: ['query'] } } },
       web && t.time && { type: 'function', function: { name: 'get_time', description: 'Return the current local date and time.', parameters: { type: 'object', properties: {} } } },
@@ -1621,6 +1799,30 @@
       t.files && { type: 'function', function: { name: 'ws_mkdir', description: 'Create a folder in the conversation workspace (paths relative to the workspace folder).', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, relative to the workspace folder' } }, required: ['path'] } } },
       settings.screenshot === true && { type: 'function', function: { name: 'screenshot', description: 'Capture a PNG screenshot of the screen or window the user picks and save it into the conversation workspace under shots/ (inside the workspace folder). Returns only the saved file path and size; you cannot see the image.', parameters: { type: 'object', properties: {} } } }
     ].filter(Boolean);
+    mcpToolServers.clear();
+    try {
+      const opts = { cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(30000);
+      const r = await fetch(settings.api + '/api/mcp/tools', opts);
+      if (r.ok) {
+        const j = await r.json();
+        const used = new Set(list.map(x => x.function && x.function.name));
+        for (const m of (Array.isArray(j.tools) ? j.tools : [])) {
+          const name = String((m && m.name) || '');
+          const server = String((m && m.server) || '');
+          if (!server || !/^[A-Za-z0-9_-]{1,64}$/.test(name) ||
+              used.has(name) || mcpToolServers.has(name)) continue;
+          const schema = (m.schema && typeof m.schema === 'object' && !Array.isArray(m.schema))
+            ? m.schema : { type: 'object', properties: {} };
+          const desc = (typeof schema.description === 'string' && schema.description)
+            ? schema.description : ('MCP tool from server ' + server);
+          list.push({ type: 'function', function: { name, description: desc, parameters: schema } });
+          used.add(name);
+          mcpToolServers.set(name, server);
+        }
+      }
+    } catch (e) { /* MCP is optional; keep the built-in tools */ }
+    return list;
   }
 
   function stripHtml(s) {
@@ -1717,6 +1919,27 @@
     const withTimeout = () => (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
       ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(20000)] : [AbortSignal.timeout(20000)])
       : sig;
+    if (mcpToolServers.has(name)) {
+      const server = mcpToolServers.get(name);
+      const opts = {
+        method: 'POST', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server, tool: name, arguments: args })
+      };
+      const timeout = (typeof AbortSignal !== 'undefined' && AbortSignal.any && typeof AbortSignal.timeout === 'function')
+        ? AbortSignal.any(sig ? [sig, AbortSignal.timeout(120000)] : [AbortSignal.timeout(120000)])
+        : sig;
+      if (timeout) opts.signal = timeout;
+      const r = await fetch(settings.api + '/api/mcp/call', opts);
+      let j = null;
+      try { j = await r.json(); } catch (e) {}
+      if (!r.ok) throw new Error((j && j.error) ? String(j.error) : ('HTTP ' + r.status));
+      if (j && Array.isArray(j.content)) {
+        const parts = j.content.map(x => (x && typeof x.text === 'string') ? x.text : JSON.stringify(x));
+        return (j.isError ? 'tool error: ' : '') + parts.join('\n');
+      }
+      return JSON.stringify(j);
+    }
     if (name === 'get_time') return new Date().toString();
     if (name === 'fetch_url') {
       const r = await fetch(settings.api + '/api/fetch?url=' + encodeURIComponent(args.url || ''), { signal: withTimeout() });
@@ -1851,35 +2074,23 @@
   }
 
   // A tool result (a whole web page) must not be poured into the context: it is
-  // condensed into a short summary first. The full text stays in the trace panel.
-  async function condenseToolResult(name, text) {
-    if (!text || text.length < 1200) return text;
-    try {
-      const res = await fetch(settings.api + '/v1/chat/completions', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'x', max_tokens: 360, temperature: 0.2, stream: false, no_think: true,
-          messages: [
-            { role: 'system', content: 'Zhrň výsledok nástroja pre ďalšie použitie. Max 6 odrážok. Zachovaj čísla, mená, dátumy a URL. Nič si nevymýšľaj, iba zhrň.' },
-            { role: 'user', content: 'Nástroj: ' + name + '\n\n' + text.slice(0, 12000) }
-          ]
-        }),
-        signal: ctrl ? ctrl.signal : undefined
-      });
-      const j = await res.json();
-      const s = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
-      if (s.trim()) return s.trim() + '\n\n[plny vystup nastroja je v trace paneli]';
-    } catch (e) {
-      if (e.name === 'AbortError') throw e;
-      /* fall through */
-    }
-    return text.slice(0, 4000);
+  // shortened deterministically for later trimming. No extra model call here -
+  // that would overwrite the server's prefix KV/state between agent rounds.
+  // The full text stays in the trace panel.
+  function condenseToolResult(name, text) {
+    const s = String(text || '');
+    if (s.length < 1200) return s;
+    const head = s.slice(0, 700);
+    const tail = s.slice(-300);
+    const omitted = Math.max(0, s.length - head.length - tail.length);
+    return head + '\n\n[... ' + omitted + ' characters of ' + name +
+      ' output shortened; full output is in the trace panel ...]\n\n' + tail;
   }
 
   async function toolLoop(c, assistant, el) {
     let lastUser = '';
     for (const m of c.msgs) if (m !== assistant && m.role === 'user') lastUser = m.content || '';
-    const tools = enabledTools(lastUser);
+    const tools = await enabledTools(lastUser);
     const sk = settings.lang === 'sk';
     const hasWs = tools.some(t => String(t.function.name).startsWith('ws_'));
     const hasWeb = tools.some(t => t.function.name === 'fetch_url' || t.function.name === 'web_search');
@@ -1954,8 +2165,11 @@
       const tail = A.planTail(planText, A.PLAN_TAIL);
       if (!tail) return;
       const content = 'Agent scratchpad (' + wsResolve(c, '.agent/PLAN.md') + ', last lines):\n' + tail;
-      if (planMsg) planMsg.content = content;
-      else { planMsg = { role: 'system', content }; msgs.splice(1, 0, planMsg); }
+      if (planMsg && planMsg.content === content) return;
+      // Append instead of editing the old scratchpad message in place: the
+      // previous request stays an exact prefix for server-side prefix reuse.
+      planMsg = { role: 'system', content };
+      msgs.push(planMsg);
     }
     async function planRound(round, names, status) {
       if (!planText) return;
@@ -1993,7 +2207,7 @@
       const toolRound = tools.length > 0 && !finalAnswerPass;
       if (planOn && planText) planSync();
       const reqBody = {
-        model: 'x', messages: msgs,
+        model: 'x', messages: msgs, chat_id: convIdOf(c),
         max_tokens: toolRound ? toolMaxTokens(settings.maxtok) : settings.maxtok, stream: true,
         no_think: !!settings.nothink
       };
@@ -2004,6 +2218,7 @@
         reqBody.top_p = settings.topp;
         reqBody.top_k = settings.topk;
       }
+      addSamplingOverrides(reqBody);
       const res = await fetch(settings.api + '/v1/chat/completions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
@@ -2034,6 +2249,12 @@
             assistant.metrics = { ...met, prompt_tokens: agg.prompt_tokens, gen_tokens: agg.gen_tokens };
             ntok = agg.gen_tokens;
             el.querySelector('.meta-line').textContent = metricsLine(assistant.metrics);
+            if (typeof met.ctx_saved_tokens === 'number' && met.ctx_saved_tokens > 0 &&
+                met.ctx_saved_tokens > ((c.savedCtx && c.savedCtx.tokens) || 0)) {
+              c.savedCtx = { tokens: met.ctx_saved_tokens, bytes: met.ctx_saved_bytes || 0 };
+              saveChats();
+              renderList();
+            }
             updateCtx(met);
             pollMetrics(); // refresh the app-bar stats as soon as a round lands
           }
@@ -2149,16 +2370,9 @@
             continue;
           }
         }
-        // After at least one tool ran, the no-call round is the answer; run one
-        // final pass without tools so it uses the user's own temperature.
-        if (!finalAnswerPass && usedTool && tools.length) {
-          finalAnswerPass = true;
-          assistant.content = '';
-          assistant.reasoning = '';
-          updateTurn(el, assistant);
-          $('#hint').textContent = sk ? 'zaverecna odpoved…' : 'final answer…';
-          continue;
-        }
+        // After at least one tool ran, the no-call round is already the final
+        // answer: keep it directly instead of triggering an extra tool-less pass
+        // that would invalidate the server's prefix cache.
         // finish=length with no valid call: the model wrote prose instead of
         // calling a tool. Retry once with a direct instruction, then tell the
         // user instead of pretending the write happened.
@@ -2306,6 +2520,7 @@
     let ntok = 0;
     const body = {
       messages: history(c, assistant),
+      chat_id: convIdOf(c),
       n_predict: settings.maxtok,
       no_think: settings.nothink, raw: settings.raw
     };
@@ -2315,6 +2530,7 @@
       body.top_k = settings.topk;
       body.top_p = settings.topp;
     }
+    addSamplingOverrides(body);
     const res = await fetch(settings.api + '/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -2347,6 +2563,12 @@
         } else if (ev === 'done') {
           el.querySelector('.meta-line').textContent =
             `ttft ${j.ttft_ms.toFixed(0)} ms · prefill ${j.prefill_tps.toFixed(0)} t/s (${j.prompt_tokens} tok) · decode ${j.decode_tps.toFixed(1)} t/s (${j.gen_tokens} tok)`;
+          if (typeof j.ctx_saved_tokens === 'number' && j.ctx_saved_tokens > 0 &&
+              j.ctx_saved_tokens > ((c.savedCtx && c.savedCtx.tokens) || 0)) {
+            c.savedCtx = { tokens: j.ctx_saved_tokens, bytes: j.ctx_saved_bytes || 0 };
+            saveChats();
+            renderList();
+          }
           updateCtx(j);
         } else if (ev === 'error') {
           assistant.error = j.error || 'stream error';
@@ -2486,6 +2708,10 @@
     $('#temp').value = settings.temp;
     $('#topk').value = settings.topk;
     $('#topp').value = settings.topp;
+    $('#presence').value = settings.presence;
+    $('#frequency').value = settings.frequency;
+    $('#repetition').value = settings.repetition;
+    $('#reasonBudget').value = settings.reasonBudget;
     $('#maxtok').value = settings.maxtok;
     updateMaxtokHint();
     // The switch is labelled "Reasoning": checked = thinking ON.
@@ -2522,6 +2748,10 @@
       api: settings.api,
       temp: +$('#temp').value, topk: +$('#topk').value,
       topp: +$('#topp').value, maxtok: Math.min(100000, Math.max(1, +$('#maxtok').value || 50000)),
+      presence: readNum('presence', 0, -2, 2),
+      frequency: readNum('frequency', 0, -2, 2),
+      repetition: readNum('repetition', 1.0, 0.5, 3.0),
+      reasonBudget: Math.max(0, Math.min(1000000, Math.round(readNum('reasonBudget', 0, 0, 1000000)))),
       nothink: !$('#nothink').checked, samplingAuto: $('#samplingAuto').checked,
       raw: $('#raw').checked,
       lang: settings.lang,
@@ -2623,7 +2853,10 @@
     const inp = $('#' + SPECIAL_INPUT[kind]);
     if (inp && !fromInput) inp.value = val;
     renderPickedModel();
-    if (changed) markPending(); // the Apply row must appear for a pending change
+    if (changed) {
+      saveModelProfile(pickedPath);
+      markPending(); // the Apply row must appear for a pending change
+    }
   }
   const pmGear = $('#pmGear');
   function setSpecialOpen(open) {
@@ -2785,6 +3018,7 @@
   function removeHistory(p) {
     modelHistory = modelHistory.filter(x => x !== p);
     saveHistory();
+    deleteModelProfile(p);
     renderHistory();
   }
   function renderHistory() {
@@ -2863,14 +3097,29 @@
     } catch {}
     renderPickedModel();
   }
+  function applyModelProfile(p) {
+    const prof = getModelProfile(p);
+    specialPaths = prof ? { ...prof.special } : { draft: '', mmproj: '', ple: '' };
+    Object.keys(SPECIAL_INPUT).forEach(kind => {
+      const el = $('#' + SPECIAL_INPUT[kind]);
+      if (el) el.value = specialPaths[kind] || '';
+    });
+    const ctx = (prof && prof.ctx) ? prof.ctx : settings.ctx;
+    const weightsRam = (prof && prof.weightsRam) ? prof.weightsRam : settings.weightsRam;
+    syncCtxSlider(ctx);
+    syncWeightsSlider(weightsRam);
+    if (prof) {
+      if (prof.ctx) settings.ctx = prof.ctx;
+      if (prof.weightsRam) settings.weightsRam = prof.weightsRam;
+      saveSettings();
+    }
+    renderPickedModel();
+  }
   function selectModel(p) {
     if (!p) return Promise.resolve();
     pickedPath = p;
     selectedPath = p;
-    // Special paths belong to one model: a new pick starts clean.
-    specialPaths = { draft: '', mmproj: '', ple: '' };
-    Object.values(SPECIAL_INPUT).forEach(id => { const el = $('#' + id); if (el) el.value = ''; });
-    renderPickedModel();
+    applyModelProfile(p);
     markPending();
     return discoverCompanions(p);
   }

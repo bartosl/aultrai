@@ -23,6 +23,9 @@ struct GenOut {
     bool aborted = false;
     double ttft_ms = 0, prefill_ms = 0, decode_ms = 0;
     long long prefill_tokens = 0, decode_tokens = 0;
+    long long context_tokens = 0; // full prompt length (prefill_tokens is only the suffix on reuse)
+    long long ctx_saved_tokens = 0; // context checkpoint saved for this request (0 = none)
+    long long ctx_saved_bytes = 0;
     long long kv_pos = 0;   // engine position after the run (for /metrics parity:
                            // /v1 requests were invisible to the UI context panel
                            // because only /api/chat recorded app.st, 2026-10-31)
@@ -40,6 +43,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
              const std::function<bool(const ToolCallOut&)>& on_tool = nullptr,
              const std::function<bool()>& peer_alive = nullptr,
              const std::function<bool(const std::string&)>& on_reason = nullptr,
-             float presence = 0.0f, float frequency = 0.0f, float repetition = -1.0f);
+             float presence = 0.0f, float frequency = 0.0f, float repetition = -1.0f,
+             int reason_budget = 0, const std::string& context_ckpt = std::string(),
+             bool save_context = true);
 std::string metrics_json(const GenOut& g);
 }

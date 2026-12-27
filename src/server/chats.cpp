@@ -5,6 +5,8 @@
 #include "server/workspace.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
@@ -33,6 +35,34 @@ std::string chat_dir(const std::string& id) {
 std::string chat_workspace_dir(const std::string& id) {
     const std::string dir = chat_dir(id);
     return dir.empty() ? "" : (fs::path(dir) / "workspace").string();
+}
+
+std::string chat_context_path(const std::string& id, bool with_tools) {
+    const std::string dir = chat_dir(id);
+    if (dir.empty()) return "";
+    std::error_code ec;
+    fs::create_directories(fs::path(dir), ec);
+    return (fs::path(dir) / (with_tools ? "context.bin" : "context_notools.bin")).string();
+}
+
+std::string context_api_path(const std::string& model, const std::string& basis,
+                              bool with_tools) {
+    if (getenv("AULTRAI_NO_API_CONTEXT") != nullptr) return "";
+    std::string s = model;
+    s.push_back('\n');
+    s.append(basis.data(), std::min<size_t>(basis.size(), 8192u));
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char ch : s) {
+        h ^= ch;
+        h *= 1099511628211ull;
+    }
+    char name[64];
+    std::snprintf(name, sizeof(name), "%016llx_%s.bin", (unsigned long long)h,
+                  with_tools ? "tools" : "notools");
+    std::error_code ec;
+    const fs::path cdir = fs::path(workspace_root()) / ".context";
+    fs::create_directories(cdir, ec);
+    return (cdir / name).string();
 }
 
 static bool read_chat_file(const fs::path& p, std::string& out) {

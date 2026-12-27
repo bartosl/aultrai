@@ -172,6 +172,7 @@ The full analysis is in [docs/HARDWARE.md](docs/HARDWARE.md).
 | Llama 3.x dense, MiniCPM5 2B, R1 distills | `llama` | supported, dense - tokenizer-gated |
 | Qwen2 / Qwen2.5 dense, R1 distills | `qwen2` | supported - QKV biases, no QK norm |
 | DeepSeek-V4.1-Flash | `deepseek41` | native - MLA, CSA2 compressed KV, mHC, Engram; text only |
+| **Hy-MT3-30B-A3B** | `hy_v3` | native, 48 full-attention GQA layers, dense lead + 47 MoE layers with shared expert, IQ2_S/Q4_K/IQ3_S experts |
 | **Quantization** | Q4_K, Q5_K, Q6_K, Q8_0, Q2_K-Q3_K, IQ1_M/S, IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_XS/NL | mixed formats per tensor are fine |
 
 `llama` files load only with a known dense tokenizer (`llama3` BPE family or

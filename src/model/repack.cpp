@@ -482,7 +482,13 @@ void Engine::repack_weights() {
             fail("Tensor %s: expected %d floats, got %llu", name.c_str(), count,
                  (unsigned long long)t->n_elements);
         off = (uint32_t)wfcur;
-        memcpy(wf + wfcur, gguf.tensor_data(*t), (size_t)count * 4);
+        if (gguf.streaming) {
+            std::vector<uint8_t> tmp((size_t)count * 4);
+            gguf.read_tensor(*t, 0, tmp.data(), tmp.size());
+            memcpy(wf + wfcur, tmp.data(), tmp.size());
+        } else {
+            memcpy(wf + wfcur, gguf.tensor_data(*t), (size_t)count * 4);
+        }
         wfcur += (uint64_t)count;
     };
     auto copy_f16 = [&](const std::string& name, uint32_t& off, int count) {
@@ -494,7 +500,15 @@ void Engine::repack_weights() {
         if (t->type != 1 && t->type != 30 && t->type != 0)
             fail("Tensor %s: expected F16/BF16/F32", name.c_str());
         off = (uint32_t)wfcur;
-        const uint8_t* src = gguf.tensor_data(*t);
+        std::vector<uint8_t> tmp;
+        const uint8_t* src;
+        if (gguf.streaming) {
+            tmp.resize((size_t)t->nbytes);
+            gguf.read_tensor(*t, 0, tmp.data(), tmp.size());
+            src = tmp.data();
+        } else {
+            src = gguf.tensor_data(*t);
+        }
         if (t->type == 0) {
             memcpy(wf + wfcur, src, (size_t)count * 4);
         } else if (t->type == 1) {
@@ -527,6 +541,9 @@ void Engine::repack_weights() {
     const GGUFValue* slide_pat = gguf.find_kv(meta_arch_ + ".attention.sliding_window_pattern");
     layers_.resize((size_t)layers_loaded_);
     int ssm_idx = 0, kv_idx = 0, conv_idx = 0;
+    int hy3_moe_layers = 0, hy3_exp_b = 0, hy3_rt_f32 = 0;
+    int hy3_down_q4k = 0, hy3_down_iq3s = 0;
+    bool hy3_dense_lead = false;
     for (int i = 0; i < layers_loaded_; i++) {
         if (layers_loaded_ > 8 && (i % 4) == 0)
             logi("[mem] repack layer %d/%d (%.0f MB so far)", i, layers_loaded_, qcur / 1048576.0);
@@ -732,13 +749,15 @@ void Engine::repack_weights() {
             }
         }
         if (L.is_moe) {
+            hy3_moe_layers++;
             if (caps_.f32_router) {
-                // F32 router (`minicpm5_moe`): a 160-way top-16 selection must not
+                // F32 router (`minicpm5_moe` / `hy_v3`): selection must not
                 // see Q8 rounding. copy_float only accepts F32 in the file.
                 const GGUFTensor* rt = gguf.find(p + "ffn_gate_inp.weight");
                 if (!rt || rt->type != 0)
                     fail("%s: f32_router needs an F32 ffn_gate_inp.weight", p.c_str());
                 copy_float(p + "ffn_gate_inp.weight", L.rt_f32, cfg.n_expert * E);
+                if (caps_.hy3) hy3_rt_f32++;
             } else {
                 append_q8(p + "ffn_gate_inp.weight", L.rt_q, L.rt_s, &L.fmt_rt, true);
             }
@@ -748,8 +767,25 @@ void Engine::repack_weights() {
                       (uint32_t)cfg.n_expert, true);
             append_q8(p + "ffn_down_exps.weight", L.de_q, L.de_s, &L.fmt_de, dnq8,
                       (uint32_t)cfg.n_expert, true);
-            if (gguf.find(p + "exp_probs_b.bias"))
-                copy_float(p + "exp_probs_b.bias", L.exp_b, cfg.n_expert);
+            const char* exp_b = caps_.hy3 ? "exp_probs_b" : "exp_probs_b.bias";
+            if (caps_.hy3 && !gguf.find(p + exp_b))
+                fail("%s: hy_v3 MoE layer is missing %s", p.c_str(), exp_b);
+            if (gguf.find(p + exp_b)) {
+                copy_float(p + exp_b, L.exp_b, cfg.n_expert);
+                if (caps_.hy3) hy3_exp_b++;
+            }
+            if (caps_.hy3) {
+                const GGUFTensor* tg = gguf.find(p + "ffn_gate_exps.weight");
+                const GGUFTensor* tu = gguf.find(p + "ffn_up_exps.weight");
+                const GGUFTensor* td = gguf.find(p + "ffn_down_exps.weight");
+                if (!tg || tg->type != 22 || !tu || tu->type != 22)
+                    fail("%s: hy_v3 expects IQ2_S gate/up experts", p.c_str());
+                if (!td || (td->type != 12 && td->type != 21))
+                    fail("%s: hy_v3 expects Q4_K or IQ3_S down experts (got %d)",
+                         p.c_str(), td ? (int)td->type : -1);
+                if (td->type == 12) hy3_down_q4k++;
+                else hy3_down_iq3s++;
+            }
             if (cfg.n_expert_shared) {
                 if (!caps_.shexp_add)
                     append_q8(p + "ffn_gate_inp_shexp.weight", L.shg_q, L.shg_s, &L.fmt_shg, true);
@@ -775,7 +811,18 @@ void Engine::repack_weights() {
             append_q8(p + "ffn_gate.weight", L.gu_q, L.gu_s, &L.fmt_gu);
             append_q8(p + "ffn_up.weight", L.gu2_q, L.gu2_s, &L.fmt_gu2);
             append_q8(p + "ffn_down.weight", L.wd_q, L.wd_s, &L.fmt_wd);
+            if (caps_.hy3 && i == 0) hy3_dense_lead = true;
         }
+    }
+    if (caps_.hy3) {
+        if (!hy3_dense_lead) fail("hy_v3: block 0 did not store the dense FFN");
+        if (hy3_rt_f32 != hy3_moe_layers)
+            fail("hy_v3: F32 router copied on %d/%d MoE layers", hy3_rt_f32, hy3_moe_layers);
+        if (hy3_exp_b != hy3_moe_layers)
+            fail("hy_v3: exp_probs_b copied on %d/%d MoE layers", hy3_exp_b, hy3_moe_layers);
+        logi("[model] hy_v3: dense FFN blk0 | %d MoE layers: exp_probs_b %d, F32 router %d, "
+             "down Q4_K %d / IQ3_S %d",
+             hy3_moe_layers, hy3_exp_b, hy3_rt_f32, hy3_down_q4k, hy3_down_iq3s);
     }
     // Embedding and lm_head are always read through the Q8_0 GEMV / CPU lookup
     // (see embed_row and the head gemv), so they must stay Q8_0 even with

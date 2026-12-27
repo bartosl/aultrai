@@ -44,7 +44,15 @@
   <span class="appbar-sep"></span>
   <div class="crumb">
     <span class="chip clickable" id="modelName" title="Models">-</span>
-    <span class="chip ghost" id="ctxChip">ctx -</span>
+    <span class="chip ghost" id="ctxChip" title="Context usage" tabindex="0">
+      <span class="ctx-ring" aria-hidden="true">
+        <svg viewBox="0 0 16 16">
+          <circle class="ctx-ring-bg" cx="8" cy="8" r="6"></circle>
+          <circle class="ctx-ring-fill" cx="8" cy="8" r="6"></circle>
+        </svg>
+      </span>
+      <span class="ctx-chip-label">-</span>
+    </span>
   </div>
   <button id="modelsBtn" class="chip ghost" data-i18n="modelsShort">Models</button>
   <button id="hwBtn" class="chip ghost icon-chip" aria-pressed="false" title="HW X-Ray" aria-label="HW X-Ray" style="display:none" hidden>
@@ -213,8 +221,13 @@
       <label class="field"><span>top-k</span><input id="topk" type="number" value="40"></label>
       <label class="field"><span>top-p</span><input id="topp" type="number" step="0.05" value="0.9"></label>
       <label class="field"><span>max tokens</span><input id="maxtok" type="number" min="1" max="100000" value="50000"></label>
+      <label class="field"><span data-i18n="presencePenalty">presence penalty</span><input id="presence" type="number" step="0.05" value="0"></label>
+      <label class="field"><span data-i18n="frequencyPenalty">frequency penalty</span><input id="frequency" type="number" step="0.05" value="0"></label>
+      <label class="field"><span data-i18n="repetitionPenalty">repeat penalty</span><input id="repetition" type="number" step="0.05" value="1"></label>
+      <label class="field"><span data-i18n="reasonBudget">thinking budget (0 = auto)</span><input id="reasonBudget" type="number" min="0" max="1000000" step="1" value="0"></label>
     </div>
     <p class="muted-note" id="maxtokHint" hidden></p>
+    <p class="muted-note" data-i18n="penaltyNote">Presence, frequency and repeat penalties apply when model sampling defaults are off; reasoning budget 0 = automatic.</p>
 
     <label class="switch"><input type="checkbox" id="samplingAuto"><span data-i18n="samplingAuto">Use model sampling defaults</span></label>
     <label class="switch"><input type="checkbox" id="nothink"><span data-i18n="thinking">Reasoning</span></label>

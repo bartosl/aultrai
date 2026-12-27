@@ -1,4 +1,5 @@
 #include "model/ds41_chat.h"
+#include "model/hy_v3_chat.h"
 #include "tokenizer.h"
 #include "lfm_sysprompt.h"
 #include "server/json.h"
@@ -224,7 +225,7 @@ void Tokenizer::load(const GGUF& g) {
     static const char* const kKnownPre[] = {
         "default", "qwen2", "qwen3", "qwen4", "qwen35", "llama3", "llama-bpe",
         "llama-v3", "gpt2", "gpt-2", "phi-2", "lfm2", "flint", "inkling2", "joyai-llm", "deepseek3-llm", "minicpm5",
-        "granite-docling", "deepseek-r1-qwen", "llama4", "gemma4",
+        "granite-docling", "deepseek-r1-qwen", "llama4", "gemma4", "hunyuan-dense",
     };
     bool known_pre = false;
     for (const char* p : kKnownPre) known_pre = known_pre || pre_type == p;
@@ -292,6 +293,7 @@ void Tokenizer::load(const GGUF& g) {
         }
         inkling = (arch == "inkling2_loop" || pre_type == "inkling2");
         ds41 = (arch == "deepseek41" || pre_type == "joyai-llm");
+        hy3_tok = (pre_type == "hunyuan-dense");
         muse = (arch == "muse-glimmer");
         gemma4 = (tok_model == "gemma4" || pre_type == "gemma4" || arch == "gemma4");
         granite = (arch == "granite");
@@ -301,6 +303,8 @@ void Tokenizer::load(const GGUF& g) {
         // vocab has no <|im_start|> tokens at all. Detect by the template
         // itself, so a plain Qwen2.5 ChatML file keeps the generic path.
         const std::string tmpl = g.get<std::string>("tokenizer.chat_template", "");
+        muse15 = muse && (tmpl.find("reasoning_effort_map") != std::string::npos ||
+                          tmpl.find("2026-02-28") != std::string::npos);
         r1_qwen_template = (arch == "qwen2" &&
                             tmpl.find("<\xEF\xBD\x9C" "User" "\xEF\xBD\x9C" ">") != std::string::npos);
         // The R1 template itself starts with {{bos_token}}; with add_bos=true
@@ -399,6 +403,10 @@ bool Tokenizer::is_eog(int32_t id) const {
 }
 
 void Tokenizer::pre_tokenize(const std::string& text, std::vector<std::pair<size_t, size_t>>& spans) const {
+    // hy_v3: llama.cpp's HUNYUAN_DENSE shares one regex list with DEEPSEEK3_LLM /
+    // JOYAI_LLM (and applies it as the same ordered passes), so it reuses the
+    // ds41 implementation without touching it.
+    if (pre_type == "hunyuan-dense") { pre_tokenize_ds3(text, spans); return; }
     if (ds41) { pre_tokenize_ds3(text, spans); return; }
     if (gemma4) {
         // SPM-style BPE: only split on newline runs; the whole rest of the text
@@ -1623,6 +1631,213 @@ static std::string chat_prompt_muse(const std::vector<ChatMsg>& msgs,
     return out;
 }
 
+static std::string muse15_esc(const std::string& v) {
+    std::string o;
+    o.reserve(v.size() + 8);
+    for (size_t i = 0; i < v.size();) {
+        if (i + 2 <= v.size() && v.compare(i, 2, "<|") == 0) {
+            o += "< |";
+            i += 2;
+        } else if (i + 7 <= v.size() && v.compare(i, 7, "<image>") == 0) {
+            o += "< image>";
+            i += 7;
+        } else if (i + 7 <= v.size() && v.compare(i, 7, "<video>") == 0) {
+            o += "< video>";
+            i += 7;
+        } else {
+            o.push_back(v[i++]);
+        }
+    }
+    return o;
+}
+
+static std::string muse15_replace_ci_effort(const std::string& s) {
+    std::string o = s;
+    const struct { const char* from; const char* to; } kRep[] = {
+        {"Reasoning effort", "Reasoning strength"},
+        {"Reasoning Effort", "Reasoning Strength"},
+        {"reasoning effort", "reasoning strength"},
+        {"REASONING EFFORT", "REASONING STRENGTH"},
+    };
+    for (const auto& r : kRep) {
+        const size_t fl = std::strlen(r.from), tl = std::strlen(r.to);
+        size_t pos = 0;
+        while ((pos = o.find(r.from, pos)) != std::string::npos) {
+            o.replace(pos, fl, r.to);
+            pos += tl;
+        }
+    }
+    return o;
+}
+
+static bool muse15_has_reasoning_strength(const std::string& s) {
+    std::string low = s;
+    for (char& c : low)
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    return low.find("reasoning strength:") != std::string::npos;
+}
+
+static std::string muse15_render_content(const ChatMsg& m) {
+    if (m.parts.empty()) return muse15_esc(m.content);
+    std::string o;
+    for (const ChatPart& p : m.parts) {
+        if (p.type.empty() || p.type == "text" || p.type == "input_text" || p.type == "output_text") {
+            o += muse15_esc(p.text);
+        } else if (p.type == "image" || p.type == "input_image" || p.type == "image_url") {
+            o += "<|patch|>";
+        } else if (p.type == "video" || p.type == "input_video" || p.type == "video_url") {
+            o += "<|video|>";
+        } else {
+            fail("Unsupported Muse content part type: %s", p.type.c_str());
+        }
+    }
+    return o;
+}
+
+static std::string muse15_schema_params(const std::string& raw) {
+    const std::string t = trim_ws_tok(raw);
+    if (t.empty() || t == "{}")
+        return "{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}";
+    JV v;
+    if (json_parse_full(t, v) && v.type == JV::OBJ) {
+        if (!v.get("additionalProperties")) {
+            std::string j = jv_json(v);
+            if (!j.empty() && j.back() == '}') {
+                j.pop_back();
+                if (j.size() > 1) j += ", ";
+                j += "\"additionalProperties\": false}";
+                return muse15_esc(j);
+            }
+        }
+        return muse15_esc(jv_json(v));
+    }
+    return muse15_esc(t);
+}
+
+static std::string muse15_render_tool_defs(const std::vector<ChatTool>& tools) {
+    std::string o;
+    o += "In this environment you have access to a set of tools you can use to answer the user's question.\n\n";
+    o += "You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n";
+    o += "<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n";
+    o += "<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n...\n";
+    o += "</atem:invoke>\n</atem:function_calls>\n\n";
+    o += "String and scalar parameters should be specified as is, while lists and objects should use JSON format. "
+         "Note that spaces for string values are not stripped. The output is not expected to be valid XML and is "
+         "parsed with regular expressions.\n";
+    o += "Here are the functions available in JSONSchema format:\n";
+    o += "// Tool metadata\n{\"name\": \"\", \"description\": \"\"}\n// Function schemas";
+    for (const ChatTool& t : tools) {
+        o += "\n{\"name\": " + muse15_esc(jstr(t.name)) +
+             ", \"description\": " + muse15_esc(jstr(t.description)) +
+             ", \"parameters\": " + muse15_schema_params(t.parameters_json) + "}";
+    }
+    o += "\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each "
+         "call as its own message (one tool call per message) in consecutive messages, as shown below:\n";
+    o += "(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` "
+         "rather than `example_tool_name_1.example_function_name_1`)\n\n";
+    o += "to=example_tool_name_1.example_function_name_1\n\n";
+    o += "<atem:function_calls>\n<atem:invoke name=\"example_tool_name_1.example_function_name_1\">\n";
+    o += "<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n";
+    o += "</atem:invoke>\n</atem:function_calls>\n\n";
+    o += "to=example_tool_name_2.example_function_name_2\n\n";
+    o += "<atem:function_calls>\n<atem:invoke name=\"example_tool_name_2.example_function_name_2\">\n";
+    o += "<atem:parameter name=\"example_parameter_2\">This is the value for the second parameter\n"
+         "that can span\n\"multiple\" lines\n</atem:parameter>\n";
+    o += "<atem:parameter name=\"example_parameter_3\">value_3</atem:parameter>\n";
+    o += "</atem:invoke>\n</atem:function_calls>\n\n";
+    o += "Tool Use Constraints:\n";
+    o += "You can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them "
+         "across separate messages in the same assistant turn, one per message.";
+    return o;
+}
+
+static std::string muse15_render_valid_recipients(const std::vector<ChatTool>& tools) {
+    std::string o = "Use the appropriate recipient for each message:\n\n"
+                    "- \"self\": private reasoning and tool planning.\n"
+                    "- \"commentary\": user-visible intermediate updates while the assistant will continue working, "
+                    "including messages sent to the user before or between tool calls.\n";
+    std::string rec = "\"self\", \"commentary\"";
+    if (!tools.empty()) {
+        o += "- \"tool\" or \"[tool name]\": the name of the tool to call.\n";
+        rec += ", \"[func_name] (e.g., " + tools.front().name + ")\"";
+    }
+    o += "- \"user\": messages that end the assistant turn, such as a completed response or clarification question "
+         "that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n";
+    o += "# Valid recipients: " + rec + ", \"user\".";
+    return o;
+}
+
+static std::string chat_prompt_muse15(const std::vector<ChatMsg>& msgs,
+                                      bool add_generation_prompt,
+                                      bool enable_thinking,
+                                      const std::vector<ChatTool>& tools,
+                                      const std::string& reasoning_effort,
+                                      const std::string& bos_prefix) {
+    const std::string eff = trim_ws_tok(reasoning_effort);
+    std::string rs = enable_thinking ? "256" : "8";
+    if (eff == "none" || eff == "minimal" || eff == "low" || eff == "8") rs = "8";
+    else if (eff == "medium" || eff == "32") rs = "32";
+    else if (eff == "high" || eff == "256") rs = "256";
+    else if (eff == "xhigh" || eff == "max" || eff == "512") rs = "512";
+
+    size_t rest_start = 0;
+    std::string instructions;
+    if (!msgs.empty() && (msgs[0].role == "system" || msgs[0].role == "developer")) {
+        instructions = muse15_replace_ci_effort(muse15_render_content(msgs[0]));
+        rest_start = 1;
+    }
+
+    std::string sys = "You are an open source large language model trained by Meta Superintelligence Labs\n\n"
+                      "Knowledge cutoff: 2026-02-28.";
+    const std::string cd = muse_current_date();
+    if (!cd.empty()) sys += "\n\nCurrent date: " + cd + ".";
+    if (!instructions.empty()) sys += "\n\n" + instructions;
+    if (!tools.empty()) sys += "\n\n" + muse15_render_tool_defs(tools);
+    if (!muse15_has_reasoning_strength(instructions))
+        sys += "\n\nReasoning strength: " + rs + ".";
+    sys += "\n\n" + muse15_render_valid_recipients(tools);
+
+    std::string out = bos_prefix + "<|start|>system<|message|>" + sys + "<|eot|>";
+
+    for (size_t i = rest_start; i < msgs.size(); i++) {
+        const ChatMsg& m = msgs[i];
+        const std::string& role = m.role;
+        const char* end_token =
+            (i + 1 < msgs.size() && msgs[i + 1].role == role) ? "<|eom|>" : "<|eot|>";
+
+        if (role == "system" || role == "developer") {
+            out += "<|start|>" + role + "<|message|>" + muse15_render_content(m) + "<|eot|>";
+        } else if (role == "user") {
+            out += "<|start|>user<|message|>" + muse15_render_content(m) + "<|eot|>";
+        } else if (role == "tool") {
+            const std::string tname = muse_resolve_tool_name(msgs, m);
+            out += "<|start|>tool " + tname + "<|message|><tool_output name=\"" + tname + "\">\n";
+            out += muse15_render_content(m);
+            out += "\n</tool_output><|eot|>";
+        } else if (role == "assistant") {
+            if (!m.reasoning_content.empty())
+                out += "<|start|>assistant to=self<|message|>" + muse15_esc(m.reasoning_content) + "<|eom|>";
+            const std::string body = muse15_render_content(m);
+            if (!m.calls.empty()) {
+                if (!body.empty())
+                    out += "<|start|>assistant to=commentary<|message|>" + body + "<|eom|>";
+                for (size_t k = 0; k < m.calls.size(); k++) {
+                    const ChatToolCall& tc = m.calls[k];
+                    out += "<|start|>assistant to=" + tc.name + "<|message|>";
+                    out += muse_render_atem(tc);
+                    out += (k + 1 == m.calls.size()) ? end_token : "<|eom|>";
+                }
+            } else if (!body.empty() || m.reasoning_content.empty()) {
+                out += "<|start|>assistant to=user<|message|>" + body + "<|eot|>";
+            }
+        }
+    }
+
+    if (add_generation_prompt)
+        out += "<|start|>assistant";
+    return out;
+}
+
 // IBM Granite 4.x: <|start_of_role|>role<|end_of_role|>content<|end_of_text|>
 // turns (the GGUF's own template). A system turn is always present; the
 // template supplies its default text when the caller did not set one.
@@ -1851,6 +2066,10 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
         return chat_prompt_ds41(msgs, add_generation_prompt, enable_thinking, system_block, tools, reasoning_effort);
     if (inkling)
         return chat_prompt_inkling(msgs, tools, reasoning_effort);
+    if (muse15)
+        return chat_prompt_muse15(msgs, add_generation_prompt, enable_thinking, tools,
+                                  reasoning_effort,
+                                  (!add_bos && bos_id >= 0) ? token_str(bos_id) : std::string());
     if (muse)
         return chat_prompt_muse(msgs, add_generation_prompt, enable_thinking, tools,
                                 reasoning_effort,
@@ -1870,6 +2089,9 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
         return chat_prompt_llama_bpe(msgs, add_generation_prompt);
     if (llama3_chat)
         return chat_prompt_llama3(msgs, add_generation_prompt);
+    if (hy3_tok)
+        return chat_prompt_hy_v3(msgs, add_generation_prompt, enable_thinking, system_block,
+                                 tools, reasoning_effort);
     std::string out;
     // MiniCPM5's chat template begins with {{- bos_token }}. 15B sets add_bos_token=true
     // (handled in encode()), whereas 2B sets add_bos_token=false and emits BOS here.
@@ -1921,10 +2143,11 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
     if (add_generation_prompt) {
         out += "<|im_start|>assistant\n";
         if (!enable_thinking) out += "<think>\n\n</think>\n\n";
-        else if (qwen35_template) out += "<think>\n";
+        else if (qwen35_template || minicpm5) out += "<think>\n";
     }
     return out;
 }
 
 } // namespace aul
 #include "model/ds41_chat.inc"
+#include "model/hy_v3_chat.inc"

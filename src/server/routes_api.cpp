@@ -1,6 +1,7 @@
 // Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
 #include "server/routes.h"
 #include "server/app.h"
+#include "server/chats.h"
 #include "server/gen.h"
 #include "server/json.h"
 #include "server/models.h"
@@ -12,6 +13,13 @@
 #include <cstdlib>
 
 namespace aul {
+
+static std::string api_messages_context_basis(const std::vector<ChatMsg>& msgs) {
+    for (const auto& m : msgs) {
+        if (m.role == "user" && !m.content.empty()) return m.content;
+    }
+    return msgs.empty() ? std::string() : msgs[0].content;
+}
 
 void route_api_chat(App& app, const httplib::Request& req, httplib::Response& res) {
         if (app.load_state.load() == 1 || !app.engine) {
@@ -34,7 +42,9 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             return;
         }
         ChatReq rq;
+        rq.no_think = app.opt.no_think;
         std::string reasoning_effort;
+        std::vector<ChatTool> chat_tools;
         JV j;
         const bool inkling = app.engine->tok.inkling;
         const bool muse = app.engine->tok.muse;
@@ -62,9 +72,21 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                 rq.frequency = (float)v->n(0.0);
                 rq.frequency_set = true;
             }
+            if (auto* v = j.get("repeat_penalty")) {
+                rq.repetition = (float)v->n(1.0);
+                rq.repetition_set = true;
+            }
             if (auto* v = j.get("repetition_penalty")) {
                 rq.repetition = (float)v->n(1.0);
                 rq.repetition_set = true;
+            }
+            if (auto* v = j.get("reason_budget")) rq.reason_budget = (int)v->n(0);
+            else if (auto* v = j.get("reasoning_budget")) rq.reason_budget = (int)v->n(0);
+            else if (auto* v = j.get("thinking_budget")) rq.reason_budget = (int)v->n(0);
+            if (rq.reason_budget < 0) rq.reason_budget = 0;
+            if (auto* v = j.get("chat_id")) {
+                const std::string cid = v->s();
+                if (chat_id_valid(cid)) rq.chat_id = cid;
             }
             if (auto* v = j.get("no_think")) rq.no_think = v->flag(false);
             // OpenAI-style toggle: only an explicit false turns thinking off.
@@ -74,11 +96,25 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
             else if (auto* k = j.get("chat_template_kwargs"))
                 if (auto* v = k->get("reasoning_effort")) reasoning_effort = v->s();
+            if ((inkling || muse) && j.get("tools") && j.get("tools")->type == JV::ARR) {
+                for (const auto& t : j.get("tools")->arr) {
+                    const JV* f = t.get("function");
+                    if (!f) f = &t;
+                    const JV* nm = f->get("name");
+                    if (!nm || nm->s().empty()) continue;
+                    ChatTool ct;
+                    ct.name = nm->s();
+                    if (auto* d = f->get("description")) ct.description = d->s();
+                    if (auto* p = f->get("parameters")) ct.parameters_json = jv_json(*p);
+                    ct.type = "function";
+                    chat_tools.push_back(std::move(ct));
+                }
+            }
         }
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         auto req_ptr = std::make_shared<ChatReq>(std::move(rq));
-        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk, reasoning_effort](size_t,
+        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk, reasoning_effort, chat_tools](size_t,
                                                                              httplib::DataSink& sink) {
             // keep the SSE connection alive while waiting for the engine and during
             // the prefill (a long prompt can take tens of seconds with no bytes)
@@ -123,7 +159,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                         e.tok.encode(req_ptr->raw
                                          ? raw_text
                                          : e.tok.chat_prompt(req_ptr->msgs, true, !req_ptr->no_think,
-                                                             "", {}, reasoning_effort));
+                                                             "", chat_tools, reasoning_effort));
                     if (ids.empty()) {
                         sse(sink, "error", "{\"error\":\"empty prompt\"}");
                         return finish_stream(sink);
@@ -157,9 +193,33 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                         ka_stop();
                         return sse_ok(sink, "think", "{\"t\":" + jstr(c) + "}");
                     };
-                    gen_run(app, ids, req_ptr->n_predict, req_ptr->temp, req_ptr->top_k, req_ptr->top_p,
-                            1234, {}, on_d, g, false, nullptr,
-                            [&sink] { return sink.is_writable(); }, on_r);
+                    SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
+                    if (e.arch() == "granite" || e.arch() == "muse-glimmer")
+                        apply_vendor_sampling(read_vendor_sampling(e.gguf), sd);
+                    const float temp = req_ptr->temp_set ? req_ptr->temp : sd.temp;
+                    const int top_k = req_ptr->top_k_set ? req_ptr->top_k : sd.top_k;
+                    const float top_p = req_ptr->top_p_set ? req_ptr->top_p : sd.top_p;
+                    const float presence = req_ptr->presence_set ? req_ptr->presence : sd.presence_penalty;
+                    const float frequency = req_ptr->frequency_set ? req_ptr->frequency : sd.frequency_penalty;
+                    float repetition = sd.repetition_penalty;
+                    if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repetition = (float)atof(rp);
+                    if (req_ptr->repetition_set) repetition = req_ptr->repetition;
+                    auto on_t = [&](const ToolCallOut& tc) {
+                        ka_stop();
+                        return sse_ok(sink, "tool_call",
+                                      "{\"id\":" + jstr(tc.id) + ",\"name\":" + jstr(tc.name) +
+                                          ",\"arguments\":" + jstr(tc.arguments) + "}");
+                    };
+                    const std::string context_ckpt =
+                        !req_ptr->chat_id.empty()
+                            ? chat_context_path(req_ptr->chat_id, !chat_tools.empty())
+                            : context_api_path(app.current_model(),
+                                                api_messages_context_basis(req_ptr->msgs),
+                                                !chat_tools.empty());
+                    gen_run(app, ids, req_ptr->n_predict, temp, top_k, top_p,
+                            1234, {}, on_d, g, !chat_tools.empty(), on_t,
+                            [&sink] { return sink.is_writable(); }, on_r,
+                            presence, frequency, repetition, req_ptr->reason_budget, context_ckpt);
                     note_gen_stats(app, g);
                     if (!g.aborted) sse(sink, "done", metrics_json(g));
                     return finish_stream(sink);
@@ -232,7 +292,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     if (p != std::string::npos) {
                         std::string r = pend.substr(0, p);
                         size_t q = r.find("<think>");
-                        if (q != std::string::npos) r.erase(0, q + 8);
+                        if (q != std::string::npos) r.erase(0, q + 7);
                         if (!r.empty() && !emit_ev(true, r)) aborted = true;
                         std::string rest = pend.substr(p + 8);
                         pend.clear();
@@ -275,7 +335,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     return aborted;
                 };
                 SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
-                if (e.arch() == "granite")
+                if (e.arch() == "granite" || e.arch() == "muse-glimmer")
                     apply_vendor_sampling(read_vendor_sampling(e.gguf), sd);
                 const float temp = req_ptr->temp_set ? req_ptr->temp : sd.temp;
                 const int top_k = req_ptr->top_k_set ? req_ptr->top_k : sd.top_k;
@@ -291,8 +351,13 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                      "frequency=%.2f repetition=%.3f",
                      e.arch().c_str(), req_ptr->no_think ? 0 : 1, (double)temp, (double)top_p,
                      top_k, (double)presence, (double)frequency, (double)repetition);
+                const std::string context_ckpt =
+                    !req_ptr->chat_id.empty()
+                        ? chat_context_path(req_ptr->chat_id, false)
+                        : context_api_path(app.current_model(),
+                                            api_messages_context_basis(req_ptr->msgs), false);
                 e.generate(ids, req_ptr->n_predict, temp, top_k, top_p, 1234, on_token, stop, presence,
-                           frequency, repetition);
+                           frequency, repetition, 0, context_ckpt);
                 if (!aborted) flush_pend(true);
                 double total = now_ms() - t0;
                 const GenStats& gs = e.stats;

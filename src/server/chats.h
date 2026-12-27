@@ -16,6 +16,15 @@ bool chat_id_valid(const std::string& id);
 // Absolute folder of one conversation (empty when id is invalid).
 std::string chat_dir(const std::string& id);
 std::string chat_workspace_dir(const std::string& id);
+// Optional persisted model-context checkpoint for a conversation:
+// <chat_dir>/context.bin for tool-enabled prompts and
+// <chat_dir>/context_notools.bin for prompts without tools.
+std::string chat_context_path(const std::string& id, bool with_tools = true);
+// Checkpoint path for OpenAI-compatible clients that do not send a chat_id.
+// Keyed by model + the first user message so a growing conversation resumes.
+// Returns empty when AULTRAI_NO_API_CONTEXT is set.
+std::string context_api_path(const std::string& model, const std::string& basis,
+                              bool with_tools);
 
 // List raw chat.json documents (validated JSON objects) from disk.
 bool chat_list(std::vector<std::string>& out, std::string* err);

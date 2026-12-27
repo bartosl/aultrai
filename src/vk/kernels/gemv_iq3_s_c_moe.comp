@@ -125,6 +125,11 @@ void main() {
     // 8 lanes per 256-value block; pack several rows into one warp when the row
     // is shorter than 2048 columns (expert down: 512 columns -> 4 rows/warp).
     uint lpr = min(64u, nblk * 8u);
+    // The XOR reduction below folds power-of-two lane groups only: at 768
+    // columns (hy_v3 expert down) lpr would be 24 and the fold would cross into
+    // the next row. Such rows fall back to one 256-value block per lane
+    // (8 lanes/row); power-of-two rows keep the old packing.
+    if ((lpr & (lpr - 1u)) != 0u) lpr = 8u;
     uint rpw = 64u / lpr;
     uint sub = lane / lpr;
     uint li = lane - sub * lpr;

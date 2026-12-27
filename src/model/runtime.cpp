@@ -343,7 +343,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
             const size_t per_img = (size_t)vision_->config().tokens *
                                    (size_t)vision_->config().proj_dim;
             for (int r = 0; r < m; r++) {
-                const size_t gi = off + (size_t)r;
+                const size_t gi = (size_t)pos_ + (size_t)r;
                 if (gi >= tok_img_.size()) break;
                 const int32_t im = tok_img_[gi];
                 if (im < 0) continue;
@@ -389,7 +389,7 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
         if (prompt_mrope_) {
             const uint32_t cap = 65536u;
             for (int r = 0; r < m; r++) {
-                const size_t gi = off + (size_t)r;
+                const size_t gi = (size_t)pos_ + (size_t)r;
                 uint32_t t, h, w;
                 if (gi < tok_t_.size()) {
                     t = tok_t_[gi];
@@ -450,8 +450,8 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
             }
         }
         pos_ += (uint32_t)m;
-        if (prompt_mrope_ && off + (size_t)m <= tok_t_.size()) {
-            const size_t last = off + (size_t)m - 1;
+        if (prompt_mrope_ && (size_t)pos_ <= tok_t_.size()) {
+            const size_t last = (size_t)pos_ - 1u;
             rope_pos_ = std::max(tok_t_[last], std::max(tok_h_[last], tok_w_[last])) + 1u;
         } else {
             rope_pos_ += (uint32_t)m;
@@ -482,6 +482,11 @@ void Engine::prefill(const std::vector<int32_t>& tokens, bool need_logits) {
 }
 
 void Engine::reset() {
+    if (!in_generate_reset_) {
+        live_kv_ids_.clear();
+        live_kv_img_.clear();
+        prefix_slots_.clear();
+    }
     forced_.clear(); // a stale forced token must never leak into the next request
     pos_ = 0; // KV reads restart at 0; stale entries past n_kv are never read (§4)
     rope_pos_ = 0;

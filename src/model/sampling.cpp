@@ -105,12 +105,15 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                                       int top_k, float top_p, uint64_t seed,
                                       const std::function<void(int32_t, bool)>& on_token,
                                       const std::function<bool()>& should_stop, float presence,
-                                      float frequency, float repetition, uint32_t resume_from) {
+                                      float frequency, float repetition, uint32_t resume_from,
+                                      const std::string& context_ckpt_path, bool save_context) {
     const float saved_repeat = repeat_penalty_;
     if (repetition >= 0.0f) repeat_penalty_ = repetition;
     presence_penalty_ = presence;
     frequency_penalty_ = frequency;
+    in_generate_reset_ = true;
     reset();
+    in_generate_reset_ = false;
     // DSpark modes (a loaded --draft is still required for the weights):
     //   1    force the full 7-draft block on;
     //   auto / unset  adaptive controller (default when --draft is attached);
@@ -126,35 +129,118 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             auto_mode = true;
     }
     const bool use_dspark = force_on || auto_mode;
-    // MCP5-PX1: resume on prompt KV the previous request already wrote. Only the
-    // server chat path passes this. Stateful architectures (MTP, active DSpark)
-    // ignore it because their state is primed during prefill; the caller also
-    // gates them off, this is a second guard. An attached-but-inactive draft
-    // still lets the target KV resume: only the draft cache is skipped.
+    const bool dspark_draft_off = use_dspark && dspark_ && dspark_l_.ctx_window > 0 &&
+                                  ((int)prompt.size() + dspark_ndraft_ + 1 > dspark_l_.ctx_window);
+    const char* pr_env = getenv("AULTRAI_PREFIX_REUSE");
+    const bool prefix_env_on =
+        getenv("AULTRAI_NO_PREFIX_REUSE") == nullptr &&
+        !(pr_env && std::strcmp(pr_env, "0") == 0);
+    if (think_close_id_ < 0) think_close_id_ = tok.token_id("</think>");
+    const bool ram_prefix_on =
+        !prompt.empty() && prefix_env_on && !caps_.inkling && !caps_.ds41 &&
+        arch_ != "gemma4" && (!use_dspark || dspark_draft_off);
+    const std::vector<uint64_t> cur_img_tags =
+        ram_prefix_on ? prefix_build_img_tags(prompt.size()) : std::vector<uint64_t>();
+    const bool disk_prefix_on =
+        ram_prefix_on && !context_ckpt_path.empty();
     uint32_t start = resume_from;
-    if (caps_.hybrid || caps_.shortconv || caps_.inkling || caps_.qwen4 || has_mtp_ || use_dspark ||
-        start >= prompt.size())
+    bool prefix_restored = false;
+    if (ram_prefix_on && start == 0u) {
+        int matched_slot = -1;
+        start = prefix_match_any(prompt, cur_img_tags, &matched_slot);
+        if (start > 0u && matched_slot >= 0) {
+            prefix_restore_slot(matched_slot);
+            prefix_restored = true;
+            logi("[prefix] reuse %u/%zu (slot=%d, img=%d, rope=%u)",
+                 start, prompt.size(), matched_slot, (int)prompt_mrope_, rope_pos_);
+        } else if (disk_prefix_on) {
+            uint32_t glen = 0;
+            uint64_t cbytes = 0;
+            std::string ckerr;
+            if (context_checkpoint_load_generic(context_ckpt_path, prompt, &glen, &cbytes, &ckerr)) {
+                if (glen > 0u && prefix_img_sig(cur_img_tags, glen) == 0ull) {
+                    start = glen;
+                    prefix_restored = true;
+                    logi("[context] restored %s (%u tokens, %.1f MB)",
+                         context_ckpt_path.c_str(), glen, (double)cbytes / 1048576.0);
+                }
+            } else if (!ckerr.empty()) {
+                logi("[context] restore skipped (%s): %s", context_ckpt_path.c_str(), ckerr.c_str());
+            }
+        }
+    } else if (!ram_prefix_on &&
+               (caps_.hybrid || caps_.shortconv || caps_.inkling || caps_.qwen4 || has_mtp_ ||
+                use_dspark || start >= prompt.size())) {
         start = 0;
-    if (start) pos_ = start;
+    }
+    if (start >= prompt.size()) { start = 0; prefix_restored = false; }
+    if (start && !prefix_restored) { pos_ = start; rope_pos_ = start; }
+
     recent_.clear();
     penalty_counts_.clear();
-    if (presence_penalty_ != 0.0f || frequency_penalty_ != 0.0f)
+    if ((presence_penalty_ != 0.0f || frequency_penalty_ != 0.0f) &&
+        getenv("AULTRAI_PENALIZE_PROMPT") != nullptr)
         for (int32_t id : prompt)
-            if (id >= 0) penalty_counts_[id]++;
+            if (id >= 0 && !tok.is_eog(id)) penalty_counts_[id]++;
     if (seed == 0) seed = 0x9E3779B97F4A7C15ull;
     uint64_t rng = seed;
     stats = {};
     dspark_window_logged_ = false;
     double t0 = now_ms();
+
+    auto save_disk_state = [&](const std::vector<int32_t>& ids) {
+        if (!disk_prefix_on || !save_context || ids.empty()) return;
+        if (prefix_img_sig(cur_img_tags, ids.size()) != 0ull) return;
+        uint64_t cbytes = 0;
+        std::string ckerr;
+        if (context_checkpoint_save_generic(context_ckpt_path, ids, &cbytes, &ckerr)) {
+            stats.ctx_saved_tokens = (int)ids.size();
+            stats.ctx_saved_bytes = cbytes;
+            logi("[context] saved %s (%zu tokens, %.1f MB)",
+                 context_ckpt_path.c_str(), ids.size(), (double)cbytes / 1048576.0);
+        } else {
+            logi("[context] save failed (%s): %s", context_ckpt_path.c_str(), ckerr.c_str());
+        }
+    };
+
+    const uint32_t anchor_len = ram_prefix_on ? prefix_find_anchor_len(prompt) : 0u;
+    const uint64_t anchor_isig =
+        (ram_prefix_on && anchor_len > 0u) ? prefix_img_sig(cur_img_tags, anchor_len) : 0ull;
+    bool need_anchor = ram_prefix_on && anchor_len > start &&
+                       anchor_len + 16u < prompt.size() && anchor_isig == 0ull;
+    if (need_anchor) {
+        for (const auto& s : prefix_slots_) {
+            if (s.is_anchor && s.valid && s.ids.size() == (size_t)anchor_len &&
+                s.img_sig == 0ull &&
+                std::equal(s.ids.begin(), s.ids.end(), prompt.begin())) {
+                need_anchor = false;
+                break;
+            }
+        }
+    }
+    const uint32_t turn_end_len = ram_prefix_on ? prefix_find_turn_end_len(prompt) : 0u;
+    bool need_turn_end = ram_prefix_on && turn_end_len > start &&
+                         turn_end_len < prompt.size() && turn_end_len != anchor_len;
+    // Disk snapshot prefers exact turn_end_len (BPE-safe end of user/tool turn),
+    // falling back to anchor_len or total - 32 for non-ChatML prompts.
+    uint32_t disk_snap_len = 0u;
+    if (disk_prefix_on && save_context && prompt.size() > 64u) {
+        if (turn_end_len > start && turn_end_len < prompt.size() &&
+            prefix_img_sig(cur_img_tags, turn_end_len) == 0ull)
+            disk_snap_len = turn_end_len;
+        else if (anchor_len > start && anchor_len < prompt.size() && anchor_isig == 0ull)
+            disk_snap_len = anchor_len;
+        else if (prompt.size() > start + 48u &&
+                 prefix_img_sig(cur_img_tags, prompt.size() - 32u) == 0ull)
+            disk_snap_len = (uint32_t)(prompt.size() - 32u);
+    }
+
     if (!prompt.empty()) {
-        if (use_dspark) {
-            // Chunked prefill so each chunk's capture staging is converted to
-            // H_ctx before the next chunk overwrites it; the draft block then
-            // projects only the rows it has not cached yet.
+        if (use_dspark && !dspark_draft_off) {
             const int P = (int)prompt.size();
             dspark_hist_ = prompt;
-            dspark_ctx_done_ = 0;
-            for (int r = 0; r < P;) {
+            dspark_ctx_done_ = (int)start;
+            for (int r = (int)start; r < P;) {
                 int n = std::min(256, P - r);
                 if (r > 0) {
                     const uint64_t budget = (uint64_t)kPrefillMax * (uint64_t)prefill_kv_span_;
@@ -165,12 +251,49 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 dspark_ctx_features(r, 0, n);
                 r += n;
             }
+        } else if (ram_prefix_on) {
+            std::vector<uint32_t> cuts;
+            if (need_anchor) cuts.push_back(anchor_len);
+            if (need_turn_end) cuts.push_back(turn_end_len);
+            if (disk_snap_len > start && disk_snap_len < prompt.size()) cuts.push_back(disk_snap_len);
+            std::sort(cuts.begin(), cuts.end());
+            cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+            uint32_t cur = start;
+            for (uint32_t cp : cuts) {
+                if (cp <= cur || cp >= prompt.size()) continue;
+                const std::vector<int32_t> seg(prompt.begin() + cur, prompt.begin() + cp);
+                prefill(seg, false);
+                live_kv_record(cur, seg.data(), cur_img_tags.data() + cur, seg.size());
+                const std::vector<int32_t> prefix_ids(prompt.begin(), prompt.begin() + cp);
+                if (need_anchor && cp == anchor_len) {
+                    prefix_store_slot(prefix_ids, true, 0ull);
+                    logi("[prefix] anchor saved (%u tokens)", anchor_len);
+                    need_anchor = false;
+                }
+                if (need_turn_end && cp == turn_end_len) {
+                    prefix_store_slot(prefix_ids, false, prefix_img_sig(cur_img_tags, cp));
+                    need_turn_end = false;
+                }
+                if (disk_snap_len > 0u && cp == disk_snap_len) {
+                    save_disk_state(prefix_ids);
+                    disk_snap_len = 0u;
+                }
+                cur = cp;
+            }
+            if (cur < prompt.size()) {
+                const std::vector<int32_t> tail(prompt.begin() + cur, prompt.end());
+                prefill(tail, true);
+                live_kv_record(cur, tail.data(), cur_img_tags.data() + cur, tail.size());
+            }
         } else if (start) {
             const std::vector<int32_t> suffix(prompt.begin() + start, prompt.end());
             prefill(suffix, true);
         } else {
             prefill(prompt, true);
         }
+    }
+    if (ram_prefix_on && !prompt.empty() && pos_ == prompt.size()) {
+        prefix_store_slot(prompt, false, prefix_img_sig(cur_img_tags, prompt.size()));
     }
     stats.prefill_ms = now_ms() - t0;
     stats.prefill_tokens = (int)(prompt.size() - (size_t)start);
@@ -213,7 +336,9 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 produced++;
                 if (produced >= n_predict) break;
                 double tp = now_ms();
+                const uint32_t ppos = pos_;
                 ingest(t, true);
+                if (ram_prefix_on) live_kv_record(ppos, &t, nullptr, 1u);
                 gpu_sum += gpu_ms_last_;
                 t = sample(temp, top_k, top_p, rng);
                 dbg_sample += now_ms() - tp;
@@ -223,9 +348,11 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             const int a0 = stats.spec_accepted;
             int32_t nxt = tok.eos_id;
             double tr0 = now_ms();
+            const uint32_t m_p0 = pos_;
             int n = spec_round(t, temp, top_k, top_p, rng, spec_n_draft_, acc, &nxt);
             gpu_sum += now_ms() - tr0;
             if (n <= 0) break;
+            if (ram_prefix_on) live_kv_record(m_p0, acc, nullptr, (size_t)n);
             for (int k = 0; k < n && produced < n_predict; k++) {
                 if (!ignore_eog && tok.is_eog(acc[k])) { produced = n_predict; break; }
                 out.push_back(acc[k]);
@@ -239,7 +366,7 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             if (s_rounds >= 6 && s_hits * 2 < s_drafts) spec_on = false;
             t = nxt;
         }
-    } else if (use_dspark && !prompt.empty()) {
+    } else if (use_dspark && !dspark_draft_off && !prompt.empty()) {
         // DSpark proposal + target verify. Auto starts with a short k=2 probe;
         // two consecutive full short acceptances enable the wide block
         // (dspark_ndraft_), a wide round with <2 accepted drops back to short.
@@ -453,7 +580,12 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         out.push_back(t);
         push_recent(t);
         if (on_token) on_token(t, i == 0);
-        if (i + 1 < n_predict) { ingest(t, true); gpu_sum += gpu_ms_last_; }
+        if (i + 1 < n_predict) {
+            const uint32_t ppos = pos_;
+            ingest(t, true);
+            if (ram_prefix_on) live_kv_record(ppos, &t, nullptr, 1u);
+            gpu_sum += gpu_ms_last_;
+        }
     }
     stats.decode_ms = now_ms() - td0;
     stats.gpu_ms = gpu_sum;

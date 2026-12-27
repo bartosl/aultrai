@@ -1,0 +1,15 @@
+ to=self<|message|># file: smallchat-server.c
+/* smallchat.c -- Read clients input, send to all the other connected clients.
+...
+Task: This is a small C chat server (select-based). In 5 sentences: name the most likely bug in its message handling, where it is, and how to fix it.
+Answer:
+
+We need to parse file. It's truncated? The prompt shows code up to printf("%s",msg); then Task.
+
+We need name most likely bug in its message handling, where it is, and how to fix it. In 5 sentences.
+
+We need examine code.
+
+Potential bugs:
+
+-

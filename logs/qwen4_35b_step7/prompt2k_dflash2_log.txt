@@ -1,0 +1,242 @@
+[mem] PLE/ngram table: auto-discovered C:\llm\qwen4\Qwen4-35B-A3B-engram-IQ4_NL.gguf
+[gguf] assembled 2/2 split shards (25.20 GiB, 912 tensors)
+[mem] PLE/ngram table: external C:\llm\qwen4\Qwen4-35B-A3B-engram-IQ4_NL.gguf
+[model] qwen4exp: HC 4 streams x 256 low-rank, PLE layer 1 (16 heads, ngram 3)
+[mem] PLE/ngram table: preloaded 10.73 GiB into host RAM (avail 32.2 GiB, zero SSD faults)
+[model] qwen4exp PLE table: 160003584 rows x 128 (IQ4_NL, 10986.6 MB, row 72 B, host RAM)
+[model] MoE: 256 experts, top-8, expert ff 512 + shared expert, routed scale 1.0000
+[model] qwen4exp arch: 40 layers (10 attn, 30 ssm, 0 conv, 40 moe) + MTP | embd 2048 ff 1 heads 16/2 hd 256 rope 64
+[hnl] qwen4hnl: arch=qwen4hnl profile=p_def99ac69a625a63 artifact=C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl mtp=off
+[mmproj] 768px patch16 hidden1152 27 blocks -> 576 tokens/image
+[mmproj] C:\llm\qwen4\mmproj-Qwen4-35B-A3B-BF16.gguf (auto-discovered)
+[dspark] draft C:\llm\qwen4\Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf: 5 planes, capture layers [20,24,28,32,36] (0-based)
+[model] Qwen4 35B A3B GSQ-RCO: 40 layers, embd 2048, ff 1, heads 16/2, hd 256, vocab 248320
+[mtp] off: nextn block present but layers 40/40 loaded
+[vk] GPU0: AMD Radeon 780M Graphics (iGPU, api 1.4.359)
+[vk] coopmat 16x16x16  A=f16 B=f16 C=f32 res=f32
+[vk] coopmat 16x16x16  A=f16 B=f16 C=f16 res=f16
+[vk] coopmat 16x16x16  A=f16 B=f16 C=f16 res=f16
+[vk] coopmat 16x16x16  A=u8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=u8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=u8 B=s8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=u8 B=s8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=u8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=s8 C=s32 res=s32
+[vk] coopmat 16x16x16  A=s8 B=s8 C=s32 res=s32
+[vk] maxMemoryAllocationSize = 2048 MB | host-import align = 4096 (VK_EXT_external_memory_host)
+[vk] using: AMD Radeon 780M Graphics | uma=1 | subgroup=64 | shared=32768 | int8dot=1 coopmat=1
+[vk] coopmat: f16 16x16x16 -> f32 (subgroup scope)
+[mem] mmproj_w16 844 MB: memory type 3 (devlocal=0 cached=1)
+[mmproj] weights: 844.2 MB F16 + 11.7 MB F32
+[mem] dspark capture staging: 20.0 MB (5 planes x 512 rows x 2048 floats, f32)
+[act] X 0 XB 1048576 QKV 2097152 Q 9962496 GATE 12059648 ATTN 6815744 RES 8912896 | SQKV 14156800 SGATE 18351104 SAB 20448256 SCONV 20497408 SOUT 24691712 | MOE_LOG 26788864 GU 26919936 UP 29017088 total 82885057
+[mem] draft: weights Q4_K/Q6_K 150.2 MB + norms 421.2 KB | ctx cache 73.1 MB (4160 rows, window 4096 of ctx 4096) | draft act 20.2 MB
+[mem] weights 13013.6 MB (q 12977.4 + s 36.2) | kv 80.0 MB | state 60.0 MB | act 409.46 MB
+[hnl] existing HNL file ignored (payload size mismatch): C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl -> rebuilding
+[hnl] optimization in progress: first-run hardware-native pack for this machine
+[hnl] store profile p_def99ac69a625a63 (C:\2privateAultrai\cache\hnl): tailoring qwen4exp to the measured capabilities
+[hnl] generating HNL file: C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl (one-time pack, no runtime conversion)
+[mem] weight blob: 13.58 GiB file-backed (mmap), 7 window(s) of 2.00 GiB
+[mem] act  409 MB: memory type 3 (devlocal=0 cached=1)
+[mem] dspark_w 246 MB: memory type 3 (devlocal=0 cached=1)
+[moe] flat worklist capacity 513 descriptors (n_exp=256 top_k=8) - dyn enlarged
+[mem] ssmst 578 MB: memory type 3 (devlocal=0 cached=1)
+[hnl] qwen4hnl v3 packing layer 0/40 (chunk 0, 0 MB)
+[hnl] qwen4hnl v3 packing layer 4/40 (chunk 0, 1031 MB)
+[hnl] qwen4hnl v3 packing layer 8/40 (chunk 1, 2266 MB)
+[hnl] qwen4hnl v3 packing layer 12/40 (chunk 1, 3447 MB)
+[hnl] qwen4hnl v3 packing layer 16/40 (chunk 2, 4716 MB)
+[hnl] qwen4hnl v3 packing layer 20/40 (chunk 3, 6073 MB)
+[hnl] qwen4hnl v3 packing layer 24/40 (chunk 3, 7472 MB)
+[hnl] qwen4hnl v3 packing layer 28/40 (chunk 4, 8858 MB)
+[hnl] qwen4hnl v3 packing layer 32/40 (chunk 5, 10237 MB)
+[hnl] qwen4hnl v3 packing layer 36/40 (chunk 6, 11595 MB)
+[hnl] qwen4hnl v3 packing output.weight as lossless 3-bit Split Q6_K (248320 x 2048, 413.20 MB + 0.50 MB R_glob)
+[hnl] qwen4hnl v2 packing MTP blk.40 (chunk 7, kv slot 10)
+[hnl] qwen4hnl v2 MTP blk.40 codecs: q=15 wo=15 eh=0 cap=1/1 mh=0/0
+[hnl] qwen4hnl v3.4 codec contract: ssm(qkv/ag/so)=15/15/17 attn(q/k/v/wo)=18/0/0/16 hc=0/0 sh=0/0/0 cap=7/22 head=6
+[hnl] qwen4hnl v3 ready: 8 chunk(s) (13.58 GiB Q + 37.8 MB WS, 0 MB global WSC, 40 capsules)
+[dspark] weights: Q4_K/Q6_K-SOA 150.2 MB GPU + 68.2 MB host selector (5 layers, conv=1, selector=1, kv=f32)
+[dspark] auto-attached C:\llm\qwen4\Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
+[hnl] stored optimized HNL file: C:\llm\qwen4\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.qwen4hnl.v3.hnl (14.62 GB, 612 tensors, 14616.5 MB payload, profile p_def99ac69a625a63)
+[mem] GGUF mmap released before import (metadata kept)
+[mem] wq0  1903 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1815 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1988 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1766 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  2037 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1748 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  1776 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] wqx  869 MB: host import type 3 coherent=1 cached=1 (align 4096)
+[mem] qwen4hnl v2: 8 chunk-aligned host-memory window(s) imported (align 4096, 13901 MB)
+[mem] token_embd: 970 MB loaded to host RAM via streaming read (0 B VRAM)
+[hnl] qwen4hnl_dense_gemm_pre_cm (v4.36b RDNA3 128x64x64 hc16+conv65+scan32): mode=2 cm=ACTIVE hc_pre=ACTIVE
+[mem] mmproj_act 100 MB: memory type 3 (devlocal=0 cached=1)
+[mmproj] graph: act 99.7 MB + f16 44.2 MB
+[mmproj] vision graph ready (warmup 6990.5 ms, 1179648 values)
+[hw] autotune: off by default (AULTRAI_AUTOTUNE=1 opts in) - using today's dense tiles
+[trace] dispatch_l cb=0000018D21A92D70
+[trace] dispatch_l cb=0000018D21A96890
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=512, with_head=1)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=512, with_head=0)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=1, with_head=1)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=1, with_head=0)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=32, with_head=0)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=32, with_head=1)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=8, with_head=0)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 524 calls, 688..688 steps (M=8, with_head=1)
+[dspark] graph: ctx window [4096/4160 rows] + 5 block layers, 4 block rows (k=3), proj=q4k_soa, kv=f32, rope=neox, sw=2048, causal=1, conv=1, sel=1, fused_head=1, fuse=1
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=4, with_head=0)
+[q4h-dbg] act total=107337153 buffer_floats=107337153 ple_key=59244993 ple_emb=58196417
+[hnl] qwen4hnl dispatch: 521 calls, 683..683 steps (M=3, with_head=0)
+[dspark] verify graphs built (long k=3, short k=2, q4h_v2=1)
+[model] ready in 135164 ms (gpu mem 16304 MB)
+[prefill] chunk 0 pos 0..511
+[dspark] ctx cache: projected rows [0, 512) in 256-row chunks
+[prefill] chunk 0 pos 512..1023
+[dspark] ctx cache: projected rows [512, 1024) in 256-row chunks
+[prefill] chunk 0 pos 1024..1535
+[dspark] ctx cache: projected rows [1024, 1536) in 256-row chunks
+[prefill] chunk 0 pos 1536..2047
+[dspark] ctx cache: projected rows [1536, 2048) in 256-row chunks
+[prefill] chunk 0 pos 2048..2471
+[dspark] ctx cache: projected rows [2048, 2472) in 256-row chunks
+[prefill] chunk 0 pos 2472..2766
+[dspark] ctx cache: projected rows [2472, 2767) in 256-row chunks
+[dspark] draft: embed 0.02, ctx 0.00, block 7.89 ms (nb=4)
+[dspark] conf 2.080
+[dspark] round: accepted 0/3, 1 rows committed, trunk 62.34 + head 6.03 = 68.37 ms, ctx 0.54 ms
+
+[ttft 6548.2 ms | prefill 422.56 tok/s]
+[dspark] draft: embed 0.02, ctx 0.00, block 7.80 ms (nb=4)
+[dspark] conf 0.407
+[dspark] round: accepted 1/3, 2 rows committed, trunk 61.57 + head 5.82 = 67.39 ms, ctx 0.51 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.89 ms (nb=4)
+[dspark] conf 4.418
+[dspark] round: accepted 3/3, 4 rows committed, trunk 62.44 + head 6.18 = 68.62 ms, ctx 1.11 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 8.31 ms (nb=4)
+[dspark] conf 8.265
+[dspark] round: accepted 3/3, 4 rows committed, trunk 62.83 + head 6.20 = 69.03 ms, ctx 1.03 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.93 ms (nb=4)
+[dspark] conf 4.566
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.02 + head 6.24 = 69.26 ms, ctx 1.12 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 8.18 ms (nb=4)
+[dspark] conf 6.788
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.15 + head 6.19 = 70.34 ms, ctx 0.95 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.89 ms (nb=4)
+[dspark] conf 3.792
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.65 + head 6.20 = 69.85 ms, ctx 0.94 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.94 ms (nb=4)
+[dspark] conf 1.644
+[dspark] round: accepted 1/3, 2 rows committed, trunk 62.48 + head 6.05 = 68.53 ms, ctx 0.85 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.92 ms (nb=4)
+[dspark] conf 1.147
+[dspark] round: accepted 0/3, 1 rows committed, trunk 64.25 + head 6.14 = 70.40 ms, ctx 0.80 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.89 ms (nb=4)
+[dspark] conf 4.002
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.37 + head 6.17 = 69.53 ms, ctx 1.00 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.95 ms (nb=4)
+[dspark] conf 5.968
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.02 + head 5.96 = 69.98 ms, ctx 1.14 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.91 ms (nb=4)
+[dspark] conf 6.189
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.56 + head 6.13 = 70.70 ms, ctx 0.92 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.87 ms (nb=4)
+[dspark] conf 7.705
+[dspark] round: accepted 1/3, 2 rows committed, trunk 61.52 + head 6.25 = 67.77 ms, ctx 1.13 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.78 ms (nb=4)
+[dspark] conf 3.042
+[dspark] round: accepted 3/3, 4 rows committed, trunk 62.76 + head 5.98 = 68.74 ms, ctx 0.57 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.62 ms (nb=4)
+[dspark] conf 0.156
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.63 + head 6.16 = 70.79 ms, ctx 0.95 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.91 ms (nb=4)
+[dspark] conf 4.257
+[dspark] round: accepted 1/3, 2 rows committed, trunk 63.85 + head 6.02 = 69.87 ms, ctx 0.55 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.90 ms (nb=4)
+[dspark] conf 1.573
+[dspark] round: accepted 0/3, 1 rows committed, trunk 63.46 + head 6.21 = 69.66 ms, ctx 0.80 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.21 ms (nb=4)
+[dspark] conf 1.806
+[dspark] round: accepted 0/3, 1 rows committed, trunk 61.81 + head 6.02 = 67.83 ms, ctx 0.65 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.78 ms (nb=4)
+[dspark] conf 4.096
+[dspark] round: accepted 0/2, 1 rows committed, trunk 57.91 + head 6.15 = 64.06 ms, ctx 0.79 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.95 ms (nb=4)
+[dspark] conf 6.843
+[dspark] round: accepted 2/2, 3 rows committed, trunk 57.37 + head 5.90 = 63.27 ms, ctx 1.22 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.93 ms (nb=4)
+[dspark] conf 4.963
+[dspark] round: accepted 1/3, 2 rows committed, trunk 62.91 + head 6.08 = 68.98 ms, ctx 0.80 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 8.20 ms (nb=4)
+[dspark] conf 10.289
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.16 + head 6.06 = 70.23 ms, ctx 0.94 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.14 ms (nb=4)
+[dspark] conf 11.295
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.65 + head 6.07 = 70.72 ms, ctx 0.68 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.92 ms (nb=4)
+[dspark] conf 5.213
+[dspark] round: accepted 3/3, 4 rows committed, trunk 65.13 + head 6.13 = 71.26 ms, ctx 0.95 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.24 ms (nb=4)
+[dspark] conf 11.839
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.53 + head 6.20 = 70.73 ms, ctx 1.12 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.95 ms (nb=4)
+[dspark] conf 2.832
+[dspark] round: accepted 3/3, 4 rows committed, trunk 67.02 + head 6.10 = 73.13 ms, ctx 0.96 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.92 ms (nb=4)
+[dspark] conf 12.058
+[dspark] round: accepted 3/3, 4 rows committed, trunk 65.66 + head 6.17 = 71.83 ms, ctx 1.10 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.96 ms (nb=4)
+[dspark] conf 6.953
+[dspark] round: accepted 3/3, 4 rows committed, trunk 62.91 + head 5.97 = 68.88 ms, ctx 0.69 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.87 ms (nb=4)
+[dspark] conf 7.205
+[dspark] round: accepted 3/3, 4 rows committed, trunk 64.60 + head 6.08 = 70.68 ms, ctx 0.82 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 8.21 ms (nb=4)
+[dspark] conf 4.574
+[dspark] round: accepted 3/3, 4 rows committed, trunk 67.00 + head 6.15 = 73.15 ms, ctx 0.68 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.01 ms (nb=4)
+[dspark] conf 10.552
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.74 + head 6.25 = 69.99 ms, ctx 1.24 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.82 ms (nb=4)
+[dspark] conf 9.452
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.64 + head 6.17 = 69.81 ms, ctx 0.68 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.12 ms (nb=4)
+[dspark] conf 1.187
+[dspark] round: accepted 2/3, 3 rows committed, trunk 64.80 + head 5.92 = 70.72 ms, ctx 0.59 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.06 ms (nb=4)
+[dspark] conf 10.173
+[dspark] round: accepted 3/3, 4 rows committed, trunk 65.76 + head 6.22 = 71.98 ms, ctx 0.92 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 8.18 ms (nb=4)
+[dspark] conf 9.914
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.47 + head 6.30 = 69.78 ms, ctx 1.02 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.80 ms (nb=4)
+[dspark] conf 5.815
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.46 + head 6.06 = 69.53 ms, ctx 0.95 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 7.89 ms (nb=4)
+[dspark] conf 8.289
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.99 + head 5.97 = 69.96 ms, ctx 0.96 ms
+[dspark] draft: embed 0.03, ctx 0.00, block 8.09 ms (nb=4)
+[dspark] conf 4.482
+[dspark] round: accepted 0/3, 1 rows committed, trunk 64.43 + head 6.13 = 70.56 ms, ctx 1.10 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 8.09 ms (nb=4)
+[dspark] conf 6.581
+[dspark] round: accepted 3/3, 4 rows committed, trunk 62.61 + head 6.13 = 68.74 ms, ctx 0.83 ms
+[dspark] draft: embed 0.02, ctx 0.00, block 7.84 ms (nb=4)
+[dspark] conf 6.552
+[dspark] round: accepted 3/3, 4 rows committed, trunk 63.39 + head 6.29 = 69.69 ms, ctx 0.93 ms
+[dspark] auto | 40 rounds (2 short, 38 long) | drafts accepted 76.3% | 3.25 emitted/step | 78.78 ms/round (spec only)
+
+---
+prompt=2767 gen=128 | prefill 6548.2 ms (422.6 tok/s) | decode 3151.7 ms (40.30 t/s, 24.82 ms/tok) | gpu 3151.1 ms cpu 0.6 ms
+[mtp] 40 rounds | drafts accepted 76.3% | 3.25 tokens per spec pass
