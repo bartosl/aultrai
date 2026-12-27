@@ -30,11 +30,11 @@ No install step, no Python, no runtime folder, no DLLs beyond the Vulkan driver 
 
 | File | What it is |
 |---|---|
-| **[&#11015; `aultrai.exe` - stable 2.1.9 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.1.9/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
-| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.1.9/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
-| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.9/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.1.9/VERSION.txt) | checksum and build identity |
+| **[&#11015; `aultrai.exe` - stable 2.2.0 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.2.0/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
+| [`vulkan-1-fallback.dll`](https://github.com/bartosl/aultrai/releases/download/v2.2.0/vulkan-1-fallback.dll) | optional loader for a machine with no Vulkan loader; rename to `vulkan-1.dll` only in that case (unmodified Khronos loader, Apache-2.0) |
+| [`SHA256SUMS.txt`](https://github.com/bartosl/aultrai/releases/download/v2.2.0/SHA256SUMS.txt), [`VERSION.txt`](https://github.com/bartosl/aultrai/releases/download/v2.2.0/VERSION.txt) | checksum and build identity |
 
-**Latest stable release:** [v2.1.9 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.1.9)  
+**Latest stable release:** [v2.2.0 on GitHub](https://github.com/bartosl/aultrai/releases/tag/v2.2.0)  
 **Nightly build:** [`release` branch](https://github.com/bartosl/aultrai/tree/release) / [nightly release](https://github.com/bartosl/aultrai/releases/tag/nightly) (rebuilt once a night at 03:00 UTC)
 
 ```bat
