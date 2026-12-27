@@ -27,7 +27,7 @@ Download <code>aultrai.exe</code> - chat, model settings, server status and an O
 No install step, no Python, no runtime folder, no DLLs beyond the Vulkan driver you already have.</p>
 
 ## Download
-
+ 
 | File | What it is |
 |---|---|
 | **[&#11015; `aultrai.exe` - stable 2.2.0 (Windows x64)](https://github.com/bartosl/aultrai/releases/download/v2.2.0/aultrai.exe)** | the whole engine - shaders and web UI are embedded |
