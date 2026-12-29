@@ -129,15 +129,12 @@ powershell -NoProfile -Command "$env:PSModulePath='%SystemRoot%\System32\Windows
 echo [build] release folder: %ROOT%release
 rem ---- optional local sandbox folder: update exe only if folder already exists ----
 set "SANDBOX=%ROOT%sandbox"
-if exist "%SANDBOX%" (
-  if exist "%SANDBOX%\aultrai.exe" (
-    del /f /q "%SANDBOX%\aultrai.exe"
-    if exist "%SANDBOX%\aultrai.exe" (
-      echo [build] sandbox: failed to delete %SANDBOX%\aultrai.exe (is it running?)
-      exit /b 1
-    )
-  )
+if exist "%SANDBOX%\" (
+  if exist "%SANDBOX%\aultrai.exe" del /f /q "%SANDBOX%\aultrai.exe"
   copy /y "%ROOT%release\aultrai.exe" "%SANDBOX%\aultrai.exe" >nul
-  if errorlevel 1 ( echo [build] sandbox copy FAILED & exit /b 1 )
-  echo [build] sandbox exe updated: %SANDBOX%\aultrai.exe
+  if errorlevel 1 (
+    echo [build] sandbox copy WARNING (skipped)
+  ) else (
+    echo [build] sandbox exe updated: %SANDBOX%\aultrai.exe
+  )
 )
