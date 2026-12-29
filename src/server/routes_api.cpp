@@ -3,6 +3,8 @@
 #include "server/app.h"
 #include "server/chats.h"
 #include "server/gen.h"
+#include "server/image_input.h"
+#include "server/model_caps.h"
 #include "server/json.h"
 #include "server/models.h"
 #include "model/sampling_defaults.h"
@@ -10,9 +12,171 @@
 #include "server/tools.h"
 #include "model.h"
 #include <httplib.h>
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 
 namespace aul {
+
+
+namespace {
+
+struct MuseDateGuard {
+    bool active = false;
+    void set(const std::string& d) {
+        set_muse_prompt_date_override(d);
+        active = true;
+    }
+    ~MuseDateGuard() {
+        if (active) set_muse_prompt_date_override("");
+    }
+};
+
+static bool is_iso_date_10(const std::string& s, size_t pos) {
+    if (pos + 10 > s.size()) return false;
+    auto dig = [&](size_t k) { return s[pos + k] >= '0' && s[pos + k] <= '9'; };
+    return dig(0) && dig(1) && dig(2) && dig(3) && s[pos + 4] == '-' &&
+           dig(5) && dig(6) && s[pos + 7] == '-' && dig(8) && dig(9);
+}
+
+static bool looks_like_date_val(const std::string& v) {
+    if (v.size() < 6 || v.size() > 48) return false;
+    if (v.find('\n') != std::string::npos || v.find('\r') != std::string::npos) return false;
+    // Must contain a 4-digit year (e.g. 2026)
+    for (size_t i = 0; i + 4 <= v.size(); i++) {
+        if (v[i] == '2' && v[i + 1] == '0' &&
+            v[i + 2] >= '0' && v[i + 2] <= '9' &&
+            v[i + 3] >= '0' && v[i + 3] <= '9')
+            return true;
+    }
+    return false;
+}
+
+static bool extract_line_after_prefix(const std::string& text, const char* prefix,
+                                      size_t& val_pos, size_t& val_len, std::string& val_out) {
+    const size_t plen = std::strlen(prefix);
+    size_t p = text.find(prefix);
+    while (p != std::string::npos) {
+        size_t vs = p + plen;
+        size_t ve = vs;
+        while (ve < text.size() && text[ve] != '\n' && text[ve] != '\r') ve++;
+        std::string cand = trim_ws(text.substr(vs, ve - vs));
+        // Trim trailing period only if it matches a full sentence date
+        if (looks_like_date_val(cand)) {
+            val_pos = vs;
+            val_len = ve - vs;
+            val_out = cand;
+            return true;
+        }
+        p = text.find(prefix, vs);
+    }
+    return false;
+}
+
+static bool replace_date_line(std::string& dst, const std::string& saved_head,
+                              const char* prefix, std::string& old_v, std::string& new_v) {
+    size_t sp = 0, sl = 0, dp = 0, dl = 0;
+    std::string sval, dval;
+    if (!extract_line_after_prefix(saved_head, prefix, sp, sl, sval)) return false;
+    if (!extract_line_after_prefix(dst, prefix, dp, dl, dval)) return false;
+    if (sval == dval) return false;
+    dst.replace(dp, dl, sval);
+    old_v = dval;
+    new_v = sval;
+    return true;
+}
+
+// Before encoding a prompt, peek the existing context checkpoint's first 4096
+// tokens and pin midnight-sensitive dates (Muse's `Current date: YYYY-MM-DD.`
+// and OpenCode's `Today's date: ...` in the system prompt) so long sessions
+// keep 100% KV cache reuse across midnight. Opt-out: AULTRAI_NO_DATE_PIN=1.
+static void pin_prompt_dates_from_checkpoint(const std::string& context_ckpt, const Engine& e,
+                                             std::vector<ChatMsg>& msgs, std::string* system_block,
+                                             MuseDateGuard& muse_guard) {
+    if (context_ckpt.empty() || getenv("AULTRAI_NO_DATE_PIN") != nullptr) return;
+    std::vector<int32_t> head_ids;
+    std::string matched;
+    if (!context_checkpoint_peek_ids(context_ckpt, e.arch(), 4096u, head_ids, &matched)) return;
+    const std::string saved_head = e.tok.decode(head_ids, false);
+    if (saved_head.empty()) return;
+
+    // 1. Muse template `Current date: YYYY-MM-DD.` (lives near token ~20 right after Knowledge cutoff)
+    if (e.tok.muse && getenv("AULTRAI_MUSE_DATE") == nullptr) {
+        const size_t kc = saved_head.find("Knowledge cutoff:");
+        const size_t scan_end = std::min<size_t>(saved_head.size(), kc == std::string::npos ? 320u : kc + 160u);
+        const std::string hdr_slice = saved_head.substr(0, scan_end);
+        const size_t cd = hdr_slice.find("Current date: ");
+        if (cd != std::string::npos && is_iso_date_10(hdr_slice, cd + 14)) {
+            const std::string pinned = hdr_slice.substr(cd + 14, 10);
+            muse_guard.set(pinned);
+            // Log only when different from today's local date
+            const std::time_t now = std::time(nullptr);
+            std::tm tmv{};
+#ifdef _WIN32
+            localtime_s(&tmv, &now);
+#else
+            localtime_r(&now, &tmv);
+#endif
+            char today[32] = {};
+            std::strftime(today, sizeof(today), "%Y-%m-%d", &tmv);
+            if (pinned != today) {
+                logi("[ckpt] pinned Muse date %s -> %s from %s", today, pinned.c_str(), matched.c_str());
+            }
+        } else if (kc != std::string::npos) {
+            // Checkpoint was built with AULTRAI_MUSE_DATE=none (no Current date line after cutoff)
+            muse_guard.set("none");
+        }
+    }
+
+    // 2. Client system prompt date lines (e.g. OpenCode's `Today's date: Mon Dec 28 2026`)
+    static const char* kDatePrefixes[] = {"Today's date: ", "Today is ", "Current date: "};
+    if (!msgs.empty() && (msgs[0].role == "system" || msgs[0].role == "developer")) {
+        for (const char* pref : kDatePrefixes) {
+            std::string old_v, new_v;
+            if (replace_date_line(msgs[0].content, saved_head, pref, old_v, new_v)) {
+                for (ChatPart& p : msgs[0].parts) {
+                    if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+                        std::string po, pn;
+                        replace_date_line(p.text, saved_head, pref, po, pn);
+                    }
+                }
+                if (system_block && !system_block->empty()) {
+                    std::string so, sn;
+                    replace_date_line(*system_block, saved_head, pref, so, sn);
+                }
+                logi("[ckpt] pinned system date '%s' -> '%s' from %s",
+                     old_v.c_str(), new_v.c_str(), matched.c_str());
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
+
+static JV canonicalize_jv_schema(const JV& in) {
+    JV out = in;
+    if (out.type == JV::OBJ) {
+        std::stable_sort(out.obj.begin(), out.obj.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (auto& kv : out.obj) {
+            kv.second = canonicalize_jv_schema(kv.second);
+            if (kv.first == "required" && kv.second.type == JV::ARR) {
+                bool all_str = true;
+                for (const JV& it : kv.second.arr)
+                    if (it.type != JV::STR) { all_str = false; break; }
+                if (all_str) {
+                    std::sort(kv.second.arr.begin(), kv.second.arr.end(),
+                              [](const JV& a, const JV& b) { return a.str < b.str; });
+                }
+            }
+        }
+    } else if (out.type == JV::ARR) {
+        for (JV& item : out.arr) item = canonicalize_jv_schema(item);
+    }
+    return out;
+}
 
 static std::string api_messages_context_basis(const std::vector<ChatMsg>& msgs) {
     for (const auto& m : msgs) {
@@ -48,16 +212,18 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
         JV j;
         const bool inkling = app.engine->tok.inkling;
         const bool muse = app.engine->tok.muse;
+        const bool ds41 = app.engine->tok.ds41;
+        const bool gemma4 = app.engine->tok.gemma4;
+        std::vector<ToolSpec> api_tools;
         if (json_parse(req.body, j)) {
             std::vector<ChatMsg> parsed;
             parse_chat_messages(j, parsed, app.engine->tok.lfm2,
                                 app.engine->tok.xml_tools, inkling || muse, app.engine->tok.minicpm5,
-                                false, app.engine->tok.r1_qwen_template);
+                                app.engine->tok.vision_chat, app.engine->tok.r1_qwen_template,
+                                ds41, gemma4);
             for (auto& cm : parsed) {
-                const bool keep = (inkling || muse)
-                                      ? (!cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
-                                         !cm.reasoning_content.empty())
-                                      : !cm.content.empty();
+                const bool keep = !cm.content.empty() || !cm.parts.empty() || !cm.calls.empty() ||
+                                  !cm.reasoning_content.empty();
                 if (keep) rq.msgs.push_back(std::move(cm));
             }
             if (auto* v = j.get("n_predict")) { const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000; rq.n_predict = std::max(1, std::min(cap, (int)v->n(512))); }
@@ -96,16 +262,30 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
             else if (auto* k = j.get("chat_template_kwargs"))
                 if (auto* v = k->get("reasoning_effort")) reasoning_effort = v->s();
-            if ((inkling || muse) && j.get("tools") && j.get("tools")->type == JV::ARR) {
-                for (const auto& t : j.get("tools")->arr) {
-                    const JV* f = t.get("function");
-                    if (!f) f = &t;
+            if (j.get("tools") && j.get("tools")->type == JV::ARR) {
+                const bool sort_tools = (getenv("AULTRAI_NO_SORT_TOOLS") == nullptr);
+                for (const auto& t_raw : j.get("tools")->arr) {
+                    JV t_norm = sort_tools ? canonicalize_jv_schema(t_raw) : t_raw;
+                    const JV* f = t_norm.get("function");
+                    if (!f) f = &t_norm;
                     const JV* nm = f->get("name");
                     if (!nm || nm->s().empty()) continue;
+                    ToolSpec ts;
+                    ts.name = nm->s();
+                    if (auto* d = f->get("description")) ts.desc = d->s();
+                    if (auto* p = f->get("parameters")) ts.params = jv_json(*p);
+                    ts.raw = tojson_hf_str(t_norm);
+                    api_tools.push_back(std::move(ts));
+                }
+                if (sort_tools && api_tools.size() > 1u) {
+                    std::stable_sort(api_tools.begin(), api_tools.end(),
+                                     [](const ToolSpec& a, const ToolSpec& b) { return a.name < b.name; });
+                }
+                for (const auto& ts : api_tools) {
                     ChatTool ct;
-                    ct.name = nm->s();
-                    if (auto* d = f->get("description")) ct.description = d->s();
-                    if (auto* p = f->get("parameters")) ct.parameters_json = jv_json(*p);
+                    ct.name = ts.name;
+                    ct.description = ts.desc;
+                    ct.parameters_json = ts.params;
                     ct.type = "function";
                     chat_tools.push_back(std::move(ct));
                 }
@@ -114,7 +294,7 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         auto req_ptr = std::make_shared<ChatReq>(std::move(rq));
-        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk, reasoning_effort, chat_tools](size_t,
+        res.set_chunked_content_provider("text/event-stream", [&app, req_ptr, lk, reasoning_effort, chat_tools, api_tools](size_t,
                                                                              httplib::DataSink& sink) {
             // keep the SSE connection alive while waiting for the engine and during
             // the prefill (a long prompt can take tens of seconds with no bytes)
@@ -143,99 +323,73 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
             } ka_guard{ka, ka_on};
             Engine& e = *app.engine;
             try {
-                if (e.tok.inkling || e.tok.muse) {
-                    // Inkling / Muse: reasoning and text are separate content types,
-                    // so drive gen_run (not the raw token loop) even for raw=true and
-                    // split them into `think` / `tok` events.
-                    std::string raw_text =
-                        req_ptr->msgs.empty() ? std::string() : req_ptr->msgs.back().content;
-                    if (raw_text.empty() && !req_ptr->msgs.empty())
-                        for (const ChatPart& p : req_ptr->msgs.back().parts)
-                            if (p.type.empty() || p.type == "text" || p.type == "input_text") {
-                                raw_text = p.text;
-                                break;
-                            }
-                    std::vector<int32_t> ids =
-                        e.tok.encode(req_ptr->raw
-                                         ? raw_text
-                                         : e.tok.chat_prompt(req_ptr->msgs, true, !req_ptr->no_think,
-                                                             "", chat_tools, reasoning_effort));
-                    if (ids.empty()) {
-                        sse(sink, "error", "{\"error\":\"empty prompt\"}");
-                        return finish_stream(sink);
-                    }
-                    const int room = app.opt.ctx - (int)ids.size();
-                    if (room <= 0) {
-                        char b[360];
-                        snprintf(b, sizeof(b),
-                                 "{\"error\":\"context length exceeded: prompt %zu tokens >= ctx %d. "
-                                 "Start the server with a bigger --ctx (e.g. --ctx 16384) or clear the chat.\"}",
-                                 ids.size(), app.opt.ctx);
-                        sse(sink, "error", b);
-                        return finish_stream(sink);
-                    }
-                    if (req_ptr->n_predict > room) req_ptr->n_predict = room;
-                    logi("[api] chat(%s): prompt=%zu ctx=%d max=%d",
-                         e.tok.muse ? "muse" : "inkling", ids.size(), app.opt.ctx, req_ptr->n_predict);
-                    sse(sink, "meta",
-                        "{\"prompt_tokens\":" + std::to_string(ids.size()) + ",\"model\":" +
-                            jstr(app.current_model()) + "}");
-                    GenOut g;
-                    auto on_d = [&](const std::string& d) {
-                        std::string c = utf8_clean(d);
-                        if (c.empty()) return true;
-                        ka_stop();
-                        return sse_ok(sink, "tok", "{\"t\":" + jstr(c) + "}");
-                    };
-                    auto on_r = [&](const std::string& r) {
-                        std::string c = utf8_clean(r);
-                        if (c.empty()) return true;
-                        ka_stop();
-                        return sse_ok(sink, "think", "{\"t\":" + jstr(c) + "}");
-                    };
-                    SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
-                    if (e.arch() == "granite" || e.arch() == "muse-glimmer")
-                        apply_vendor_sampling(read_vendor_sampling(e.gguf), sd);
-                    const float temp = req_ptr->temp_set ? req_ptr->temp : sd.temp;
-                    const int top_k = req_ptr->top_k_set ? req_ptr->top_k : sd.top_k;
-                    const float top_p = req_ptr->top_p_set ? req_ptr->top_p : sd.top_p;
-                    const float presence = req_ptr->presence_set ? req_ptr->presence : sd.presence_penalty;
-                    const float frequency = req_ptr->frequency_set ? req_ptr->frequency : sd.frequency_penalty;
-                    float repetition = sd.repetition_penalty;
-                    if (const char* rp = getenv("AULTRAI_REPEAT_PENALTY")) repetition = (float)atof(rp);
-                    if (req_ptr->repetition_set) repetition = req_ptr->repetition;
-                    auto on_t = [&](const ToolCallOut& tc) {
-                        ka_stop();
-                        return sse_ok(sink, "tool_call",
-                                      "{\"id\":" + jstr(tc.id) + ",\"name\":" + jstr(tc.name) +
-                                          ",\"arguments\":" + jstr(tc.arguments) + "}");
-                    };
-                    const std::string context_ckpt =
-                        !req_ptr->chat_id.empty()
-                            ? chat_context_path(req_ptr->chat_id, !chat_tools.empty())
-                            : context_api_path(app.current_model(),
-                                                api_messages_context_basis(req_ptr->msgs),
-                                                !chat_tools.empty());
-                    gen_run(app, ids, req_ptr->n_predict, temp, top_k, top_p,
-                            1234, {}, on_d, g, !chat_tools.empty(), on_t,
-                            [&sink] { return sink.is_writable(); }, on_r,
-                            presence, frequency, repetition, req_ptr->reason_budget, context_ckpt);
-                    note_gen_stats(app, g);
-                    if (!g.aborted) sse(sink, "done", metrics_json(g));
+                const ModelCaps caps = model_caps_for_engine(e);
+                std::vector<ImageInput> api_images;
+                std::string ierr;
+                if (!req_ptr->raw &&
+                    !prepare_chat_media_and_files(req_ptr->msgs, caps, api_images, ierr)) {
+                    ka_stop();
+                    sse(sink, "error", "{\"error\":" + jstr(ierr) + "}");
                     return finish_stream(sink);
                 }
-                std::vector<int32_t> ids;
-                if (req_ptr->raw) {
-                    ids = e.tok.encode(req_ptr->msgs.empty() ? "" : req_ptr->msgs.back().content);
-                } else {
-                    ids = e.tok.encode(e.tok.chat_prompt(req_ptr->msgs, true, !req_ptr->no_think));
+                const bool native_chat_tools =
+                    e.tok.inkling || e.tok.ds41 || e.tok.muse || e.tok.gemma4 || e.tok.hy3_tok;
+                std::string sys_blk;
+                if (!api_tools.empty() && !native_chat_tools) {
+                    std::string sys;
+                    if (!req_ptr->msgs.empty() && req_ptr->msgs[0].role == "system")
+                        sys = req_ptr->msgs[0].content;
+                    if (e.tok.lfm2) {
+                        sys_blk = system_block_lfm(sys, api_tools,
+                                                   e.tok.lfm_instructions(!req_ptr->no_think));
+                    } else if (e.tok.r1_qwen_template || e.tok.granite || e.tok.flint ||
+                               e.tok.llama3_chat || e.tok.ds_chat) {
+                        sys_blk = render_tools_plain_block(sys, api_tools);
+                    } else if (e.tok.minicpm5) {
+                        sys_blk = system_block_minicpm5(sys, api_tools);
+                    } else if (e.tok.qwen35moe || e.tok.qwen35_template) {
+                        sys_blk = system_block_qwen35moe(sys, api_tools);
+                    } else {
+                        sys_blk = system_block_with_tools(sys, api_tools, e.tok.xml_tools);
+                    }
+                }
+                std::string raw_text =
+                    req_ptr->msgs.empty() ? std::string() : req_ptr->msgs.back().content;
+                if (raw_text.empty() && !req_ptr->msgs.empty())
+                    for (const ChatPart& p : req_ptr->msgs.back().parts)
+                        if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+                            raw_text = p.text;
+                            break;
+                        }
+                const std::string context_ckpt =
+                    !req_ptr->chat_id.empty()
+                        ? chat_context_path(req_ptr->chat_id, !api_tools.empty(), app.current_model())
+                        : context_api_path(app.current_model(),
+                                            api_messages_context_basis(req_ptr->msgs),
+                                            !api_tools.empty());
+                MuseDateGuard muse_date_guard;
+                if (!req_ptr->raw) {
+                    pin_prompt_dates_from_checkpoint(context_ckpt, e, req_ptr->msgs, &sys_blk,
+                                                     muse_date_guard);
+                }
+                std::string prompt_str =
+                    req_ptr->raw
+                        ? raw_text
+                        : (native_chat_tools
+                               ? e.tok.chat_prompt(req_ptr->msgs, true, !req_ptr->no_think, "",
+                                                   chat_tools, reasoning_effort)
+                               : e.tok.chat_prompt(req_ptr->msgs, true, !req_ptr->no_think,
+                                                   sys_blk));
+                std::vector<int32_t> ids = e.tok.encode(prompt_str);
+                if (!api_images.empty() && !e.prepare_image_prompt(ids, api_images, ierr)) {
+                    ka_stop();
+                    sse(sink, "error", "{\"error\":" + jstr(ierr) + "}");
+                    return finish_stream(sink);
                 }
                 if (ids.empty()) {
                     sse(sink, "error", "{\"error\":\"empty prompt\"}");
                     return finish_stream(sink);
                 }
-                // same guard as /v1: a prompt + n_predict that does not fit the KV
-                // cache would run off its end and hang/crash the server
                 const int room = app.opt.ctx - (int)ids.size();
                 if (room <= 0) {
                     char b[360];
@@ -247,93 +401,12 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                     return finish_stream(sink);
                 }
                 if (req_ptr->n_predict > room) req_ptr->n_predict = room;
-                logi("[api] chat: prompt=%zu ctx=%d max=%d", ids.size(), app.opt.ctx, req_ptr->n_predict);
+                logi("[api] chat(%s): prompt=%zu ctx=%d max=%d",
+                     e.arch().c_str(), ids.size(), app.opt.ctx, req_ptr->n_predict);
                 sse(sink, "meta",
                     "{\"prompt_tokens\":" + std::to_string(ids.size()) + ",\"model\":" +
                         jstr(app.current_model()) + "}");
 
-                std::vector<int32_t> out_ids;
-                std::string all, pend;
-                // no_think prompts already contain the closed think block: the
-                // generated text is answer, not reasoning.
-                bool think_done = req_ptr->no_think;
-                bool think_open_seen = think_done; // the opening marker is stripped once
-                bool aborted = false;
-                auto emit_ev = [&](bool think, const std::string& s) {
-                    std::string c = utf8_clean(s);
-                    if (c.empty()) return true;
-                    ka_stop(); // first real data: stop the keepalive pings
-                    return sse_ok(sink, think ? "think" : "tok", "{\"t\":" + jstr(c) + "}");
-                };
-                auto flush_pend = [&](bool final) {
-                    if (think_done) {
-                        size_t n = final ? pend.size() : utf8_safe_len(pend);
-                        if (n) {
-                            if (!emit_ev(false, pend.substr(0, n))) aborted = true;
-                            pend.erase(0, n);
-                        }
-                        return;
-                    }
-                    // The reasoning panel must never show the opening marker,
-                    // even when it arrives split across tokens.
-                    if (!think_open_seen) {
-                        size_t q = pend.find(" thinking");
-                        if (q != std::string::npos) {
-                            pend.erase(0, q + 8);
-                            think_open_seen = true;
-                        } else if (pend.size() <= 8 &&
-                                   std::string("</think>").compare(0, pend.size(), pend) == 0) {
-                            if (!final) return; // wait for the rest of the marker
-                            pend.clear();
-                            return;
-                        }
-                    }
-                    size_t p = pend.find("</think>");
-                    if (p != std::string::npos) {
-                        std::string r = pend.substr(0, p);
-                        size_t q = r.find("<think>");
-                        if (q != std::string::npos) r.erase(0, q + 7);
-                        if (!r.empty() && !emit_ev(true, r)) aborted = true;
-                        std::string rest = pend.substr(p + 8);
-                        pend.clear();
-                        think_done = true;
-                        if (!rest.empty() && !emit_ev(false, rest)) aborted = true;
-                        return;
-                    }
-                    if (!final) {
-                        if (pend.size() <= 8) return;
-                        size_t n = utf8_safe_len(pend.substr(0, pend.size() - 8));
-                        if (n) {
-                            if (!emit_ev(true, pend.substr(0, n))) aborted = true;
-                            pend.erase(0, n);
-                        }
-                    } else {
-                        // generation ended inside the think block (max_tokens):
-                        // the tail is still reasoning, never the answer.
-                        if (!pend.empty() && !emit_ev(true, pend)) aborted = true;
-                        pend.clear();
-                    }
-                };
-                double t0 = now_ms();
-                auto on_token = [&](int32_t t, bool) {
-                    out_ids.push_back(t);
-                    std::string piece = e.tok.decode_stream(t);
-                    all += piece;
-                    pend += piece;
-                    if (!aborted) flush_pend(false);
-                };
-
-                const uint64_t my_epoch = g_gen_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
-                auto stop = [&]() {
-                    // A client that hangs up (Stop button, closed window) does not
-                    // make sink.write() fail for a long time: the tiny SSE chunks
-                    // just sit in the socket buffer and generation would keep the
-                    // engine busy for the whole answer. is_writable() polls the
-                    // socket and reports the half-closed peer immediately.
-                    if (g_gen_stop.load(std::memory_order_relaxed) >= my_epoch) aborted = true;
-                    if (!aborted && !sink.is_writable()) aborted = true;
-                    return aborted;
-                };
                 SamplingDefaults sd = sampling_defaults_for(e.arch(), !req_ptr->no_think);
                 if (e.arch() == "granite" || e.arch() == "muse-glimmer")
                     apply_vendor_sampling(read_vendor_sampling(e.gguf), sd);
@@ -351,46 +424,34 @@ void route_api_chat(App& app, const httplib::Request& req, httplib::Response& re
                      "frequency=%.2f repetition=%.3f",
                      e.arch().c_str(), req_ptr->no_think ? 0 : 1, (double)temp, (double)top_p,
                      top_k, (double)presence, (double)frequency, (double)repetition);
-                const std::string context_ckpt =
-                    !req_ptr->chat_id.empty()
-                        ? chat_context_path(req_ptr->chat_id, false)
-                        : context_api_path(app.current_model(),
-                                            api_messages_context_basis(req_ptr->msgs), false);
-                e.generate(ids, req_ptr->n_predict, temp, top_k, top_p, 1234, on_token, stop, presence,
-                           frequency, repetition, 0, context_ckpt);
-                if (!aborted) flush_pend(true);
-                double total = now_ms() - t0;
-                const GenStats& gs = e.stats;
-                double pre_tps = gs.prefill_ms > 0 ? gs.prefill_tokens * 1000.0 / gs.prefill_ms : 0.0;
-                double dec_tps = gs.decode_ms > 0 && gs.decode_tokens > 1
-                                     ? (gs.decode_tokens - 1) * 1000.0 / gs.decode_ms
-                                     : 0.0;
-                {
-                    std::lock_guard<std::mutex> slk(app.st_mu);
-                    app.st.requests++;
-                    app.st.tokens_in += gs.prefill_tokens;
-                    app.st.tokens_out += gs.decode_tokens;
-                    app.st.sum_ttft += gs.ttft_ms;
-                    app.st.sum_pre += gs.prefill_ms;
-                    app.st.sum_dec += gs.decode_ms;
-                    app.st.last_ttft = gs.ttft_ms;
-                    app.st.last_pre = gs.prefill_ms;
-                    app.st.last_dec = gs.decode_ms;
-                    app.st.last_pre_tps = pre_tps;
-                    app.st.last_dec_tps = dec_tps;
-                    app.st.last_prompt = gs.prefill_tokens;
-                    app.st.last_gen = gs.decode_tokens;
-                    app.st.last_total = total;
-                    app.st.kv_pos = gs.kv_pos;
-                }
-                char buf[512];
-                snprintf(buf, sizeof(buf),
-                         "{\"ttft_ms\":%.1f,\"prefill_ms\":%.1f,\"prefill_tps\":%.1f,\"prompt_tokens\":%d,"
-                         "\"decode_ms\":%.1f,\"decode_tps\":%.1f,\"gen_tokens\":%d,\"total_ms\":%.1f,"
-                         "\"aborted\":%s}",
-                         gs.ttft_ms, gs.prefill_ms, pre_tps, gs.prefill_tokens, gs.decode_ms, dec_tps,
-                         gs.decode_tokens, total, aborted ? "true" : "false");
-                if (!aborted) sse(sink, "done", buf);
+
+                GenOut g;
+                auto on_d = [&](const std::string& d) {
+                    std::string c = utf8_clean(d);
+                    if (c.empty()) return true;
+                    ka_stop();
+                    return sse_ok(sink, "tok", "{\"t\":" + jstr(c) + "}");
+                };
+                auto on_r = [&](const std::string& r) {
+                    std::string c = utf8_clean(r);
+                    if (c.empty()) return true;
+                    ka_stop();
+                    return sse_ok(sink, "think", "{\"t\":" + jstr(c) + "}");
+                };
+                auto on_t = [&](const ToolCallOut& tc) {
+                    ka_stop();
+                    return sse_ok(sink, "tool_call",
+                                  "{\"id\":" + jstr(tc.id) + ",\"name\":" + jstr(tc.name) +
+                                      ",\"arguments\":" + jstr(tc.arguments) + "}");
+                };
+                gen_run(app, ids, req_ptr->n_predict, temp, top_k, top_p,
+                        1234, {}, on_d, g, !api_tools.empty(), on_t,
+                        [&sink] { return sink.is_writable(); }, on_r,
+                        presence, frequency, repetition, req_ptr->reason_budget, context_ckpt,
+                        true, &api_tools);
+                note_gen_stats(app, g);
+                if (!g.aborted) sse(sink, "done", metrics_json(g));
+                return finish_stream(sink);
             } catch (const std::exception& ex) {
                 sse(sink, "error", "{\"error\":" + jstr(ex.what()) + "}");
             }

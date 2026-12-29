@@ -96,7 +96,7 @@ cl /nologo /std:c++20 /O2 /Ob3 /Oi /Ot /GL /EHsc /MT /W3 /MP /DNDEBUG /D_CRT_SEC
   /I"%ROOT%src" /I"%ROOT%third_party" /I"%VULKAN_SDK%\Include" /I"%BUILD%" ^
   /Fo:"%BUILD%\\" /Fd:"%BUILD%\aultrai.pdb" ^
   @"%RSP%" /Fe:"%OUT%" ^
-  /link /LTCG /LIBPATH:"%VULKAN_SDK%\Lib" vulkan-1.lib ws2_32.lib winhttp.lib windowscodecs.lib psapi.lib shell32.lib user32.lib comdlg32.lib ole32.lib uuid.lib pdh.lib dxgi.lib advapi32.lib gdi32.lib /SUBSYSTEM:CONSOLE
+  /link /LTCG /LIBPATH:"%VULKAN_SDK%\Lib" vulkan-1.lib ws2_32.lib winhttp.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib psapi.lib shell32.lib user32.lib comdlg32.lib ole32.lib uuid.lib pdh.lib dxgi.lib advapi32.lib gdi32.lib /SUBSYSTEM:CONSOLE
 
 if errorlevel 1 ( echo [build] FAILED & exit /b 1 )
 echo [build] OK - %OUT%
@@ -108,8 +108,8 @@ rem loader installed by the graphics driver. Ship it as
 rem "vulkan-1-fallback.dll" instead: the driver's loader is used normally, and
 rem the fallback is renamed by hand only on a machine that has none. The loader
 rem is not the performance layer - the driver (ICD) does the work.
-if exist "%ROOT%release" rmdir /s /q "%ROOT%release"
-mkdir "%ROOT%release"
+if not exist "%ROOT%release" mkdir "%ROOT%release"
+del /f /q "%ROOT%release\aultrai.exe" "%ROOT%release\VERSION.txt" "%ROOT%release\SHA256SUMS.txt" >nul 2>&1
 copy /y "%OUT%" "%ROOT%release\aultrai.exe" >nul
 set "VK_DLL="
 if exist "%VULKAN_SDK%\Bin\vulkan-1.dll" set "VK_DLL=%VULKAN_SDK%\Bin\vulkan-1.dll"
@@ -127,4 +127,17 @@ rem Pin PSModulePath: an inherited PowerShell 7 module path makes Windows
 rem PowerShell 5.1 unable to autoload Microsoft.PowerShell.Utility (Get-FileHash).
 powershell -NoProfile -Command "$env:PSModulePath='%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules'; (Get-FileHash '%ROOT%release\aultrai.exe' -Algorithm SHA256).Hash.ToLower() + '  aultrai.exe' | Out-File -Encoding ascii '%ROOT%release\SHA256SUMS.txt'"
 echo [build] release folder: %ROOT%release
-
+rem ---- optional local sandbox folder: update exe only if folder already exists ----
+set "SANDBOX=%ROOT%sandbox"
+if exist "%SANDBOX%" (
+  if exist "%SANDBOX%\aultrai.exe" (
+    del /f /q "%SANDBOX%\aultrai.exe"
+    if exist "%SANDBOX%\aultrai.exe" (
+      echo [build] sandbox: failed to delete %SANDBOX%\aultrai.exe (is it running?)
+      exit /b 1
+    )
+  )
+  copy /y "%ROOT%release\aultrai.exe" "%SANDBOX%\aultrai.exe" >nul
+  if errorlevel 1 ( echo [build] sandbox copy FAILED & exit /b 1 )
+  echo [build] sandbox exe updated: %SANDBOX%\aultrai.exe
+)

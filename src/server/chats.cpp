@@ -37,12 +37,61 @@ std::string chat_workspace_dir(const std::string& id) {
     return dir.empty() ? "" : (fs::path(dir) / "workspace").string();
 }
 
-std::string chat_context_path(const std::string& id, bool with_tools) {
+std::string model_context_slug(const std::string& model) {
+    if (model.empty()) return "";
+    // Take basename (handles both '/' and '\')
+    size_t slash = model.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? model : model.substr(slash + 1);
+    // Strip trailing ".gguf" (case-insensitive)
+    if (base.size() > 5) {
+        std::string tail = base.substr(base.size() - 5);
+        for (char& c : tail)
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (tail == ".gguf") base.resize(base.size() - 5);
+    }
+    std::string slug;
+    slug.reserve(std::min<size_t>(base.size(), 64u));
+    bool prev_us = false;
+    for (unsigned char ch : base) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_';
+        if (ok) {
+            if (ch == '_' && prev_us) continue;
+            slug.push_back((char)ch);
+            prev_us = (ch == '_');
+        } else if (!slug.empty() && !prev_us) {
+            slug.push_back('_');
+            prev_us = true;
+        }
+        if (slug.size() >= 64u) break;
+    }
+    while (!slug.empty() && (slug.back() == '_' || slug.back() == '.' || slug.back() == '-'))
+        slug.pop_back();
+    while (!slug.empty() && (slug.front() == '_' || slug.front() == '.' || slug.front() == '-'))
+        slug.erase(0, 1);
+    return slug;
+}
+
+std::string chat_context_path(const std::string& id, bool with_tools, const std::string& model) {
     const std::string dir = chat_dir(id);
     if (dir.empty()) return "";
     std::error_code ec;
     fs::create_directories(fs::path(dir), ec);
-    return (fs::path(dir) / (with_tools ? "context.bin" : "context_notools.bin")).string();
+    const std::string slug = model_context_slug(model);
+    std::string fname;
+    if (!slug.empty()) {
+        fname = "context_" + slug + (with_tools ? "_tools.bin" : "_notools.bin");
+    } else {
+        fname = with_tools ? "context.bin" : "context_notools.bin";
+    }
+    return (fs::path(dir) / fname).string();
+}
+
+std::string context_cache_dir() {
+    if (const char* env = getenv("AULTRAI_CONTEXT_DIR")) {
+        if (*env) return std::string(env);
+    }
+    return (fs::path(workspace_root()) / ".context").string();
 }
 
 std::string context_api_path(const std::string& model, const std::string& basis,
@@ -56,11 +105,17 @@ std::string context_api_path(const std::string& model, const std::string& basis,
         h ^= ch;
         h *= 1099511628211ull;
     }
-    char name[64];
-    std::snprintf(name, sizeof(name), "%016llx_%s.bin", (unsigned long long)h,
-                  with_tools ? "tools" : "notools");
+    char hash_buf[32];
+    std::snprintf(hash_buf, sizeof(hash_buf), "%016llx", (unsigned long long)h);
+    const std::string slug = model_context_slug(model);
+    std::string name;
+    if (!slug.empty()) {
+        name = slug + "__" + hash_buf + (with_tools ? "_tools.bin" : "_notools.bin");
+    } else {
+        name = std::string(hash_buf) + (with_tools ? "_tools.bin" : "_notools.bin");
+    }
     std::error_code ec;
-    const fs::path cdir = fs::path(workspace_root()) / ".context";
+    const fs::path cdir(context_cache_dir());
     fs::create_directories(cdir, ec);
     return (cdir / name).string();
 }

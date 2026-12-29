@@ -5,8 +5,19 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 namespace aul {
+
+uint32_t find_tools_anchor_len_tok(const Tokenizer& tok, const std::vector<int32_t>& prompt, uint32_t sys_anchor);
+std::string build_shared_sysprefix_path(const std::string& session_ckpt_path, const std::string& model_path,
+                                        const std::vector<int32_t>& prefix_ids, const char* tag);
+bool context_checkpoint_probe_match(const std::string& path, const std::string& model_path,
+                                    const std::string& arch, uint32_t cur_ctx,
+                                    const std::vector<int32_t>& prompt, uint32_t min_len,
+                                    std::string* out_resolved_path = nullptr,
+                                    uint32_t* out_matched_len = nullptr);
+
 // Repeat penalty (reference semantics: positive logits are divided, negative ones
 // multiplied) over the recently generated tokens, plus the presence/frequency
 // penalties over the full context. Applied in place to one row of logits and
@@ -143,30 +154,60 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         ram_prefix_on ? prefix_build_img_tags(prompt.size()) : std::vector<uint64_t>();
     const bool disk_prefix_on =
         ram_prefix_on && !context_ckpt_path.empty();
+    const uint32_t anchor_len = ram_prefix_on ? prefix_find_anchor_len(prompt) : 0u;
+    const uint64_t anchor_isig =
+        (ram_prefix_on && anchor_len > 0u) ? prefix_img_sig(cur_img_tags, anchor_len) : 0ull;
+    const uint32_t tools_anchor_len =
+        (ram_prefix_on && anchor_len > 0u) ? find_tools_anchor_len_tok(tok, prompt, anchor_len) : 0u;
+    const std::string sys_prefix_path =
+        (disk_prefix_on && anchor_len > 0u && anchor_len < prompt.size() && anchor_isig == 0ull)
+            ? build_shared_sysprefix_path(
+                  context_ckpt_path, model_path_,
+                  std::vector<int32_t>(prompt.begin(), prompt.begin() + anchor_len), "sysprefix")
+            : std::string();
+    const std::string tools_prefix_path =
+        (disk_prefix_on && tools_anchor_len > 0u && tools_anchor_len < prompt.size() &&
+         prefix_img_sig(cur_img_tags, tools_anchor_len) == 0ull)
+            ? build_shared_sysprefix_path(
+                  context_ckpt_path, model_path_,
+                  std::vector<int32_t>(prompt.begin(), prompt.begin() + tools_anchor_len), "toolsprefix")
+            : std::string();
+
     uint32_t start = resume_from;
     bool prefix_restored = false;
     if (ram_prefix_on && start == 0u) {
         int matched_slot = -1;
         start = prefix_match_any(prompt, cur_img_tags, &matched_slot);
-        if (start > 0u && matched_slot >= 0) {
+        if (disk_prefix_on) {
+            auto try_disk = [&](const std::string& pth, const char* label) -> bool {
+                if (pth.empty()) return false;
+                const uint32_t want_min = (start > 0u) ? (start + 64u) : 1u;
+                std::string resolved;
+                uint32_t cand_len = 0u;
+                if (!context_checkpoint_probe_match(pth, model_path_, arch_, (uint32_t)cfg.ctx,
+                                                    prompt, want_min, &resolved, &cand_len))
+                    return false;
+                if (prefix_img_sig(cur_img_tags, cand_len) != 0ull) return false;
+                uint32_t glen = 0; uint64_t cbytes = 0; std::string ckerr;
+                if (context_checkpoint_load_generic(resolved, prompt, &glen, &cbytes, &ckerr) && glen > start) {
+                    start = glen; matched_slot = -1; prefix_restored = true;
+                    logi("[context] restored %s%s (%u tokens, %.1f MB)",
+                         label, resolved.c_str(), glen, (double)cbytes / 1048576.0);
+                    return true;
+                }
+                return false;
+            };
+            const bool got_sess = try_disk(context_ckpt_path, "");
+            if (!got_sess && !sys_prefix_path.empty() && start + 64u < anchor_len)
+                try_disk(sys_prefix_path, "shared ");
+            if (!got_sess && !tools_prefix_path.empty() && start + 64u < tools_anchor_len)
+                try_disk(tools_prefix_path, "shared ");
+        }
+        if (!prefix_restored && start > 0u && matched_slot >= 0) {
             prefix_restore_slot(matched_slot);
             prefix_restored = true;
             logi("[prefix] reuse %u/%zu (slot=%d, img=%d, rope=%u)",
                  start, prompt.size(), matched_slot, (int)prompt_mrope_, rope_pos_);
-        } else if (disk_prefix_on) {
-            uint32_t glen = 0;
-            uint64_t cbytes = 0;
-            std::string ckerr;
-            if (context_checkpoint_load_generic(context_ckpt_path, prompt, &glen, &cbytes, &ckerr)) {
-                if (glen > 0u && prefix_img_sig(cur_img_tags, glen) == 0ull) {
-                    start = glen;
-                    prefix_restored = true;
-                    logi("[context] restored %s (%u tokens, %.1f MB)",
-                         context_ckpt_path.c_str(), glen, (double)cbytes / 1048576.0);
-                }
-            } else if (!ckerr.empty()) {
-                logi("[context] restore skipped (%s): %s", context_ckpt_path.c_str(), ckerr.c_str());
-            }
         }
     } else if (!ram_prefix_on &&
                (caps_.hybrid || caps_.shortconv || caps_.inkling || caps_.qwen4 || has_mtp_ ||
@@ -203,11 +244,25 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
         }
     };
 
-    const uint32_t anchor_len = ram_prefix_on ? prefix_find_anchor_len(prompt) : 0u;
-    const uint64_t anchor_isig =
-        (ram_prefix_on && anchor_len > 0u) ? prefix_img_sig(cur_img_tags, anchor_len) : 0ull;
-    bool need_anchor = ram_prefix_on && anchor_len > start &&
-                       anchor_len + 16u < prompt.size() && anchor_isig == 0ull;
+    auto file_absent = [](const std::string& p) {
+        if (p.empty()) return false;
+        std::error_code ec;
+        return !std::filesystem::is_regular_file(std::filesystem::path(p), ec);
+    };
+    auto save_shared_disk_anchor = [&](const std::string& dst_path, const std::vector<int32_t>& ids, const char* label) {
+        if (!disk_prefix_on || !save_context || dst_path.empty() || ids.empty()) return;
+        if (prefix_img_sig(cur_img_tags, ids.size()) != 0ull) return;
+        const double tck = now_ms(); uint64_t cbytes = 0; std::string ckerr;
+        if (context_checkpoint_save_generic(dst_path, ids, &cbytes, &ckerr))
+            logi("[context] saved shared %s %s (%zu tokens, %.1f MB in %.0f ms)",
+                 label, dst_path.c_str(), ids.size(), (double)cbytes / 1048576.0, now_ms() - tck);
+    };
+    bool need_anchor = ram_prefix_on && anchor_len > start && anchor_len + 16u < prompt.size() && anchor_isig == 0ull;
+    bool need_sys_disk = disk_prefix_on && save_context && anchor_len > start &&
+                         anchor_len + 16u < prompt.size() && anchor_isig == 0ull && file_absent(sys_prefix_path);
+    bool need_tools_disk = disk_prefix_on && save_context && tools_anchor_len > start &&
+                           tools_anchor_len + 16u < prompt.size() && tools_anchor_len != anchor_len &&
+                           prefix_img_sig(cur_img_tags, tools_anchor_len) == 0ull && file_absent(tools_prefix_path);
     if (need_anchor) {
         for (const auto& s : prefix_slots_) {
             if (s.is_anchor && s.valid && s.ids.size() == (size_t)anchor_len &&
@@ -253,7 +308,8 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
             }
         } else if (ram_prefix_on) {
             std::vector<uint32_t> cuts;
-            if (need_anchor) cuts.push_back(anchor_len);
+            if (need_anchor || need_sys_disk) cuts.push_back(anchor_len);
+            if (need_tools_disk) cuts.push_back(tools_anchor_len);
             if (need_turn_end) cuts.push_back(turn_end_len);
             if (disk_snap_len > start && disk_snap_len < prompt.size()) cuts.push_back(disk_snap_len);
             std::sort(cuts.begin(), cuts.end());
@@ -265,10 +321,20 @@ std::vector<int32_t> Engine::generate(const std::vector<int32_t>& prompt, int n_
                 prefill(seg, false);
                 live_kv_record(cur, seg.data(), cur_img_tags.data() + cur, seg.size());
                 const std::vector<int32_t> prefix_ids(prompt.begin(), prompt.begin() + cp);
-                if (need_anchor && cp == anchor_len) {
-                    prefix_store_slot(prefix_ids, true, 0ull);
-                    logi("[prefix] anchor saved (%u tokens)", anchor_len);
-                    need_anchor = false;
+                if (need_tools_disk && cp == tools_anchor_len) {
+                    save_shared_disk_anchor(tools_prefix_path, prefix_ids, "toolsprefix");
+                    need_tools_disk = false;
+                }
+                if ((need_anchor || need_sys_disk) && anchor_len > 0u && cp == anchor_len) {
+                    if (need_anchor) {
+                        prefix_store_slot(prefix_ids, true, 0ull);
+                        logi("[prefix] anchor saved (%u tokens)", anchor_len);
+                        need_anchor = false;
+                    }
+                    if (need_sys_disk) {
+                        save_shared_disk_anchor(sys_prefix_path, prefix_ids, "sysprefix");
+                        need_sys_disk = false;
+                    }
                 }
                 if (need_turn_end && cp == turn_end_len) {
                     prefix_store_slot(prefix_ids, false, prefix_img_sig(cur_img_tags, cp));

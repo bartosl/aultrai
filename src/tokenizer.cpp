@@ -263,8 +263,12 @@ void Tokenizer::load(const GGUF& g) {
 
     qwen35_template = (g.get<std::string>("general.architecture", "") == "qwen35" ||
                        g.get<std::string>("general.architecture", "") == "qwen4exp");
-    // Qwen4 image parts: the GGUF template renders vision_start/image_pad/vision_end.
-    vision_chat = g.get<std::string>("general.architecture", "") == "qwen4exp";
+    // Multimodal image parts: Qwen4 renders vision_start/image_pad/vision_end;
+    // Muse-Glimmer renders <|patch|> (expanded with <|image_start|>...<|image_end|>).
+    {
+        const std::string varch = g.get<std::string>("general.architecture", "");
+        vision_chat = (varch == "qwen4exp" || varch == "muse-glimmer");
+    }
     {
         const std::string arch = g.get<std::string>("general.architecture", "");
         // Qwen3-Coder-Next (and Qwen3.5) emit <tool_call><function=..><parameter=..>,
@@ -988,15 +992,23 @@ std::string Tokenizer::decode_stream(int32_t id) const {
             return {};
     }
     if (token_type_[(size_t)id] == 3) {
-        // CONTROL tokens are normally invisible, but LFM2's tool-call markers are
-        // control tokens too and the server needs to see them to parse the call.
-        // MiniCPM5's <function>/<param> grammar tags are CONTROL in its vocab;
-        // hiding them would turn a tool call into "name=...>value" text.
+        // CONTROL tokens are normally invisible, but reasoning and tool-call markers
+        // are marked CONTROL in several GGUF conversions (Qwen4/Qwen3.5, DS41, LFM2,
+        // MiniCPM5, Gemma4). Hiding </think> or <tool_call> would trap the entire
+        // answer and all tool calls inside ThinkStreamSplitter::IN_THINK.
+        const bool think_tag = !inkling && !muse && !gemma4 &&
+                               (s == "<think>" || s == "</think>");
+        const bool xml_tc_tag = !inkling && !muse && !gemma4 &&
+                                (s == "<tool_call>" || s == "</tool_call>" ||
+                                 s == "<function" || s == "</function>" ||
+                                 s == "<parameter" || s == "</parameter>");
         const bool lfm_marker = s == "<|tool_call_start|>" || s == "<|tool_call_end|>";
         const bool minicpm5_tag = minicpm5 && (s == "<function" || s == "</function>" ||
                                                s == "<param" || s == "</param>");
         const bool ds41_tag = ds41 && (s == "<think>" || s == "</think>" || s.find("DSML") != std::string::npos);
-        if (!lfm_marker && !minicpm5_tag && !ds41_tag) return {};
+        const bool gemma4_tag = gemma4 && (s == "<|tool_call>" || s == "<tool_call|>" || s == "<|\"|>");
+        if (!think_tag && !xml_tc_tag && !lfm_marker && !minicpm5_tag && !ds41_tag && !gemma4_tag)
+            return {};
     }
     return decode({id}, false);
 }
@@ -1028,7 +1040,7 @@ static std::string chat_prompt_qwen35moe(const std::vector<ChatMsg>& msgs, bool 
         if (m.role == "user") {
             out += "<|im_start|>user\n" + trim_ws_tok(m.content) + "<|im_end|>\n";
         } else if (m.role == "assistant") {
-            std::string content = m.content, reasoning;
+            std::string content = m.content, reasoning = trim_ws_tok(m.reasoning_content);
             size_t p = content.find("</think>");
             if (p != std::string::npos) {
                 reasoning = content.substr(0, p);
@@ -1120,7 +1132,8 @@ static std::string chat_prompt_flint(const std::vector<ChatMsg>& msgs, bool gen,
     std::string out;
     size_t start = 0;
     if (!system_block.empty()) {
-        out += system_block; // already <|system|>… (tools preamble included)
+        if (system_block.rfind("<|system|>", 0) == 0) out += system_block;
+        else out += "<|system|>" + system_block;
         if (!msgs.empty() && msgs[0].role == "system") start = 1;
     } else if (!msgs.empty() && msgs[0].role == "system") {
         out += "<|system|>" + msgs[0].content;
@@ -1171,12 +1184,14 @@ static const char kDsToolOutputEnd[] =
 static const char kDsToolOutputsEnd[] =
     "<\xEF\xBD\x9C" "tool" "\xE2\x96\x81" "outputs" "\xE2\x96\x81" "end" "\xEF\xBD\x9C" ">";
 
-static std::string chat_prompt_llama_bpe(const std::vector<ChatMsg>& msgs, bool gen) {
-    std::string out;
+static std::string chat_prompt_llama_bpe(const std::vector<ChatMsg>& msgs, bool gen,
+                                         const std::string& system_block = std::string()) {
+    std::string out = system_block;
     // The template scans every message for the system prompt first; the last
     // system message wins and is emitted raw right after the (encode-side) BOS.
-    for (const ChatMsg& m : msgs)
-        if (m.role == "system" || m.role == "developer") out = m.content;
+    if (out.empty())
+        for (const ChatMsg& m : msgs)
+            if (m.role == "system" || m.role == "developer") out = m.content;
     bool is_tool = false, output_first = true;
     for (const ChatMsg& m : msgs) {
         if (m.role == "user") {
@@ -1231,10 +1246,22 @@ static std::string chat_prompt_llama_bpe(const std::vector<ChatMsg>& msgs, bool 
 // GGUF templates add - date/tool blocks inside the system turn - are the
 // caller's system_block, which this renderer deliberately does not splice in
 // ChatML form.) The bos_token prefix comes from encode(), as for DeepSeek.
-static std::string chat_prompt_llama3(const std::vector<ChatMsg>& msgs, bool gen) {
+static std::string chat_prompt_llama3(const std::vector<ChatMsg>& msgs, bool gen,
+                                      const std::string& system_block = std::string()) {
     std::string out;
+    bool replaced_sys = false;
+    if (!system_block.empty()) {
+        out += "<|start_header_id|>system<|end_header_id|>\n\n";
+        out += trim_ws_tok(system_block);
+        out += "<|eot_id|>";
+        replaced_sys = true;
+    }
     for (const ChatMsg& m : msgs) {
         std::string role = (m.role == "developer") ? "system" : m.role;
+        if (replaced_sys && role == "system") {
+            replaced_sys = false;
+            continue;
+        }
         if (role != "system" && role != "user" && role != "assistant" && role != "tool")
             role = "user";
         out += "<|start_header_id|>" + role + "<|end_header_id|>\n\n";
@@ -1440,7 +1467,17 @@ static std::string chat_prompt_inkling(const std::vector<ChatMsg>& msgs,
 //   + generation prompt `<|start|>assistant`.
 // When `add_bos` is true (Muse GGUF default), `encode()` prepends BOS 200000,
 // so `bos_prefix` is empty and BOS is never duplicated.
+static thread_local std::string g_muse_date_override;
+
+void set_muse_prompt_date_override(const std::string& date) {
+    g_muse_date_override = date;
+}
+
 static std::string muse_current_date() {
+    if (!g_muse_date_override.empty()) {
+        if (g_muse_date_override == "none") return {};
+        return g_muse_date_override;
+    }
     if (const char* env = getenv("AULTRAI_MUSE_DATE")) {
         if (!*env || std::strcmp(env, "none") == 0) return {};
         return std::string(env);
@@ -2009,12 +2046,14 @@ static std::string chat_prompt_gemma4(const std::vector<ChatMsg>& msgs,
     for (size_t i = start; i < msgs.size(); i++) {
         const ChatMsg& m = msgs[i];
         if (m.role == "tool") {
-            // Basic standalone tool response block (the GGUF template folds
-            // consecutive role:tool messages into the preceding assistant turn).
             std::string body = trim_ws_tok(m.content);
             std::string name = m.name.empty() ? "unknown" : m.name;
-            out += "<|tool_response>response:" + name + "{value:" + body + "}<tool_response|>";
-            prev_non_tool_assistant = false;
+            out += "<|tool_response>response:" + name + "{value:<|\"|>" + body + "<|\"|>}";
+            out += "<tool_response|>";
+            if (i + 1 >= msgs.size() || msgs[i + 1].role != "tool") {
+                out += "<turn|>\n";
+                prev_non_tool_assistant = false;
+            }
             continue;
         }
         if (m.role == "system" || m.role == "developer") continue;
@@ -2027,10 +2066,13 @@ static std::string chat_prompt_gemma4(const std::vector<ChatMsg>& msgs,
         }
         if (!m.tool_calls.empty()) {
             out += m.tool_calls;
-            if (!m.content.empty()) out += "</tool_call>" + trim_ws_tok(m.content);
-            else out += "<tool_call|>";
-            out += "<|tool_response>";
-            prev_non_tool_assistant = true;
+            if (!m.content.empty()) out += trim_ws_tok(m.content);
+            if (i + 1 >= msgs.size() || msgs[i + 1].role != "tool") {
+                out += "<turn|>\n";
+                prev_non_tool_assistant = false;
+            } else {
+                prev_non_tool_assistant = true;
+            }
             continue;
         }
         if (!m.parts.empty()) {
@@ -2085,10 +2127,10 @@ std::string Tokenizer::chat_prompt(const std::vector<ChatMsg>& msgs, bool add_ge
                                bos_id >= 0 ? token_str(bos_id) : std::string());
     if (qwen35moe)
         return chat_prompt_qwen35moe(msgs, add_generation_prompt, enable_thinking, system_block);
-    if (ds_chat) // DeepSeek template: no tools/system block, no think switch
-        return chat_prompt_llama_bpe(msgs, add_generation_prompt);
+    if (ds_chat)
+        return chat_prompt_llama_bpe(msgs, add_generation_prompt, system_block);
     if (llama3_chat)
-        return chat_prompt_llama3(msgs, add_generation_prompt);
+        return chat_prompt_llama3(msgs, add_generation_prompt, system_block);
     if (hy3_tok)
         return chat_prompt_hy_v3(msgs, add_generation_prompt, enable_thinking, system_block,
                                  tools, reasoning_effort);

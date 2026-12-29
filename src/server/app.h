@@ -10,6 +10,9 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
 
 namespace aul {
@@ -58,6 +61,164 @@ struct App {
         std::lock_guard<std::mutex> lk(cfg_mu);
         models_dir = d;
     }
+    // 2-tier priority gate in front of `app.eng` (BG-10):
+    //   priority > 0 : active coding agents / sub-agents (tools enabled)
+    //   priority <= 0: background utility / title / compaction calls (no tools)
+    // Anti-starvation: after 4 consecutive high-priority turns while a low-priority
+    // request is waiting, admit 1 low-priority turn. Never holds `eng_q_mu_` while
+    // acquiring `app.eng`, so `start_load()` and direct `app.eng` callers can never deadlock.
+    std::mutex eng_q_mu_;
+    std::condition_variable eng_q_cv_;
+    std::deque<uint64_t> eng_hi_q_;
+    std::deque<uint64_t> eng_lo_q_;
+    uint64_t eng_next_ticket_ = 0;
+    bool eng_q_busy_ = false;
+    int eng_hi_streak_ = 0;
+
+    struct EnginePriorityGuard {
+        App* app = nullptr;
+        bool has_slot = false;
+        std::unique_lock<std::timed_mutex> eng_lk;
+
+        EnginePriorityGuard() = default;
+        EnginePriorityGuard(const EnginePriorityGuard&) = delete;
+        EnginePriorityGuard& operator=(const EnginePriorityGuard&) = delete;
+        EnginePriorityGuard(EnginePriorityGuard&& o) noexcept
+            : app(o.app), has_slot(o.has_slot), eng_lk(std::move(o.eng_lk)) {
+            o.app = nullptr;
+            o.has_slot = false;
+        }
+        EnginePriorityGuard& operator=(EnginePriorityGuard&& o) noexcept {
+            if (this != &o) {
+                release();
+                app = o.app;
+                has_slot = o.has_slot;
+                eng_lk = std::move(o.eng_lk);
+                o.app = nullptr;
+                o.has_slot = false;
+            }
+            return *this;
+        }
+        bool owns_lock() const { return has_slot && eng_lk.owns_lock(); }
+        void release() {
+            if (eng_lk.owns_lock()) eng_lk.unlock();
+            if (has_slot && app) {
+                {
+                    std::lock_guard<std::mutex> qlk(app->eng_q_mu_);
+                    app->eng_q_busy_ = false;
+                }
+                app->eng_q_cv_.notify_all();
+                has_slot = false;
+            }
+            app = nullptr;
+        }
+        ~EnginePriorityGuard() { release(); }
+    };
+
+    EnginePriorityGuard acquire_engine_priority(int priority, std::chrono::milliseconds timeout) {
+        EnginePriorityGuard guard;
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        const bool is_hi = (priority > 0);
+        uint64_t ticket = 0;
+        {
+            std::unique_lock<std::mutex> qlk(eng_q_mu_);
+            ticket = ++eng_next_ticket_;
+            if (is_hi) eng_hi_q_.push_back(ticket);
+            else eng_lo_q_.push_back(ticket);
+
+            auto my_turn = [&]() -> bool {
+                if (eng_q_busy_) return false;
+                const bool hi_waiting = !eng_hi_q_.empty();
+                const bool lo_waiting = !eng_lo_q_.empty();
+                const bool prefer_lo = lo_waiting && (!hi_waiting || eng_hi_streak_ >= 4);
+                if (prefer_lo) return !is_hi && eng_lo_q_.front() == ticket;
+                return is_hi && hi_waiting && eng_hi_q_.front() == ticket;
+            };
+
+            const bool won = eng_q_cv_.wait_until(qlk, deadline, [&]() {
+                return g_stop.load() || my_turn();
+            });
+            if (!won || g_stop.load() || !my_turn()) {
+                auto& q = is_hi ? eng_hi_q_ : eng_lo_q_;
+                q.erase(std::remove(q.begin(), q.end(), ticket), q.end());
+                eng_q_cv_.notify_all();
+                return guard;
+            }
+            if (is_hi) {
+                eng_hi_q_.pop_front();
+                eng_hi_streak_ = eng_lo_q_.empty() ? 0 : (eng_hi_streak_ + 1);
+            } else {
+                eng_lo_q_.pop_front();
+                eng_hi_streak_ = 0;
+            }
+            eng_q_busy_ = true;
+            guard.app = this;
+            guard.has_slot = true;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto rem = (deadline > now)
+                             ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)
+                             : std::chrono::milliseconds(0);
+        std::unique_lock<std::timed_mutex> elk(eng, std::defer_lock);
+        if (!elk.try_lock_for(rem)) {
+            guard.release();
+            return guard;
+        }
+        guard.eng_lk = std::move(elk);
+        return guard;
+    }
+
+    // Immutable snapshot of the active engine's tokenizer/arch flags, published
+    // under load_mu so concurrent /v1/chat/completions requests (e.g. parallel
+    // OpenCode sub-agents) never block or 503 on app.eng just to parse messages.
+    struct LoadedModelMeta {
+        bool ready = false;
+        bool xml_tools = false, lfm2 = false, inkling = false, muse = false, ds41 = false;
+        bool qwen35moe = false, qwen35_template = false, minicpm5 = false;
+        bool r1_qwen_template = false, gemma4 = false, granite = false, flint = false;
+        bool llama3_chat = false, ds_chat = false, hy3_tok = false, vision_chat = false;
+        std::string arch;
+        std::string lfm_instr_think, lfm_instr_nothink;
+    };
+    LoadedModelMeta loaded_meta_;
+
+    LoadedModelMeta model_meta() {
+        std::lock_guard<std::mutex> lk(load_mu);
+        return loaded_meta_;
+    }
+
+    void publish_model_meta_locked(const Engine* e) {
+        LoadedModelMeta m;
+        if (e) {
+            m.ready = true;
+            m.xml_tools = e->tok.xml_tools;
+            m.lfm2 = e->tok.lfm2;
+            m.inkling = e->tok.inkling;
+            m.muse = e->tok.muse;
+            m.ds41 = e->tok.ds41;
+            m.qwen35moe = e->tok.qwen35moe;
+            m.qwen35_template = e->tok.qwen35_template;
+            m.minicpm5 = e->tok.minicpm5;
+            m.r1_qwen_template = e->tok.r1_qwen_template;
+            m.gemma4 = e->tok.gemma4;
+            m.granite = e->tok.granite;
+            m.flint = e->tok.flint;
+            m.llama3_chat = e->tok.llama3_chat;
+            m.ds_chat = e->tok.ds_chat;
+            m.hy3_tok = e->tok.hy3_tok;
+            m.vision_chat = e->tok.vision_chat;
+            m.arch = e->arch();
+            if (m.lfm2) {
+                const char* t1 = e->tok.lfm_instructions(true);
+                const char* t0 = e->tok.lfm_instructions(false);
+                if (t1) m.lfm_instr_think = t1;
+                if (t0) m.lfm_instr_nothink = t0;
+            }
+        }
+        loaded_meta_ = std::move(m);
+    }
+
     std::string current_model() {
         std::lock_guard<std::mutex> lk(load_mu);
         return load_current; // published under load_mu; never races model_name
@@ -207,7 +368,6 @@ struct App {
         eo.ctx = opt.ctx;
         eo.validation = opt.validation;
         eo.prefill_chunk = opt.prefill_chunk;
-        eo.prefill_kv_span = opt.prefill_kv_span;
         eo.mtp = opt.mtp;
         eo.mtp_n = opt.mtp_n;
         eo.layers = load_layers;
@@ -262,6 +422,10 @@ struct App {
         }
         opt.ctx = e->cfg.ctx; // publish the auto-resolved context to routes/UI
         engine = std::move(e);
+        {
+            std::lock_guard<std::mutex> mlk(load_mu);
+            publish_model_meta_locked(engine.get());
+        }
         model_path = path;
         model_name = fs::path(path).filename().string();
         model_ple = ple;
@@ -276,6 +440,10 @@ struct App {
               const std::string& mmproj, std::string* err, LoadError* lerr = nullptr) {
         std::string prev = model_path, prev_ple = model_ple, prev_draft = model_draft;
         if (engine) {
+            {
+                std::lock_guard<std::mutex> mlk(load_mu);
+                publish_model_meta_locked(nullptr);
+            }
             engine->shutdown();
             engine.reset();
         }

@@ -1,5 +1,7 @@
 // Generated module split from server.cpp (2026-10-31 refactor); edit as a normal module.
 #include "server/tools.h"
+#include "server/tool_runtime.h"
+#include <unordered_set>
 #include "server/json.h"
 #include <algorithm>
 #include <cstdlib>
@@ -145,27 +147,68 @@ std::string xml_function_name(const std::string& body, size_t& pos) {
     return {};
 }
 
-void add_arg(std::string& args, bool& first, const std::string& key, const std::string& raw,
-             bool strip_newlines = true) {
-    std::string val = raw;
-    if (strip_newlines) {
-        if (!val.empty() && val.front() == '\n') val.erase(0, 1);
-        if (!val.empty() && val.back() == '\n') val.pop_back();
-    }
-    if (!first) args += ",";
-    first = false;
-    args += jstr(key) + ":" + jvalue_or_string(val);
-}
+struct XmlArgAcc {
+    std::vector<std::pair<std::string, std::string>> kv;
+    std::unordered_set<std::string> seen;
+    const ToolRegistry* reg = nullptr;
+    const ToolSchemaEntry* schema = nullptr;
+    bool ok = true;
+    std::string reject_reason;
 
-// <parameter=key>v</parameter>, <parameter name="key">v</parameter>,
-// and the plain <key>v</key> form some finetunes emit.
-bool xml_parameters(const std::string& body, size_t pos, std::string& out_args) {
-    std::string args = "{";
-    bool first = true, any = false;
+    void add(const std::string& key, const std::string& raw, bool strip_newlines = true) {
+        std::string val = raw;
+        if (strip_newlines) {
+            if (!val.empty() && val.front() == '\n') val.erase(0, 1);
+            if (!val.empty() && val.back() == '\n') val.pop_back();
+        }
+        if (seen.count(key) && reg && reg->strict_mode) {
+            ok = false;
+            reject_reason = "duplicate_parameter:" + key;
+            return;
+        }
+        std::string val_json;
+        if (reg) {
+            const ToolParamSchema* ps = reg->find_param(schema, key);
+            if (!reg->coerce_raw_param(val, ps, val_json)) {
+                ok = false;
+                reject_reason = "schema_coercion_failed:" + key;
+                return;
+            }
+        } else {
+            val_json = jvalue_or_string(val);
+        }
+        if (seen.count(key)) {
+            for (auto& e : kv) {
+                if (e.first == key) { e.second = std::move(val_json); return; }
+            }
+        }
+        seen.insert(key);
+        kv.push_back({key, std::move(val_json)});
+    }
+
+    std::string finish() const {
+        std::string out = "{";
+        for (size_t i = 0; i < kv.size(); i++) {
+            if (i) out += ",";
+            out += jstr(kv[i].first) + ":" + kv[i].second;
+        }
+        out += "}";
+        return out;
+    }
+};
+
+bool xml_parameters(const std::string& body, size_t pos, std::string& out_args,
+                    const ToolRegistry* reg = nullptr, const ToolSchemaEntry* schema = nullptr,
+                    std::string* reject_reason = nullptr) {
+    XmlArgAcc acc;
+    acc.reg = reg;
+    acc.schema = schema;
     size_t p = pos;
+    const size_t fn_end = body.find("</function>", pos);
+    const size_t scan_lim = fn_end == std::string::npos ? body.size() : fn_end;
     for (;;) {
         p = body.find("<parameter", p);
-        if (p == std::string::npos) break;
+        if (p == std::string::npos || p >= scan_lim) break;
         const char nxt = p + 10 < body.size() ? body[p + 10] : '\0';
         if (nxt != '=' && nxt != '>' && !json_ws(nxt) && nxt != ' ') { p += 10; continue; }
         size_t pe = body.find('>', p);
@@ -184,43 +227,62 @@ bool xml_parameters(const std::string& body, size_t pos, std::string& out_args) 
             key = e == std::string::npos ? key.substr(1) : key.substr(1, e - 1);
         }
         if (key.empty()) { p = pe + 1; continue; }
-        size_t end = body.find("</parameter>", pe + 1);
-        if (end == std::string::npos) {
-            // Unterminated parameter: stop at the next parameter / function end.
-            size_t nxt_p = body.find("<parameter", pe + 1);
-            size_t fin = body.find("</function>", pe + 1);
-            end = std::min(nxt_p == std::string::npos ? body.size() : nxt_p,
-                           fin == std::string::npos ? body.size() : fin);
-            add_arg(args, first, key, body.substr(pe + 1, end - pe - 1));
-            any = true;
-            break;
+        const size_t close_p = body.find("</parameter>", pe + 1);
+        const size_t nxt_p = body.find("<parameter", pe + 1);
+        const size_t fin = body.find("</function>", pe + 1);
+        const size_t bound = std::min(nxt_p == std::string::npos ? body.size() : nxt_p,
+                                      fin == std::string::npos ? body.size() : fin);
+        if (close_p != std::string::npos && close_p <= bound) {
+            acc.add(key, body.substr(pe + 1, close_p - pe - 1));
+            if (!acc.ok) break;
+            p = close_p + 12;
+        } else {
+            std::string val = body.substr(pe + 1, bound - pe - 1);
+            if (nxt_p != std::string::npos && bound == nxt_p) val = trim_ws(val);
+            acc.add(key, val);
+            if (!acc.ok) break;
+            p = bound;
+            if (fin != std::string::npos && bound == fin) break;
+            if (bound >= body.size()) break;
         }
-        add_arg(args, first, key, body.substr(pe + 1, end - pe - 1));
-        any = true;
-        p = end + 12;
     }
-    if (!any) return false;
-    out_args = args + "}";
+    if (!acc.ok) {
+        if (reject_reason) *reject_reason = acc.reject_reason;
+        return false;
+    }
+    if (acc.kv.empty()) return false;
+    out_args = acc.finish();
     return true;
 }
 
-// MiniCPM5: <param name="key">value</param>, with an optional CDATA wrapper:
-// <param name="content"><![CDATA[...multi-line value...]]></param>.
-bool xml_named_params(const std::string& body, size_t pos, std::string& out_args) {
+bool xml_named_params(const std::string& body, size_t pos, std::string& out_args,
+                      const ToolRegistry* reg = nullptr, const ToolSchemaEntry* schema = nullptr,
+                      std::string* reject_reason = nullptr) {
     auto undata = [](std::string v) {
         const size_t b = v.find("<![CDATA[");
         if (b != std::string::npos) {
             const size_t e = v.rfind("]]>");
-            if (e != std::string::npos && e > b) v = v.substr(b + 9, e - b - 9);
+            if (e != std::string::npos && e > b) {
+                v = v.substr(b + 9, e - b - 9);
+                static const std::string kSplit = "]]]]><![CDATA[>";
+                size_t sp = 0;
+                while ((sp = v.find(kSplit, sp)) != std::string::npos) {
+                    v.replace(sp, kSplit.size(), "]]>");
+                    sp += 3;
+                }
+            }
         }
         return v;
     };
-    std::string args = "{";
-    bool first = true, any = false;
+    XmlArgAcc acc;
+    acc.reg = reg;
+    acc.schema = schema;
     size_t p = pos;
+    const size_t fn_end = body.find("</function>", pos);
+    const size_t scan_lim = fn_end == std::string::npos ? body.size() : fn_end;
     for (;;) {
         p = body.find("<param", p);
-        if (p == std::string::npos) break;
+        if (p == std::string::npos || p >= scan_lim) break;
         const char nxt = p + 6 < body.size() ? body[p + 6] : '\0';
         if (nxt != '>' && nxt != '=' && nxt != ' ' && nxt != '\t' && nxt != '\r' && nxt != '\n') {
             p += 6;
@@ -245,28 +307,32 @@ bool xml_named_params(const std::string& body, size_t pos, std::string& out_args
         if (key.empty()) { p = pe + 1; continue; }
         size_t end = body.find("</param>", pe + 1);
         if (end == std::string::npos) {
-            // Unterminated parameter: stop at the next parameter / function end.
             size_t nxt_p = body.find("<param", pe + 1);
             size_t fin = body.find("</function>", pe + 1);
             end = std::min(nxt_p == std::string::npos ? body.size() : nxt_p,
                            fin == std::string::npos ? body.size() : fin);
-            add_arg(args, first, key, undata(body.substr(pe + 1, end - pe - 1)), false);
-            any = true;
+            acc.add(key, undata(body.substr(pe + 1, end - pe - 1)), false);
             break;
         }
-        add_arg(args, first, key, undata(body.substr(pe + 1, end - pe - 1)), false);
-        any = true;
+        acc.add(key, undata(body.substr(pe + 1, end - pe - 1)), false);
+        if (!acc.ok) break;
         p = end + 8;
     }
-    if (!any) return false;
-    out_args = args + "}";
+    if (!acc.ok) {
+        if (reject_reason) *reject_reason = acc.reject_reason;
+        return false;
+    }
+    if (acc.kv.empty()) return false;
+    out_args = acc.finish();
     return true;
 }
 
-// Fallback: plain <key>value</key> tags (skips structural wrapper tags).
-bool xml_plain_tags(const std::string& body, size_t pos, std::string& out_args) {
-    std::string args = "{";
-    bool first = true, any = false;
+bool xml_plain_tags(const std::string& body, size_t pos, std::string& out_args,
+                    const ToolRegistry* reg = nullptr, const ToolSchemaEntry* schema = nullptr,
+                    std::string* reject_reason = nullptr) {
+    XmlArgAcc acc;
+    acc.reg = reg;
+    acc.schema = schema;
     size_t i = pos;
     while (i < body.size()) {
         i = body.find('<', i);
@@ -283,13 +349,17 @@ bool xml_plain_tags(const std::string& body, size_t pos, std::string& out_args) 
         size_t ce = body.find(close, gt + 1);
         if (ce == std::string::npos) { i = gt + 1; continue; }
         if (!is_structural_tag(tag)) {
-            add_arg(args, first, tag, body.substr(gt + 1, ce - gt - 1));
-            any = true;
+            acc.add(tag, body.substr(gt + 1, ce - gt - 1));
+            if (!acc.ok) break;
         }
         i = ce + close.size();
     }
-    if (!any) return false;
-    out_args = args + "}";
+    if (!acc.ok) {
+        if (reject_reason) *reject_reason = acc.reject_reason;
+        return false;
+    }
+    if (acc.kv.empty()) return false;
+    out_args = acc.finish();
     return true;
 }
 
@@ -566,6 +636,119 @@ bool parse_tool_call(const std::string& body, ToolCallOut& out) {
     return true;
 }
 
+bool parse_tool_call_schema(const std::string& body, const ToolRegistry& reg, ToolCallOut& out,
+                            std::string* reject_reason) {
+    out = ToolCallOut{};
+    const std::string t = trim_ws(body);
+    bool parsed = false;
+
+    auto try_xml_schema = [&]() -> bool {
+        size_t pos = 0;
+        std::string raw_name = xml_function_name(body, pos);
+        if (raw_name.empty()) return false;
+        const ToolSchemaEntry* schema = reg.resolve(raw_name);
+        out.name = raw_name;
+        out.arguments = "{}";
+        std::string xml_err;
+        if (xml_parameters(body, pos, out.arguments, &reg, schema, &xml_err)) return true;
+        if (!xml_err.empty()) { if (reject_reason) *reject_reason = xml_err; return false; }
+        if (xml_named_params(body, pos, out.arguments, &reg, schema, &xml_err)) return true;
+        if (!xml_err.empty()) { if (reject_reason) *reject_reason = xml_err; return false; }
+        size_t fin = body.find("</function>", pos);
+        std::string inner = body.substr(pos, fin == std::string::npos ? std::string::npos : fin - pos);
+        JV v;
+        if (parse_json_object(inner, v)) {
+            out.arguments = jv_json(v);
+            return true;
+        }
+        if (xml_plain_tags(body, pos, out.arguments, &reg, schema, &xml_err)) return true;
+        if (!xml_err.empty()) { if (reject_reason) *reject_reason = xml_err; return false; }
+        if (!trim_ws(inner).empty()) return false;
+        out.arguments = "{}";
+        return true;
+    };
+
+    if (!t.empty() && (t[0] == '{' || t[0] == '`')) {
+        parsed = parse_json_tool_call(t, out);
+    } else {
+        parsed = try_xml_schema();
+        if (!parsed && (!reject_reason || reject_reason->empty())) {
+            parsed = parse_json_tool_call(t, out);
+        }
+    }
+    if (!parsed) return false;
+    return reg.normalize_call(out, "", reject_reason);
+}
+
+bool parse_tool_calls_schema(const std::string& body, const ToolRegistry& reg,
+                             std::vector<ToolCallOut>& out,
+                             std::string* reject_reason) {
+    const size_t before = out.size();
+    const std::string t = trim_ws(body);
+    if (t.empty()) return false;
+
+    auto find_fn_open_at = [&](size_t from) -> size_t {
+        size_t pos = from;
+        while ((pos = body.find("<function", pos)) != std::string::npos) {
+            const size_t j = pos + 9;
+            if (j < body.size()) {
+                const char c = body[j];
+                if (c == '=' || c == ' ' || c == '>' || c == '\t' || c == '\r' || c == '\n')
+                    return pos;
+            }
+            pos += 9;
+        }
+        return std::string::npos;
+    };
+
+    const size_t first_fn = find_fn_open_at(0);
+    if (first_fn != std::string::npos) {
+        size_t cur = first_fn;
+        while (cur != std::string::npos) {
+            const size_t close_fn = body.find("</function>", cur + 9);
+            const size_t next_fn = find_fn_open_at(cur + 9);
+            size_t seg_end = body.size();
+            size_t next_cur = std::string::npos;
+            if (close_fn != std::string::npos &&
+                (next_fn == std::string::npos || close_fn < next_fn)) {
+                seg_end = close_fn + 11;
+                next_cur = find_fn_open_at(seg_end);
+            } else if (next_fn != std::string::npos) {
+                seg_end = next_fn;
+                next_cur = next_fn;
+            }
+            ToolCallOut tc;
+            std::string why;
+            if (parse_tool_call_schema(body.substr(cur, seg_end - cur), reg, tc, &why))
+                out.push_back(std::move(tc));
+            else if (reject_reason && reject_reason->empty() && !why.empty())
+                *reject_reason = why;
+            cur = next_cur;
+        }
+        return out.size() > before;
+    }
+
+    if (t.front() == '[') {
+        JV arr;
+        if (json_parse_full(t, arr) && arr.type == JV::ARR) {
+            for (const JV& item : arr.arr) {
+                if (item.type != JV::OBJ) continue;
+                ToolCallOut tc;
+                if (parse_tool_call_schema(jv_json(item), reg, tc, reject_reason))
+                    out.push_back(std::move(tc));
+            }
+            if (out.size() > before) return true;
+        }
+    }
+
+    ToolCallOut single;
+    if (parse_tool_call_schema(body, reg, single, reject_reason)) {
+        out.push_back(std::move(single));
+        return true;
+    }
+    return false;
+}
+
 // Inkling: <|message_model|>{name}<|content_invoke_tool_json|>{"name":..,"args":{..}}.
 // The control markers are hidden by decode_stream(), so the visible tail can be
 // "get_weather{"name":"get_weather","args":{...}}"; accept the optional bare
@@ -662,6 +845,21 @@ std::string render_tools_json(const std::vector<ToolSpec>& tools) {
         }
     }
     o += "<|im_end|>\n";
+    return o;
+}
+
+std::string render_tools_plain_block(const std::string& sys, const std::vector<ToolSpec>& tools) {
+    std::string o = trim_ws(sys);
+    if (!tools.empty()) {
+        if (!o.empty()) o += "\n\n";
+        std::string tb = render_tools_json(tools);
+        const std::string tail = "<|im_end|>\n";
+        if (tb.size() >= tail.size() &&
+            tb.compare(tb.size() - tail.size(), tail.size(), tail) == 0) {
+            tb.resize(tb.size() - tail.size());
+        }
+        o += trim_ws(tb);
+    }
     return o;
 }
 
@@ -814,8 +1012,15 @@ std::string render_assistant_tool_calls_minicpm5(const JV& tcs) {
             const std::string val = kv.second.type == JV::STR ? kv.second.str : jv_json(kv.second);
             o += "<param name=\"" + kv.first + "\">";
             if (val.find('<') != std::string::npos || val.find('&') != std::string::npos ||
-                val.find('\n') != std::string::npos)
-                o += "<![CDATA[" + val + "]]>";
+                val.find('\n') != std::string::npos || val.find("]]>") != std::string::npos) {
+                std::string safe = val;
+                size_t sp = 0;
+                while ((sp = safe.find("]]>", sp)) != std::string::npos) {
+                    safe.replace(sp, 3, "]]]]><![CDATA[>");
+                    sp += 15;
+                }
+                o += "<![CDATA[" + safe + "]]>";
+            }
             else
                 o += val;
             o += "</param>";

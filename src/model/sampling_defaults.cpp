@@ -77,7 +77,7 @@ SamplingDefaults sampling_defaults_for(const std::string& arch, bool thinking) {
         d.temp = 1.0f;
         d.top_p = 0.95f;
         d.top_k = 20;
-    } else if (arch == "minicpm5_dense") {
+    } else if (arch == "minicpm5_dense" || arch == "minicpm5_2b") {
         // MiniCPM5-2B dense: the GGUF ships one sampling config
         // (general.sampling.temp=1.0 / top_p=0.95, no top_k), so thinking and
         // non-thinking share it; penalties stay neutral (none published).

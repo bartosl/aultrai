@@ -5,6 +5,7 @@
 #include "server/chats.h"
 #include "server/gen.h"
 #include "server/image_input.h"
+#include "server/model_caps.h"
 #include "server/json.h"
 #include "server/models.h"
 #include "model/sampling_defaults.h"
@@ -13,7 +14,10 @@
 #include "server/v1_trace.h"
 #include "model.h"
 #include <httplib.h>
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 
 namespace aul {
 
@@ -72,11 +76,223 @@ static ResolvedSampling resolve_sampling(const std::string& arch, bool thinking,
     return r;
 }
 
+
+namespace {
+
+struct MuseDateGuard {
+    bool active = false;
+    void set(const std::string& d) {
+        set_muse_prompt_date_override(d);
+        active = true;
+    }
+    ~MuseDateGuard() {
+        if (active) set_muse_prompt_date_override("");
+    }
+};
+
+static bool is_iso_date_10(const std::string& s, size_t pos) {
+    if (pos + 10 > s.size()) return false;
+    auto dig = [&](size_t k) { return s[pos + k] >= '0' && s[pos + k] <= '9'; };
+    return dig(0) && dig(1) && dig(2) && dig(3) && s[pos + 4] == '-' &&
+           dig(5) && dig(6) && s[pos + 7] == '-' && dig(8) && dig(9);
+}
+
+static bool looks_like_date_val(const std::string& v) {
+    if (v.size() < 6 || v.size() > 48) return false;
+    if (v.find('\n') != std::string::npos || v.find('\r') != std::string::npos) return false;
+    // Must contain a 4-digit year (e.g. 2026)
+    for (size_t i = 0; i + 4 <= v.size(); i++) {
+        if (v[i] == '2' && v[i + 1] == '0' &&
+            v[i + 2] >= '0' && v[i + 2] <= '9' &&
+            v[i + 3] >= '0' && v[i + 3] <= '9')
+            return true;
+    }
+    return false;
+}
+
+static bool extract_line_after_prefix(const std::string& text, const char* prefix,
+                                      size_t& val_pos, size_t& val_len, std::string& val_out) {
+    const size_t plen = std::strlen(prefix);
+    size_t p = text.find(prefix);
+    while (p != std::string::npos) {
+        size_t vs = p + plen;
+        size_t ve = vs;
+        while (ve < text.size() && text[ve] != '\n' && text[ve] != '\r') ve++;
+        std::string cand = trim_ws(text.substr(vs, ve - vs));
+        // Trim trailing period only if it matches a full sentence date
+        if (looks_like_date_val(cand)) {
+            val_pos = vs;
+            val_len = ve - vs;
+            val_out = cand;
+            return true;
+        }
+        p = text.find(prefix, vs);
+    }
+    return false;
+}
+
+static bool replace_date_line(std::string& dst, const std::string& saved_head,
+                              const char* prefix, std::string& old_v, std::string& new_v) {
+    size_t sp = 0, sl = 0, dp = 0, dl = 0;
+    std::string sval, dval;
+    if (!extract_line_after_prefix(saved_head, prefix, sp, sl, sval)) return false;
+    if (!extract_line_after_prefix(dst, prefix, dp, dl, dval)) return false;
+    if (sval == dval) return false;
+    dst.replace(dp, dl, sval);
+    old_v = dval;
+    new_v = sval;
+    return true;
+}
+
+// Before encoding a prompt, peek the existing context checkpoint's first 4096
+// tokens and pin midnight-sensitive dates (Muse's `Current date: YYYY-MM-DD.`
+// and OpenCode's `Today's date: ...` in the system prompt) so long sessions
+// keep 100% KV cache reuse across midnight. Opt-out: AULTRAI_NO_DATE_PIN=1.
+static void pin_prompt_dates_from_checkpoint(const std::string& context_ckpt, const Engine& e,
+                                             std::vector<ChatMsg>& msgs, std::string* system_block,
+                                             MuseDateGuard& muse_guard) {
+    if (context_ckpt.empty() || getenv("AULTRAI_NO_DATE_PIN") != nullptr) return;
+    std::vector<int32_t> head_ids;
+    std::string matched;
+    if (!context_checkpoint_peek_ids(context_ckpt, e.arch(), 4096u, head_ids, &matched)) return;
+    const std::string saved_head = e.tok.decode(head_ids, false);
+    if (saved_head.empty()) return;
+
+    // 1. Muse template `Current date: YYYY-MM-DD.` (lives near token ~20 right after Knowledge cutoff)
+    if (e.tok.muse && getenv("AULTRAI_MUSE_DATE") == nullptr) {
+        const size_t kc = saved_head.find("Knowledge cutoff:");
+        const size_t scan_end = std::min<size_t>(saved_head.size(), kc == std::string::npos ? 320u : kc + 160u);
+        const std::string hdr_slice = saved_head.substr(0, scan_end);
+        const size_t cd = hdr_slice.find("Current date: ");
+        if (cd != std::string::npos && is_iso_date_10(hdr_slice, cd + 14)) {
+            const std::string pinned = hdr_slice.substr(cd + 14, 10);
+            muse_guard.set(pinned);
+            // Log only when different from today's local date
+            const std::time_t now = std::time(nullptr);
+            std::tm tmv{};
+#ifdef _WIN32
+            localtime_s(&tmv, &now);
+#else
+            localtime_r(&now, &tmv);
+#endif
+            char today[32] = {};
+            std::strftime(today, sizeof(today), "%Y-%m-%d", &tmv);
+            if (pinned != today) {
+                logi("[ckpt] pinned Muse date %s -> %s from %s", today, pinned.c_str(), matched.c_str());
+            }
+        } else if (kc != std::string::npos) {
+            // Checkpoint was built with AULTRAI_MUSE_DATE=none (no Current date line after cutoff)
+            muse_guard.set("none");
+        }
+    }
+
+    // 2. Client system prompt date lines (e.g. OpenCode's `Today's date: Mon Dec 28 2026`)
+    static const char* kDatePrefixes[] = {"Today's date: ", "Today is ", "Current date: "};
+    if (!msgs.empty() && (msgs[0].role == "system" || msgs[0].role == "developer")) {
+        for (const char* pref : kDatePrefixes) {
+            std::string old_v, new_v;
+            if (replace_date_line(msgs[0].content, saved_head, pref, old_v, new_v)) {
+                for (ChatPart& p : msgs[0].parts) {
+                    if (p.type.empty() || p.type == "text" || p.type == "input_text") {
+                        std::string po, pn;
+                        replace_date_line(p.text, saved_head, pref, po, pn);
+                    }
+                }
+                if (system_block && !system_block->empty()) {
+                    std::string so, sn;
+                    replace_date_line(*system_block, saved_head, pref, so, sn);
+                }
+                logi("[ckpt] pinned system date '%s' -> '%s' from %s",
+                     old_v.c_str(), new_v.c_str(), matched.c_str());
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
+
+static JV canonicalize_jv_schema(const JV& in) {
+    JV out = in;
+    if (out.type == JV::OBJ) {
+        std::stable_sort(out.obj.begin(), out.obj.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (auto& kv : out.obj) {
+            kv.second = canonicalize_jv_schema(kv.second);
+            if (kv.first == "required" && kv.second.type == JV::ARR) {
+                bool all_str = true;
+                for (const JV& it : kv.second.arr)
+                    if (it.type != JV::STR) { all_str = false; break; }
+                if (all_str) {
+                    std::sort(kv.second.arr.begin(), kv.second.arr.end(),
+                              [](const JV& a, const JV& b) { return a.str < b.str; });
+                }
+            }
+        }
+    } else if (out.type == JV::ARR) {
+        for (JV& item : out.arr) item = canonicalize_jv_schema(item);
+    }
+    return out;
+}
+
+static bool is_one_shot_utility_request(bool tools_enabled, const std::string& chat_id,
+                                        const std::vector<ChatMsg>& msgs, size_t prompt_tokens) {
+    if (tools_enabled || !chat_id.empty()) return false;
+    if (prompt_tokens >= 1024u) return false;
+    size_t turns = 0u;
+    for (const ChatMsg& m : msgs) {
+        if (m.role == "user" || m.role == "assistant") turns++;
+    }
+    return turns <= 1u;
+}
+
+static std::string strip_volatile_reminders(const std::string& s) {
+    static const std::string kOpen = "<system-reminder>";
+    static const std::string kClose = "</system-reminder>";
+    std::string out = s;
+    size_t p = 0;
+    while ((p = out.find(kOpen, p)) != std::string::npos) {
+        size_t q = out.find(kClose, p + kOpen.size());
+        if (q == std::string::npos) break;
+        out.erase(p, (q + kClose.size()) - p);
+    }
+    return trim_ws(out);
+}
+
 static std::string messages_context_basis(const std::vector<ChatMsg>& msgs) {
     for (const auto& m : msgs) {
-        if (m.role == "user" && !m.content.empty()) return m.content;
+        if (m.role != "user") continue;
+        const std::string clean = strip_volatile_reminders(m.content);
+        if (!clean.empty()) return clean;
+        for (const ChatPart& p : m.parts) {
+            if (!p.text.empty()) {
+                const std::string ct = strip_volatile_reminders(p.text);
+                if (!ct.empty()) return ct;
+            }
+            if (!p.image_url.empty()) return p.image_url.substr(0, std::min<size_t>(p.image_url.size(), 256u));
+        }
     }
-    return msgs.empty() ? std::string() : msgs[0].content;
+    return msgs.empty() ? std::string() : strip_volatile_reminders(msgs[0].content);
+}
+
+static std::string request_session_key(const httplib::Request& req, const JV& j) {
+    if (auto* v = j.get("prompt_cache_key"); v && v->type == JV::STR && !v->str.empty())
+        return v->str;
+    if (auto* v = j.get("session_id"); v && v->type == JV::STR && !v->str.empty())
+        return v->str;
+    if (auto* md = j.get("metadata"); md && md->type == JV::OBJ) {
+        if (auto* v = md->get("session_id"); v && v->type == JV::STR && !v->str.empty())
+            return v->str;
+        if (auto* v = md->get("conversation_id"); v && v->type == JV::STR && !v->str.empty())
+            return v->str;
+    }
+    for (const char* hdr : {"x-session-id", "x-opencode-session-id", "x-conversation-id", "session-id"}) {
+        if (req.has_header(hdr)) {
+            const std::string hv = trim_ws(req.get_header_value(hdr));
+            if (!hv.empty()) return hv;
+        }
+    }
+    return {};
 }
 
 static bool model_requests_nothink(const std::string& m) {
@@ -87,28 +303,36 @@ static bool model_requests_nothink(const std::string& m) {
     return ends_with(":nothink") || ends_with("-nothink") || ends_with(":compact");
 }
 
-static bool is_compaction_request(const std::vector<ChatMsg>& msgs) {
-    // OpenCode compaction prompts always ask for a structured summary matching a
-    // mandatory markdown "##" section template (## Goal / ## Objective / ## Instructions /
-    // ## Accomplished / ## Relevant files). Running them in non-thinking mode with zero
-    // presence penalty guarantees exact heading compliance without wasting tokens in <think>.
-    bool has_goal_or_obj = false, has_instr_or_req = false, has_acc_or_files = false;
-    for (const auto& m : msgs) {
-        const std::string& c = m.content;
-        if (c.empty()) continue;
-        if (c.find("Provide a detailed prompt for continuing our conversation") != std::string::npos ||
-            c.find("When constructing the summary, try to stick to this template") != std::string::npos ||
-            c.find("Compaction summary") != std::string::npos ||
-            c.find("summary template") != std::string::npos)
-            return true;
-        if (c.find("## Goal") != std::string::npos || c.find("## Objective") != std::string::npos)
-            has_goal_or_obj = true;
-        if (c.find("## Instructions") != std::string::npos || c.find("## Requirements") != std::string::npos)
-            has_instr_or_req = true;
-        if (c.find("## Accomplished") != std::string::npos || c.find("## Relevant files") != std::string::npos ||
-            c.find("## Discoveries") != std::string::npos)
-            has_acc_or_files = true;
+static bool is_compaction_request(const std::vector<ChatMsg>& msgs, bool has_req_tools) {
+    // Real OpenCode compaction requests never ask for tool calls and place the
+    // summary-template instruction in the FINAL user message. Scanning earlier
+    // messages caused a nasty false-positive: once a long session compacted once,
+    // the stored summary (`## Goal` + `## Accomplished` + `## Relevant files`)
+    // stayed in `msgs`, tripping compaction_req on EVERY subsequent turn and
+    // calling `tools.clear()` (disabling all tool-call parsing!).
+    if (has_req_tools) return false;
+    const ChatMsg* last_user = nullptr;
+    for (size_t i = msgs.size(); i > 0; i--) {
+        if (msgs[i - 1].role == "user") {
+            last_user = &msgs[i - 1];
+            break;
+        }
     }
+    if (!last_user) return false;
+    const std::string& c = last_user->content;
+    if (c.empty()) return false;
+    if (c.find("Provide a detailed prompt for continuing our conversation") != std::string::npos ||
+        c.find("When constructing the summary, try to stick to this template") != std::string::npos ||
+        c.find("Compaction summary") != std::string::npos ||
+        c.find("summary template") != std::string::npos)
+        return true;
+    const bool has_goal_or_obj =
+        c.find("## Goal") != std::string::npos || c.find("## Objective") != std::string::npos;
+    const bool has_instr_or_req =
+        c.find("## Instructions") != std::string::npos || c.find("## Requirements") != std::string::npos;
+    const bool has_acc_or_files =
+        c.find("## Accomplished") != std::string::npos || c.find("## Relevant files") != std::string::npos ||
+        c.find("## Discoveries") != std::string::npos;
     return has_goal_or_obj && (has_instr_or_req || has_acc_or_files);
 }
 
@@ -122,12 +346,18 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             cur_state = app.load_state.load();
         }
         auto models = list_models(app.models_dir_get());
-        bool vision = false;
+        bool has_live = false;
+        ModelCaps live_caps;
         {
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
-            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine)
-                vision = app.engine->vision_capable();
+            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) {
+                live_caps = model_caps_for_engine(*app.engine);
+                has_live = true;
+            }
         }
+        const std::string live_arch = has_live && !live_caps.arch.empty() ? live_caps.arch : "generic";
+        const std::string live_caps_j = has_live ? model_caps_json(live_caps)
+                                                 : model_caps_json(model_caps_for_arch("generic"));
         std::string out = "{\"object\":\"list\",\"data\":[";
         bool first = true, have_current = false;
         if (!cur_name.empty() && cur_state == 0) {
@@ -135,15 +365,15 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             // the loaded model is advertised as "aultrai" as well as its file name.
             out += std::string("{\"id\":\"aultrai\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"") +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
-                   ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
+                   ",\"architecture\":" + jstr(live_arch) + ",\"quantization\":\"\",\"size_gb\":0" +
                    ",\"supported\":true,\"reason\":\"alias for the loaded model\"" +
-                   ",\"capabilities\":{\"vision\":" + (vision ? "true" : "false") + "}" +
+                   ",\"capabilities\":" + live_caps_j +
                    ",\"loaded\":true}" +
                    ",{\"id\":\"aultrai:nothink\",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
-                   ",\"architecture\":\"qwen4exp\",\"quantization\":\"\",\"size_gb\":0" +
+                   ",\"architecture\":" + jstr(live_arch) + ",\"quantization\":\"\",\"size_gb\":0" +
                    ",\"supported\":true,\"reason\":\"non-thinking alias (ideal for compaction)\"" +
-                   ",\"capabilities\":{\"vision\":" + (vision ? "true" : "false") + "}" +
+                   ",\"capabilities\":" + live_caps_j +
                    ",\"loaded\":true}";
             first = false;
         }
@@ -152,14 +382,16 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
             first = false;
             char gb[32];
             snprintf(gb, sizeof(gb), "%.2f", m.gb);
+            const ModelCaps mc = (has_live && m.name == cur_name)
+                                     ? live_caps
+                                     : model_caps_for_arch(m.arch, false, 0, false);
             out += "{\"id\":" + jstr(m.name) +
                    ",\"object\":\"model\",\"created\":0,\"owned_by\":\"aultrai\"" +
                    ",\"context_length\":" + std::to_string(app.opt.ctx) +
                    ",\"architecture\":" + jstr(m.arch) + ",\"quantization\":" + jstr(m.quant) +
                    ",\"size_gb\":" + gb + ",\"supported\":" + (m.supported ? "true" : "false") +
                    ",\"reason\":" + jstr(m.reason) +
-                   ",\"capabilities\":{\"vision\":" +
-                   ((vision && m.name == cur_name) ? "true" : "false") + "}" +
+                   ",\"capabilities\":" + model_caps_json(mc) +
                    ",\"loaded\":" + (m.name == cur_name ? "true" : "false") + "}";
             have_current = have_current || m.name == cur_name;
         };
@@ -182,12 +414,13 @@ void route_v1_models(App& app, const httplib::Request&, httplib::Response& res) 
 
 void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& res) {
         auto models = list_models(app.models_dir_get());
-        bool reasoning = false, vision = false;
+        bool has_live = false;
+        ModelCaps live_caps;
         {
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
             if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) {
-                reasoning = app.engine->tok.qwen35_template || app.engine->tok.muse;
-                vision = app.engine->vision_capable();
+                live_caps = model_caps_for_engine(*app.engine);
+                has_live = true;
             }
         }
         std::string out = "{\"models\":[";
@@ -198,6 +431,9 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
             std::string stem = m.name;
             size_t dot = stem.rfind(".gguf");
             if (dot != std::string::npos) stem.erase(dot);
+            const ModelCaps mc = (has_live && loaded)
+                                     ? live_caps
+                                     : model_caps_for_arch(m.arch, false, 0, false);
             out += "{\"type\":\"llm\",\"publisher\":\"aultrai\",\"key\":" + jstr(m.name) +
                    ",\"display_name\":" + jstr(stem) + ",\"architecture\":" + jstr(m.arch) +
                    ",\"quantization\":{\"name\":" + jstr(m.quant) + ",\"bits_per_weight\":null}" +
@@ -209,12 +445,8 @@ void route_api_v1_models(App& app, const httplib::Request&, httplib::Response& r
             else
                 out += "[]";
             out += ",\"max_context_length\":" + std::to_string(app.opt.ctx) +
-                   ",\"format\":\"gguf\",\"capabilities\":{\"vision\":" +
-                   ((vision && loaded) ? "true" : "false") + ","
-                   "\"trained_for_tool_use\":true";
-            if (reasoning)
-                out += ",\"reasoning\":{\"allowed_options\":[\"off\",\"on\"],\"default\":\"on\"}";
-            out += "},\"description\":null}";
+                   ",\"format\":\"gguf\",\"capabilities\":" + model_caps_api_v1_json(mc) +
+                   ",\"description\":null}";
         };
         for (auto& m : models) {
             std::error_code ec;
@@ -237,37 +469,44 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             return;
         }
         std::vector<ChatMsg> msgs;
-        bool xml_tools = false, lfm_tools = false, inkling = false, muse = false, ds41 = false,
-             lfm2 = false, qwen35moe = false, qwen35_template = false, minicpm5 = false,
-             vision = false, r1_qwen = false;
-        std::string arch;
-        VendorSampling vs; // GGUF general.sampling.* (granite only)
-        {
-            // Parsing needs the tokenizer flags, but a concurrent /api/load
-            // resets app.engine. Hold the engine briefly (try-lock: never wait
-            // for a multi-GB load) and copy the flags.
+        // Snapshot immutable model flags under load_mu (never contends on app.eng,
+        // so parallel OpenCode sub-agents queue cleanly instead of failing with 503).
+        // If the server booted via CLI --model without going through load_impl(),
+        // lazily publish the snapshot on the very first request.
+        App::LoadedModelMeta mm = app.model_meta();
+        if (!mm.ready) {
             std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
-            if (!lk.try_lock_for(std::chrono::milliseconds(0)) || !app.engine) {
-                res.status = 503;
-                res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
-                                "application/json");
-                return;
+            if (lk.try_lock_for(std::chrono::milliseconds(0)) && app.engine) {
+                std::lock_guard<std::mutex> mlk(app.load_mu);
+                app.publish_model_meta_locked(app.engine.get());
+                mm = app.loaded_meta_;
             }
-            xml_tools = app.engine->tok.xml_tools;
-            lfm_tools = app.engine->tok.lfm2;
-            inkling = app.engine->tok.inkling;
-            muse = app.engine->tok.muse;
-            ds41 = app.engine->tok.ds41;
-            lfm2 = app.engine->tok.lfm2;
-            qwen35moe = app.engine->tok.qwen35moe;
-            qwen35_template = app.engine->tok.qwen35_template;
-            minicpm5 = app.engine->tok.minicpm5;
-            r1_qwen = app.engine->tok.r1_qwen_template;
-            vision = app.engine->tok.vision_chat; // keep image parts for Qwen4
-            arch = app.engine->arch();
-            if (arch == "granite" || arch == "muse-glimmer") vs = read_vendor_sampling(app.engine->gguf);
         }
-        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling || muse, minicpm5, vision, r1_qwen);
+        if (!mm.ready) {
+            res.status = 503;
+            res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
+                            "application/json");
+            return;
+        }
+        const bool xml_tools = mm.xml_tools;
+        const bool lfm_tools = mm.lfm2;
+        const bool inkling = mm.inkling;
+        const bool muse = mm.muse;
+        const bool ds41 = mm.ds41;
+        const bool lfm2 = mm.lfm2;
+        const bool qwen35moe = mm.qwen35moe;
+        const bool qwen35_template = mm.qwen35_template;
+        const bool minicpm5 = mm.minicpm5;
+        const bool vision = mm.vision_chat;
+        const bool r1_qwen = mm.r1_qwen_template;
+        const bool gemma4 = mm.gemma4;
+        const bool granite = mm.granite;
+        const bool flint = mm.flint;
+        const bool llama3_chat = mm.llama3_chat;
+        const bool ds_chat = mm.ds_chat;
+        const bool hy3_tok = mm.hy3_tok;
+        const std::string arch = mm.arch;
+        parse_chat_messages(j, msgs, lfm_tools, xml_tools, inkling || muse, minicpm5, vision, r1_qwen, ds41, gemma4);
         int max_tokens = 4096;
         if (auto* v = j.get("max_completion_tokens")) max_tokens = (int)v->n(4096);
         else if (auto* v = j.get("max_tokens")) max_tokens = (int)v->n(4096);
@@ -280,8 +519,10 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             if (auto* iu = so->get("include_usage")) include_usage = iu->flag(false);
         std::string req_model;
         if (auto* v = j.get("model")) req_model = v->s();
+        const JV* raw_tools_v = j.get("tools");
+        const bool has_req_tools = (raw_tools_v && raw_tools_v->type == JV::ARR && !raw_tools_v->arr.empty());
         const bool compaction_req = !getenv("AULTRAI_NO_COMPACTION_GUARD") &&
-                                    is_compaction_request(msgs);
+                                    is_compaction_request(msgs, has_req_tools);
         // Thinking is ON by default; the server-wide --no-think (app.opt) is the
         // only other default. Per-request no_think / enable_thinking=false / :nothink wins.
         bool no_think = app.opt.no_think || model_requests_nothink(req_model) || compaction_req;
@@ -289,22 +530,6 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         if (auto* k = j.get("chat_template_kwargs"))
             if (auto* e2 = k->get("enable_thinking")) no_think = !e2->flag(true);
         if (compaction_req) no_think = true;
-        const ResolvedSampling sp = resolve_sampling(arch, !no_think, j, &vs);
-        float temp = sp.temp, top_p = sp.top_p;
-        int top_k = sp.top_k;
-        float presence = sp.presence, frequency = sp.frequency, repetition = sp.repetition;
-        if (compaction_req) {
-            temp = std::min(temp, 0.3f);
-            presence = 0.0f;
-            frequency = 0.0f;
-            repetition = 1.0f;
-            if (max_tokens < 2048) {
-                const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000;
-                max_tokens = std::min(cap, 2048);
-            }
-            logi("[v1] compaction request detected -> no_think=1 temp=%.2f presence=0 max_tokens=%d",
-                 (double)temp, max_tokens);
-        }
         std::string reasoning_effort;
         if (auto* v = j.get("reasoning_effort")) reasoning_effort = v->s();
         else if (auto* k = j.get("chat_template_kwargs"))
@@ -314,9 +539,7 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         else if (auto* v = j.get("reasoning_budget")) reason_budget = (int)v->n(0);
         else if (auto* v = j.get("thinking_budget")) reason_budget = (int)v->n(0);
         if (reason_budget < 0) reason_budget = 0;
-        // Map OpenAI/OpenCode reasoning_effort (none|low|medium|high) for generic
-        // thinking models (e.g. Qwen4) that do not consume it inside their template.
-        if (!inkling && !ds41 && !muse && !reasoning_effort.empty()) {
+        if (!inkling && !ds41 && !muse && !hy3_tok && !reasoning_effort.empty()) {
             if (reasoning_effort == "none" || reasoning_effort == "off") {
                 no_think = true;
             } else if (reason_budget == 0 && !no_think) {
@@ -325,6 +548,33 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 else if (reasoning_effort == "high") reason_budget = 8192;
             }
         }
+        if (compaction_req && max_tokens < 2048) {
+            const int cap = app.opt.ctx > 0 ? app.opt.ctx : 100000;
+            max_tokens = std::min(cap, 2048);
+        }
+        auto resolve_req_sampling = [no_think, compaction_req, max_tokens](
+                                        Engine& e, const JV& jreq, float& temp, float& top_p,
+                                        int& top_k, float& presence, float& frequency,
+                                        float& repetition) {
+            VendorSampling vs;
+            const std::string ea = e.arch();
+            if (ea == "granite" || ea == "muse-glimmer") vs = read_vendor_sampling(e.gguf);
+            const ResolvedSampling sp = resolve_sampling(ea, !no_think, jreq, &vs);
+            temp = sp.temp;
+            top_p = sp.top_p;
+            top_k = sp.top_k;
+            presence = sp.presence;
+            frequency = sp.frequency;
+            repetition = sp.repetition;
+            if (compaction_req) {
+                temp = std::min(temp, 0.3f);
+                presence = 0.0f;
+                frequency = 0.0f;
+                repetition = 1.0f;
+                logi("[v1] compaction request detected -> no_think=1 temp=%.2f presence=0 max_tokens=%d",
+                     (double)temp, max_tokens);
+            }
+        };
         std::string context_chat_id;
         if (auto* v = j.get("chat_id")) {
             const std::string cid = v->s();
@@ -338,19 +588,25 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             else if (v->type == JV::ARR)
                 for (auto& e2 : v->arr) stops.push_back(e2.s());
         }
+        const bool sort_tools = (getenv("AULTRAI_NO_SORT_TOOLS") == nullptr);
         std::vector<ToolSpec> tools;
         if (auto* tv = j.get("tools"); tv && tv->type == JV::ARR) {
-            for (auto& t : tv->arr) {
-                const JV* f = t.get("function");
-                if (!f) f = &t;
+            for (const auto& t_raw : tv->arr) {
+                JV t_norm = sort_tools ? canonicalize_jv_schema(t_raw) : t_raw;
+                const JV* f = t_norm.get("function");
+                if (!f) f = &t_norm;
                 const JV* nm = f->get("name");
                 if (!nm || nm->s().empty()) continue;
                 ToolSpec ts;
                 ts.name = nm->s();
                 if (auto* d = f->get("description")) ts.desc = d->s();
                 if (auto* p = f->get("parameters")) ts.params = jv_json(*p);
-                ts.raw = tojson_hf_str(t); // exactly what `tool | tojson` renders
+                ts.raw = tojson_hf_str(t_norm); // deterministic HF-tojson shape
                 tools.push_back(std::move(ts));
+            }
+            if (sort_tools && tools.size() > 1u) {
+                std::stable_sort(tools.begin(), tools.end(),
+                                 [](const ToolSpec& a, const ToolSpec& b) { return a.name < b.name; });
             }
             if (auto* tc = j.get("tool_choice")) {
                 if (tc->type == JV::STR && tc->str == "none") tools.clear();
@@ -368,14 +624,22 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         }
         if (compaction_req) tools.clear();
         const bool tools_enabled = !tools.empty();
+        if (getenv("AULTRAI_LOG_TOOLS")) {
+            logi("[v1-tools] req_tools=%zu active_tools=%zu tools_enabled=%d compaction=%d muse=%d arch=%s",
+                 has_req_tools ? raw_tools_v->arr.size() : (size_t)0, tools.size(),
+                 tools_enabled ? 1 : 0, compaction_req ? 1 : 0, muse ? 1 : 0, arch.c_str());
+        }
         const bool save_ctx = !compaction_req;
+        const std::string session_key = request_session_key(req, j);
+        const std::string context_basis =
+            !session_key.empty() ? ("session:" + session_key) : messages_context_basis(msgs);
         const std::string context_ckpt =
             !context_chat_id.empty()
-                ? chat_context_path(context_chat_id, tools_enabled)
-                : context_api_path(app.current_model(), messages_context_basis(msgs),
-                                    tools_enabled);
+                ? chat_context_path(context_chat_id, tools_enabled, app.current_model())
+                : context_api_path(app.current_model(), context_basis, tools_enabled);
+        const bool native_chat_tools = inkling || ds41 || muse || gemma4 || hy3_tok;
         std::vector<ChatTool> chat_tools;
-        if (inkling || ds41 || muse) {
+        if (native_chat_tools) {
             for (const auto& ts : tools) {
                 ChatTool ct;
                 ct.name = ts.name;
@@ -386,46 +650,26 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
             }
         }
         std::string system_block;
-        if (tools_enabled && !inkling && !ds41 && !muse) {
+        if (tools_enabled && !native_chat_tools) {
             std::string sys;
             if (!msgs.empty() && msgs[0].role == "system") sys = msgs[0].content;
             if (lfm2) {
-                std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
-                if (!lk.try_lock_for(std::chrono::milliseconds(0)) || !app.engine) {
-                    res.status = 503;
-                    res.set_content("{\"error\":{\"message\":\"model is not ready\"}}",
-                                    "application/json");
-                    return;
-                }
-                system_block = system_block_lfm(sys, tools,
-                                                 app.engine->tok.lfm_instructions(!no_think));
-            } else if (r1_qwen) {
-                // R1-distill template: the system prompt is raw text after the
-                // bos token (no ChatML markers in this vocab). List the tools
-                // as plain text and keep the <tool_call>{json} response format
-                // the generic parser understands.
-                system_block = sys;
-                if (!system_block.empty()) system_block += "\n\n";
-                std::string tb = render_tools_json(tools);
-                const std::string tail = "<|im_end|>\n";
-                if (tb.size() >= tail.size() &&
-                    tb.compare(tb.size() - tail.size(), tail.size(), tail) == 0)
-                    tb.resize(tb.size() - tail.size());
-                system_block += tb;
+                const std::string& lfm_ins = no_think ? mm.lfm_instr_nothink : mm.lfm_instr_think;
+                system_block = system_block_lfm(sys, tools, lfm_ins.c_str());
+            } else if (r1_qwen || granite || flint || llama3_chat || ds_chat) {
+                system_block = render_tools_plain_block(sys, tools);
             } else if (minicpm5) {
-                // MiniCPM5 uses <function name=..><param name=..> and a
-                // <tools> block with one JSON tool per line.
                 system_block = system_block_minicpm5(sys, tools);
             } else if (qwen35moe || qwen35_template) {
-                // Qwen3.5 / Qwen4 share the <tools> JSON + <tool_call><function=..>
-                // template; the generic xml renderer is Qwen3-Coder-Next style.
                 system_block = system_block_qwen35moe(sys, tools);
             } else {
                 system_block = system_block_with_tools(sys, tools, xml_tools);
             }
         }
+        const int req_priority = (tools_enabled && !compaction_req) ? 1 : 0;
         if (!stream) {
-            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::seconds(lock_wait_s));
+            auto lk = app.acquire_engine_priority(
+                req_priority, std::chrono::seconds(std::max(lock_wait_s, 180)));
             if (!lk.owns_lock()) {
                 res.status = 429;
                 res.set_content("{\"error\":{\"message\":\"engine busy\"}}", "application/json");
@@ -438,32 +682,24 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 return;
             }
             Engine& e = *app.engine;
-            std::string prompt =
-                (inkling || e.tok.ds41 || e.tok.muse)
-                    ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
-                    : e.tok.chat_prompt(msgs, true, !no_think, system_block);
-            if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", prompt.c_str());
-            v1_trace_request(req.body, prompt);  // no-op unless AULTRAI_V1_TRACE
-            std::vector<int32_t> ids = e.tok.encode(prompt);
+            const ModelCaps caps = model_caps_for_engine(e);
             std::vector<ImageInput> images;
             std::string ierr;
-            bool want_images = false;
-            for (const auto& cm : msgs)
-                for (const auto& cp : cm.parts)
-                    if (cp.type == "image" || cp.type == "input_image" || cp.type == "image_url")
-                        want_images = true;
-            if (want_images && !e.vision_ready()) {
-                res.status = 400;
-                res.set_content(
-                    "{\"error\":{\"message\":\"this model has no vision projector loaded\"}}",
-                    "application/json");
-                return;
-            }
-            if (want_images && !collect_images(msgs, images, ierr)) {
+            if (!prepare_chat_media_and_files(msgs, caps, images, ierr)) {
                 res.status = 400;
                 res.set_content("{\"error\":{\"message\":" + jstr(ierr) + "}}", "application/json");
                 return;
             }
+            MuseDateGuard muse_date_guard;
+            std::string sys_blk_ns = system_block;
+            pin_prompt_dates_from_checkpoint(context_ckpt, e, msgs, &sys_blk_ns, muse_date_guard);
+            std::string prompt =
+                (inkling || e.tok.ds41 || e.tok.muse || e.tok.gemma4 || e.tok.hy3_tok)
+                    ? e.tok.chat_prompt(msgs, true, !no_think, "", chat_tools, reasoning_effort)
+                    : e.tok.chat_prompt(msgs, true, !no_think, sys_blk_ns);
+            if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", prompt.c_str());
+            v1_trace_request(req.body, prompt);  // no-op unless AULTRAI_V1_TRACE
+            std::vector<int32_t> ids = e.tok.encode(prompt);
             if (!images.empty() && !e.prepare_image_prompt(ids, images, ierr)) {
                 res.status = 400;
                 res.set_content("{\"error\":{\"message\":" + jstr(ierr) + "}}", "application/json");
@@ -480,17 +716,23 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                 res.set_content("{\"error\":{\"message\":" + jstr(ce) + "}}", "application/json");
                 return;
             }
+            float temp = 0.7f, top_p = 0.9f, presence = 0.0f, frequency = 0.0f, repetition = 1.0f;
+            int top_k = 40;
+            resolve_req_sampling(e, j, temp, top_p, top_k, presence, frequency, repetition);
+            const bool one_shot_util =
+                is_one_shot_utility_request(tools_enabled, context_chat_id, msgs, ids.size());
+            const std::string eff_ckpt = one_shot_util ? std::string() : context_ckpt;
+            const bool eff_save = save_ctx && !one_shot_util;
             GenOut g;
             gen_run(app, ids, max_tokens, temp, top_k, top_p, seed, stops, nullptr, g, tools_enabled,
                     nullptr, nullptr, nullptr, presence, frequency, repetition, reason_budget,
-                    context_ckpt, save_ctx);
+                    eff_ckpt, eff_save, &tools);
             note_gen_stats(app, g);  // /v1 must update /metrics too (UI context panel)
             const long long ts = (long long)std::time(nullptr);
             const long long tid = (long long)now_ms();
-            std::string content = g.text, reasoning;
-            if (inkling || e.tok.muse) {
-                reasoning = g.reasoning;
-            } else {
+            std::string content = g.text;
+            std::string reasoning = trim_ws(g.reasoning);
+            if (reasoning.empty()) {
                 size_t tp = content.find("</think>");
                 if (tp != std::string::npos) {
                     reasoning = content.substr(0, tp);
@@ -499,6 +741,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     reasoning = trim_ws(reasoning);
                     content = trim_ws(content.substr(tp + 8));
                 }
+            } else {
+                content = trim_ws(content);
             }
             std::string msg = "{\"role\":\"assistant\",\"content\":";
             msg += (content.empty() && !g.calls.empty()) ? std::string("null") : jstr(content);
@@ -528,16 +772,17 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
         // streaming: OpenAI SSE chunks
         auto st = std::make_shared<std::vector<ChatMsg>>(msgs);
         auto stops_p = std::make_shared<std::vector<std::string>>(stops);
+        auto tools_p = std::make_shared<std::vector<ToolSpec>>(tools);
+        auto j_p = std::make_shared<JV>(std::move(j));
         const std::string rid = "chatcmpl-" + std::to_string((long long)now_ms());
         const std::string mdl = app.current_model();
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         res.set_chunked_content_provider(
             "text/event-stream",
-            [&app, st, stops_p, rid, mdl, max_tokens, temp, top_k, top_p, seed, no_think,
-             system_block, tools_enabled, inkling, muse, include_usage, chat_tools,
-             reasoning_effort, presence, frequency, repetition, reason_budget, context_ckpt,
-             save_ctx](
+            [&app, st, stops_p, tools_p, j_p, resolve_req_sampling, rid, mdl, max_tokens, seed,
+             no_think, system_block, tools_enabled, inkling, include_usage, chat_tools,
+             reasoning_effort, reason_budget, context_ckpt, context_chat_id, save_ctx, req_priority](
                 size_t, httplib::DataSink& sink) {
                 auto chunk = [&sink, rid, mdl](const std::string& delta, const char* fin,
                                                const std::string& extra = std::string()) {
@@ -572,8 +817,8 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                         if (t.joinable()) t.join();
                     }
                 } ka_guard{ka, ka_on};
-                std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
-                if (!lk.try_lock_for(std::chrono::minutes(30))) {
+                auto lk = app.acquire_engine_priority(req_priority, std::chrono::minutes(30));
+                if (!lk.owns_lock()) {
                     ka_stop();
                     chunk("{\"content\":\"engine busy\"}", "stop");
                     return finish_stream(sink);
@@ -583,29 +828,25 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     return finish_stream(sink);
                 }
                 Engine& e = *app.engine;
-                const bool structured_reason = inkling || muse || e.tok.muse;
-                std::string pr =
-                    (inkling || e.tok.ds41 || e.tok.muse)
-                        ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
-                        : e.tok.chat_prompt(*st, true, !no_think, system_block);
-                if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", pr.c_str());
-                std::vector<int32_t> ids = e.tok.encode(pr);
+                const ModelCaps caps = model_caps_for_engine(e);
                 std::vector<ImageInput> images;
                 std::string ierr;
-                bool want_images = false;
-                for (const auto& cm : *st)
-                    for (const auto& cp : cm.parts)
-                        if (cp.type == "image" || cp.type == "input_image" || cp.type == "image_url")
-                            want_images = true;
-                if (want_images && !e.vision_ready()) {
-                    chunk(R"({"content":"this model has no vision projector loaded"})", "stop");
-                    return finish_stream(sink);
-                }
-                if (want_images && !collect_images(*st, images, ierr)) {
+                if (!prepare_chat_media_and_files(*st, caps, images, ierr)) {
+                    ka_stop();
                     chunk(std::string("{\"content\":") + jstr(ierr) + "}", "stop");
                     return finish_stream(sink);
                 }
+                MuseDateGuard muse_date_guard;
+                std::string sys_blk_st = system_block;
+                pin_prompt_dates_from_checkpoint(context_ckpt, e, *st, &sys_blk_st, muse_date_guard);
+                std::string pr =
+                    (inkling || e.tok.ds41 || e.tok.muse || e.tok.gemma4 || e.tok.hy3_tok)
+                        ? e.tok.chat_prompt(*st, true, !no_think, "", chat_tools, reasoning_effort)
+                        : e.tok.chat_prompt(*st, true, !no_think, sys_blk_st);
+                if (getenv("AULTRAI_DBG_PROMPT")) logi("[prompt]\n%s\n[/prompt]", pr.c_str());
+                std::vector<int32_t> ids = e.tok.encode(pr);
                 if (!images.empty() && !e.prepare_image_prompt(ids, images, ierr)) {
+                    ka_stop();
                     chunk(std::string("{\"content\":") + jstr(ierr) + "}", "stop");
                     return finish_stream(sink);
                 }
@@ -623,47 +864,13 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                     return finish_stream(sink);
                 }
                 try {
+                    float temp = 0.7f, top_p = 0.9f, presence = 0.0f, frequency = 0.0f, repetition = 1.0f;
+                    int top_k = 40;
+                    resolve_req_sampling(e, *j_p, temp, top_p, top_k, presence, frequency, repetition);
                     GenOut g;
-                    // no_think prompts already contain the closed think block, so
-                    // everything the model generates now is answer, not reasoning.
-                    bool think_done = no_think;
-                    std::string pend;
                     auto on_d = [&](const std::string& d) {
-                        ka_stop(); // first real data: stop the keepalive pings
-                        if (structured_reason)
-                            return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
-                        if (think_done)
-                            return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
-                        pend += d;
-                        size_t p = pend.find("</think>");
-                        if (p == std::string::npos) {
-                            if (pend.size() > 8) {
-                                size_t n = utf8_safe_len(pend.substr(0, pend.size() - 8));
-                                if (n) {
-                                    std::string r = pend.substr(0, n);
-                                    size_t q = r.find("<think>");
-                                    if (q != std::string::npos) r.erase(0, q + 7);
-                                    if (!r.empty() &&
-                                        !chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})",
-                                               nullptr))
-                                        return false;
-                                    pend.erase(0, n);
-                                }
-                            }
-                            return true;
-                        }
-                        std::string r = pend.substr(0, p);
-                        size_t q = r.find("<think>");
-                        if (q != std::string::npos) r.erase(0, q + 7);
-                        if (!r.empty() &&
-                            !chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr))
-                            return false;
-                        std::string rest = pend.substr(p + 8);
-                        pend.clear();
-                        think_done = true;
-                        if (!rest.empty())
-                            return chunk(std::string(R"({"content":)") + jstr(rest) + R"(})", nullptr);
-                        return true;
+                        ka_stop();
+                        return chunk(std::string(R"({"content":)") + jstr(d) + R"(})", nullptr);
                     };
                     auto on_t = [&](const ToolCallOut& tc) {
                         ka_stop();
@@ -673,25 +880,22 @@ void route_v1_chat(App& app, const httplib::Request& req, httplib::Response& res
                                             ",\"arguments\":" + jstr(tc.arguments) + "}}]}";
                         return chunk(delta, nullptr);
                     };
-                    // Inkling and Muse invoke this: reasoning arrives as its own
-                    // segment type, so the generic <think> splitter is bypassed.
                     auto on_reason = [&](const std::string& r) {
                         ka_stop();
                         return chunk(std::string(R"({"reasoning_content":)") + jstr(r) + R"(})", nullptr);
                     };
+                    const bool one_shot_util =
+                        is_one_shot_utility_request(tools_enabled, context_chat_id, *st, ids.size());
+                    const std::string eff_ckpt = one_shot_util ? std::string() : context_ckpt;
+                    const bool eff_save = save_ctx && !one_shot_util;
                     gen_run(app, ids, mt, temp, top_k, top_p, seed, *stops_p, on_d, g, tools_enabled, on_t,
                             [&sink] { return sink.is_writable(); }, on_reason, presence, frequency,
-                            repetition, reason_budget, context_ckpt, save_ctx);
+                            repetition, reason_budget, eff_ckpt, eff_save, tools_p.get());
                     note_gen_stats(app, g);  // UI context panel reads /metrics
-                    logi("[gen] stream: prompt=%zu gen=%d calls=%zu finish=%s chars=%zu", ids.size(),
-                         g.n_out, g.calls.size(),
+                    logi("[gen] stream: prompt=%zu gen=%d calls=%zu finish=%s chars=%zu reason=%zu",
+                         ids.size(), g.n_out, g.calls.size(),
                          !g.calls.empty() ? "tool_calls" : (g.hit_limit ? "length" : "stop"),
-                         g.text.size());
-                    if (!structured_reason && !think_done && !pend.empty()) {
-                        size_t q = pend.find("<think>");
-                        if (q != std::string::npos) pend.erase(0, q + 7);
-                        chunk(std::string(R"({"reasoning_content":)") + jstr(pend) + R"(})", nullptr);
-                    }
+                         g.text.size(), g.reasoning.size());
                     chunk(R"({})", !g.calls.empty() ? "tool_calls" : (g.hit_limit ? "length" : "stop"),
                           metrics_json(g));
                     if (include_usage) {
@@ -762,7 +966,7 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
         }
         const std::string context_ckpt =
             !context_chat_id.empty()
-                ? chat_context_path(context_chat_id, false)
+                ? chat_context_path(context_chat_id, false, app.current_model())
                 : context_api_path(app.current_model(), prompt, false);
         bool stream = false;
         if (auto* v = j.get("stream")) stream = v->flag(false);
@@ -775,8 +979,8 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                 for (auto& e2 : v->arr) stops.push_back(e2.s());
         }
         if (!stream) {
-            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::minutes(30));
-            if (!lk.owns_lock()) {
+            std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+            if (!lk.try_lock_for(std::chrono::minutes(30))) {
                 res.status = 429;
                 res.set_content("{\"error\":{\"message\":\"engine busy\"}}", "application/json");
                 return;
@@ -838,8 +1042,8 @@ void route_v1_completions(App& app, const httplib::Request& req, httplib::Respon
                     std::string line = "data: " + p + "\n\n";
                     return sink.write(line.data(), line.size());
                 };
-                std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock); lk.try_lock_for(std::chrono::minutes(30));
-                if (!lk.owns_lock()) {
+                std::unique_lock<std::timed_mutex> lk(app.eng, std::defer_lock);
+                if (!lk.try_lock_for(std::chrono::minutes(30))) {
                     chunk("engine busy", "stop");
                     return finish_stream(sink);
                 }

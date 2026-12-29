@@ -45,6 +45,6 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
              const std::function<bool(const std::string&)>& on_reason = nullptr,
              float presence = 0.0f, float frequency = 0.0f, float repetition = -1.0f,
              int reason_budget = 0, const std::string& context_ckpt = std::string(),
-             bool save_context = true);
+             bool save_context = true, const std::vector<ToolSpec>* tool_specs = nullptr);
 std::string metrics_json(const GenOut& g);
 }

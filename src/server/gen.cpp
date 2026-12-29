@@ -4,11 +4,13 @@
 #include "server/json.h"
 #include "server/prefix_reuse.h"
 #include "server/reason_budget.h"
+#include "server/tool_runtime.h"
 #include "server/tools.h"
 #include "model.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace aul {
 
@@ -21,7 +23,6 @@ void sse(httplib::DataSink& sink, const char* ev, const std::string& json) {
     sink.write(s.data(), s.size());
 }
 
-// write an SSE event, true if the client is still connected
 bool sse_ok(httplib::DataSink& sink, const char* ev, const std::string& json) {
     std::string s = "event: ";
     s += ev;
@@ -31,9 +32,6 @@ bool sse_ok(httplib::DataSink& sink, const char* ev, const std::string& json) {
     return sink.write(s.data(), s.size());
 }
 
-// This vendored cpp-httplib only terminates a chunked body in sink.done();
-// returning false from the provider drops the connection mid-body, which
-// clients report as "response ended prematurely".
 bool finish_stream(httplib::DataSink& sink) {
     sink.done();
     return true;
@@ -54,99 +52,6 @@ std::string ctx_check(App& app, size_t prompt_tokens, int& max_tokens) {
     return std::string();
 }
 
-// Earliest tool-call function opener: Qwen's "<function=name>" or MiniCPM5's
-// "<function name=\"name\">". A bare "<function" without a delimiter is held
-// by held_tag() until the next token arrives.
-static size_t find_fn_open(const std::string& s) {
-    static const std::string k = "<function";
-    size_t i = 0;
-    while ((i = s.find(k, i)) != std::string::npos) {
-        const size_t j = i + k.size();
-        if (j < s.size()) {
-            const char c = s[j];
-            if (c == '=' || c == ' ' || c == '>' || c == '\t' || c == '\r' || c == '\n') return i;
-        }
-        i = j;
-    }
-    return std::string::npos;
-}
-
-// Extract the `to=<recipient>` target from a Muse turn header (e.g.
-// "assistant to=self" -> "self", "assistant to=user" -> "user").
-static std::string muse_header_recipient(const std::string& hdr) {
-    const size_t p = hdr.find("to=");
-    if (p == std::string::npos) return {};
-    size_t b = p + 3;
-    size_t e = b;
-    while (e < hdr.size() && hdr[e] != ' ' && hdr[e] != '\t' && hdr[e] != '\r' && hdr[e] != '\n')
-        e++;
-    return hdr.substr(b, e - b);
-}
-
-// Parse Onyx ATEM function call blocks (`<atem:invoke name="..."><atem:parameter name="...">...`).
-// Scalar strings stay raw in ATEM; structured JSON values (booleans, numbers, arrays, objects, null)
-// are kept as compact JSON when assembling OpenAI `ToolCallOut::arguments`.
-static bool parse_muse_atem_calls(const std::string& s, const std::string& fallback_name,
-                                  std::vector<ToolCallOut>& out) {
-    static const std::string kInvOpen = "<atem:invoke";
-    static const std::string kInvClose = "</atem:invoke>";
-    static const std::string kParOpen = "<atem:parameter";
-    static const std::string kParClose = "</atem:parameter>";
-    size_t pos = 0;
-    bool any = false;
-    while ((pos = s.find(kInvOpen, pos)) != std::string::npos) {
-        const size_t gt = s.find('>', pos + kInvOpen.size());
-        if (gt == std::string::npos) break;
-        const std::string tag = s.substr(pos + kInvOpen.size(), gt - (pos + kInvOpen.size()));
-        std::string fn_name = fallback_name;
-        size_t np = tag.find("name=\"");
-        if (np != std::string::npos) {
-            np += 6;
-            const size_t nq = tag.find('\"', np);
-            if (nq != std::string::npos) fn_name = tag.substr(np, nq - np);
-        }
-        const size_t iend = s.find(kInvClose, gt + 1);
-        if (iend == std::string::npos) break;
-        const std::string body = s.substr(gt + 1, iend - (gt + 1));
-        pos = iend + kInvClose.size();
-
-        std::string args = "{";
-        bool first = true;
-        size_t ppos = 0;
-        while ((ppos = body.find(kParOpen, ppos)) != std::string::npos) {
-            const size_t pgt = body.find('>', ppos + kParOpen.size());
-            if (pgt == std::string::npos) break;
-            const std::string ptag = body.substr(ppos + kParOpen.size(), pgt - (ppos + kParOpen.size()));
-            std::string pkey;
-            size_t kp = ptag.find("name=\"");
-            if (kp != std::string::npos) {
-                kp += 6;
-                const size_t kq = ptag.find('\"', kp);
-                if (kq != std::string::npos) pkey = ptag.substr(kp, kq - kp);
-            }
-            const size_t pend = body.find(kParClose, pgt + 1);
-            if (pend == std::string::npos) break;
-            const std::string pval = body.substr(pgt + 1, pend - (pgt + 1));
-            ppos = pend + kParClose.size();
-            if (pkey.empty()) continue;
-            if (!first) args += ",";
-            first = false;
-            JV parsed;
-            if (json_parse_full(pval, parsed)) args += jstr(pkey) + ":" + jv_json(parsed);
-            else args += jstr(pkey) + ":" + jstr(pval);
-        }
-        args += "}";
-        if (!trim_ws(fn_name).empty()) {
-            ToolCallOut tc;
-            tc.name = fn_name;
-            tc.arguments = std::move(args);
-            out.push_back(std::move(tc));
-            any = true;
-        }
-    }
-    return any;
-}
-
 void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float temp,
                int top_k, float top_p, uint64_t seed, const std::vector<std::string>& stops,
                const std::function<bool(const std::string&)>& on_delta, GenOut& g, bool tools,
@@ -154,13 +59,11 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                const std::function<bool()>& peer_alive,
                const std::function<bool(const std::string&)>& on_reason, float presence,
                float frequency, float repetition, int reason_budget_override,
-               const std::string& context_ckpt, bool save_context) {
+               const std::string& context_ckpt, bool save_context,
+               const std::vector<ToolSpec>* tool_specs) {
     Engine& e = *app.engine;
     g = GenOut{};
     const bool lfm = e.tok.lfm2;
-    // Inkling's end-of-turn token is normally eos_id (200006), so the sampler
-    // already stops. Keep a second guard for a GGUF that omits it: never decode
-    // or emit it, and end generation with finish_reason=stop.
     const int32_t inkling_model_end = e.tok.token_id("<|content_model_end_sampling|>");
     const bool inkling = e.tok.inkling;
     const int32_t ink_model = inkling ? e.tok.token_id("<|message_model|>") : -1;
@@ -168,16 +71,22 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     const int32_t ink_think = inkling ? e.tok.token_id("<|content_thinking|>") : -1;
     const int32_t ink_invoke = inkling ? e.tok.token_id("<|content_invoke_tool_json|>") : -1;
     const int32_t ink_end = inkling ? e.tok.token_id("<|end_message|>") : -1;
+
     const bool muse = e.tok.muse;
     const int32_t muse_start = muse ? e.tok.token_id("<|start|>") : -1;
     const int32_t muse_msg = muse ? e.tok.token_id("<|message|>") : -1;
     const int32_t muse_eom = muse ? e.tok.token_id("<|eom|>") : -1;
     const int32_t muse_eot = muse ? e.tok.eot_id : -1;
-    // Reasoning budget: a thinking model with tools can reason until
-    // max_tokens and never reach the answer or a tool call. Track the think
-    // block from the decoded text and, once the budget is spent, force the
-    // model's own close token; generation then continues with the rest of the
-    // budget, so the turn can still answer or call a tool.
+
+    const bool gemma4 = e.tok.gemma4;
+    const int32_t g4_chan_open = gemma4 ? e.tok.token_id("<|channel>") : -1;
+    const int32_t g4_chan_close = gemma4 ? e.tok.token_id("<channel|>") : -1;
+    const int32_t g4_tc_open = gemma4 ? e.tok.token_id("<|tool_call>") : -1;
+    const int32_t g4_tc_close = gemma4 ? e.tok.token_id("<tool_call|>") : -1;
+    const int32_t g4_turn_end = gemma4 ? e.tok.token_id("<turn|>") : -1;
+
+    const ToolRegistry tool_reg = ToolRegistry::build(tool_specs);
+
     int reason_budget = reason_budget_tokens(max_tokens);
     if (const char* rb_env = getenv("AULTRAI_REASON_BUDGET")) {
         const int v = atoi(rb_env);
@@ -185,34 +94,40 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     }
     if (reason_budget_override > 0) reason_budget = reason_budget_override;
     std::vector<int32_t> think_close_ids;
-    if (!inkling && !muse) {
+    if (!inkling && !muse && !gemma4) {
         const int32_t one = e.tok.token_id(think_close_tag());
         if (one >= 0) think_close_ids.push_back(one);
         else think_close_ids = e.tok.encode(think_close_tag());
-        const std::vector<int32_t> nl = e.tok.encode("\n\n", false);
-        for (int32_t nid : nl) think_close_ids.push_back(nid);
     }
-    const bool reason_on = !inkling && !muse && !think_close_ids.empty();
-    const bool reason_starts_inside =
-        reason_on && starts_inside_think(e.tok.decode(ids));
-    const bool think_loop_guard = getenv("AULTRAI_NO_THINK_LOOP_GUARD") == nullptr;
-    ReasonBudget reason(reason_on, reason_starts_inside, reason_budget, think_loop_guard);
+    const bool structured_tok_reason = inkling || muse || gemma4;
+    const bool reason_on = !structured_tok_reason && !think_close_ids.empty();
+    const std::string prompt_text = !structured_tok_reason ? e.tok.decode(ids) : std::string();
+    const bool reason_starts_inside = !structured_tok_reason && starts_inside_think(prompt_text);
+    ReasonBudget reason(reason_on, reason_starts_inside, reason_budget);
+    ThinkStreamSplitter think_split(!structured_tok_reason, reason_starts_inside);
     if (tools && getenv("AULTRAI_DBG_TOKENS"))
         logi("[reason] on=%d starts_inside=%d close_ids=%zu budget=%d", reason_on ? 1 : 0,
              reason_starts_inside ? 1 : 0, think_close_ids.size(), reason_budget);
-    std::string buf; // decoded, not yet emitted/classified
-    std::string rbuf; // Inkling/Muse reasoning, decoded but not yet flushed
+
+    std::string buf;
+    std::string rbuf;
     std::string ink_name, ink_args;
     enum class Ink { NONE, HEADER, THINK, TEXT, INVOKE };
     Ink ink = Ink::NONE;
+
     enum class Muse { HEADER, THINK, TEXT, INVOKE, WAIT_START };
     Muse muse_st = Muse::TEXT;
     int muse_think_tokens = 0;
     std::string muse_hdr, muse_recipient, muse_invoke_buf;
+
+    enum class Gemma { TEXT, CHAN_NAME, THINK, TOOL_CALL };
+    Gemma g4_st = Gemma::TEXT;
+    int g4_think_tokens = 0;
+    std::string g4_chan_name, g4_tc_buf;
+
+    MarkdownFenceTracker ans_fence;
+
     if (muse) {
-        // Chat prompts end with an open `<|start|>assistant` header waiting for
-        // `<|message|>`; raw completion prompts have no trailing open `<|start|>`
-        // and therefore begin directly in TEXT mode.
         size_t last_open = SIZE_MAX;
         for (size_t i = ids.size(); i > 0; i--) {
             const int32_t id = ids[i - 1];
@@ -230,15 +145,21 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             }
         }
     }
+
     int n_calls = 0;
     size_t stop_hold = 0;
     for (const auto& st : stops) stop_hold = std::max(stop_hold, st.empty() ? 0 : st.size() - 1);
+
     auto emit = [&](const std::string& s) {
         if (s.empty()) return;
         g.text += s;
         if (on_delta && !on_delta(s)) g.aborted = true;
     };
-    // Structured reasoning (Inkling/Muse): same utf8-safe prefix rule as text, never stop-matched.
+    auto emit_tracked = [&](const std::string& s) {
+        if (s.empty()) return;
+        ans_fence.advance(s, 0, s.size());
+        emit(s);
+    };
     auto flush_reason = [&](bool final) {
         size_t n = final ? rbuf.size() : utf8_safe_len(rbuf);
         if (n) {
@@ -248,33 +169,128 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             if (on_reason && !on_reason(s)) g.aborted = true;
         }
     };
-    // trailing bytes that could still become "<tool_call>"
+
+    auto dispatch_call = [&](ToolCallOut& tc, const std::string& fallback_name = std::string()) -> bool {
+        std::string why;
+        if (!tool_reg.normalize_call(tc, fallback_name, &why)) {
+            if (tool_reg.debug_log && !why.empty())
+                logi("[tool-rt] rejected call '%s' (%s)", tc.name.c_str(), why.c_str());
+            return false;
+        }
+        tc.id = "call_" + std::to_string(++n_calls);
+        g.calls.push_back(tc);
+        if (on_tool && !on_tool(tc)) g.aborted = true;
+        return true;
+    };
+
     auto held_tag = [](const std::string& s, size_t n) -> size_t {
         static const char kTag[] = "<tool_call>";
-        static const char kFn[] = "<function=";
+        static const char kFn[] = "<function";
         size_t best = 0;
         for (size_t k = std::min<size_t>(sizeof(kTag) - 2, n); k > 0; k--)
             if (s.compare(n - k, k, kTag, k) == 0) { best = k; break; }
-        for (size_t k = std::min<size_t>(sizeof(kFn) - 2, n); k > best; k--)
+        for (size_t k = std::min<size_t>(sizeof(kFn) - 1, n); k > best; k--)
             if (s.compare(n - k, k, kFn, k) == 0) { best = k; break; }
         return best;
     };
-    // same for LFM2's (control) tool-call marker
     auto held_lfm = [](const std::string& s, size_t n) -> size_t {
         static const char kTag[] = "<|tool_call_start|>";
         for (size_t k = std::min<size_t>(sizeof(kTag) - 2, n); k > 0; k--)
             if (s.compare(n - k, k, kTag, k) == 0) return k;
         return 0;
     };
+    auto held_g4_tc = [](const std::string& s, size_t n) -> size_t {
+        static const char kTag[] = "<|tool_call>";
+        for (size_t k = std::min<size_t>(sizeof(kTag) - 2, n); k > 0; k--)
+            if (s.compare(n - k, k, kTag, k) == 0) return k;
+        return 0;
+    };
+
     std::function<void(bool)> flush = [&](bool final) {
-        if (inkling || muse) {
-            // Inkling and Muse never run the Qwen XML / LFM tool parsers:
-            // control markers are stripped and their state machines split
-            // reasoning/tools from text, so only the utf8/stop hold applies.
+        if (inkling || (muse && !tools)) {
             size_t n = utf8_safe_len(buf);
-            if (!final) n -= std::min(stop_hold, n);
-            if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+            if (!final) {
+                const size_t hold = muse ? std::max(held_muse_atem_tag(buf, n), std::min(stop_hold, n))
+                                         : std::min(stop_hold, n);
+                n -= hold;
+            }
+            if (n) {
+                std::string chunk_s = buf.substr(0, n);
+                buf.erase(0, n);
+                emit(muse ? strip_muse_stray_specials(chunk_s) : chunk_s);
+            }
             return;
+        }
+        if (muse && tools) {
+            static const std::string kWrapClose = "</atem:function_calls>";
+            static const std::string kInvClose = "</atem:invoke>";
+            auto emit_muse_tracked = [&](const std::string& raw) {
+                const std::string clean = strip_muse_stray_specials(raw);
+                if (!clean.empty()) emit_tracked(clean);
+            };
+            auto dispatch_atem_block = [&](const std::string& block) {
+                std::vector<ToolCallOut> calls;
+                std::string why;
+                if (parse_muse_atem_calls_schema(block, "", tool_reg, calls, &why)) {
+                    for (auto& tc : calls) {
+                        tc.id = "call_" + std::to_string(++n_calls);
+                        g.calls.push_back(tc);
+                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                    }
+                } else {
+                    if (tool_reg.debug_log && !why.empty())
+                        logi("[muse-atem] inline block kept as text (%s)", why.c_str());
+                    emit_muse_tracked(block);
+                }
+            };
+            for (;;) {
+                bool is_wrapper = false;
+                const size_t p = find_muse_atem_open_unmasked(buf, ans_fence, is_wrapper);
+                if (p == std::string::npos) {
+                    size_t n = utf8_safe_len(buf);
+                    if (!final) {
+                        const size_t hold = std::max(held_muse_atem_tag(buf, n), std::min(stop_hold, n));
+                        n -= hold;
+                    }
+                    if (n) {
+                        emit_muse_tracked(buf.substr(0, n));
+                        buf.erase(0, n);
+                    }
+                    return;
+                }
+                if (p > 0) {
+                    emit_muse_tracked(buf.substr(0, p));
+                    buf.erase(0, p);
+                }
+                if (is_wrapper) {
+                    const size_t q = buf.find(kWrapClose);
+                    if (q == std::string::npos) {
+                        if (!final) return;
+                        dispatch_atem_block(buf);
+                        buf.clear();
+                        return;
+                    }
+                    const std::string block = buf.substr(0, q + kWrapClose.size());
+                    buf.erase(0, q + kWrapClose.size());
+                    dispatch_atem_block(block);
+                } else {
+                    const size_t q = buf.find(kInvClose);
+                    if (q == std::string::npos) {
+                        if (!final) return;
+                        emit_muse_tracked(buf);
+                        buf.clear();
+                        return;
+                    }
+                    const std::string block = buf.substr(0, q + kInvClose.size());
+                    buf.erase(0, q + kInvClose.size());
+                    size_t ws = 0;
+                    while (ws < buf.size() && (buf[ws] == ' ' || buf[ws] == '\t' || buf[ws] == '\r' || buf[ws] == '\n'))
+                        ws++;
+                    if (buf.compare(ws, kWrapClose.size(), kWrapClose) == 0)
+                        buf.erase(0, ws + kWrapClose.size());
+                    dispatch_atem_block(block);
+                }
+            }
         }
         if (!tools) {
             size_t n = utf8_safe_len(buf);
@@ -282,32 +298,74 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
             return;
         }
-        if (e.tok.ds41) {
+        if (gemma4) {
+            static const char kG4Open[] = "<|tool_call>";
+            static const char kG4Close[] = "<tool_call|>";
+            const size_t kOL = sizeof(kG4Open) - 1, kCL = sizeof(kG4Close) - 1;
             for (;;) {
-                size_t p = find_ds41_calls_open(buf);
+                const size_t p = find_unmasked_literal(buf, kG4Open, ans_fence);
+                if (p == std::string::npos) {
+                    size_t n = utf8_safe_len(buf);
+                    if (!final) {
+                        const size_t hold = std::max(held_g4_tc(buf, n), std::min(stop_hold, n));
+                        n -= hold;
+                    }
+                    if (n) { emit_tracked(buf.substr(0, n)); buf.erase(0, n); }
+                    return;
+                }
+                if (p) { emit_tracked(buf.substr(0, p)); buf.erase(0, p); }
+                const size_t q = buf.find(kG4Close, kOL);
+                if (q == std::string::npos) {
+                    if (!final) return;
+                    ToolCallOut tc;
+                    std::string why;
+                    if (parse_gemma4_tool_call(buf.substr(kOL), tool_reg, tc, &why)) {
+                        tc.id = "call_" + std::to_string(++n_calls);
+                        g.calls.push_back(tc);
+                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                    } else if (!tool_reg.strict_mode) {
+                        emit_tracked(buf.substr(kOL));
+                    }
+                    buf.clear();
+                    return;
+                }
+                const std::string body = buf.substr(kOL, q - kOL);
+                buf.erase(0, q + kCL);
+                ToolCallOut tc;
+                std::string why;
+                if (parse_gemma4_tool_call(body, tool_reg, tc, &why)) {
+                    tc.id = "call_" + std::to_string(++n_calls);
+                    g.calls.push_back(tc);
+                    if (on_tool && !on_tool(tc)) g.aborted = true;
+                } else if (!tool_reg.strict_mode) {
+                    emit_tracked(body);
+                }
+            }
+        }
+        if (e.tok.ds41) {
+            static const char kDsOpen[] = "<\xEF\xBD\x9C" "DSML" "\xEF\xBD\x9C" " calls>";
+            for (;;) {
+                const size_t p = find_unmasked_literal(buf, kDsOpen, ans_fence);
                 if (p == std::string::npos) {
                     size_t n = utf8_safe_len(buf);
                     if (!final) {
                         size_t hold = std::max(held_ds41_tag(buf, n), std::min(stop_hold, n));
                         n -= hold;
                     }
-                    if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                    if (n) { emit_tracked(buf.substr(0, n)); buf.erase(0, n); }
                     return;
                 }
-                if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
+                if (p) { emit_tracked(buf.substr(0, p)); buf.erase(0, p); }
                 size_t qend = find_ds41_calls_close(buf, 0);
                 if (qend == std::string::npos) {
                     if (final) {
                         std::vector<ToolCallOut> calls;
+                        bool any = false;
                         if (parse_ds41_tool_calls(buf, calls)) {
-                            for (auto& tc : calls) {
-                                tc.id = "call_" + std::to_string(++n_calls);
-                                g.calls.push_back(tc);
-                                if (on_tool && !on_tool(tc)) g.aborted = true;
-                            }
-                        } else {
-                            emit(buf);
+                            for (auto& tc : calls)
+                                if (dispatch_call(tc)) any = true;
                         }
+                        if (!any && !tool_reg.strict_mode) emit_tracked(buf);
                         buf.clear();
                     }
                     return;
@@ -315,15 +373,12 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 std::string block = buf.substr(0, qend);
                 buf.erase(0, qend);
                 std::vector<ToolCallOut> calls;
+                bool any = false;
                 if (parse_ds41_tool_calls(block, calls)) {
-                    for (auto& tc : calls) {
-                        tc.id = "call_" + std::to_string(++n_calls);
-                        g.calls.push_back(tc);
-                        if (on_tool && !on_tool(tc)) g.aborted = true;
-                    }
-                } else {
-                    emit(block);
+                    for (auto& tc : calls)
+                        if (dispatch_call(tc)) any = true;
                 }
+                if (!any && !tool_reg.strict_mode) emit_tracked(block);
             }
         }
         if (lfm) {
@@ -331,7 +386,7 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             static const char kEnd[] = "<|tool_call_end|>";
             const size_t kSL = sizeof(kStart) - 1, kEL = sizeof(kEnd) - 1;
             for (;;) {
-                size_t p = buf.find(kStart);
+                const size_t p = find_unmasked_literal(buf, kStart, ans_fence);
                 if (p == std::string::npos) {
                     size_t n = utf8_safe_len(buf);
                     if (!final) {
@@ -339,25 +394,20 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                         hold = std::max(hold, std::min(stop_hold, n));
                         n -= hold;
                     }
-                    if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                    if (n) { emit_tracked(buf.substr(0, n)); buf.erase(0, n); }
                     return;
                 }
-                if (p) { emit(buf.substr(0, p)); buf.erase(0, p); }
+                if (p) { emit_tracked(buf.substr(0, p)); buf.erase(0, p); }
                 size_t q = buf.find(kEnd);
                 if (q == std::string::npos) {
                     if (final) {
-                        // Unterminated call: salvage what we can, but never leak
-                        // the control-token markers into the answer.
                         std::vector<ToolCallOut> calls;
+                        bool any = false;
                         if (parse_lfm_tool_call(buf.substr(kSL), calls)) {
-                            for (auto& tc : calls) {
-                                tc.id = "call_" + std::to_string(++n_calls);
-                                g.calls.push_back(tc);
-                                if (on_tool && !on_tool(tc)) g.aborted = true;
-                            }
-                        } else {
-                            emit(buf.substr(kSL)); // unparsable: show the payload
+                            for (auto& tc : calls)
+                                if (dispatch_call(tc)) any = true;
                         }
+                        if (!any && !tool_reg.strict_mode) emit_tracked(buf.substr(kSL));
                         buf.clear();
                     }
                     return;
@@ -365,36 +415,21 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 std::string body = buf.substr(kSL, q - kSL);
                 buf.erase(0, q + kEL);
                 std::vector<ToolCallOut> calls;
+                bool any = false;
                 if (parse_lfm_tool_call(body, calls)) {
-                    for (auto& tc : calls) {
-                        tc.id = "call_" + std::to_string(++n_calls);
-                        g.calls.push_back(tc);
-                        if (on_tool && !on_tool(tc)) g.aborted = true;
-                    }
-                } else {
-                    emit(body); // unparsable: show the payload, not the markers
+                    for (auto& tc : calls)
+                        if (dispatch_call(tc)) any = true;
                 }
+                if (!any && !tool_reg.strict_mode) emit_tracked(body);
             }
         }
-        auto push_call = [&](ToolCallOut& tc) -> bool {
-            // Never hand the client an empty-name/argument call: finish_reason
-            // becomes tool_calls and the tool result goes nowhere.
-            if (trim_ws(tc.name).empty() || tc.arguments.empty()) return false;
-            tc.id = "call_" + std::to_string(++n_calls);
-            g.calls.push_back(tc);
-            if (on_tool && !on_tool(tc)) g.aborted = true;
-            return true;
-        };
         for (;;) {
-            size_t p = buf.find("<tool_call>");
-            size_t pf = find_fn_open(buf);
-            // Bare / fenced JSON calls (DeepSeek-R1 distills and similar). The
-            // scanner holds a '{' candidate until the object closes, so a
-            // token chunk never leaks a partial call as answer text.
+            const size_t p = find_unmasked_literal(buf, "<tool_call>", ans_fence);
+            const size_t pf = find_unmasked_fn_open(buf, ans_fence);
             JsonToolScan js = scan_json_tool_call(buf, final);
-            size_t pj = js.start;
+            const size_t pj = js.start;
             size_t best = p;
-            int kind = 0; // 0 = <tool_call>, 1 = bare <function, 2 = JSON
+            int kind = 0;
             if (pf != std::string::npos && (best == std::string::npos || pf < best)) {
                 best = pf;
                 kind = 1;
@@ -407,86 +442,131 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 size_t n = utf8_safe_len(buf);
                 if (!final) {
                     size_t hold = held_tag(buf, n);
-                    // hold a trailing partial fence opener ("`" / "``") so a
-                    // split ```json is not emitted before its body arrives
                     size_t bt = 0;
                     while (bt < n && bt < 2 && buf[n - 1 - bt] == '`') bt++;
                     hold = std::max(hold, bt);
                     hold = std::max(hold, std::min(stop_hold, n));
                     n -= hold;
                 }
-                if (n) { emit(buf.substr(0, n)); buf.erase(0, n); }
+                if (n) { emit_tracked(buf.substr(0, n)); buf.erase(0, n); }
                 return;
             }
             if (best) {
-                emit(buf.substr(0, best));
+                emit_tracked(buf.substr(0, best));
                 buf.erase(0, best);
                 continue;
             }
             if (kind == 2) {
-                if (js.pending) return; // hold until the object closes / final
-                bool pushed = js.is_call && push_call(js.call);
-                if (!pushed) emit(buf.substr(0, js.end));
+                if (js.pending) return;
+                const bool name_known = tool_reg.tools.empty() ||
+                                        (tool_reg.resolve(js.call.name) != nullptr);
+                bool pushed = js.is_call && name_known && dispatch_call(js.call);
+                if (!pushed) emit_tracked(buf.substr(0, js.end));
                 buf.erase(0, js.end);
                 continue;
             }
             if (kind == 1) {
-                // Some Qwen-family models emit the inner <function=..> block
-                // without the <tool_call> wrapper; accept it instead of leaking
-                // the raw XML into the answer.
                 size_t q = buf.find("</function>");
                 if (q == std::string::npos) {
-                    if (!final) return; // wait for the closing tag
+                    if (!final) return;
                     std::string body = buf;
                     ToolCallOut tc;
-                    if (!(parse_tool_call(body, tc) && push_call(tc))) emit(body);
+                    std::string why;
+                    if (!(parse_tool_call_schema(body, tool_reg, tc, &why) && dispatch_call(tc))) {
+                        if (!tool_reg.strict_mode) emit_tracked(body);
+                    }
                     buf.clear();
                     return;
                 }
                 std::string body = buf.substr(0, q + 11);
                 buf.erase(0, q + 11);
                 ToolCallOut tc;
-                if (!(parse_tool_call(body, tc) && push_call(tc))) emit(body);
+                std::string why;
+                if (!(parse_tool_call_schema(body, tool_reg, tc, &why) && dispatch_call(tc))) {
+                    if (!tool_reg.strict_mode) emit_tracked(body);
+                }
                 continue;
             }
             size_t q = buf.find("</tool_call>");
             if (q == std::string::npos) {
                 if (final) {
-                    // Unterminated call: try to salvage it, but never leak the
-                    // raw XML into the answer (that used to show up as
-                    // "</parameter></function></to ol_call>" in the chat).
                     std::string body = buf.substr(11);
-                    ToolCallOut tc;
-                    // A failed parse must not swallow the remaining text.
-                    if (!(parse_tool_call(body, tc) && push_call(tc))) emit(body);
+                    std::vector<ToolCallOut> calls;
+                    std::string why;
+                    bool any = false;
+                    if (parse_tool_calls_schema(body, tool_reg, calls, &why)) {
+                        for (auto& tc : calls)
+                            if (dispatch_call(tc)) any = true;
+                    }
+                    if (!any && !tool_reg.strict_mode) emit_tracked(body);
                     buf.clear();
                 }
                 return;
             }
             std::string body = buf.substr(11, q - 11);
             buf.erase(0, q + 12);
-            ToolCallOut tc;
-            if (!(parse_tool_call(body, tc) && push_call(tc)))
-                emit("<tool_call>" + body + "</tool_call>");
+            std::vector<ToolCallOut> calls;
+            std::string why;
+            bool any = false;
+            if (parse_tool_calls_schema(body, tool_reg, calls, &why)) {
+                for (auto& tc : calls)
+                    if (dispatch_call(tc)) any = true;
+            }
+            if (!any && !tool_reg.strict_mode) emit_tracked("<tool_call>" + body + "</tool_call>");
         }
     };
+
     auto finalize_muse_invoke = [&]() {
         if (!muse || muse_st != Muse::INVOKE || muse_invoke_buf.empty()) return;
         std::vector<ToolCallOut> calls;
-        if (tools && parse_muse_atem_calls(muse_invoke_buf, muse_recipient, calls)) {
+        std::string why;
+        if (tools && parse_muse_atem_calls_schema(muse_invoke_buf, muse_recipient, tool_reg, calls, &why)) {
             for (auto& tc : calls) {
                 tc.id = "call_" + std::to_string(++n_calls);
                 g.calls.push_back(tc);
                 if (on_tool && !on_tool(tc)) g.aborted = true;
             }
         } else {
-            emit(muse_invoke_buf);
+            if (tool_reg.debug_log && !why.empty())
+                logi("[muse-atem] invoke segment fallback (%s, recipient=%s)",
+                     why.c_str(), muse_recipient.c_str());
+            if (!tool_reg.strict_mode) emit(strip_muse_stray_specials(muse_invoke_buf));
         }
         muse_invoke_buf.clear();
     };
+
+    auto finalize_gemma4_tool = [&]() {
+        if (!gemma4 || g4_st != Gemma::TOOL_CALL || g4_tc_buf.empty()) return;
+        ToolCallOut tc;
+        std::string why;
+        if (tools && parse_gemma4_tool_call(g4_tc_buf, tool_reg, tc, &why)) {
+            tc.id = "call_" + std::to_string(++n_calls);
+            g.calls.push_back(tc);
+            if (on_tool && !on_tool(tc)) g.aborted = true;
+        } else {
+            if (tool_reg.debug_log && !why.empty())
+                logi("[gemma4] tool call fallback (%s)", why.c_str());
+            if (!tool_reg.strict_mode) emit_tracked(g4_tc_buf);
+        }
+        g4_tc_buf.clear();
+    };
+
+    auto feed_answer_text = [&](const std::string& dec) {
+        if (dec.empty()) return;
+        buf += dec;
+        for (const auto& st : stops) {
+            if (st.empty()) continue;
+            size_t p = buf.find(st);
+            if (p != std::string::npos) {
+                buf.resize(p);
+                g.aborted = true;
+            }
+        }
+        flush(false);
+    };
+
     auto on_token = [&](int32_t t, bool) {
         if (t == inkling_model_end) {
-            // model ended the turn; no text after this token
             if (inkling) { flush_reason(true); flush(true); }
             g.aborted = true;
             return;
@@ -498,12 +578,15 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             g.aborted = true;
             return;
         }
+        if (gemma4 && g4_turn_end >= 0 && t == g4_turn_end) {
+            finalize_gemma4_tool();
+            flush_reason(true);
+            flush(true);
+            g.aborted = true;
+            return;
+        }
         g.n_out++;
         if (inkling) {
-            // <|message_model|>{name}<|content_*|>...<|end_message|>. The header
-            // and control markers are never emitted; thinking goes to
-            // g.reasoning, text through the normal stops/utf8 path, and tool
-            // JSON is buffered until end_message (parsed only when tools is on).
             if (t == ink_model) {
                 flush_reason(true);
                 flush(true);
@@ -533,11 +616,10 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 if (ink == Ink::INVOKE && tools) {
                     ToolCallOut tc;
                     if (parse_inkling_tool_call(ink_name + ink_args, tc)) {
-                        tc.id = "call_" + std::to_string(++n_calls);
-                        g.calls.push_back(tc);
-                        if (on_tool && !on_tool(tc)) g.aborted = true;
+                        dispatch_call(tc, ink_name);
+                    } else if (tool_reg.debug_log) {
+                        logi("[inkling] dropped malformed invoke payload (name=%s)", ink_name.c_str());
                     }
-                    // malformed invoke payload is dropped, never shown as text
                 }
                 ink_name.clear();
                 ink_args.clear();
@@ -559,14 +641,8 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 ink_args += e.tok.decode_stream(t);
                 return;
             }
-            // TEXT (and NONE, e.g. stray text after end_message): normal path.
         }
         if (muse) {
-            // Onyx/ATEM segmentation:
-            //   <|start|>assistant to=self<|message|>...reasoning...<|eom|>
-            //   <|start|>assistant to=user<|message|>...answer...<|eot|>
-            // `<|eom|>` and `<|start|>` close a sub-message inside the turn and
-            // MUST NOT stop generation; `<|eot|>` stops via eog_ids_.
             if (t == muse_eom) {
                 finalize_muse_invoke();
                 flush_reason(true);
@@ -588,7 +664,13 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
             if (t == muse_msg) {
                 flush_reason(true);
                 flush(true);
-                muse_recipient = muse_header_recipient(muse_hdr);
+                ans_fence.reset();
+                const MuseHeaderInfo hi = parse_muse_header(muse_hdr);
+                muse_recipient = hi.recipient;
+                if (tool_reg.debug_log) {
+                    logi("[muse-atem] header recipient='%s' constrain='%s'",
+                         muse_recipient.c_str(), hi.constrain.c_str());
+                }
                 if (muse_recipient == "self") {
                     muse_st = Muse::THINK;
                 } else if (tools && !muse_recipient.empty() &&
@@ -601,8 +683,6 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 return;
             }
             if (muse_st == Muse::WAIT_START) {
-                // Ignore inter-segment whitespace; if the model continues
-                // emitting a header directly without `<|start|>`, collect it.
                 const std::string piece = e.tok.decode({t}, false);
                 if (!trim_ws(piece).empty()) {
                     muse_hdr = piece;
@@ -633,29 +713,83 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
                 muse_invoke_buf += e.tok.decode_stream(t);
                 return;
             }
-            // Muse::TEXT falls through to the normal utf8/stops text path below.
+        }
+        if (gemma4) {
+            if (g4_chan_open >= 0 && t == g4_chan_open) {
+                finalize_gemma4_tool();
+                flush_reason(true);
+                flush(true);
+                g4_chan_name.clear();
+                g4_st = Gemma::CHAN_NAME;
+                return;
+            }
+            if (g4_chan_close >= 0 && t == g4_chan_close) {
+                flush_reason(true);
+                g4_chan_name.clear();
+                g4_st = Gemma::TEXT;
+                return;
+            }
+            if (g4_tc_open >= 0 && t == g4_tc_open) {
+                flush_reason(true);
+                flush(true);
+                g4_tc_buf.clear();
+                g4_st = Gemma::TOOL_CALL;
+                return;
+            }
+            if (g4_tc_close >= 0 && t == g4_tc_close) {
+                finalize_gemma4_tool();
+                g4_st = Gemma::TEXT;
+                return;
+            }
+            if (g4_st == Gemma::CHAN_NAME) {
+                const std::string piece = e.tok.decode({t}, false);
+                const size_t nl = piece.find('\n');
+                if (nl != std::string::npos) {
+                    g4_chan_name += piece.substr(0, nl);
+                    const std::string rem = piece.substr(nl + 1);
+                    const std::string cname = trim_ws(g4_chan_name);
+                    g4_st = (cname == "thought" || cname == "thinking" || cname == "reasoning")
+                                ? Gemma::THINK
+                                : Gemma::TEXT;
+                    if (!rem.empty()) {
+                        if (g4_st == Gemma::THINK) { rbuf += rem; flush_reason(false); }
+                        else feed_answer_text(rem);
+                    }
+                } else {
+                    g4_chan_name += piece;
+                    if (g4_chan_name.size() > 32) g4_st = Gemma::TEXT;
+                }
+                return;
+            }
+            if (g4_st == Gemma::THINK) {
+                rbuf += e.tok.decode_stream(t);
+                flush_reason(false);
+                if (++g4_think_tokens == reason_budget && g4_chan_close >= 0) {
+                    e.set_forced_token(g4_chan_close);
+                    logi("[reason] gemma4 think budget %d reached -> forced <channel|>", reason_budget);
+                }
+                return;
+            }
+            if (g4_st == Gemma::TOOL_CALL) {
+                g4_tc_buf += e.tok.decode_stream(t);
+                return;
+            }
         }
         if (tools && getenv("AULTRAI_DBG_TOKENS"))
             logi("[tok] %d '%s'", t, e.tok.token_str(t).c_str());
-        const std::string dec = e.tok.decode_stream(t); // raw bytes: may end mid-character
-        buf += dec;
+        const std::string dec = e.tok.decode_stream(t);
         if (reason.on_token(dec)) {
             for (int32_t id : think_close_ids) e.set_forced_token(id);
-            if (reason.loop_detected())
-                logi("[reason] think loop (%s) at %d tokens -> forced %s",
-                     reason.stop_reason(), reason.used(), think_close_tag());
-            else
-                logi("[reason] budget %d reached -> forced %s", reason_budget, think_close_tag());
+            logi("[reason] budget %d reached -> forced %s", reason_budget, think_close_tag());
         }
-        for (const auto& st : stops) {
-            if (st.empty()) continue;
-            size_t p = buf.find(st);
-            if (p != std::string::npos) {
-                buf.resize(p);
-                g.aborted = true;
-            }
+        if (!structured_tok_reason) {
+            think_split.feed(
+                dec,
+                [&](const std::string& r) { rbuf += r; flush_reason(false); },
+                [&](const std::string& a) { feed_answer_text(a); });
+        } else {
+            feed_answer_text(dec);
         }
-        flush(false);
     };
     const uint64_t my_epoch = g_gen_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
     auto stop = [&]() {
@@ -698,6 +832,12 @@ void gen_run(App& app, const std::vector<int32_t>& ids, int max_tokens, float te
     // The full prompt is now written: positions < resume_from came from the slot,
     // the suffix from this run. Remember it for the next turn.
     if (prefix_eligible) prefix_cache().remember(ids, ids.size(), pchunk, prefix_key);
+    if (!structured_tok_reason) {
+        think_split.finish(
+            [&](const std::string& r) { rbuf += r; flush_reason(false); },
+            [&](const std::string& a) { feed_answer_text(a); });
+    }
+    finalize_gemma4_tool();
     finalize_muse_invoke();
     flush_reason(true);
     flush(true);
@@ -736,7 +876,7 @@ void note_gen_stats(App& app, const GenOut& g) {
     app.st.last_gen = (int)g.decode_tokens;
     app.st.last_total = g.ttft_ms + g.decode_ms;  // close enough for /v1 (UI shows
                                                   // ttft+decode anyway)
-    app.st.kv_pos = g.kv_pos;
+    app.st.kv_pos = (int)g.kv_pos;
 }
 
 std::string metrics_json(const GenOut& g) {

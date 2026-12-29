@@ -6,6 +6,7 @@
 #include "model.h"
 #include "common.h"
 #include "platform.h"
+#include "server/chats.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -13,6 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <cstdio>
+#include <mutex>
+#include <unordered_set>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -108,6 +112,198 @@ bool write_header(std::ofstream& f, const ContextCkptHeader& h) {
     return (bool)f;
 }
 
+
+std::string norm_ckpt_path(std::string s) {
+    for (char& c : s) {
+        if (c == '\\') c = '/';
+#ifdef _WIN32
+        else if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+#endif
+    }
+    return s;
+}
+std::string path_base_norm(const std::string& s) {
+    const std::string n = norm_ckpt_path(s);
+    const size_t sl = n.rfind('/');
+    return sl == std::string::npos ? n : n.substr(sl + 1);
+}
+bool same_model_id(const std::string& saved, const std::string& cur, uint64_t saved_sz, uint64_t cur_sz) {
+    if (saved == cur || norm_ckpt_path(saved) == norm_ckpt_path(cur)) return true;
+    return saved_sz != 0 && cur_sz != 0 && saved_sz == cur_sz && path_base_norm(saved) == path_base_norm(cur);
+}
+bool is_api_context_dir_path(const std::string& path) {
+    const fs::path p(path);
+    if (!p.has_parent_path()) return false;
+    const fs::path parent = p.parent_path();
+    if (parent.filename().string() == ".context") return true;
+    if (const char* env = std::getenv("AULTRAI_CONTEXT_DIR"); env && *env) {
+        std::string a = norm_ckpt_path(parent.string()), b = norm_ckpt_path(std::string(env));
+        while (a.size() > 1 && a.back() == '/') a.pop_back();
+        while (b.size() > 1 && b.back() == '/') b.pop_back();
+        if (a == b) return true;
+    }
+    return false;
+}
+bool is_shared_prefix_ckpt(const std::string& path) {
+    const std::string fn = path_base_norm(path);
+    return fn.find("__sysprefix_") != std::string::npos || fn.find("__toolsprefix_") != std::string::npos;
+}
+std::string ckpt_tools_kind(const std::string& path) {
+    const std::string fn = path_base_norm(path);
+    auto ends_with = [&](const char* suf) {
+        const size_t sl = std::strlen(suf);
+        return fn.size() >= sl && fn.compare(fn.size() - sl, sl, suf) == 0;
+    };
+    if (ends_with("_notools.bin")) return "notools";
+    if (ends_with("_tools.bin") || fn == "context.bin") return "tools";
+    return {};
+}
+std::vector<std::string> list_sibling_context_bins(const std::string& primary_path, size_t max_files = 16u) {
+    if (is_shared_prefix_ckpt(primary_path)) return {};
+    const fs::path p(primary_path);
+    if (!p.has_parent_path()) return {};
+    const fs::path dir = p.parent_path();
+    const std::string skip_norm = norm_ckpt_path(primary_path);
+    const std::string want_kind = ckpt_tools_kind(primary_path);
+    if (!is_api_context_dir_path(primary_path)) {
+        if (want_kind.empty()) return {};
+        const fs::path legacy = dir / (want_kind == "tools" ? "context.bin" : "context_notools.bin");
+        if (norm_ckpt_path(legacy.string()) == skip_norm) return {};
+        std::error_code ec;
+        if (fs::is_regular_file(legacy, ec)) return {legacy.string()};
+        return {};
+    }
+    std::vector<std::pair<fs::file_time_type, std::string>> found;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec) || it->path().extension() != ".bin") continue;
+        const std::string s = it->path().string();
+        if (norm_ckpt_path(s) == skip_norm || is_shared_prefix_ckpt(s)) continue;
+        if (!want_kind.empty() && ckpt_tools_kind(s) != want_kind) continue;
+        std::error_code tec;
+        found.push_back({tec ? fs::file_time_type::min() : it->last_write_time(tec), s});
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::string> out;
+    for (size_t i = 0; i < std::min(found.size(), max_files); i++) out.push_back(std::move(found[i].second));
+    return out;
+}
+std::string ckpt_model_slug(const std::string& model_path) {
+    size_t slash = model_path.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? model_path : model_path.substr(slash + 1);
+    if (base.size() > 5) {
+        std::string tail = base.substr(base.size() - 5);
+        for (char& c : tail) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (tail == ".gguf") base.resize(base.size() - 5);
+    }
+    std::string slug;
+    bool prev_us = false;
+    for (unsigned char ch : base) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_';
+        if (ok) {
+            if (ch == '_' && prev_us) continue;
+            slug.push_back((char)ch); prev_us = (ch == '_');
+        } else if (!slug.empty() && !prev_us) { slug.push_back('_'); prev_us = true; }
+        if (slug.size() >= 64u) break;
+    }
+    while (!slug.empty() && (slug.back() == '_' || slug.back() == '.' || slug.back() == '-')) slug.pop_back();
+    while (!slug.empty() && (slug.front() == '_' || slug.front() == '.' || slug.front() == '-')) slug.erase(0, 1);
+    return slug;
+}
+size_t sweep_orphan_tmp_files(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return 0u;
+    size_t removed = 0u; uint64_t freed = 0ull;
+    for (auto it = fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const std::string ext = it->path().extension().string();
+        std::error_code sec;
+        const uint64_t sz = (uint64_t)it->file_size(sec);
+        if (ext != ".tmp" && !(ext == ".bin" && !sec && sz == 0ull)) continue;
+        std::error_code rec;
+        if (fs::remove(it->path(), rec) && !rec) { removed++; if (!sec) freed += sz; }
+    }
+    if (removed > 0u)
+        logi("[ckpt] boot sweep: removed %zu orphan temp/empty file(s), freed %.1f MB in %s",
+             removed, (double)freed / 1048576.0, dir.string().c_str());
+    return removed;
+}
+void ensure_boot_sweep_once(const std::string& ckpt_path) {
+    if (ckpt_path.empty() || !is_api_context_dir_path(ckpt_path)) return;
+    const fs::path dir = fs::path(ckpt_path).parent_path();
+    const std::string key = norm_ckpt_path(dir.string());
+    static std::mutex mu;
+    static std::unordered_set<std::string> swept;
+    { std::lock_guard<std::mutex> lk(mu); if (swept.count(key)) return; swept.insert(key); }
+    (void)sweep_orphan_tmp_files(dir);
+}
+void prune_context_cache_dir(const std::string& just_saved_path) {
+    if (!is_api_context_dir_path(just_saved_path)) return;
+    ensure_boot_sweep_once(just_saved_path);
+    double max_gb = 16.0; bool enforce_gb = true;
+    if (const char* ev = std::getenv("AULTRAI_CONTEXT_MAX_GB")) {
+        const double v = std::atof(ev);
+        if (v <= 0.0) enforce_gb = false; else max_gb = v;
+    }
+    const uint64_t budget_bytes = enforce_gb ? (uint64_t)(max_gb * 1024.0 * 1024.0 * 1024.0) : 0ull;
+    size_t max_shared = 8u;
+    if (const char* ev = std::getenv("AULTRAI_MAX_SHARED_ANCHORS")) {
+        const int v = std::atoi(ev);
+        max_shared = (v <= 0) ? 0u : (size_t)v;
+    }
+    if (!enforce_gb && max_shared == 0u) return;
+    const fs::path dir = fs::path(just_saved_path).parent_path();
+    const std::string protect_norm = norm_ckpt_path(just_saved_path);
+    struct Entry { fs::path path; uint64_t size; fs::file_time_type mtime; bool is_shared; bool is_protected; bool removed; };
+    std::vector<Entry> entries; uint64_t total_bytes = 0; size_t shared_count = 0; std::error_code ec;
+    for (auto it = fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec) || it->path().extension() != ".bin") continue;
+        std::error_code sec, tec;
+        const uint64_t sz = (uint64_t)it->file_size(sec);
+        if (sec) continue;
+        const std::string s = it->path().string();
+        const bool sh = is_shared_prefix_ckpt(s);
+        total_bytes += sz; if (sh) shared_count++;
+        entries.push_back({it->path(), sz, tec ? fs::file_time_type::min() : it->last_write_time(tec), sh, norm_ckpt_path(s) == protect_norm, false});
+    }
+    if (max_shared > 0u && shared_count > max_shared) {
+        std::vector<size_t> sidx;
+        for (size_t i = 0; i < entries.size(); i++) if (entries[i].is_shared) sidx.push_back(i);
+        std::sort(sidx.begin(), sidx.end(), [&](size_t a, size_t b) { return entries[a].mtime < entries[b].mtime; });
+        size_t removed_anc = 0; uint64_t freed_anc = 0;
+        for (size_t idx : sidx) {
+            if (shared_count <= max_shared) break;
+            if (entries[idx].is_protected) continue;
+            std::error_code rec;
+            if (fs::remove(entries[idx].path, rec) && !rec) {
+                entries[idx].removed = true; total_bytes -= entries[idx].size; freed_anc += entries[idx].size; shared_count--; removed_anc++;
+            }
+        }
+        if (removed_anc > 0)
+            logi("[ckpt] pruned %zu stale shared anchor(s), freed %.1f MB (cap %zu)",
+                 removed_anc, (double)freed_anc / 1048576.0, max_shared);
+    }
+    if (!enforce_gb || total_bytes <= budget_bytes || entries.size() <= 1u) return;
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.is_shared != b.is_shared) return !a.is_shared && b.is_shared;
+        return a.mtime < b.mtime;
+    });
+    size_t removed = 0; uint64_t freed = 0;
+    for (Entry& e : entries) {
+        if (total_bytes <= budget_bytes) break;
+        if (e.removed || e.is_protected) continue;
+        std::error_code rec;
+        if (fs::remove(e.path, rec) && !rec) { e.removed = true; total_bytes -= e.size; freed += e.size; removed++; }
+    }
+    if (removed > 0)
+        logi("[ckpt] LRU pruned %zu old checkpoint(s), freed %.1f MB (budget %.2f GB)",
+             removed, (double)freed / 1048576.0, max_gb);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -191,12 +387,30 @@ uint64_t Engine::prefix_img_sig(const std::vector<uint64_t>& tags, size_t len) {
 
 uint32_t Engine::prefix_find_anchor_len(const std::vector<int32_t>& prompt) const {
     if (prompt.size() < 300u) return 0u;
-    int32_t im_end = tok.token_id("<|im_end|>");
-    if (im_end < 0) im_end = tok.eot_id;
-    if (im_end < 0) return 0u;
     const size_t limit = prompt.size() - 16u;
+    int32_t delim = -1;
+    bool include_delim = true;
+    if (tok.muse) {
+        delim = tok.eot_id >= 0 ? tok.eot_id : tok.token_id("<|eot|>");
+    } else if (tok.gemma4) {
+        delim = tok.token_id("<turn|>");
+    } else if (tok.llama3_chat) {
+        delim = tok.token_id("<|eot_id|>");
+    } else if (tok.granite) {
+        delim = tok.token_id("<|end_of_text|>");
+    } else if (tok.ds41 || tok.r1_qwen_template || tok.ds_chat) {
+        delim = tok.token_id("<\xEF\xBD\x9C" "User" "\xEF\xBD\x9C" ">");
+        include_delim = false;
+    } else if (tok.inkling) {
+        delim = tok.token_id("<|message_user|>");
+        include_delim = false;
+    } else {
+        delim = tok.token_id("<|im_end|>");
+        if (delim < 0) delim = tok.eot_id;
+    }
+    if (delim < 0) return 0u;
     for (size_t i = 256u; i < limit; i++) {
-        if (prompt[i] == im_end) return (uint32_t)(i + 1u);
+        if (prompt[i] == delim) return (uint32_t)(include_delim ? (i + 1u) : i);
     }
     return 0u;
 }
@@ -381,7 +595,7 @@ void Engine::prefix_store_slot(const std::vector<int32_t>& ids, bool is_anchor, 
     ns.stamp = ++prefix_tick_;
     capture_state(ns);
     capture_anchor_kv(ns);
-    constexpr size_t kMaxAnchors = 2u;
+    constexpr size_t kMaxAnchors = 4u;
     constexpr size_t kMaxRolling = 6u;
     size_t cnt_same = 0u;
     int oldest = -1;
@@ -613,6 +827,7 @@ bool Engine::context_checkpoint_save_generic(const std::string& path,
         return false;
     }
     if (out_bytes) *out_bytes = h.file_bytes;
+    prune_context_cache_dir(path);
     return true;
 }
 
@@ -625,9 +840,32 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
     if (out_bytes) *out_bytes = 0;
     if (err) err->clear();
     if (path.empty()) return false;
+    ensure_boot_sweep_once(path);
+    std::string chosen_path = path;
     std::error_code ec;
-    if (!fs::is_regular_file(fs::path(path), ec)) return false;
-    std::ifstream f(path, std::ios::binary);
+    if (!fs::is_regular_file(fs::path(chosen_path), ec)) {
+        for (const std::string& sib : list_sibling_context_bins(path)) {
+            ContextCkptHeader sh{};
+            std::ifstream sf(sib, std::ios::binary);
+            if (!sf) continue;
+            sf.read(reinterpret_cast<char*>(&sh), sizeof(sh));
+            if (!sf || sh.version != kVersion || sh.header_bytes != (uint32_t)sizeof(ContextCkptHeader) ||
+                std::memcmp(sh.magic, kMagic, sizeof(kMagic)) != 0 || !valid_common(sh))
+                continue;
+            if (sh.kv_len > (uint32_t)cfg.ctx || prompt.size() <= sh.n_ids) continue;
+            std::string sm(sh.model_path_len, '\0'), sa(sh.arch_len, '\0');
+            sf.read(sm.data(), (std::streamsize)sm.size());
+            sf.read(sa.data(), (std::streamsize)sa.size());
+            uint64_t fsz = 0; (void)file_stat(model_path_, &fsz, nullptr);
+            if (!sf || sa != arch_ || !same_model_id(sm, model_path_, sh.model_size, fsz)) continue;
+            std::vector<int32_t> sids;
+            if (read_vec(sf, sids, (size_t)sh.n_ids) && std::equal(sids.begin(), sids.end(), prompt.begin())) {
+                chosen_path = sib; break;
+            }
+        }
+        if (!fs::is_regular_file(fs::path(chosen_path), ec)) return false;
+    }
+    std::ifstream f(chosen_path, std::ios::binary);
     if (!f) return false;
     ContextCkptHeader h{};
     f.read(reinterpret_cast<char*>(&h), sizeof(h));
@@ -657,7 +895,7 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
         (uint64_t)h.kv_slots * (uint64_t)h.n_kv_heads * (uint64_t)h.kv_len *
             h.kv_row_bytes * 2ull;
     uint64_t actual = 0;
-    try { actual = (uint64_t)fs::file_size(fs::path(path), ec); } catch (...) { actual = 0; }
+    try { actual = (uint64_t)fs::file_size(fs::path(chosen_path), ec); } catch (...) { actual = 0; }
     if (ec || actual != expected || h.file_bytes != expected) {
         set_err(err, "checkpoint size mismatch");
         return false;
@@ -667,7 +905,7 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
         h.n_heads != (uint32_t)cfg.n_heads ||
         h.n_kv_heads != (uint32_t)cfg.n_kv_heads ||
         h.head_dim != (uint32_t)cfg.head_dim ||
-        h.ctx != (uint32_t)cfg.ctx ||
+        h.kv_len > (uint32_t)cfg.ctx ||
         h.layout_version != 0u) {
         set_err(err, "checkpoint was made for a different model/context");
         return false;
@@ -676,16 +914,12 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
         set_err(err, "model file changed (size)");
         return false;
     }
-    if (h.model_mtime != 0 && h.model_mtime != fmtime) {
-        set_err(err, "model file changed (mtime)");
-        return false;
-    }
     std::string saved_model(h.model_path_len, '\0');
     std::string saved_arch(h.arch_len, '\0');
     f.read(saved_model.data(), (std::streamsize)saved_model.size());
     f.read(saved_arch.data(), (std::streamsize)saved_arch.size());
     if (!f) { set_err(err, "truncated checkpoint"); return false; }
-    if (saved_model != model_path_ || saved_arch != arch_) {
+    if (!same_model_id(saved_model, model_path_, h.model_size, fsize) || saved_arch != arch_) {
         set_err(err, "checkpoint was made for a different model");
         return false;
     }
@@ -792,7 +1026,7 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
     for (uint32_t s = 0; s < h.kv_slots; ++s) {
         for (uint32_t hh = 0; hh < h.n_kv_heads; ++hh) {
             const uint64_t off = ((uint64_t)s * (uint64_t)h.n_kv_heads + hh) *
-                                 (uint64_t)h.ctx * row_bytes;
+                                 (uint64_t)cfg.ctx * row_bytes;
             if (!read_buf(kc_, off, active_per_head)) {
                 set_err(err, "truncated checkpoint K cache"); return false;
             }
@@ -801,7 +1035,7 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
     for (uint32_t s = 0; s < h.kv_slots; ++s) {
         for (uint32_t hh = 0; hh < h.n_kv_heads; ++hh) {
             const uint64_t off = ((uint64_t)s * (uint64_t)h.n_kv_heads + hh) *
-                                 (uint64_t)h.ctx * row_bytes;
+                                 (uint64_t)cfg.ctx * row_bytes;
             if (!read_buf(vc_, off, active_per_head)) {
                 set_err(err, "truncated checkpoint V cache"); return false;
             }
@@ -817,4 +1051,121 @@ bool Engine::context_checkpoint_load_generic(const std::string& path,
     return true;
 }
 
+
+uint32_t find_tools_anchor_len_tok(const Tokenizer& tok, const std::vector<int32_t>& prompt, uint32_t sys_anchor) {
+    if (!(tok.qwen35_template || tok.qwen35moe) || sys_anchor < 768u || sys_anchor >= prompt.size()) return 0u;
+    const std::vector<int32_t> marker = tok.encode("</IMPORTANT>", false);
+    if (marker.empty() || marker.size() > 16u) return 0u;
+    const size_t search_end = (size_t)sys_anchor - marker.size();
+    for (size_t i = 256u; i <= search_end; i++) {
+        if (std::equal(marker.begin(), marker.end(), prompt.begin() + (long)i)) {
+            const uint32_t end_pos = (uint32_t)(i + marker.size());
+            return (end_pos >= 512u && end_pos + 128u <= sys_anchor) ? end_pos : 0u;
+        }
+    }
+    return 0u;
+}
+std::string build_shared_sysprefix_path(const std::string& session_ckpt_path, const std::string& model_path,
+                                        const std::vector<int32_t>& prefix_ids, const char* tag) {
+    if (session_ckpt_path.empty() || prefix_ids.empty() || std::getenv("AULTRAI_NO_SYSPREFIX")) return {};
+    const fs::path sp(session_ckpt_path);
+    if (!sp.has_parent_path()) return {};
+    fs::path cdir = is_api_context_dir_path(session_ckpt_path)
+                        ? sp.parent_path()
+                        : ((std::getenv("AULTRAI_CONTEXT_DIR") && *std::getenv("AULTRAI_CONTEXT_DIR"))
+                               ? fs::path(std::getenv("AULTRAI_CONTEXT_DIR"))
+                               : (sp.parent_path().has_parent_path() ? (sp.parent_path().parent_path() / ".context")
+                                                                     : sp.parent_path()));
+    uint64_t h = 14695981039346656037ull;
+    for (int32_t id : prefix_ids) {
+        uint32_t u = (uint32_t)id;
+        for (int b = 0; b < 4; b++) { h ^= (uint64_t)(u & 0xFFu); h *= 1099511628211ull; u >>= 8; }
+    }
+    char hbuf[32]; std::snprintf(hbuf, sizeof(hbuf), "%016llx", (unsigned long long)h);
+    const std::string slug = ckpt_model_slug(model_path);
+    const char* t = (tag && *tag) ? tag : "sysprefix";
+    std::error_code ec; fs::create_directories(cdir, ec);
+    return (cdir / (!slug.empty() ? (slug + "__" + t + "_" + hbuf + ".bin") : (std::string("__") + t + "_" + hbuf + ".bin"))).string();
+}
+bool context_checkpoint_probe_match(const std::string& path, const std::string& model_path,
+                                    const std::string& arch, uint32_t cur_ctx,
+                                    const std::vector<int32_t>& prompt, uint32_t min_len,
+                                    std::string* out_resolved_path, uint32_t* out_matched_len) {
+    if (out_resolved_path) out_resolved_path->clear();
+    if (out_matched_len) *out_matched_len = 0u;
+    if (path.empty()) return false;
+    ensure_boot_sweep_once(path);
+    uint64_t fsz = 0; (void)file_stat(model_path, &fsz, nullptr);
+    auto probe_one = [&](const std::string& cand) -> uint32_t {
+        std::error_code ec;
+        if (!fs::is_regular_file(fs::path(cand), ec)) return 0u;
+        std::ifstream f(cand, std::ios::binary);
+        ContextCkptHeader h{};
+        f.read(reinterpret_cast<char*>(&h), sizeof(h));
+        if (!f || h.version != kVersion || h.header_bytes != (uint32_t)sizeof(ContextCkptHeader) ||
+            std::memcmp(h.magic, kMagic, sizeof(kMagic)) != 0 || !valid_common(h))
+            return 0u;
+        if (h.kv_len > cur_ctx || h.kv_len < min_len || prompt.size() <= h.n_ids) return 0u;
+        if (h.model_size != 0 && fsz != 0 && h.model_size != fsz) return 0u;
+        std::string sm(h.model_path_len, '\0'), sa(h.arch_len, '\0');
+        f.read(sm.data(), (std::streamsize)sm.size());
+        f.read(sa.data(), (std::streamsize)sa.size());
+        if (!f || sa != arch || !same_model_id(sm, model_path, h.model_size, fsz)) return 0u;
+        std::vector<int32_t> ids;
+        if (!read_vec(f, ids, (size_t)h.n_ids) || !std::equal(ids.begin(), ids.end(), prompt.begin())) return 0u;
+        return h.kv_len;
+    };
+    uint32_t best_len = probe_one(path);
+    std::string best_path = best_len > 0u ? path : std::string();
+    for (const std::string& sib : list_sibling_context_bins(path)) {
+        const uint32_t slen = probe_one(sib);
+        if (slen > best_len) { best_len = slen; best_path = sib; }
+    }
+    if (best_len == 0u) return false;
+    if (out_resolved_path) *out_resolved_path = std::move(best_path);
+    if (out_matched_len) *out_matched_len = best_len;
+    return true;
+}
+bool context_checkpoint_peek_ids(const std::string& path, const std::string& arch,
+                                 size_t max_ids, std::vector<int32_t>& out_ids,
+                                 std::string* matched_file) {
+    out_ids.clear();
+    if (matched_file) matched_file->clear();
+    if (path.empty() || max_ids == 0u) return false;
+    ensure_boot_sweep_once(path);
+
+    auto peek_one = [&](const std::string& cand) -> bool {
+        std::error_code ec;
+        if (!fs::is_regular_file(fs::path(cand), ec)) return false;
+        std::ifstream f(cand, std::ios::binary);
+        if (!f) return false;
+        ContextCkptHeader h{};
+        f.read(reinterpret_cast<char*>(&h), sizeof(h));
+        if (!f || h.version != kVersion || h.header_bytes != (uint32_t)sizeof(ContextCkptHeader) ||
+            std::memcmp(h.magic, kMagic, sizeof(kMagic)) != 0 || !valid_common(h)) {
+            return false;
+        }
+        std::string saved_model(h.model_path_len, '\0'), saved_arch(h.arch_len, '\0');
+        f.read(saved_model.data(), (std::streamsize)saved_model.size());
+        f.read(saved_arch.data(), (std::streamsize)saved_arch.size());
+        if (!f) return false;
+        if (!arch.empty() && saved_arch != arch) return false;
+        const size_t take = std::min<size_t>((size_t)h.n_ids, max_ids);
+        if (!read_vec(f, out_ids, take)) {
+            out_ids.clear();
+            return false;
+        }
+        if (matched_file) *matched_file = fs::path(cand).filename().string();
+        return !out_ids.empty();
+    };
+
+    if (peek_one(path)) return true;
+    for (const std::string& sib : list_sibling_context_bins(path, 8u)) {
+        if (peek_one(sib)) return true;
+    }
+    return false;
+}
+size_t context_checkpoint_sweep_dir(const std::string& dir) {
+    return dir.empty() ? 0u : sweep_orphan_tmp_files(fs::path(dir));
+}
 } // namespace aul
